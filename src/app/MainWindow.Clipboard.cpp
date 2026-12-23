@@ -53,6 +53,17 @@ namespace winrt::SRUpscale::implementation
         if (!item) co_return;
         auto weak = get_weak();
 
+        // A colour adapter's colours may have to be made first (seconds on the card, with progress and Cancel).
+        if (CanSaveCurrent() && (NeedsPass(m_current) || NeedsColoring(m_current)))
+        {
+            WithColors(m_current, [this, id = m_current](EngineError const& e) {
+                if (e.Ok() && id == m_current) CopyResult();
+                else if (e.Ok() || e.Cancelled()) ShowMessage(Str(L"MsgCopyCancelled"), InfoBarSeverity::Informational);
+                else ShowMessage(StrF(L"MsgCopyFailed", {ColoringErrorText(e)}), InfoBarSeverity::Error);
+            });
+            co_return;
+        }
+
         // The result as composed now, with the current operations (what the viewer shows).
         if (auto it = m_work.find(m_current); it != m_work.end() && it->second.job && it->second.key == JobKey() && CanSaveCurrent())
         {

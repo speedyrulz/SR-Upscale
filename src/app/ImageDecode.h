@@ -52,6 +52,7 @@ namespace srup_app
     // false when cancelled or out of memory (the levels made so far stay).
     bool BuildPyramid(ImagePyramid& pyramid, uint32_t smallest, std::function<bool()> const& cancelled);
 
+    bool CopyPyramid(ImagePyramid const& from, ImagePyramid& to); // false: out of memory
     // A transparent pyramid of the given size, to be filled piece by piece (the upscaled side of the viewer).
     bool AllocatePyramid(ImagePyramid& pyramid, uint32_t width, uint32_t height, uint32_t smallest);
     // After level 0 changed in [x0, x1) x [y0, y1): recomputes that part of every reduced level.

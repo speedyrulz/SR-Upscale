@@ -18,6 +18,8 @@
             <KeyboardAccelerator Key="Escape" Invoked="OnAcceleratorCancel" />
             <KeyboardAccelerator Key="V" Modifiers="Control" Invoked="OnAcceleratorPaste" />
             <KeyboardAccelerator Key="C" Modifiers="Control" Invoked="OnAcceleratorCopy" />
+            <KeyboardAccelerator Key="Z" Modifiers="Control" Invoked="OnAcceleratorUndo" />
+            <KeyboardAccelerator Key="Y" Modifiers="Control" Invoked="OnAcceleratorRedo" />
         </Grid.KeyboardAccelerators>
 
         <!-- Command row -->
@@ -369,7 +371,45 @@
                                                ValueChanged="OnValueBoxChanged" />
                                 </Grid>
 
-                                <!-- Restore colors (ColorRestore.h): applied after Fidelity and before Sharpen, in this order. -->
+                                <!-- Recover tones (Adapters.h) and Restore colors (ColorRestore.h): applied after Fidelity and before Sharpen, in this order. -->
+                                <Grid x:Name="ToneRow" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="ToneLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ToggleSwitch x:Name="ToneSwitch" x:Uid="ToneSwitch" Grid.Column="1" MinWidth="0" Toggled="OnToneToggled" />
+                                </Grid>
+                                <Grid x:Name="ToneHighlightsRow" x:Uid="ToneHighlightsRow" ColumnSpacing="8" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="64" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="ToneHighlightsLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <Slider x:Name="ToneHighlightsSlider" x:Uid="ToneHighlightsSlider" Grid.Column="1" Minimum="0" Maximum="1.5" StepFrequency="0.05"
+                                            SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
+                                    <NumberBox x:Name="ToneHighlightsValueBox" x:Uid="ToneHighlightsValueBox" Grid.Column="2" Minimum="0" Maximum="1.5" SmallChange="0.05" LargeChange="0.05"
+                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                               ValueChanged="OnValueBoxChanged" />
+                                </Grid>
+                                <Grid x:Name="ToneShadowsRow" x:Uid="ToneShadowsRow" ColumnSpacing="8" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="64" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="ToneShadowsLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <Slider x:Name="ToneShadowsSlider" x:Uid="ToneShadowsSlider" Grid.Column="1" Minimum="0" Maximum="1.5" StepFrequency="0.05"
+                                            SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
+                                    <NumberBox x:Name="ToneShadowsValueBox" x:Uid="ToneShadowsValueBox" Grid.Column="2" Minimum="0" Maximum="1.5" SmallChange="0.05" LargeChange="0.05"
+                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                               ValueChanged="OnValueBoxChanged" />
+                                </Grid>
+                                <TextBlock x:Name="ToneNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                           Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
+                                <HyperlinkButton x:Name="ToneDownloadLink" Visibility="Collapsed" Margin="112,-6,0,0" Padding="4,2"
+                                                 Click="OnToneDownloadClick" />
                                 <Grid x:Uid="ColorRestoreRow" ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="108" />
@@ -390,9 +430,9 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBlock x:Uid="ColorModelLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
                                     <ComboBox x:Name="ColorModelCombo" x:Uid="ColorModelCombo" Grid.Column="1" HorizontalAlignment="Stretch"
-                                              SelectionChanged="OnComboChanged" />
+                                              SelectionChanged="OnComboChanged" DropDownOpened="OnColorModelListOpened" DropDownClosed="OnColorModelListClosed" />
                                 </Grid>
-                                <TextBlock x:Name="ColorizeAlwaysNote" x:Uid="ColorizeAlwaysNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                <TextBlock x:Name="ColorModelNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                                            Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
                                 <Grid x:Name="KeepTintRow" x:Uid="KeepTintRow" ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
@@ -606,13 +646,16 @@
                         </ControlTemplate>
                     </Grid.Resources>
                     <SwapChainPanel x:Name="ViewerPanel" x:Uid="ViewerPanel" IsTabStop="True" UseSystemFocusVisuals="True" />
-                    <Border x:Name="BeforeLabel" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10" Padding="8,2,8,3" CornerRadius="4"
-                            Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}" IsHitTestVisible="False" Visibility="Collapsed">
-                        <TextBlock x:Uid="BeforeLabelText" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <!-- What each side of the divider shows. A click on either swaps them (Settings.h: afterOnLeft). -->
+                    <Border x:Name="BeforeLabel" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10" CornerRadius="4"
+                            Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}" Visibility="Collapsed">
+                        <Button x:Name="BeforeButton" x:Uid="BeforeButton" Click="OnSwapSidesClick" AllowFocusOnInteraction="False" MinWidth="0" MinHeight="0"
+                                Padding="8,2,8,3" Background="Transparent" BorderThickness="0" CornerRadius="4" FontSize="12" />
                     </Border>
-                    <Border x:Name="AfterLabel" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10" Padding="8,2,8,3" CornerRadius="4"
-                            Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}" IsHitTestVisible="False" Visibility="Collapsed">
-                        <TextBlock x:Uid="AfterLabelText" Style="{StaticResource CaptionTextBlockStyle}" />
+                    <Border x:Name="AfterLabel" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10" CornerRadius="4"
+                            Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}" Visibility="Collapsed">
+                        <Button x:Name="AfterButton" x:Uid="AfterButton" Click="OnSwapSidesClick" AllowFocusOnInteraction="False" MinWidth="0" MinHeight="0"
+                                Padding="8,2,8,3" Background="Transparent" BorderThickness="0" CornerRadius="4" FontSize="12" />
                     </Border>
                     <TextBlock x:Name="EmptyHint" x:Uid="EmptyHint" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"
                                TextAlignment="Center" MaxWidth="360" Style="{StaticResource BodyTextBlockStyle}" IsHitTestVisible="False"

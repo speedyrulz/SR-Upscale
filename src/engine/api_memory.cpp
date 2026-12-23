@@ -89,9 +89,10 @@ uint64_t transformer_device_bytes(const TransformerInfo& t, bool fused) {
 
 uint64_t vae_device_bytes(bool tiny) { return tiny ? kTaeDevice : kVaeDevice + kGemmWorkspace; }
 
-uint64_t scratch_device_bytes(bool fused, srup_attention attention, bool tiny, int tile_w, int tile_h, bool pipeline) {
-    // the transformer's lease of the arena, laid out as in Transformer::predict, for the 4B model (Flash's, with its
-    // float32 residual, is about 15% larger, and both stay well below the VAE's at every tile size)
+namespace {
+// the transformer's lease of the arena, laid out as in Transformer::predict, for the 4B model (Flash's, with its
+// float32 residual, is about 15% larger, and both stay well below the VAE's at every tile size)
+uint64_t transformer_lease_bytes(bool fused, srup_attention attention, int tile_w, int tile_h, bool adapter) {
     const uint64_t L = static_cast<uint64_t>(tile_w / 16) * (tile_h / 16), D = 2560, F = 10240, heads = 20;
     uint64_t tr = align256(L * kPatch * 2) * 2 + align256(L * D * 2) * 3 + align256(3 * L * D * 2) +
                   align256(L * F * 2);
@@ -102,6 +103,14 @@ uint64_t scratch_device_bytes(bool fused, srup_attention attention, bool tiny, i
         case SRUP_ATTENTION_MEA: break;
         default: tr += align256(heads * L * 4); break;  // flash2: log-sum-exp
     }
+    // an adapter's two products: the narrow one (three layers of up to rank 128 beside each other) and the wide one
+    if (adapter) tr += align256(L * 3 * 128 * 2) + align256(L * F * 2);
+    return tr;
+}
+}  // namespace
+
+uint64_t scratch_device_bytes(bool fused, srup_attention attention, bool tiny, int tile_w, int tile_h, bool pipeline) {
+    const uint64_t tr = transformer_lease_bytes(fused, attention, tile_w, tile_h, false);
     // the VAE's activations grow with the tile's area (TAEF1's too: TinyVae::scratch_bytes)
     const uint64_t base = tiny ? kTaeArena : kVaeArena;
     const uint64_t vae = tile_w == kTileOut && tile_h == kTileOut
@@ -113,6 +122,25 @@ uint64_t scratch_device_bytes(bool fused, srup_attention attention, bool tiny, i
     // per tile, allocated for the largest tile: bicubic input (float32 RGB), mode (BF16), scaled latent,
     // prediction, corrected latent (float32), decoded tile (BF16 RGB); two tiles' with the pipeline
     return arena + tile_buffer_bytes() * (pipeline ? 2 : 1) + (tiny ? 0 : kGnScratch);
+}
+
+uint64_t adapter_scratch_bytes(bool fused, int w, int h, bool pipeline) {
+    const uint64_t P = static_cast<uint64_t>(w) * h;
+    const uint64_t tr = transformer_lease_bytes(fused, SRUP_ATTENTION_DEFAULT, w, h, true);
+    const uint64_t vae = align256(kVaeArena * P / (1024ull * 1024));
+    // the run's own buffers (the picture in and out in float32, four latents), then what an upscale's tiles hold
+    return (pipeline ? vae + tr : std::max(vae, tr)) + 2 * 3 * P * 4 + 16 * (P / 64) * (2 + 4 + 4 + 4) + kGnScratch +
+           tile_buffer_bytes() * (pipeline ? 2 : 1);
+}
+
+uint64_t adapter_weight_bytes(const SafeTensors& st) {
+    uint64_t b = 0;
+    for (const auto& [name, t] : st.tensors())  // BF16, the rank (the smaller side) a multiple of 8
+        if (t.shape.size() == 2) {
+            const uint64_t lo = static_cast<uint64_t>(std::min(t.shape[0], t.shape[1]));
+            b += align256((lo + 7) / 8 * 8 * static_cast<uint64_t>(std::max(t.shape[0], t.shape[1])) * 2);
+        }
+    return b;
 }
 
 uint64_t whole_device_bytes(const TransformerInfo& t, int W, int H, int scale, bool fused, bool tiny) {

@@ -10,14 +10,17 @@
 #pragma once
 
 #include "EngineApi.h"
+#include "ImageOps.h"
 
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -29,6 +32,12 @@ namespace srup_app
     EngineImage LoadEngineImage(EngineApi const& api, std::wstring const& path, EngineError& error);
     EngineImage EngineImageFromPixels(EngineApi const& api, int32_t width, int32_t height, srup_pixel_format format,
                                       void const* pixels, size_t stride, EngineError& error);
+    // The same pixels, in one object or two.
+    bool SamePixels(EngineApi const& api, EngineImage const& a, EngineImage const& b);
+    // The picture with its tones recovered: as far as the sliders say it is what the engine upscales; in full (1 and 1) it is
+    // what a colorizer looks at (a burnt-out sky would stay white).
+    EngineImage HealedImage(EngineApi const& api, EngineImage const& picture, std::shared_ptr<AdapterFields const> const& tone, double highlights,
+                            double shadows, EngineError& error);
 
     // One image with one set of pixel-affecting settings and its tile cache (engine API section 2). Lives in host
     // memory only, so it outlasts an Eject. Blending and tile reads work from any thread, also during a run.
@@ -143,6 +152,64 @@ namespace srup_app
         // Queues a run of the job on the loaded model. Returns the request's id.
         uint64_t Run(RunRequest request, RunCallbacks callbacks);
 
+        // The colours of a colour run as they are so far, for the viewer: at first the first pass's, then tile after tile
+        // the result's. The engine thread writes them; `mutex` is held to read them. Empty until the first step.
+        struct LiveChroma
+        {
+            std::shared_mutex mutex;
+            ChromaPlanes planes;
+        };
+        // The one pass of a tone or restoration adapter on the picture that is upscaled (srup_engine_adapter_pass), and the
+        // fields made of it. Those take CPU threads some tenths of a second, during which the engine thread goes on with
+        // the next call: `pending`, when asked for, is what a call queued behind it can wait for (empty: it failed).
+        using Fields = std::shared_ptr<AdapterFields const>;
+        using PendingFields = std::shared_future<Fields>;
+        struct FieldsRequest
+        {
+            EngineImage picture;
+            std::wstring adapter, officialVae;   // as ColorizeRequest's
+            srup_adapter_info info{};            // the adapter's
+            bool grey = false;                   // for a tone adapter: the picture is black-and-white or toned, and stays so
+            PendingFields tone;                  // for a restoration adapter with Recover tones on: it is shown the picture healed in full
+            std::function<std::string()> sha256; // the adapter file's, on one of those threads
+        };
+        uint64_t MakeFields(FieldsRequest request, std::function<void(EngineError const&, Fields const&)> done, PendingFields* pending = nullptr);
+        // Colours a job's result with a colour adapter (srup_engine_colorize).
+        struct ColorizeRequest
+        {
+            std::shared_ptr<EngineJob> job; // with every tile
+            std::wstring adapter;           // the adapter's file; put beside the model at its first use and kept there
+            std::wstring officialVae;       // for a model loaded with TAEF1
+            srup_tiling tiling = SRUP_TILING_FITTED;
+            std::shared_ptr<LiveChroma> live; // filled while it runs; may be null
+            // What the step has made, kept when it is cancelled: the next one with it, for the same job, does only the rest.
+            // Empty again after a success. May be null.
+            std::shared_ptr<srup_adapter_progress> progress;
+            int32_t focusX = -1, focusY = -1; // the tiles nearest this point of the result first
+            std::function<void(ChromaPlanes&)> finish; // engine thread, after a success: what the record needs besides
+        };
+        struct ColorizeCallbacks
+        {
+            // The first is the whole picture's pass (or what `progress` had already), then the tiles. `changed`: where (in the result's pixels) the live
+            // colours are new, empty without them.
+            std::function<void(int32_t done, int32_t total, srup_rect const& changed)> step;
+            std::function<void(EngineError const&, std::shared_ptr<ChromaPlanes const>)> done;
+        };
+        std::shared_ptr<srup_adapter_progress> NewColorProgress() const; // null: no memory
+        // Queues it like a run. Returns the request's id.
+        uint64_t Colorize(ColorizeRequest request, ColorizeCallbacks callbacks);
+        // Only the first pass, on a picture that need not be upscaled (srup_engine_colorize_first): small, for a preview.
+        struct FirstColorsRequest
+        {
+            EngineImage picture;
+            std::wstring adapter, officialVae; // as ColorizeRequest's
+            PendingFields tone;                // Recover tones is on: it is shown the picture healed in full
+        };
+        uint64_t FirstColors(FirstColorsRequest request, std::function<void(EngineError const&, std::shared_ptr<ChromaPlanes const>)> done);
+        // Takes the adapters off the card when it holds one that is not among these files (no longer selected), after the
+        // calls queued before. The others come back at their next use.
+        void KeepAdapters(std::vector<std::wstring> files);
+
         // Cancels one load or run (queued or running). Unknown or finished ids are ignored.
         void Cancel(uint64_t id);
         // Cancels every load and run, queued or running.
@@ -168,7 +235,7 @@ namespace srup_app
         bool CallBlocking(std::function<bool(srup_engine*, uint64_t load, wchar_t const* transformer)> const& fn);
 
     private:
-        enum class Kind { Load, Run };
+        enum class Kind { Load, Run, Colorize, Fields };
         uint64_t Register(Kind kind, srup_cancel*& token, EngineError& error);
         void Unregister(uint64_t id);
         void Enqueue(std::function<void()> task);
@@ -176,6 +243,15 @@ namespace srup_app
         void PostToUi(std::function<void()> fn);
         void ReportState(State state);   // engine thread
         void UnloadOnWorker(bool release); // engine thread
+        // Queues `work`, which makes a chroma with the loaded engine, and posts what came of it.
+        uint64_t QueueColors(bool valid, std::function<EngineError(srup_cancel*, std::shared_ptr<ChromaPlanes>&)> work,
+                             std::function<void(EngineError const&, std::shared_ptr<ChromaPlanes const>)> done);
+        EngineError UseAdapterOnWorker(std::wstring const& adapter, std::wstring const& officialVae, srup_cancel* token);
+        EngineError PassOnWorker(FieldsRequest const& request, srup_cancel* token, std::vector<float>& seen, std::vector<float>& made,
+                                 AdapterFields& fields);
+        EngineError FieldsFromPass(FieldsRequest const& request, std::vector<float> const& seen, std::vector<float> const& made, AdapterFields& fields) const;
+        EngineError ColorizeOnWorker(ColorizeRequest const& request, ColorizeCallbacks const& callbacks, srup_cancel* token,
+                                     std::shared_ptr<ChromaPlanes>& chroma);
         static EngineError NoModel();
 
         EngineApi const& m_api;
@@ -200,7 +276,10 @@ namespace srup_app
         bool m_deviceUsed = false; // a load ran on m_devices since the last release
         uint64_t m_load = 0;       // the number of the load m_engine came from (CallBlocking)
         std::wstring m_transformer; // the file m_engine's transformer came from
+        std::wstring m_adapter;     // the file of the adapter m_engine runs, "" without one
+        std::vector<std::wstring> m_adaptersUsed; // the files m_engine may hold: it keeps the one before for a while
         ReleaseGuard m_releaseGuard;
+        std::future<void> m_fieldsWork; // the fields being made of the last pass (MakeFields), one at a time
 
         State m_uiState = State::Empty;
         std::thread m_worker; // last: started when everything above exists

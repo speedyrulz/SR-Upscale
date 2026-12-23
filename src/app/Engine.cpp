@@ -1,5 +1,7 @@
 #include <windows.h>
 
+#include <algorithm>
+
 #include "Engine.h"
 
 namespace srup_app
@@ -28,6 +30,55 @@ namespace srup_app
         srup_image* image = nullptr;
         error = CaptureError(api, api.srup_image_from_pixels(width, height, format, pixels, stride, &image));
         return error.Ok() ? WrapImage(api, image) : EngineImage{};
+    }
+
+    namespace
+    {
+        std::vector<float> FloatPixels(EngineApi const& api, srup_image const* image)
+        {
+            uint8_t const* bytes = api.srup_image_rgb8(image);
+            std::vector<float> rgb(size_t(api.srup_image_width(image)) * api.srup_image_height(image) * 3);
+            for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = float(bytes[i]) / 255.0f;
+            return rgb;
+        }
+
+        // What the colorizers are given: the tones as the adapter recovers them, whatever the sliders say, so that a slider
+        // never makes the colours stale.
+        void HealInFull(EngineApi const& api, std::shared_ptr<AdapterFields const> const& tone, std::vector<float>& rgb, int32_t w, int32_t h)
+        {
+            ApplyToneStep({api.srup_tone_apply, tone, 1.0, 1.0}, rgb.data(), w, h, {});
+        }
+
+        // The same with the fields of a pass queued before (ready, or in a moment), if there is one.
+        EngineError HealPending(EngineApi const& api, Engine::PendingFields const& pending, std::vector<float>& rgb, int32_t w, int32_t h)
+        {
+            EngineError none;
+            if (!pending.valid()) return none;
+            Engine::Fields const tone = pending.get();
+            if (tone) HealInFull(api, tone, rgb, w, h);
+            else none.status = SRUP_CANCELLED; // that pass has said why
+            return none;
+        }
+    }
+
+    bool SamePixels(EngineApi const& api, EngineImage const& a, EngineImage const& b)
+    {
+        if (a == b) return true;
+        if (!a || !b) return false;
+        int32_t const w = api.srup_image_width(a.get()), h = api.srup_image_height(a.get());
+        return w == api.srup_image_width(b.get()) && h == api.srup_image_height(b.get()) &&
+               std::memcmp(api.srup_image_rgb8(a.get()), api.srup_image_rgb8(b.get()), size_t(w) * size_t(h) * 3) == 0;
+    }
+
+    EngineImage HealedImage(EngineApi const& api, EngineImage const& picture, std::shared_ptr<AdapterFields const> const& tone, double highlights,
+                            double shadows, EngineError& error)
+    {
+        int32_t const w = api.srup_image_width(picture.get()), h = api.srup_image_height(picture.get());
+        std::vector<float> rgb = FloatPixels(api, picture.get());
+        ApplyToneStep({api.srup_tone_apply, tone, highlights, shadows}, rgb.data(), w, h, {});
+        std::vector<uint8_t> bytes(rgb.size());
+        for (size_t i = 0; i < rgb.size(); ++i) bytes[i] = uint8_t(std::clamp(rgb[i] * 255.0f + 0.5f, 0.0f, 255.0f));
+        return EngineImageFromPixels(api, w, h, SRUP_FORMAT_RGB8, bytes.data(), size_t(w) * 3, error);
     }
 
     std::shared_ptr<EngineJob> EngineJob::Create(EngineApi const& api, EngineImage image, srup_job_settings const& settings,
@@ -145,6 +196,7 @@ namespace srup_app
         }
         m_wake.notify_one();
         if (m_worker.joinable()) m_worker.join();
+        if (m_fieldsWork.valid()) m_fieldsWork.wait();
         for (auto& [id, token] : m_tokens) m_api.srup_cancel_destroy(token.cancel); // none left in practice
     }
 
@@ -266,6 +318,8 @@ namespace srup_app
         {
             m_api.srup_engine_destroy(m_engine);
             m_engine = nullptr;
+            m_adapter.clear();
+            m_adaptersUsed.clear();
             ++m_load;
         }
         // The CUDA context goes too, so the process's GPU memory returns to about zero (engine API section 2).
@@ -390,6 +444,306 @@ namespace srup_app
             });
         });
         return id;
+    }
+
+    std::shared_ptr<srup_adapter_progress> Engine::NewColorProgress() const
+    {
+        srup_adapter_progress* p = nullptr;
+        if (m_api.srup_adapter_progress_create(&p) != SRUP_OK) return nullptr;
+        return {p, m_api.srup_adapter_progress_destroy};
+    }
+
+    uint64_t Engine::Colorize(ColorizeRequest request, ColorizeCallbacks callbacks)
+    {
+        bool const valid = request.job != nullptr;
+        auto done = std::move(callbacks.done);
+        return QueueColors(valid, [this, request = std::move(request), callbacks = std::move(callbacks)](
+                                      srup_cancel* token, std::shared_ptr<ChromaPlanes>& chroma) { return ColorizeOnWorker(request, callbacks, token, chroma); },
+                           std::move(done));
+    }
+
+    uint64_t Engine::FirstColors(FirstColorsRequest request, std::function<void(EngineError const&, std::shared_ptr<ChromaPlanes const>)> done)
+    {
+        bool const valid = request.picture != nullptr;
+        return QueueColors(valid, [this, request = std::move(request)](srup_cancel* token, std::shared_ptr<ChromaPlanes>& chroma) {
+            if (EngineError const e = UseAdapterOnWorker(request.adapter, request.officialVae, token); !e.Ok()) return e;
+            int32_t const w = m_api.srup_image_width(request.picture.get()), h = m_api.srup_image_height(request.picture.get());
+            std::vector<float> rgb = FloatPixels(m_api, request.picture.get());
+            if (EngineError const e = HealPending(m_api, request.tone, rgb, w, h); !e.Ok()) return e;
+            srup_adapter_info info{};
+            m_api.srup_adapter_info_init(&info);
+            auto planes = std::make_shared<ChromaPlanes>();
+            EngineError e = CaptureError(m_api, m_api.srup_adapter_identify(request.adapter.c_str(), &info));
+            if (e.Ok()) e = CaptureError(m_api, m_api.srup_adapter_first_size(&info, w, h, &planes->width, &planes->height));
+            if (!e.Ok()) return e;
+            planes->ab.resize(size_t(planes->width) * planes->height * 2);
+            e = CaptureError(m_api, m_api.srup_engine_colorize_first(m_engine, rgb.data(), w, h, planes->ab.data(), planes->ab.size(), token));
+            chroma = std::move(planes);
+            return e;
+        }, std::move(done));
+    }
+
+    uint64_t Engine::QueueColors(bool valid, std::function<EngineError(srup_cancel*, std::shared_ptr<ChromaPlanes>&)> work,
+                                 std::function<void(EngineError const&, std::shared_ptr<ChromaPlanes const>)> done)
+    {
+        srup_cancel* token = nullptr;
+        EngineError error;
+        uint64_t const id = Register(Kind::Colorize, token, error);
+        if (!token || !valid)
+        {
+            if (token) Unregister(id);
+            if (error.Ok()) error = CaptureError(m_api, SRUP_E_INVALID_ARGUMENT);
+            PostToUi([done = std::move(done), error] {
+                if (done) done(error, nullptr);
+            });
+            return 0;
+        }
+        Enqueue([this, work = std::move(work), done = std::move(done), token, id] {
+            EngineError result;
+            std::shared_ptr<ChromaPlanes> chroma;
+            if (!m_engine) result = NoModel();
+            else if (m_api.srup_cancel_requested(token)) result.status = SRUP_CANCELLED;
+            else
+            {
+                ReportState(State::Running);
+                try
+                {
+                    result = work(token, chroma);
+                }
+                catch (std::bad_alloc const&)
+                {
+                    result = EngineError{};
+                    result.status = SRUP_E_HOST_OUT_OF_MEMORY;
+                }
+                if (!result.Ok()) chroma = nullptr;
+                if (result.status == SRUP_E_DEVICE_LOST) UnloadOnWorker(true);
+                ReportState(m_engine ? State::Ready : State::Empty);
+            }
+            Unregister(id);
+            PostToUi([done, result, chroma] {
+                if (done) done(result, chroma);
+            });
+        });
+        return id;
+    }
+
+    // The adapter beside the model, put there at its first use.
+    EngineError Engine::UseAdapterOnWorker(std::wstring const& adapter, std::wstring const& officialVae, srup_cancel* token)
+    {
+        if (m_adapter == adapter) return {};
+        m_adapter.clear();
+        if (std::find(m_adaptersUsed.begin(), m_adaptersUsed.end(), adapter) == m_adaptersUsed.end()) m_adaptersUsed.push_back(adapter);
+        EngineError const e = CaptureError(
+            m_api, m_api.srup_engine_set_adapter(m_engine, adapter.c_str(), officialVae.empty() ? nullptr : officialVae.c_str(), token));
+        if (e.Ok()) m_adapter = adapter;
+        return e;
+    }
+
+    EngineError Engine::ColorizeOnWorker(ColorizeRequest const& request, ColorizeCallbacks const& callbacks, srup_cancel* token,
+                                         std::shared_ptr<ChromaPlanes>& chroma)
+    {
+        if (EngineError const e = UseAdapterOnWorker(request.adapter, request.officialVae, token); !e.Ok()) return e;
+        // The upscale as it is, before Color fix, Fidelity and Sharpen, which must not need a new run.
+        srup_grid const& g = request.job->Grid();
+        size_t const pixels = size_t(g.output_width) * g.output_height;
+        std::vector<float> rgb(pixels * 3);
+        srup_blend_options blend{};
+        m_api.srup_blend_options_init(&blend);
+        blend.mode = SRUP_BLEND_FINAL;
+        blend.format = SRUP_FORMAT_RGB_F32;
+        blend.pixels = rgb.data();
+        blend.stride = size_t(g.output_width) * 12;
+        if (EngineError const e = request.job->Blend(blend, token); !e.Ok()) return e;
+
+        auto planes = std::make_shared<ChromaPlanes>();
+        planes->width = g.output_width;
+        planes->height = g.output_height;
+        planes->ab.resize(pixels * 2);
+        struct Context
+        {
+            Engine* self;
+            ColorizeCallbacks const& callbacks;
+            ChromaPlanes& planes;
+            LiveChroma* live;
+            int32_t width, height; // the result's
+            srup_rect changed;
+            bool begun = false;
+        } context{this, callbacks, *planes, request.live.get(), g.output_width, g.output_height, {}};
+        srup_adapter_run_options o{};
+        m_api.srup_adapter_run_options_init(&o);
+        o.tiling = request.tiling;
+        o.focus_x = request.focusX;
+        o.focus_y = request.focusY;
+        o.progress = request.progress.get();
+        o.user = &context;
+        o.on_step = [](void* user, int32_t done, int32_t total) {
+            auto& c = *static_cast<Context*>(user);
+            c.planes.tiles = total - 1;
+            if (c.live && !std::exchange(c.begun, true)) c.changed = {0, 0, c.width, c.height};
+            if (c.callbacks.step) c.self->PostToUi([step = c.callbacks.step, done, total, changed = c.changed] { step(done, total, changed); });
+        };
+        if (request.live)
+            o.on_colors = [](void* user, srup_adapter_colors const* p) {
+                auto& c = *static_cast<Context*>(user);
+                if (!c.live) return;
+                int64_t const w = p->full_width, h = p->full_height;
+                size_t const n = size_t(w) * h;
+                srup_rect const r = p->rect;
+                try
+                {
+                    std::unique_lock writing(c.live->mutex);
+                    ChromaPlanes& to = c.live->planes;
+                    if (to.ab.empty()) to.ab.resize(n * 2);
+                    to.width = int32_t(w);
+                    to.height = int32_t(h);
+                    for (int32_t y = 0; y < r.height; ++y)
+                    {
+                        size_t const at = size_t(r.y + y) * w + r.x, from = size_t(y) * r.width;
+                        std::copy_n(p->a + from, r.width, to.ab.data() + at);
+                        std::copy_n(p->b + from, r.width, to.ab.data() + n + at);
+                    }
+                }
+                catch (std::bad_alloc const&)
+                {
+                    c.live = nullptr; // no memory for a preview: the colours come at the end
+                    c.changed = {};
+                    return;
+                }
+                // in the result's pixels: a small picture is coloured larger
+                int32_t const x0 = int32_t(int64_t(r.x) * c.width / w), y0 = int32_t(int64_t(r.y) * c.height / h);
+                int32_t const x1 = int32_t((int64_t(r.x + r.width) * c.width + w - 1) / w), y1 = int32_t((int64_t(r.y + r.height) * c.height + h - 1) / h);
+                c.changed = {x0, y0, x1 - x0, y1 - y0};
+            };
+        EngineError const e = CaptureError(m_api, m_api.srup_engine_colorize(m_engine, rgb.data(), g.output_width, g.output_height, &o,
+                                                                             planes->ab.data(), planes->ab.size(), token));
+        if (!e.Ok()) return e;
+        if (request.finish) request.finish(*planes);
+        chroma = std::move(planes);
+        return e;
+    }
+
+    uint64_t Engine::MakeFields(FieldsRequest request, std::function<void(EngineError const&, Fields const&)> done, PendingFields* pending)
+    {
+        auto promise = std::make_shared<std::promise<Fields>>();
+        if (pending) *pending = promise->get_future().share();
+        srup_cancel* token = nullptr;
+        EngineError error;
+        uint64_t const id = Register(Kind::Fields, token, error);
+        if (!token || !request.picture)
+        {
+            if (token) Unregister(id);
+            if (error.Ok()) error = CaptureError(m_api, SRUP_E_INVALID_ARGUMENT);
+            promise->set_value(nullptr);
+            PostToUi([done = std::move(done), error] {
+                if (done) done(error, nullptr);
+            });
+            return 0;
+        }
+        Enqueue([this, request = std::move(request), done = std::move(done), promise, token, id] {
+            // Told on the UI thread first: whoever waits for the fields there has them before what is made with them.
+            std::function<void(EngineError, Fields const&)> finish = [this, done, promise](EngineError e, Fields const& fields) {
+                e.pass = true;
+                PostToUi([done, e, fields] {
+                    if (done) done(e, fields);
+                });
+                promise->set_value(fields);
+            };
+            EngineError result;
+            auto fields = std::make_shared<AdapterFields>();
+            auto seen = std::make_shared<std::vector<float>>(), made = std::make_shared<std::vector<float>>();
+            if (!m_engine) result = NoModel();
+            else if (m_api.srup_cancel_requested(token)) result.status = SRUP_CANCELLED;
+            else
+            {
+                ReportState(State::Running);
+                try
+                {
+                    result = PassOnWorker(request, token, *seen, *made, *fields);
+                }
+                catch (std::bad_alloc const&)
+                {
+                    result = EngineError{};
+                    result.status = SRUP_E_HOST_OUT_OF_MEMORY;
+                }
+                if (result.status == SRUP_E_DEVICE_LOST) UnloadOnWorker(true);
+                ReportState(m_engine ? State::Ready : State::Empty);
+            }
+            Unregister(id);
+            if (!result.Ok()) return finish(result, nullptr);
+            if (m_fieldsWork.valid()) m_fieldsWork.wait();
+            m_fieldsWork = std::async(std::launch::async, [this, request, fields, seen, made, finish]() mutable {
+                EngineError e;
+                try
+                {
+                    e = FieldsFromPass(request, *seen, *made, *fields);
+                }
+                catch (std::bad_alloc const&)
+                {
+                    e = EngineError{};
+                    e.status = SRUP_E_HOST_OUT_OF_MEMORY;
+                }
+                finish(e, e.Ok() ? Fields(fields) : Fields());
+                // m_fieldsWork holds this closure until the next pass: not the picture, the job and the pass with it.
+                finish = nullptr;
+                request = {};
+                seen.reset();
+                made.reset();
+                fields.reset();
+            });
+        });
+        return id;
+    }
+
+    EngineError Engine::PassOnWorker(FieldsRequest const& request, srup_cancel* token, std::vector<float>& seen, std::vector<float>& made,
+                                     AdapterFields& fields)
+    {
+        if (EngineError const e = UseAdapterOnWorker(request.adapter, request.officialVae, token); !e.Ok()) return e;
+        int32_t const w = m_api.srup_image_width(request.picture.get()), h = m_api.srup_image_height(request.picture.get());
+        std::vector<float> rgb = FloatPixels(m_api, request.picture.get());
+        if (EngineError const e = HealPending(m_api, request.tone, rgb, w, h); !e.Ok()) return e;
+        fields.info = request.info;
+        fields.ownTint = request.grey;
+        // The size of the pass, until FieldsFromPass puts that of the fields there.
+        if (EngineError const e = CaptureError(m_api, m_api.srup_adapter_first_size(&request.info, w, h, &fields.width, &fields.height)); !e.Ok()) return e;
+        seen.resize(size_t(fields.width) * fields.height * 3);
+        made.resize(seen.size());
+        if (request.grey)
+        {
+            m_api.srup_tone_tint_init(&fields.tint);
+            if (EngineError const e = CaptureError(m_api, m_api.srup_tone_measure_tint(&request.info, rgb.data(), w, h, &fields.tint)); !e.Ok()) return e;
+        }
+        return CaptureError(m_api, m_api.srup_engine_adapter_pass(m_engine, rgb.data(), w, h, request.grey ? 1 : 0, seen.data(), made.data(),
+                                                                  seen.size(), token));
+    }
+
+    EngineError Engine::FieldsFromPass(FieldsRequest const& request, std::vector<float> const& seen, std::vector<float> const& made,
+                                       AdapterFields& fields) const
+    {
+        int32_t const w = fields.width, h = fields.height;
+        int32_t planes = 0;
+        if (EngineError const e = CaptureError(m_api, m_api.srup_adapter_fields_size(&request.info, w, h, &fields.width, &fields.height, &planes)); !e.Ok())
+            return e;
+        fields.planes.resize(size_t(fields.width) * fields.height * planes);
+        bool const restore = request.info.kind == SRUP_ADAPTER_RESTORE;
+        if (restore) m_api.srup_restore_curve_init(&fields.curve);
+        if (EngineError const e = CaptureError(m_api, m_api.srup_adapter_make_fields(&request.info, seen.data(), made.data(), w, h, fields.planes.data(),
+                                                                                     fields.planes.size(), restore ? &fields.curve : nullptr));
+            !e.Ok())
+            return e;
+        if (request.sha256) fields.sha256 = request.sha256();
+        return {};
+    }
+
+    void Engine::KeepAdapters(std::vector<std::wstring> files)
+    {
+        Enqueue([this, files = std::move(files)] {
+            if (std::all_of(m_adaptersUsed.begin(), m_adaptersUsed.end(),
+                            [&](std::wstring const& used) { return std::find(files.begin(), files.end(), used) != files.end(); }))
+                return;
+            if (m_engine) m_api.srup_engine_set_adapter(m_engine, nullptr, nullptr, nullptr);
+            m_adapter.clear();
+            m_adaptersUsed.clear();
+        });
     }
 
     void Engine::Eject(std::function<void()> done)

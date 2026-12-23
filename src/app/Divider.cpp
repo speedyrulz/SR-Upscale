@@ -12,7 +12,7 @@ namespace winrt::SRUpscale::implementation
 {
     namespace
     {
-        // Read as a slider from 0 to 100: the share of the width shown as "before".
+        // Read as a slider from 0 to 100: the share of the width left of it.
         struct DividerPeer : FrameworkElementAutomationPeerT<DividerPeer, IRangeValueProvider>
         {
             DividerPeer(Control const& owner, BeforeAfterDivider* divider)

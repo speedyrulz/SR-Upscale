@@ -11,6 +11,8 @@ namespace srup_app
     {
         constexpr uint32_t kTile = 512;                    // tile size on the graphics card, before its border
         constexpr uint32_t kBorder = 8;                    // neighbours' pixels around each tile, for filtering
+        // The layers, bottom first: the top two bits of a cached tile's key.
+        constexpr uint64_t kSourceLayer = 0, kAfterSourceLayer = 1, kAfterLayer = 2;
         constexpr size_t kCacheBudget = 256ull << 20;      // tiles kept on the graphics card
         constexpr D2D1_PIXEL_FORMAT kFormat{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
 
@@ -145,9 +147,23 @@ namespace srup_app
     void ViewRenderer::SetAfter(std::shared_ptr<ImagePyramid const> after)
     {
         m_after = std::move(after);
+        DropLayer(kAfterLayer);
+    }
+
+    void ViewRenderer::ReplaceAfter(std::shared_ptr<ImagePyramid const> copy) { m_after = std::move(copy); }
+
+    void ViewRenderer::SetAfterSource(std::shared_ptr<ImagePyramid const> source, SourceRect region)
+    {
+        m_afterSource = std::move(source);
+        m_afterSourceRegion = region;
+        DropLayer(kAfterSourceLayer);
+    }
+
+    void ViewRenderer::DropLayer(uint64_t layer)
+    {
         for (auto it = m_tiles.begin(); it != m_tiles.end();)
         {
-            if (it->first >> 63)
+            if (it->first >> 62 == layer)
             {
                 m_cacheBytes -= it->second.bytes;
                 it = m_tiles.erase(it);
@@ -203,7 +219,7 @@ namespace srup_app
     // The player's frames: each one texture stretched over the displayed image (so a source with non-square pixels is
     // shown at its display aspect), smoothed when reduced, "after" with no smoothing when enlarged (its pixels are output
     // pixels), the "before" side enlarged with bicubic as for a still.
-    void ViewRenderer::DrawStream(D2D1_MATRIX_3X2_F const& displayToTarget, double targetScale, D2D1_RECT_F const& targetVisible, float afterFrom)
+    void ViewRenderer::DrawStream(D2D1_MATRIX_3X2_F const& displayToTarget, double targetScale, D2D1_RECT_F const& afterPart)
     {
         D2D1_RECT_F const display = D2D1::RectF(0, 0, float(m_displayW), float(m_displayH));
         if (ID2D1Bitmap1* before = StreamBitmap(m_streamBefore, m_streamBeforeBitmap, m_streamBeforeUploaded))
@@ -212,13 +228,12 @@ namespace srup_app
             m_ctx->DrawBitmap(before, &display, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
             m_ctx->SetTransform(D2D1::Matrix3x2F::Identity());
         }
-        if (afterFrom >= targetVisible.right) return;
+        if (afterPart.left >= afterPart.right) return;
         ID2D1Bitmap1* after = StreamBitmap(m_streamAfter, m_streamAfterBitmap, m_streamAfterUploaded);
         if (!after) return;
         D2D1_SIZE_U const size = after->GetPixelSize();
         double const perPixel = std::min(m_displayW / size.width, m_displayH / size.height) * targetScale;
-        D2D1_RECT_F const clip = D2D1::RectF(std::max(afterFrom, targetVisible.left), targetVisible.top, targetVisible.right, targetVisible.bottom);
-        m_ctx->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+        m_ctx->PushAxisAlignedClip(afterPart, D2D1_ANTIALIAS_MODE_ALIASED);
         m_ctx->SetTransform(displayToTarget);
         m_ctx->DrawBitmap(after, &display, 1.0f,
                           perPixel < 1 - 1e-9 ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC : D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, nullptr, nullptr);
@@ -232,9 +247,9 @@ namespace srup_app
         for (auto it = m_tiles.begin(); it != m_tiles.end();)
         {
             uint64_t const key = it->first;
-            if (key >> 63)
+            if (key >> 62 == kAfterLayer)
             {
-                int const level = static_cast<int>((key >> 48) & 0x7FFF);
+                int const level = static_cast<int>((key >> 48) & 0x3FFF);
                 uint32_t const ty = static_cast<uint32_t>((key >> 24) & 0xFFFFFF), tx = static_cast<uint32_t>(key & 0xFFFFFF);
                 // The tile's bordered area in level-0 pixels.
                 uint64_t const f = 1ull << level;
@@ -261,7 +276,7 @@ namespace srup_app
 
     ViewRenderer::Tile* ViewRenderer::GetTile(ImagePyramid const& src, uint64_t layer, int level, uint32_t tx, uint32_t ty)
     {
-        uint64_t const key = (layer << 63) | (uint64_t(level) << 48) | (uint64_t(ty) << 24) | tx;
+        uint64_t const key = (layer << 62) | (uint64_t(level) << 48) | (uint64_t(ty) << 24) | tx;
         if (auto it = m_tiles.find(key); it != m_tiles.end())
         {
             it->second.lastFrame = m_frame;
@@ -361,26 +376,38 @@ namespace srup_app
         m_ctx->SetTransform(D2D1::Matrix3x2F::Identity());
     }
 
-    // The source everywhere, then the upscaled side over it right of `afterFrom` (target x). Where the upscaled side is
-    // transparent (not computed yet) the source shows.
-    void ViewRenderer::DrawBoth(D2D1_MATRIX_3X2_F const& displayToTarget, double targetScale, D2D1_RECT_F const& targetVisible, float afterFrom)
+    // The source everywhere, then the upscaled side over it in `afterPart`. Where the upscaled side is transparent (not
+    // computed yet) the source shows, in its colours to come when they are known.
+    void ViewRenderer::DrawBoth(D2D1_MATRIX_3X2_F const& displayToTarget, double targetScale, D2D1_RECT_F const& targetVisible, D2D1_RECT_F const& afterPart)
     {
         if (m_streamBefore)
         {
-            DrawStream(displayToTarget, targetScale, targetVisible, afterFrom);
+            DrawStream(displayToTarget, targetScale, afterPart);
             return;
         }
-        DrawLayer(*m_source, m_region, 0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, displayToTarget, targetScale, targetVisible);
-        if (!m_after || m_after->levels.empty() || afterFrom >= targetVisible.right) return;
-        D2D1_RECT_F const clip = D2D1::RectF(std::max(afterFrom, targetVisible.left), targetVisible.top, targetVisible.right, targetVisible.bottom);
-        m_ctx->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
-        SourceRect const whole{0, 0, double(m_after->Width()), double(m_after->Height())};
-        DrawLayer(*m_after, whole, 1, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, displayToTarget, targetScale, targetVisible);
+        DrawLayer(*m_source, m_region, kSourceLayer, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, displayToTarget, targetScale, targetVisible);
+        bool const after = m_after && !m_after->levels.empty();
+        bool const afterSource = m_afterSource && !m_afterSource->levels.empty() && m_afterSourceRegion.w > 0 && m_afterSourceRegion.h > 0;
+        if ((!after && !afterSource) || afterPart.left >= afterPart.right) return;
+        m_ctx->PushAxisAlignedClip(afterPart, D2D1_ANTIALIAS_MODE_ALIASED);
+        if (afterSource)
+            DrawLayer(*m_afterSource, m_afterSourceRegion, kAfterSourceLayer, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, displayToTarget, targetScale,
+                      targetVisible);
+        if (after)
+            DrawLayer(*m_after, {0, 0, double(m_after->Width()), double(m_after->Height())}, kAfterLayer, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                      displayToTarget, targetScale, targetVisible);
         m_ctx->PopAxisAlignedClip();
     }
 
-    bool ViewRenderer::Render(ViewState const& view, double dividerX, bool beforeOnly)
+    bool ViewRenderer::Render(ViewState const& view, double dividerX, Sides sides)
     {
+        // The "after" side of a target, with the divider at `divider` (target x).
+        auto const afterPart = [sides](D2D1_RECT_F part, float divider) {
+            if (sides == Sides::BeforeAfter) part.left = std::max(part.left, divider);
+            else if (sides == Sides::AfterBefore) part.right = std::min(part.right, divider);
+            else part.right = part.left;
+            return part;
+        };
         double const t0 = Now();
         ++m_frame;
         m_stats = {};
@@ -403,7 +430,8 @@ namespace srup_app
             if (z < 1 - 1e-9)
             {
                 D2D1_MATRIX_3X2_F const m = D2D1::Matrix3x2F::Scale(float(z), float(z)) * D2D1::Matrix3x2F::Translation(float(v.ox), float(v.oy));
-                DrawBoth(m, z, D2D1::RectF(0, 0, float(m_width), float(m_height)), beforeOnly ? FLT_MAX : float(dividerX));
+                D2D1_RECT_F const all = D2D1::RectF(0, 0, float(m_width), float(m_height));
+                DrawBoth(m, z, all, afterPart(all, float(dividerX)));
             }
             else
             {
@@ -426,8 +454,8 @@ namespace srup_app
                     {
                         m_ctx->SetTarget(m_intermediate.get());
                         m_ctx->Clear(D2D1::ColorF(0, 0, 0, 0));
-                        float const afterFrom = beforeOnly ? FLT_MAX : float((dividerX - v.ox) / z - x0);
-                        DrawBoth(D2D1::Matrix3x2F::Translation(float(-x0), float(-y0)), 1.0, D2D1::RectF(0, 0, float(rw), float(rh)), afterFrom);
+                        D2D1_RECT_F const all = D2D1::RectF(0, 0, float(rw), float(rh));
+                        DrawBoth(D2D1::Matrix3x2F::Translation(float(-x0), float(-y0)), 1.0, all, afterPart(all, float((dividerX - v.ox) / z - x0)));
                         m_ctx->SetTarget(m_target.get());
                         D2D1_RECT_F const dest = D2D1::RectF(float(v.ox + x0 * z), float(v.oy + y0 * z), float(v.ox + x1 * z), float(v.oy + y1 * z));
                         D2D1_RECT_F const from = D2D1::RectF(0, 0, float(rw), float(rh));

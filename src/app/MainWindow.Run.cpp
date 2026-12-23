@@ -87,13 +87,14 @@ namespace winrt::SRUpscale::implementation
         std::string Pair(uint32_t a, uint32_t b) { return "[" + std::to_string(a) + ", " + std::to_string(b) + "]"; }
 
         // The application's options in the record (engine API section 5: its own JSON object, stored as given).
-        std::string OptionsJson(UpscaleOptions const& o, PixelSize input, InputPlan const* plan, std::string const& colorJson,
-                                std::string const& colorizeJson)
+        std::string OptionsJson(UpscaleOptions const& o, PixelSize input, InputPlan const* plan, std::string const& toneJson,
+                                std::string const& colorJson, std::string const& colorizeJson)
         {
             bool const automatic = o.resize.mode == ResizeMode::Auto && plan && plan->automatic;
             std::string j = "{\"fidelity\": " + Number(o.fidelity) + ", \"sharpen\": {\"amount\": " +
                             Number(automatic ? 0.0 : o.sharpen) + ", \"method\": \"" + SharpenKey(o.sharpenMethod) + "\"}, \"color_fix\": \"" +
-                            (o.colorFix == ColorFix::Wavelet ? "wavelet" : o.colorFix == ColorFix::AdaIN ? "adain" : "none") + "\", \"color_restore\": " +
+                            (o.colorFix == ColorFix::Wavelet ? "wavelet" : o.colorFix == ColorFix::AdaIN ? "adain" : "none") + "\"" +
+                            (toneJson.empty() ? std::string() : ", \"tone\": " + toneJson) + ", \"color_restore\": " +
                             colorJson + (colorizeJson.empty() ? std::string() : ", \"colorize\": " + colorizeJson) + ", \"resize\": {\"mode\": \"" +
                             ResizeKey(o.resize.mode) + "\"";
             if (automatic) return j.substr(0, j.rfind("\"mode\"")) + AutoRecordFields(o.buckets, *plan) + "}}";
@@ -159,6 +160,11 @@ namespace winrt::SRUpscale::implementation
         else if (r.mode != ResizeMode::None)
             k += L"," + std::to_wstring(r.width) + L"," + std::to_wstring(r.height) + L"," + std::to_wstring(int(r.fit)) + L"," +
                  std::to_wstring(int(r.condition));
+        // Recover tones: the upscale is of the photo healed as far as the sliders say. Not for videos (VideoFrameOptions).
+        auto const& items = m_queue.Items();
+        if (Adapters::Entry const* const tone = ToneAdapter();
+            tone && std::none_of(items.begin(), items.end(), [&](QueueItem const& q) { return q.id == id && q.kind == ItemKind::Video; }))
+            k += L"|t" + std::wstring(to_hstring(tone->info.id)) + L"," + std::to_wstring(o.toneHighlights) + L"," + std::to_wstring(o.toneShadows);
         // A still of a video (MainWindow.Player.cpp): each frame is a picture of its own.
         if (m_stillPts != kNoPts && m_playerItem != 0 && m_playerItem == id)
         {
@@ -185,6 +191,11 @@ namespace winrt::SRUpscale::implementation
         {
             if (then) then(false);
             return;
+        }
+        if (SwitchVersion(id)) // made before with these settings
+        {
+            SyncAfter();
+            UpdateSeedUsed();
         }
         std::wstring const key = JobKey(id);
         ItemWork& w = m_work[id];
@@ -252,12 +263,16 @@ namespace winrt::SRUpscale::implementation
         UpscaleOptions const options = OptionsFor(id);
         std::shared_ptr<ColorModels const> colorModels = options.colorRestore != ColorRestoreMode::Never ? m_colorModels : nullptr;
         int32_t const colorThreads = Ctx().settings.threadCount;
-        // Colorize: the black-and-white measure whenever the mode is on, and the selected colorizer's chroma.
-        std::string const colorizeId = options.colorRestore != ColorRestoreMode::Never ? SelectedColorizer() : std::string();
+        // Recover tones: the job is made of the picture as it is, and anew once the adapter's pass is there (HealJob).
+        Adapters::Entry const* const tone = item->kind == ItemKind::Picture ? ToneAdapter() : nullptr;
+        std::string const toneId = tone ? tone->info.id : std::string();
+        // Colorize: the black-and-white measure whenever the mode is on, and the selected colorizer's chroma; with Recover
+        // tones on that comes later, from the picture healed (EnsureColorEstimate).
+        std::string const colorizeId = options.colorRestore != ColorRestoreMode::Never && !tone ? SelectedColorizer() : std::string();
         int32_t const colorizeDevice = ColorizeDevice();
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, std::wstring key, std::wstring path,
            EngineImage source, srup_job_settings js, UpscaleOptions options, std::shared_ptr<ColorModels const> colorModels,
-           int32_t colorThreads, std::shared_ptr<Colorizers> colorizers, std::string colorizeId, int32_t colorizeDevice,
+           int32_t colorThreads, std::shared_ptr<Colorizers> colorizers, std::string colorizeId, int32_t colorizeDevice, std::string toneId,
            std::shared_ptr<StillRequest> still, std::wstring videoStillFailed) -> fire_and_forget {
             co_await resume_background();
             ResizeSettings const& resize = options.resize;
@@ -356,9 +371,10 @@ namespace winrt::SRUpscale::implementation
                 colorModels->PredictAll(input.get(), colorThreads, *colors);
             }
             std::shared_ptr<ColorizePrepared> colorize;
-            if (options.colorRestore != ColorRestoreMode::Never && job)
+            if ((options.colorRestore != ColorRestoreMode::Never || !toneId.empty()) && job)
             {
                 colorize = std::make_shared<ColorizePrepared>();
+                colorize->toneId = toneId;
                 int32_t const iw = api.srup_image_width(input.get()), ih = api.srup_image_height(input.get());
                 colorize->residue = automatic ? automatic->bw.residue : MeasureBlackAndWhite(api.srup_image_rgb8(input.get()), iw, ih, size_t(iw) * 3).residue;
                 if (colorizers && !colorizeId.empty())
@@ -368,7 +384,7 @@ namespace winrt::SRUpscale::implementation
                 if (auto self = weak.get()) self->OnJobPrepared(id, key, source, input, job, js.seed, options, error, automatic, colors, colorize);
             });
         }(get_weak(), DispatcherQueue(), id, key, item->path, source, js, options, colorModels, colorThreads, m_colorizers, colorizeId, colorizeDevice,
-          still, videoStillFailed);
+          toneId, still, videoStillFailed);
     }
 
     void MainWindow::OnJobPrepared(uint64_t id, std::wstring const& key, EngineImage source, EngineImage input, std::shared_ptr<EngineJob> job,
@@ -407,11 +423,27 @@ namespace winrt::SRUpscale::implementation
         {
             w.input = input;
             w.job = job;
+            w.toneId = colorize ? colorize->toneId : std::string();
+            w.toned = nullptr;
+            w.healing = nullptr;
             w.key = key;
             w.seed = seed;
             w.options = options;
             w.colors = colors ? *colors : ColorEstimates{}; // belong to this input
             w.chroma = colorize ? colorize->chroma : ChromaMaps{};
+            w.parts.clear();
+            w.colorDeclined.clear();
+            // The overlay and the fields are the input's: another scale or Creativity keeps them.
+            if (w.overlayInput && !SamePixels(Ctx().engine, w.overlayInput, input))
+            {
+                w.overlay.clear();
+                w.overlayInput = nullptr;
+                w.overlayAsked.clear();
+                w.overlayPending = false;
+                w.fields.clear();
+                w.passDeclined.clear();
+                StopColoring([id](ColorRun const& c) { return c.pass && c.item == id; });
+            }
             w.bwResidue = colorize ? colorize->residue : -1.0;
             item->tileCount = job->Grid().tile_count;
             item->tileDone = job->TilesDone();
@@ -426,6 +458,7 @@ namespace winrt::SRUpscale::implementation
         if (ok && id == m_current && item->kind == ItemKind::Video) UpdateViewerGeometry();
         if (ok && id == m_current)
         {
+            TrimVersions(); // now it is known what this one takes
             SyncAfter();
             UpdateSeedUsed();
         }
@@ -445,18 +478,30 @@ namespace winrt::SRUpscale::implementation
         SeedUsedText().Visibility(show ? Visibility::Visible : Visibility::Collapsed);
     }
 
-    // Drops the jobs that no longer match the settings, except a file in progress: their tiles cannot be used again.
+    // Drops the jobs that no longer match the settings, except a file in progress: their tiles cannot be used again. The
+    // picture shown keeps its own for a while, among its earlier versions.
     void MainWindow::DropStaleJobs()
     {
+        SwitchVersion(m_current);
+        TrimVersions(); // the setting itself may be another
         for (auto& [id, w] : m_work)
         {
             if (id == m_runItem && m_running) continue;
             if (w.job && w.key != JobKey(id))
             {
                 w.job.reset();
+                w.healing.reset();
                 w.input.reset();
+                w.chroma.clear(); // an adapter's is as large as the result
+                w.parts.clear();
             }
         }
+        StopColoring([this](ColorRun const& c) {
+            auto it = m_work.find(c.item);
+            if (it == m_work.end()) return true;
+            // A pass is the input's, not the job's (OnJobPrepared sees to another input); a Save as that waits for it is over.
+            return it->second.job != c.job && (!c.pass || !c.waiters.empty());
+        });
     }
 
     // ---- Upscale and Cancel ------------------------------------------------------------------------------------
@@ -465,15 +510,17 @@ namespace winrt::SRUpscale::implementation
     {
         if (m_running) CancelRun();
         else if (m_videoRunning) StopVideo(); // what is in hand is written; Continue goes on from there
+        else if (ColoringWaited()) CancelColoring(); // Save as or Copy waits for the colours
         else StartRun();
     }
 
     void MainWindow::OnAcceleratorCancel(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)
     {
-        if (!m_running && !m_videoRunning) return;
+        if (!m_running && !m_videoRunning && m_colorings.empty()) return;
         e.Handled(true);
         if (m_running) CancelRun();
-        else StopVideo();
+        else if (m_videoRunning) StopVideo();
+        else CancelColoring();
     }
 
     // Every waiting file (UI design 3.4); with none waiting, the file shown again (a new, numbered result).
@@ -530,6 +577,7 @@ namespace winrt::SRUpscale::implementation
 
         StopPreview();
         DropStaleJobs();
+        if (ids.size() > 1 || ids.front() != m_current) DropVersions(); // the memory is the run's
         MessageBar().IsOpen(false);
         if (!treeNotice.empty()) ShowMessage(hstring(treeNotice), InfoBarSeverity::Informational);
         m_running = true;
@@ -738,7 +786,7 @@ namespace winrt::SRUpscale::implementation
     // decoded image; it is shown from its PNG.
     void MainWindow::ReleaseWork(uint64_t id)
     {
-        if (id == 0 || id == m_current || id == m_previewItem || InFlight(id)) return;
+        if (id == 0 || id == m_current || id == m_previewItem || InFlight(id) || ColoringOf(id) || PassOf(id)) return;
         QueueItem const* item = m_queue.Find(id);
         if (item && item->state == ItemState::Saved) m_work.erase(id);
     }
@@ -823,11 +871,34 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::RunItem(uint64_t id)
     {
         m_runItem = id;
+        if (id != m_current) DropVersions(); // a file added since the run began
         QueueItem* item = m_queue.Find(id);
         ItemWork& w = m_work[id];
         item->state = ItemState::Running;
         item->tileCount = w.job->Grid().tile_count;
         item->tileDone = w.job->TilesDone();
+        w.passFailed = {};
+        if (JobWaits(w))
+        {
+            // Recover tones: first that pass, and the job made of the photo it heals; then here again.
+            WithTones(id, [this, id, generation = m_runGeneration](EngineError const& e) {
+                if (!m_running || generation != m_runGeneration || m_runItem != id) return;
+                if (e.Ok()) RunItem(id);
+                else OnRunDone(id, generation, e);
+            }, true);
+            if (id == m_current) EnsureOverlay(id);
+            RefreshRow(id);
+            UpdateRunProgress();
+            return;
+        }
+        if (NeedsPass(id)) // the file's first steps, for the engine takes its calls in order
+            StartPasses(id, [this, id, generation = m_runGeneration](EngineError const& e) {
+                if (e.Ok() || !m_running || generation != m_runGeneration || m_runItem != id) return;
+                auto it = m_work.find(id);
+                if (it == m_work.end()) return;
+                it->second.passFailed = e; // no result without it, so no more tiles either: OnRunDone says so
+                if (m_runRequest) m_engine->Cancel(m_runRequest);
+            }, true);
         RefreshRow(id);
         UpdateRunProgress();
         if (item->tileDone == item->tileCount)
@@ -838,6 +909,7 @@ namespace winrt::SRUpscale::implementation
             });
             return;
         }
+        if (id == m_current) EnsureOverlay(id); // before the tiles: the engine takes its calls in order
         // All tiles, nearest the middle of the view first when the file is shown (UI design 5.3).
         srup_grid const& g = w.job->Grid();
         std::vector<int32_t> order(size_t(g.tile_count));
@@ -890,13 +962,17 @@ namespace winrt::SRUpscale::implementation
             if (fullRun) RefreshRow(id);
         }
         if (fullRun) UpdateRunProgress();
-        if (id == m_current) ComposeAfter(id, t.visible);
+        if (id != m_current) return;
+        TrimVersions();
+        ComposeAfter(id, t.visible);
     }
 
-    void MainWindow::OnRunDone(uint64_t id, uint64_t generation, EngineError const& e)
+    void MainWindow::OnRunDone(uint64_t id, uint64_t generation, EngineError const& ended)
     {
         if (m_closing) return;
         if (generation != m_runGeneration || !m_running) return; // cancelled: the window has moved on already
+        EngineError e = ended;
+        if (auto w = m_work.find(id); w != m_work.end() && !w->second.passFailed.Ok()) e = std::exchange(w->second.passFailed, {});
         m_runRequest = 0;
         if (m_runItem == id) m_runItem = 0;
         QueueItem* item = m_queue.Find(id);
@@ -904,6 +980,20 @@ namespace winrt::SRUpscale::implementation
         {
             m_pipeline.RunEnded(id, false, false);
             return PumpRun();
+        }
+        if (e.Ok() && NeedsPass(id))
+        {
+            // The pass at the file's start is not finished, or was asked for only since: then here again.
+            m_runItem = id;
+            StartPasses(id, [this, id, generation](EngineError const& passed) { OnRunDone(id, generation, passed); }, true);
+            return;
+        }
+        if (e.Ok() && NeedsColoring(id))
+        {
+            // A colour adapter: the colours of the finished upscale are the file's last step. Then here again.
+            m_runItem = id;
+            StartColoring(id, [this, id, generation](EngineError const& colored) { OnRunDone(id, generation, colored); }, true);
+            return;
         }
         if (e.Ok())
         {
@@ -959,12 +1049,6 @@ namespace winrt::SRUpscale::implementation
                 item->state = item->state == ItemState::Running ? ItemState::Cancelled : ItemState::Waiting;
                 RefreshRow(item->id);
             }
-        // Files decoded ahead or not started go back to waiting (their decoded jobs stay for the next run); results
-        // being written finish in the background.
-        for (uint64_t runId : m_runIds)
-            if (QueueItem* item = m_queue.Find(runId); item && item->id != m_runItem &&
-                                                               (item->state == ItemState::Decoding || item->state == ItemState::Decoded || item->state == ItemState::Waiting))
-                item->state = ItemState::Waiting;
         FinishRun(true);
     }
 
@@ -974,8 +1058,15 @@ namespace winrt::SRUpscale::implementation
         m_running = false;
         ++m_runGeneration;
         m_runItem = 0;
+        StopColoring([](ColorRun const& c) { return c.ofRun; }); // cancelled in a file's colour step
         m_runWrites.clear();
         m_pipeline.Clear();
+        // Cancelled or stopped: files decoded ahead go back to waiting (their decoded jobs stay for the next run); results
+        // being written finish in the background.
+        for (uint64_t runId : m_runIds)
+            if (QueueItem* item = m_queue.Find(runId); item && (item->state == ItemState::Decoding || item->state == ItemState::Decoded))
+                item->state = ItemState::Waiting;
+        m_runNote.clear();
         SetThreadExecutionState(ES_CONTINUOUS);
         Ctx().Save(); // the measured seconds per tile
         RefreshQueueRows();
@@ -1002,6 +1093,11 @@ namespace winrt::SRUpscale::implementation
                                                 : StrF(L"RunStatusDone", {std::to_wstring(total)});
             if (m_runSkipped) status = StrF(L"RunStatusSkipped", {std::wstring(status), std::to_wstring(m_runSkipped)});
             RunStatusText().Text(status);
+            if (stopped || upscaled < total)
+            {
+                m_runNote = status;
+                m_runNoteKey = std::to_wstring(m_current) + L"|" + JobKey();
+            }
             // The taskbar button flashes when a run ends while the window is in the background (UI design 9).
             if (GetForegroundWindow() != m_hwnd)
             {
@@ -1094,7 +1190,12 @@ namespace winrt::SRUpscale::implementation
                 f.colorWeight = ColorWeight(s.options.colorRestore, *color);
                 f.colorChange = color->transform.change;
             }
-            else if (s.options.colorRestore != ColorRestoreMode::Never && ColorReady(w)) // a colorizer: no change measured
+            else if (RestorePass(id))
+            {
+                f.colorMeasured = true;
+                f.colorWeight = RestoredWeight(s.options, it->second, false);
+            }
+            else if (s.options.colorRestore != ColorRestoreMode::Never && SelectedColorKind() != ColorKind::Restorer && ColorReady(id, w)) // a colorizer: no change measured
             {
                 f.colorMeasured = true;
                 f.colorWeight = ColorizeWeight(s.options.colorRestore, w.bwResidue);
@@ -1170,6 +1271,12 @@ namespace winrt::SRUpscale::implementation
             f.tiles = item->tileCount;
             f.tilesDone = item->tileDone;
             f.writes = autoSave && !item->pasted;
+            // A colour adapter's steps count as tiles: each takes about as long.
+            if (int32_t const steps = f.tiles > 0 ? ColorSteps(id) : 0; steps > 0)
+            {
+                f.tiles += steps;
+                f.tilesDone += ColorStepsDone(id, steps);
+            }
             if (auto w = m_work.find(id); w != m_work.end() && w->second.job) f.tileWeight = TileAreaFactor(w->second.job->Grid());
             switch (item->state)
             {
@@ -1204,6 +1311,13 @@ namespace winrt::SRUpscale::implementation
         }
         double const spt = SecondsPerTile(JobScale(m_runItem));
         std::wstring const name = ShortenMiddle(FileNameOf(running->path), kStatusName), n = std::to_wstring(running->tileDone), m = std::to_wstring(running->tileCount);
+        ColorRun const* coloring = ColoringOf(m_runItem);
+        if (!coloring && (running->tileDone == 0 || running->tileDone == running->tileCount)) coloring = PassOf(m_runItem); // else its tiles are under way
+        if (coloring)
+        {
+            RunStatusText().Text(ColoringText(*coloring, name, spt > 0 && p.tilesLeft > 0 ? Duration(SecondsLeft(p, spt, SecondsPerWrite())) : std::wstring()));
+            return;
+        }
         if (spt > 0 && p.tilesLeft > 0)
             RunStatusText().Text(StrF(L"RunStatusTileLeft", {name, n, m, Duration(SecondsLeft(p, spt, SecondsPerWrite()))}));
         else
@@ -1213,7 +1327,13 @@ namespace winrt::SRUpscale::implementation
     // Before a run, what it will cost for the file shown: "16 tiles, about 6 s" (UI design 3.4).
     void MainWindow::UpdateRunEstimate()
     {
-        if (m_running || m_videoRunning) return;
+        if (m_running || m_videoRunning || !m_colorings.empty()) return; // the line shows their progress
+        if (!m_runNote.empty() && m_runNoteKey == std::to_wstring(m_current) + L"|" + JobKey())
+        {
+            RunStatusText().Text(m_runNote); // the preview that goes on after the run does not replace it
+            return;
+        }
+        m_runNote.clear();
         // A note from the last scan (tree copies left out) comes first.
         auto show = [this](std::wstring const& text) {
             RunStatusText().Text(m_scanNote.empty() ? text : text.empty() ? m_scanNote : m_scanNote + L" " + text);
@@ -1248,6 +1368,8 @@ namespace winrt::SRUpscale::implementation
         int32_t left = tiles;
         if (auto it = m_work.find(m_current); it != m_work.end() && it->second.job && it->second.key == JobKey())
             left = tiles - it->second.job->TilesDone();
+        // A colour adapter's steps, each about as long as a tile.
+        if (int32_t const steps = ColorSteps(m_current, &grid); steps > 0) left += steps - ColorStepsDone(m_current, steps);
         double const spt = SecondsPerTile(grid.scale);
         // Saved automatically: the write after the last tile is part of the wait.
         QueueItem const* shown = m_queue.Find(m_current);
@@ -1270,11 +1392,14 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::UpdateUpscaleUi()
     {
-        hstring const label = m_running ? Str(L"CancelButtonText") : m_videoRunning ? Str(L"VideoStopButtonText") : Str(L"UpscaleButtonText/Text");
+        bool const waited = ColoringWaited();
+        hstring const label = m_running || (waited && !m_videoRunning) ? Str(L"CancelButtonText")
+                              : m_videoRunning                         ? Str(L"VideoStopButtonText")
+                                                                       : Str(L"UpscaleButtonText/Text");
         UpscaleButtonText().Text(label);
         Automation::AutomationProperties::SetName(UpscaleButton(), label);
         bool const anyToRun = std::any_of(m_queue.Items().begin(), m_queue.Items().end(), [](QueueItem const& q) { return !q.viewOnly && q.kind == ItemKind::Picture; });
-        UpscaleButton().IsEnabled(m_running || m_videoRunning || (m_engine && anyToRun) || AnyVideoToRun());
+        UpscaleButton().IsEnabled(m_running || m_videoRunning || waited || (m_engine && anyToRun) || AnyVideoToRun());
         SaveAsButton().IsEnabled(CanSaveCurrent());
     }
 
@@ -1333,6 +1458,19 @@ namespace winrt::SRUpscale::implementation
         QueueItem* item = m_queue.Find(id);
         ItemWork& w = m_work[id];
         if (!item || !w.job) return;
+        if (NeedsPass(id))
+        {
+            // Never a result without what was asked for: whoever saves has seen to it (OnRunDone, WithColors).
+            uint64_t const pendingId = ++m_writeCounter;
+            m_writesPending.insert(pendingId);
+            EngineError e;
+            e.status = SRUP_E_INTERNAL;
+            e.message = "the adapter has not run on this picture";
+            DispatcherQueue().TryEnqueue([weak = get_weak(), id, pendingId, path, key = w.key, e, saveAs] {
+                if (auto self = weak.get()) self->OnResultWritten(id, pendingId, path, key, e, saveAs, {});
+            });
+            return;
+        }
         // The folder of a mirrored subfolder may not exist yet.
         if (size_t slash = path.find_last_of(L"\\/"); slash != std::wstring::npos)
         {
@@ -1359,23 +1497,26 @@ namespace winrt::SRUpscale::implementation
         bool const automatic = w.automatic && o.resize.mode == ResizeMode::Auto;
         PixelSize const bucket = automatic ? w.plan.result : PixelSize{};
         int8_t const knownBw = automatic ? int8_t(w.bw.blackAndWhite ? 1 : 0) : int8_t(-1);
-        ColorModels::Entry const* colorModel = m_colorModels ? m_colorModels->Find(o.colorModel) : nullptr;
-        ColorEstimate const* color = SelectedColor(w);
+        // The colour model's id, the first one's for an empty setting; a colorizer's or an adapter's, and one that is not
+        // installed, as set.
+        ColorModels::Entry const* colorModel = SelectedColorKind() == ColorKind::Model ? m_colorModels->Find(o.colorModel) : nullptr;
         std::string const colorizer = SelectedColorizer();
-        w.colorizeFailed = !colorizer.empty() && ColorizeDevice() >= 0 && !ColorReady(w) &&
+        w.colorizeFailed = !colorizer.empty() && ColorizeDevice() >= 0 && !ColorReady(id, w) &&
                            (w.bwResidue < 0 ? o.colorRestore != ColorRestoreMode::Never : ColorizeWeight(o.colorRestore, w.bwResidue) > 0);
-        std::string const colorJson = ColorRecordJson(o.colorRestore,
-                                                      !colorizer.empty() ? colorizer : color ? color->modelId : colorModel ? colorModel->id : o.colorModel,
-                                                      post.color.Active() ? post.color.weight : 0.0, o.keepTint);
+        std::string const colorJson = ColorRecordJson(o.colorRestore, colorModel ? colorModel->id : o.colorModel,
+                                                      post.color.Colors() ? post.color.weight : 0.0, o.keepTint, post.color.restored.get(),
+                                                      w.toned != nullptr);
         // A colorizer's part as the command line writes it (its "strength": the share of the new colours).
-        std::string const colorizeJson = post.color.Active() && post.color.colorize
-                                             ? ColorizeRecordJson(colorizer, post.color.weight * (1.0 - std::clamp(o.keepTint, 0.0, 1.0)),
-                                                                  *post.color.chroma)
+        bool const colorized = post.color.Colors() && post.color.colorize;
+        std::string const colorizeJson = colorized
+                                             ? ColorizeRecordJson(o.colorModel, post.color.weight * (1.0 - std::clamp(o.keepTint, 0.0, 1.0)),
+                                                                  *post.color.chroma, w.toned != nullptr)
                                              : std::string();
-        std::string const options = OptionsJson(o, inputSize, automatic ? &w.plan : nullptr, colorJson, colorizeJson);
+        std::string const toneJson = w.toned ? ToneRecordJson(*w.toned, w.options.toneHighlights, w.options.toneShadows) : std::string(); // the job's
+        std::string const options = OptionsJson(o, inputSize, automatic ? &w.plan : nullptr, toneJson, colorJson, colorizeJson);
         std::string const name = ToUtf8(FileNameOf(item->path));
         int32_t const jpegQuality = Ctx().settings.jpegQuality;
-        bool const greyAsGrey = Ctx().settings.saveGreyAsGreyscale;
+        bool const greyAsGrey = Ctx().settings.saveGreyAsGreyscale && !(colorized && o.keepTint < 1); // colours asked for are kept
         // Copy of the folder tree: the source's sidecars go beside its result once it is written (not with Save as).
         std::vector<std::wstring> sidecars;
         if (!saveAs && Ctx().settings.outputLocation == OutputLocation::TreeCopy && !item->pasted)
@@ -1420,9 +1561,8 @@ namespace winrt::SRUpscale::implementation
                 // A black-and-white source (toned prints included) gives a one-channel result: Rec. 601 luma of the composed
                 // RGB. The model's output on such a picture is not exactly neutral, and a tone is dropped on purpose. Not when a
                 // colorizer has given the picture new colours.
-                bool const colorized = post.color.colorize && post.color.Active() && post.color.keepTint < 1;
                 std::vector<uint8_t> grey;
-                if (e.Ok() && greyAsGrey && !colorized)
+                if (e.Ok() && greyAsGrey)
                 {
                     srup_image const* const src = source.get();
                     int32_t const sw = api.srup_image_width(src), sh = api.srup_image_height(src);
@@ -1560,7 +1700,7 @@ namespace winrt::SRUpscale::implementation
         RefreshRow(id);
         UpdateRunProgress();
         // A file that is not shown gives back the memory of its tiles; it is shown from its saved PNG later.
-        if (e.Ok() && id != m_current && !(m_running && id == m_runItem)) m_work.erase(id);
+        if (e.Ok() && id != m_current && !(m_running && id == m_runItem) && !ColoringOf(id) && !PassOf(id)) m_work.erase(id);
         if (id == m_current) SyncAfter();
         UpdateUpscaleUi();
         if (ofRun) PumpRun(); // its place in flight is free: the next file can be decoded
@@ -1611,14 +1751,22 @@ namespace winrt::SRUpscale::implementation
         OutputFormat format = s.outputFormat;
         if (!OutputFormatOfPath(path, format)) path += OutputExtension(format); // the dialog allows only these; to be safe
         s.lastSaveFolder = std::filesystem::path(path).parent_path().wstring();
-        WriteResult(m_current, path, format, true);
+        // A colour adapter's colours may have to be made first (seconds on the card, with progress and Cancel).
+        WithColors(m_current, [this, id = m_current, path, format](EngineError const& e) {
+            if (e.Ok()) WriteResult(id, path, format, true);
+            else if (e.Cancelled()) ShowMessage(StrF(L"MsgSaveCancelled", {FileNameOf(path)}), InfoBarSeverity::Informational);
+            else ShowMessage(StrF(L"MsgSaveFailed", {FileNameOf(path), std::wstring(ColoringErrorText(e))}), InfoBarSeverity::Error);
+        });
     }
 
     // ---- Restore colors ----------------------------------------------------------------------------------------
 
-    // The operations after the model for one file: the settings', plus its colour transform when Restore colors is on.
+    // The operations after the model for one file: the settings', plus its colour transform when Restore colors is on (Recover
+    // tones comes before the model: HealJob).
     // Without an estimate yet, the transform is left off and one is asked for (the view is composed again when it
-    // comes); `wait` makes it here and now instead (writing, copying: about 30-65 ms on the CPU).
+    // comes); `wait` makes it here and now instead (writing, copying: about 30-65 ms on the CPU). A colour adapter's
+    // colours and the pass of a tone or restoration adapter take seconds and are never made here: writing and copying see
+    // to them first (WithColors).
     UpscaleOptions MainWindow::OptionsFor(uint64_t id)
     {
         QueueItem const* item = m_queue.Find(id);
@@ -1630,37 +1778,58 @@ namespace winrt::SRUpscale::implementation
         UpscaleOptions o = OptionsFor(id);
         if (auto made = m_work.find(id); made != m_work.end() && made->second.job) o.resize = made->second.options.resize; // Auto leaves Sharpen off
         PostOptions post = PostOptionsFrom(o);
-        if (o.colorRestore == ColorRestoreMode::Never) return post;
         auto it = m_work.find(id);
         if (it == m_work.end()) return post;
         ItemWork& w = it->second;
+        if (!wait) EnsurePasses(id);
+        for (Pass const& pass : PassesFor(id, wait))
+            if (auto const made = w.fields.find(pass.key); made != w.fields.end() && pass.adapter->info.kind != SRUP_ADAPTER_TONE)
+                AddPass(post.color, pass, made->second, o, RestoredWeight(o, w, wait));
+        if (o.colorRestore == ColorRestoreMode::Never) return post;
+        ColorKind const kind = SelectedColorKind();
+        if (kind == ColorKind::Missing || kind == ColorKind::Restorer) return post; // not installed: no colour step, and no other model instead
+        if (kind == ColorKind::Adapter)
+        {
+            Adapters::Entry const* adapter = SelectedAdapter();
+            if (!adapter) return post;
+            if (auto chroma = w.chroma.find(ColorKey(id, adapter->info.id)); chroma != w.chroma.end()) post.color.chroma = chroma->second;
+            else if (wait) return post;
+            else
+            {
+                EnsureColorEstimate(id);
+                if (ColorsToCome(id, w)) post.sharpen = 0; // the last step, once: after the colours
+                if (!PreviewColors(id, w, post.color)) return post; // the viewer's, until they are there
+            }
+            post.color.colorize = Ctx().engine.srup_colorize_apply;
+            post.color.weight = ColorizeWeight(o.colorRestore, BwResidue(w));
+            post.color.keepTint = o.keepTint;
+            return post;
+        }
         if (std::string const colorizer = SelectedColorizer(); !colorizer.empty())
         {
             // Colorize: the chroma of the picture by the selected colorizer, made when it was prepared or now.
             int32_t const device = ColorizeDevice();
             if (device < 0) return post;
-            auto chroma = w.chroma.find(colorizer);
+            std::string const key = ColorKey(id, colorizer);
+            auto chroma = w.chroma.find(key);
             if (chroma == w.chroma.end() && (!wait || !w.input))
             {
                 EnsureColorEstimate(id);
                 return post;
             }
             // Before the colorizer runs: when it cannot, WriteResult asks whether the picture was to be coloured.
-            if (w.bwResidue < 0 && w.input)
-            {
-                EngineApi const& api = Ctx().engine;
-                int32_t const iw = api.srup_image_width(w.input.get()), ih = api.srup_image_height(w.input.get());
-                w.bwResidue = MeasureBlackAndWhite(api.srup_image_rgb8(w.input.get()), iw, ih, size_t(iw) * 3).residue;
-            }
+            BwResidue(w);
             if (chroma == w.chroma.end())
             {
-                ChromaMap made = m_colorizers->Predict(colorizer, device, w.input.get());
+                EngineError failed;
+                EngineImage const seen = w.toned ? HealedImage(Ctx().engine, w.input, w.toned, 1, 1, failed) : w.input;
+                ChromaMap made = seen ? m_colorizers->Predict(colorizer, device, seen.get()) : nullptr;
                 if (!made) return post;
-                chroma = w.chroma.emplace(colorizer, std::move(made)).first;
+                chroma = w.chroma.emplace(key, std::move(made)).first;
             }
             post.color.colorize = Ctx().engine.srup_colorize_apply;
             post.color.chroma = chroma->second;
-            post.color.weight = ColorizeWeight(o.colorRestore, w.bwResidue);
+            post.color.weight = ColorizeWeight(o.colorRestore, BwResidue(w));
             post.color.keepTint = o.keepTint;
             return post;
         }
@@ -1699,16 +1868,18 @@ namespace winrt::SRUpscale::implementation
         return gpus.devices.empty() ? -1 : gpus.devices.front();
     }
 
-    bool MainWindow::ColorReady(ItemWork const& w) const
+    bool MainWindow::ColorReady(uint64_t id, ItemWork const& w)
     {
-        if (std::string const colorizer = SelectedColorizer(); !colorizer.empty()) return w.chroma.count(colorizer) > 0;
+        if (std::string const colorizer = SelectedColorizer(); !colorizer.empty()) return w.chroma.count(ColorKey(id, colorizer)) > 0;
+        if (Adapters::Entry const* adapter = SelectedAdapter()) return w.chroma.count(ColorKey(id, adapter->info.id)) > 0;
+        if (Adapters::Entry const* restorer = SelectedRestorer()) return w.fields.count(ColorKey(id, restorer->info.id)) > 0;
         return SelectedColor(w) != nullptr;
     }
 
     srup_app::ColorEstimate const* MainWindow::SelectedColor(ItemWork const& w) const
     {
-        if (!SelectedColorizer().empty()) return nullptr;
-        ColorModels::Entry const* model = m_colorModels ? m_colorModels->Find(Ctx().settings.options.colorModel) : nullptr;
+        if (SelectedColorKind() != ColorKind::Model) return nullptr;
+        ColorModels::Entry const* model = m_colorModels->Find(Ctx().settings.options.colorModel);
         return model ? FindEstimate(w.colors, model->id) : nullptr;
     }
 
@@ -1717,47 +1888,70 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::EnsureColorEstimate(uint64_t id)
     {
         UpscaleOptions const o = OptionsFor(id);
+        EnsurePasses(id);
         if (o.colorRestore == ColorRestoreMode::Never) return;
+        ColorKind const kind = SelectedColorKind();
+        if (kind == ColorKind::Adapter && id == m_current) ColorShown();
+        if (kind == ColorKind::Adapter || kind == ColorKind::Missing) return;
         if (std::string const colorizer = SelectedColorizer(); !colorizer.empty())
         {
             // Colorize: the selected colorizer's chroma, on the card in the background (its first use loads it).
             auto it = m_work.find(id);
             int32_t const device = ColorizeDevice();
-            if (it == m_work.end() || !it->second.input || it->second.colorizing || it->second.chroma.count(colorizer) || device < 0) return;
+            if (it == m_work.end() || !it->second.input || it->second.colorizing || device < 0) return;
             ItemWork& w = it->second;
+            std::string const key = ColorKey(id, colorizer);
+            if (w.chroma.count(key)) return;
+            Engine::Fields tone; // with Recover tones on it looks at the picture healed, so after that pass
+            if (Adapters::Entry const* const pass = TonePass(id))
+            {
+                auto const made = w.fields.find(pass->info.id);
+                if (made == w.fields.end()) return;
+                tone = made->second;
+            }
             w.colorizing = true;
             [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, std::shared_ptr<Colorizers> colorizers,
-               std::string colorizer, int32_t device, double residue, EngineImage input) -> fire_and_forget {
+               std::string colorizer, std::string key, Engine::Fields tone, int32_t device, double residue, EngineImage input) -> fire_and_forget {
                 co_await resume_background();
-                ChromaMap chroma = colorizers->Predict(colorizer, device, input.get());
+                EngineError failed;
+                EngineImage const seen = tone ? HealedImage(Ctx().engine, input, tone, 1, 1, failed) : input;
+                ChromaMap chroma = seen ? colorizers->Predict(colorizer, device, seen.get()) : nullptr;
                 if (residue < 0)
                 {
                     EngineApi const& api = Ctx().engine;
                     int32_t const iw = api.srup_image_width(input.get()), ih = api.srup_image_height(input.get());
                     residue = MeasureBlackAndWhite(api.srup_image_rgb8(input.get()), iw, ih, size_t(iw) * 3).residue;
                 }
-                dispatcher.TryEnqueue([weak, id, input, chroma, colorizer, residue] {
+                dispatcher.TryEnqueue([weak, id, input, chroma, colorizer, key, residue] {
                     auto self = weak.get();
                     if (!self || self->m_closing) return;
                     auto it = self->m_work.find(id);
                     if (it == self->m_work.end()) return;
                     ItemWork& w = it->second;
                     w.colorizing = false;
-                    if (w.input != input) return; // prepared again meanwhile: its own chroma comes with it
+                    if (w.input != input) return self->EnsureColorEstimate(id); // another job meanwhile: its own chroma, if it lacks it
                     if (w.bwResidue < 0) w.bwResidue = residue;
-                    if (chroma) w.chroma.try_emplace(colorizer, chroma);
+                    if (chroma) w.chroma.try_emplace(key, chroma);
                     if (id == self->m_current) self->SyncAfter();
-                    // Another colorizer chosen while this one ran: its chroma now.
-                    if (chroma || self->SelectedColorizer() != colorizer) self->EnsureColorEstimate(id);
+                    // Another colorizer chosen while this one ran, or Recover tones switched: its chroma now.
+                    std::string const now = self->SelectedColorizer();
+                    if (chroma || now != colorizer || self->ColorKey(id, now) != key) self->EnsureColorEstimate(id);
                 });
-            }(get_weak(), DispatcherQueue(), id, m_colorizers, colorizer, device, w.bwResidue, w.input);
+            }(get_weak(), DispatcherQueue(), id, m_colorizers, colorizer, key, tone, device, w.bwResidue, w.input);
             return;
         }
+        EstimateColors(id);
+    }
+
+    // Every colour model's estimate of a prepared file, in the background: for the one selected, or for what Auto weighs of a
+    // restoration adapter (the first one's).
+    void MainWindow::EstimateColors(uint64_t id)
+    {
         if (!m_colorModels) return;
         auto it = m_work.find(id);
         if (it == m_work.end() || !it->second.input || it->second.colorPredicting) return;
         ItemWork& w = it->second;
-        ColorModels::Entry const* model = m_colorModels->Find(o.colorModel);
+        ColorModels::Entry const* model = m_colorModels->Find(SelectedColorKind() == ColorKind::Restorer ? std::string() : Ctx().settings.options.colorModel);
         if (!model || FindEstimate(w.colors, model->id)) return;
         w.colorPredicting = true;
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id,
@@ -1772,9 +1966,10 @@ namespace winrt::SRUpscale::implementation
                 if (it == self->m_work.end()) return;
                 ItemWork& w = it->second;
                 w.colorPredicting = false;
-                if (w.input != input) return; // prepared again meanwhile: its own estimates come with it
+                if (w.input != input) return self->EnsureColorEstimate(id); // another job meanwhile: its own estimates, if it lacks them
                 for (auto const& [modelId, e] : *made) w.colors.try_emplace(modelId, e);
                 if (id == self->m_current) self->SyncAfter();
+                self->EnsurePasses(id); // now it is known whether the photo gets its colours restored
             });
         }(get_weak(), DispatcherQueue(), id, m_colorModels, w.colors, Ctx().settings.threadCount, w.input);
     }
@@ -1785,39 +1980,86 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::SyncAfter()
     {
         if (!m_renderer || m_closing) return;
+        SyncAfterSource();
         UpscaleOptions const o = OptionsFor(m_current); // a video's still: none of the Stills group's operations
-        std::wstring signature, base;
-        ItemWork const* work = nullptr;
+        std::wstring signature, place, base, colors;
+        bool whole = false;
+        ItemWork* work = nullptr;
+        double sharpen = o.sharpen;
         QueueItem const* item = m_queue.Find(m_current);
         if (m_image && item && HasImage(m_view))
         {
             if (auto it = m_work.find(m_current); it != m_work.end() && it->second.job && it->second.key == JobKey()) work = &it->second;
             signature = std::to_wstring(m_current) + L"|" + std::to_wstring(int64_t(m_view.imageW)) + L"x" + std::to_wstring(int64_t(m_view.imageH)) + L"|";
+            place = signature;
             if (work) signature += work->key + L"|" + std::to_wstring(reinterpret_cast<uintptr_t>(work->job.get()));
             else if (item->state == ItemState::Saved && item->resultKey == JobKey()) signature += L"saved|" + item->outputPath;
             base = signature;
-            signature += L"|" + std::to_wstring(o.fidelity) + L"," + std::to_wstring(o.sharpen) + L"," +
+            // Another version of the same picture with every tile there: the one shown stays until its patches replace it.
+            whole = work && m_after && place == m_afterPlace && work->job->TilesDone() == work->job->Grid().tile_count;
+            if (work && ColorsToCome(m_current, *work)) sharpen = 0; // as PostFor
+            signature += L"|" + std::to_wstring(o.fidelity) + L"," + std::to_wstring(sharpen) + L"," +
                          std::to_wstring(int(o.sharpenMethod)) + L"," + std::to_wstring(int(o.colorFix)) + L"," +
                          std::to_wstring(int(o.colorRestore)) + L"," + FromUtf8(o.colorModel) + L"," + std::to_wstring(o.keepTint);
-            if (work && ColorReady(*work)) signature += L",c";
+            if (work) signature += colors = ColorState(m_current, *work);
+            for (Pass const& pass : work ? PassesFor(m_current) : std::vector<Pass>{})
+            {
+                if (pass.adapter->info.kind == SRUP_ADAPTER_TONE) continue; // the job's
+                auto const made = work->fields.find(pass.key);
+                signature += L"|p" + std::to_wstring(reinterpret_cast<uintptr_t>(made == work->fields.end() ? nullptr : made->second.get()));
+            }
         }
-        if (signature == m_afterSignature) return;
+        // All tiles, and no colours to come but an adapter's, which are brought up to date when their step goes on.
+        bool const all = work && work->job->TilesDone() == work->job->Grid().tile_count && !work->overlayPending && !PassOf(m_current) &&
+                         (colors.empty() || colors == L",c" || colors.starts_with(L",l"));
+        auto canKeep = [&] { return all && (!ComposedTogether(m_current) || m_afterStatsTiles == work->job->Grid().tile_count); };
+        if (signature == m_afterSignature)
+        {
+            m_afterWhole = canKeep();
+            if (m_afterWhole) m_afterJob = work->job;
+            return;
+        }
         // Only the operations changed on a job's tiles: the old side stays on screen until the new patches replace it.
         bool const keep = work && !base.empty() && base == m_afterBase;
+        if (keep && m_after && work->overlayPending && colors.empty()) return; // another adapter: grey in between would only flicker
+        // The same while an adapter's pass is to come, a fraction of a second.
+        if (keep && m_after && PassOf(m_current)) return;
+        // The side shown is kept, and one of the settings as they are now is there again at once.
+        KeepSide();
+        if (work && TakeSide(signature, place, base, *work)) return;
+        m_afterWhole = false; // until it is made
         // Only Restore colors or Sharpen changed: the side before them is still good, and recoloured at once.
         std::wstring const plainKey = base.empty() ? std::wstring() : base + L"|" + std::to_wstring(o.fidelity) + L"," + std::to_wstring(int(o.colorFix));
         bool const recolor = keep && m_afterPlain && !m_plainKey.empty() && plainKey == m_plainKey;
+        if (plainKey != m_plainKey && m_afterPlain.use_count() > 1) m_afterPlain = nullptr; // a kept side's: not written over
         m_plainKey = o.colorRestore != ColorRestoreMode::Never ? plainKey : std::wstring(); // what the patches from now on keep
+        std::wstring const sharpKey = std::to_wstring(sharpen) + L"," + std::to_wstring(int(o.sharpenMethod));
+        bool const colorsOnly = recolor && sharpKey == m_sharpKey;
+        m_sharpKey = sharpKey;
+        m_afterPart = colors.starts_with(L",l") ? ShownPart(m_current, *work)->id : 0;
         m_afterSignature = signature;
+        m_afterPlace = place;
         m_afterBase = base;
-        ResyncAfter(keep, recolor);
+        // An adapter's colours before they are finished: recoloured at once and no more, for its tiles come next.
+        if (colorsOnly && sharpen <= 0 && m_patchesDue == 0 && !colors.empty() && colors != L",c")
+        {
+            ++*m_afterGeneration; // the recolouring before it stops
+            PostRecolor(true);
+            m_afterWhole = canKeep();
+            if (m_afterWhole) m_afterJob = work->job;
+            return;
+        }
+        ResyncAfter(keep || whole, recolor);
     }
 
     void MainWindow::ResyncAfter(bool keepShown, bool recolor)
     {
         ++*m_afterGeneration;
         if (m_composer) m_composer->Clear();
+        m_patchesDue = 0;
+        m_recolorAll = false;
         m_afterStats = std::make_shared<ColorStats>();
+        m_afterStatsTiles = 0;
         if (!keepShown || !m_after)
         {
             m_after = nullptr;
@@ -1846,10 +2088,21 @@ namespace winrt::SRUpscale::implementation
                 Ctx().engine.srup_grid_tile(&g, index, 0, &info);
                 changed.push_back(info.visible);
             }
+            m_afterStatsTiles = int32_t(changed.size());
             ComposeAfter(m_current, std::move(changed));
             return;
         }
         if (item->state == ItemState::Saved && item->resultKey == JobKey() && !item->outputPath.empty()) ShowSavedResult(m_current, item->outputPath);
+    }
+
+    // AdaIN's statistics are measured at the first tile composed and kept while tiles arrive, so that every tile gets
+    // the same correction. Once no more are coming (a preview's end) they are measured over all that are present.
+    void MainWindow::RefreshAfterStats()
+    {
+        if (m_closing || OptionsFor(m_current).colorFix != ColorFix::AdaIN) return;
+        auto it = m_work.find(m_current);
+        if (it == m_work.end() || !it->second.job || it->second.key != JobKey()) return;
+        if (it->second.job->TilesDone() != m_afterStatsTiles) ResyncAfter(true);
     }
 
     // The patches composed as the tiles finished have AdaIN's statistics of the tiles there by then, and Flash's colour
@@ -1861,18 +2114,23 @@ namespace winrt::SRUpscale::implementation
         if (id != m_current || it == m_work.end() || !it->second.job || it->second.key != JobKey()) return;
         srup_grid const& g = it->second.job->Grid();
         if (g.tile_count < 2 || it->second.job->TilesDone() < g.tile_count) return;
-        ModelFile const* model = SelectedModel();
-        if (OptionsFor(id).colorFix == ColorFix::AdaIN || (model && model->info.variant == SRUP_VARIANT_FLASH)) ResyncAfter(true);
+        if (ComposedTogether(id)) ResyncAfter(true);
     }
 
-    // The instant answer to a change of the colour settings: Restore colors applied to m_afterPlain at the size shown,
-    // over the part in view (all of it when that is small: a few milliseconds), without Sharpen; the exact patches
-    // follow on the same compositor thread, so they always land after it.
-    void MainWindow::PostRecolor()
+    bool MainWindow::ComposedTogether(uint64_t id)
     {
-        if (!m_composer || !m_afterPlain || !m_after) return;
+        ModelFile const* model = SelectedModel();
+        return OptionsFor(id).colorFix == ColorFix::AdaIN || (model && model->info.variant == SRUP_VARIANT_FLASH);
+    }
+
+    // The instant answer to a change of the colour settings: Restore colors applied to m_afterPlain at the size shown, over
+    // the part in view (all of it when that is small: a few milliseconds), without Sharpen; the exact patches
+    // follow on the same compositor thread, so they always land after it. `all`: none follow, and the rest of the picture
+    // is recoloured too.
+    void MainWindow::PostRecolor(bool all)
+    {
+        if (!m_afterPlain) return;
         HostImage const& plain = *m_afterPlain;
-        if (plain.w != m_after->Width() || plain.h != m_after->Height() || plain.w == 0 || plain.h == 0) return;
         uint32_t x0 = 0, y0 = 0, x1 = plain.w, y1 = plain.h;
         if (uint64_t(plain.w) * plain.h > 4'000'000 && m_view.zoom > 0)
         {
@@ -1881,8 +2139,25 @@ namespace winrt::SRUpscale::implementation
             y0 = clampTo(std::floor(-m_view.oy / m_view.zoom), plain.h);
             x1 = clampTo(std::ceil((m_view.viewW - m_view.ox) / m_view.zoom), plain.w);
             y1 = clampTo(std::ceil((m_view.viewH - m_view.oy) / m_view.zoom), plain.h);
-            if (x1 <= x0 || y1 <= y0) return;
+            if (all) RecolorPart(x0, y0, x1, y1);
+            if (all) return RecolorRows(0);
         }
+        RecolorPart(x0, y0, x1, y1);
+    }
+
+    void MainWindow::RecolorRows(uint32_t y0)
+    {
+        if (!m_afterPlain || y0 >= m_afterPlain->h) return;
+        uint32_t const y1 = std::min(m_afterPlain->h, y0 + std::max(64u, 4'000'000u / std::max(1u, m_afterPlain->w)));
+        RecolorPart(0, y0, m_afterPlain->w, y1, [this, y1] { RecolorRows(y1); });
+    }
+
+    // One part of the "after" side at the size shown; `then` runs once it is on screen, unless something replaced it.
+    void MainWindow::RecolorPart(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, std::function<void()> then)
+    {
+        if (!m_composer || !m_afterPlain || !m_after || x1 <= x0 || y1 <= y0) return;
+        HostImage const& plain = *m_afterPlain;
+        if (plain.w != m_after->Width() || plain.h != m_after->Height() || x1 > plain.w || y1 > plain.h) return;
         auto patch = std::make_shared<AfterPatch>();
         patch->x = x0;
         patch->y = y0;
@@ -1895,11 +2170,14 @@ namespace winrt::SRUpscale::implementation
         uint64_t const generation = m_afterGeneration->load();
         uint32_t const plainW = plain.w, plainH = plain.h;
         m_composer->Post([weak = get_weak(), dispatcher = DispatcherQueue(), patch, pixels = std::move(pixels), color, generation,
-                          current = m_afterGeneration, plainW, plainH] {
+                          current = m_afterGeneration, plainW, plainH, then = std::move(then)] {
             if (current->load() != generation) return;
             RecolorPlain(color, pixels.data(), size_t(patch->w) * 4, int32_t(plainW), int32_t(plainH), *patch);
-            dispatcher.TryEnqueue([weak, patch, generation] {
-                if (auto self = weak.get()) self->OnAfterPatch(generation, *patch);
+            dispatcher.TryEnqueue([weak, patch, generation, then] {
+                auto self = weak.get();
+                if (!self) return;
+                self->OnAfterPatch(generation, *patch);
+                if (then && generation == self->m_afterGeneration->load()) then();
             });
         });
     }
@@ -1958,6 +2236,7 @@ namespace winrt::SRUpscale::implementation
         double const reduction = m_shownReduction;
         int32_t const threads = Ctx().settings.threadCount;
         bool const withPlain = !m_plainKey.empty(); // kept for PostRecolor while Restore colors is on
+        m_patchesDue += int64_t(changed.size());
         m_composer->Post([weak = get_weak(), dispatcher = DispatcherQueue(), job = it->second.job, changed = std::move(changed), post, reduction,
                           generation, current = m_afterGeneration, stats = m_afterStats, threads, withPlain]() mutable {
             if (current->load() != generation) return;
@@ -1974,6 +2253,7 @@ namespace winrt::SRUpscale::implementation
                     if (current->load() != generation) return;
                     auto patch = std::make_shared<AfterPatch>();
                     if (!ComposePatch(*job, changed[i], post, reduction, *patch, nullptr, withPlain).Ok() || current->load() != generation) continue;
+                    patch->due = true;
                     dispatcher.TryEnqueue([weak, patch, generation] {
                         if (auto self = weak.get()) self->OnAfterPatch(generation, *patch);
                     });
@@ -1998,10 +2278,22 @@ namespace winrt::SRUpscale::implementation
             m_afterPlain = nullptr;
             m_renderer->SetAfter(m_after);
         }
+        else if (std::any_of(m_sides.begin(), m_sides.end(), [&](AfterSide const& s) { return s.after == m_after; }))
+        {
+            // Kept for its version: what changes now goes into a copy.
+            auto copy = std::make_shared<ImagePyramid>();
+            if (CopyPyramid(*m_after, *copy))
+            {
+                m_after = copy;
+                m_renderer->ReplaceAfter(copy);
+            }
+            else std::erase_if(m_sides, [&](AfterSide const& s) { return s.after == m_after; });
+        }
         HostImage& level = m_after->levels[0];
         if (patch.x + patch.w > level.w || patch.y + patch.h > level.h) return;
         for (uint32_t y = 0; y < patch.h; ++y)
             std::memcpy(level.Row(patch.y + y) + size_t(patch.x) * 4, patch.bgra.data() + size_t(y) * patch.w * 4, size_t(patch.w) * 4);
+        if (patch.due) --m_patchesDue;
         if (!patch.plain.empty())
         {
             if (!m_afterPlain || m_afterPlain->w != level.w || m_afterPlain->h != level.h)
@@ -2016,16 +2308,19 @@ namespace winrt::SRUpscale::implementation
         UpdatePyramid(*m_after, patch.x, patch.y, patch.x + patch.w, patch.y + patch.h);
         m_renderer->InvalidateAfter(patch.x, patch.y, patch.x + patch.w, patch.y + patch.h);
         RequestRender();
+        if (m_patchesDue == 0 && std::exchange(m_recolorAll, false)) PostRecolor(true);
     }
 
-    // Operations changed (Fidelity, Color fix, Sharpen, Restore colors): reapplied at once to the tiles held, with no
-    // GPU pass; for a slider, a moment after the last change so that a drag does not restart the work each step.
+    // Operations changed (Fidelity, Color fix, Sharpen, Restore colors): reapplied at once to the tiles held, with no GPU pass;
+    // for a slider, a moment after the last change so that a drag does not restart the work each step.
     void MainWindow::OnPostOptionsChanged(bool now)
     {
+        NoteStep();
         if (now)
         {
             if (m_afterTimer) m_afterTimer.Stop();
-            SyncAfter();
+            if (std::exchange(m_tonesMoved, false)) OnJobOptionsChanged();
+            else SyncAfter();
             return;
         }
         if (!m_afterTimer)
@@ -2034,14 +2329,21 @@ namespace winrt::SRUpscale::implementation
             m_afterTimer.Interval(std::chrono::milliseconds(250));
             m_afterTimer.IsRepeating(false);
             m_afterTimer.Tick([weak = get_weak()](auto const&, auto const&) {
-                if (auto self = weak.get()) self->SyncAfter();
+                if (auto self = weak.get()) self->OnPostOptionsChanged(true);
             });
         }
         m_afterTimer.Stop();
         m_afterTimer.Start();
     }
 
-    // Scale, Creativity, Seed, pre-resize, the model or an engine choice changed: the tiles no longer apply.
+    // Until then the old tiles stay on screen; they are of the photo healed as it was.
+    void MainWindow::OnToneStrengthChanged()
+    {
+        m_tonesMoved = true;
+        OnPostOptionsChanged();
+    }
+
+    // Scale, Creativity, Seed, pre-resize, Recover tones, the model or an engine choice changed: the tiles no longer apply.
     void MainWindow::OnJobOptionsChanged()
     {
         DropStaleJobs();
@@ -2050,6 +2352,7 @@ namespace winrt::SRUpscale::implementation
         UpdateRunEstimate();
         UpdateUpscaleUi();
         RequestPreview();
+        NoteStep();
     }
 
     // ---- tiles on demand (UI design 5.3) -----------------------------------------------------------------------
@@ -2106,7 +2409,7 @@ namespace winrt::SRUpscale::implementation
         }
         if (!haveJob)
         {
-            if (m_previewItem && m_previewItem != id) StopPreview();
+            StopPreview(); // of another file, or of this one with other settings
             // The job first; preparing takes the decode and the pre-resize, off the UI thread.
             auto known = m_sizeById.find(id);
             if (known == m_sizeById.end() || known->second.w == 0) return;
@@ -2115,16 +2418,30 @@ namespace winrt::SRUpscale::implementation
             });
             return;
         }
+        if (JobWaits(it->second))
+        {
+            // Recover tones: the pass and the job of the photo it heals come before any tile, under a second (OnJobHealed). The
+            // colours to come are asked for meanwhile.
+            StopPreview();
+            EnsurePasses(id);
+            EnsureOverlay(id);
+            if (it->second.fields.count(it->second.toneId) && !it->second.passDeclined.count(it->second.toneId)) HealJob(id);
+            return;
+        }
         std::vector<int32_t> wanted;
         TilesUnderView(&wanted, Ctx().settings.tileCap);
         auto const& job = it->second.job;
         if (wanted.empty())
         {
             StopPreview();
+            RefreshAfterStats(); // a preview or a run that ended before its "done" could
+            ColorShown();
             return;
         }
         if (m_previewItem == id && m_previewOrder && m_previewOrder->Set(wanted)) return; // the running preview follows the view
         StopPreview();
+        EnsurePasses(id); // both before the tiles: the engine takes its calls in order
+        EnsureOverlay(id);
         m_previewItem = id;
         m_previewOrder = std::make_shared<TileOrder>();
         m_previewOrder->Set(wanted);
@@ -2142,6 +2459,7 @@ namespace winrt::SRUpscale::implementation
             m_previewRequest = 0;
             m_previewOrder = nullptr;
             m_previewItem = 0;
+            RefreshAfterStats();
             if (e.status == SRUP_E_DEVICE_OUT_OF_MEMORY)
                 ShowMessage(StrF(L"MsgRunNoMemory", {FormatBytes(e.neededBytes), FormatBytes(e.freeBytes)}), InfoBarSeverity::Error);
             else if (e.status == SRUP_E_HOST_OUT_OF_MEMORY)
@@ -2149,7 +2467,10 @@ namespace winrt::SRUpscale::implementation
             else if (!e.Ok() && !e.Cancelled() && !e.noModel)
                 ShowMessage(StrF(L"MsgPreviewFailed", {std::wstring(to_hstring(e.message))}), InfoBarSeverity::Error);
             else if (e.Ok())
+            {
                 RefreshModelMemory();
+                ColorShown();
+            }
         };
         m_previewRequest = m_engine->Run({job, {}, order, Ctx().settings.tilePipeline}, std::move(callbacks));
     }

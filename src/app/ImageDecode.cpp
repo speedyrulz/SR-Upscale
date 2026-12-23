@@ -147,6 +147,19 @@ namespace srup_app
         return true;
     }
 
+    bool CopyPyramid(ImagePyramid const& from, ImagePyramid& to)
+    {
+        to.levels.clear();
+        for (HostImage const& level : from.levels)
+        {
+            HostImage copy;
+            if (!copy.Allocate(level.w, level.h)) return false;
+            for (uint32_t y = 0; y < level.h; ++y) std::memcpy(copy.Row(y), level.Row(y), size_t(level.w) * 4);
+            to.levels.push_back(std::move(copy));
+        }
+        return true;
+    }
+
     bool AllocatePyramid(ImagePyramid& pyramid, uint32_t width, uint32_t height, uint32_t smallest)
     {
         pyramid.levels.clear();

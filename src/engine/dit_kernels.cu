@@ -198,6 +198,12 @@ __global__ void gelu_kernel(bf16* __restrict__ x, size_t n) {
         x[i] = __ushort_as_bfloat16(gelu_exact_bits(__bfloat16_as_ushort(x[i])));
 }
 
+__global__ void add_kernel(bf16* __restrict__ y, const bf16* __restrict__ r, size_t n) {
+    for (size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; i < n;
+         i += static_cast<size_t>(gridDim.x) * blockDim.x)
+        y[i] = tobf(bf(y[i]) + bf(r[i]));
+}
+
 __global__ void silu_kernel(const float* __restrict__ x, bf16* __restrict__ out, size_t n) {
     for (size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; i < n;
          i += static_cast<size_t>(gridDim.x) * blockDim.x)
@@ -366,6 +372,11 @@ void dit_dequant_convrot(const int8_t* q, const float* scale, int N, int K, int 
 
 void dit_f32_to_bf16(const float* src, bf16* dst, size_t n, cudaStream_t stream) {
     f32_to_bf16_kernel<<<grid_for(n), kThreads, 0, stream>>>(src, dst, n);
+    SRUP_CHECK_LAUNCH();
+}
+
+void dit_add(bf16* y, const bf16* r, size_t n, cudaStream_t stream) {
+    add_kernel<<<grid_for(n), kThreads, 0, stream>>>(y, r, n);
     SRUP_CHECK_LAUNCH();
 }
 

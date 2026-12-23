@@ -26,12 +26,13 @@
         </SelectorBar>
 
         <!-- Models: the two folders, every file found, then one download line (a choice of the files not yet here and
-             one Download button, however many files the catalogue holds) and the downloads under way -->
+             one Download button), the list of adapters and colour models, and the downloads under way -->
         <Grid x:Name="ModelsPanel" Grid.Row="1" RowSpacing="8">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -64,7 +65,7 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Uid="DownloadLabel" VerticalAlignment="Center" />
+                <TextBlock x:Uid="DownloadLabel" MinWidth="64" VerticalAlignment="Center" />
                 <ComboBox x:Name="DownloadCombo" x:Uid="DownloadCombo" Grid.Column="1" HorizontalAlignment="Stretch"
                           SelectionChanged="OnDownloadChoiceChanged" />
                 <Button x:Name="DownloadButton" x:Uid="DownloadButton" Grid.Column="2" Style="{StaticResource AccentButtonStyle}"
@@ -73,6 +74,46 @@
             <TextBlock x:Name="DownloadNote" Grid.Row="4" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                        Margin="0,-4,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             <Grid Grid.Row="5" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Uid="PageLabel" MinWidth="64" VerticalAlignment="Center" />
+                <DropDownButton x:Name="PageButton" x:Uid="PageButton" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
+                    <DropDownButton.Flyout>
+                        <Flyout x:Name="PageFlyout" Placement="TopEdgeAlignedLeft" Opening="OnPageOpening">
+                            <Flyout.FlyoutPresenterStyle>
+                                <Style TargetType="FlyoutPresenter" BasedOn="{StaticResource DefaultFlyoutPresenterStyle}">
+                                    <Setter Property="MaxWidth" Value="640" />
+                                </Style>
+                            </Flyout.FlyoutPresenterStyle>
+                            <StackPanel Width="560" Spacing="8">
+                                <ScrollViewer x:Name="PageScroll" MaxHeight="320" VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="PageRows" Margin="0,0,16,0" />
+                                </ScrollViewer>
+                                <StackPanel x:Name="PageStatus" Orientation="Horizontal" Spacing="8">
+                                    <ProgressRing x:Name="PageRing" Width="16" Height="16" />
+                                    <TextBlock x:Name="PageNote" MaxWidth="530" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                                <TextBlock x:Name="PageChoice" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="PageAll" x:Uid="PageAll" Click="OnPageAllClick" />
+                                    <Button x:Name="PageReload" Grid.Column="1" Click="OnPageReloadClick" />
+                                    <Button x:Name="PageDownload" x:Uid="PageDownload" Grid.Column="2" HorizontalAlignment="Right"
+                                            Style="{StaticResource AccentButtonStyle}" Click="OnPageDownloadClick" />
+                                </Grid>
+                            </StackPanel>
+                        </Flyout>
+                    </DropDownButton.Flyout>
+                </DropDownButton>
+            </Grid>
+            <Grid Grid.Row="6" ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -218,6 +259,15 @@
                     <ComboBoxItem x:Uid="VaePrecisionBf16" />
                 </ComboBox>
                 <TextBlock x:Uid="VaePrecisionNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <!-- Undo and the versions kept for it (MainWindow.Versions.cpp) -->
+                <NumberBox x:Name="VersionsBox" x:Uid="VersionsBox" Minimum="0" Maximum="20" SmallChange="1" LargeChange="5" Width="220"
+                           HorizontalAlignment="Left" SpinButtonPlacementMode="Inline" ValueChanged="OnVersionsChanged" />
+                <TextBlock x:Uid="VersionsNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <!-- The model waits for the first file (Settings.h: loadOnDemand); the main window sees to it when the dialog closes -->
+                <ToggleSwitch x:Name="LoadOnDemandSwitch" x:Uid="LoadOnDemandSwitch" Toggled="OnLoadOnDemandToggled" />
+                <TextBlock x:Uid="LoadOnDemandNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 <!-- The crash log (CrashLog.h): off by default, beside the program only; when that folder cannot be
                      written the switch goes back off and the note says why. -->

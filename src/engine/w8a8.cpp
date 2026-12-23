@@ -22,6 +22,11 @@ extern "C" int cutlass_int8_selected_config(int64_t M, int64_t N, int64_t K);
 extern "C" bool launch_cutlass_int8_dequant(const void* A, const void* B, const void* xs, const void* ws,
                                             const void* bias, void* D, int64_t M, int64_t N, int64_t K,
                                             int out_dtype_code, cudaStream_t stream);
+// D = resid + rscale[n] * bf16(INT8 result + bias): rscale weakens the layer itself, not what is added to it
+extern "C" bool launch_cutlass_int8_dequant_residual(const void* A, const void* B, const void* xs, const void* ws,
+                                                     const void* bias, const void* rscale, const void* resid, void* D,
+                                                     int64_t M, int64_t N, int64_t K, int out_dtype_code,
+                                                     cudaStream_t stream);
 
 // w8a8_gelu.cu: the GEMM with the GELU in its epilogue, on tile configurations 0 to 2 (false on any other)
 bool int8_gemm_gelu_config(const int8_t* A, const int8_t* B, const float* xs, const float* ws, void* D, int M, int N,
@@ -98,6 +103,16 @@ void w8a8_linear_gelu(const bf16* X, const int8_t* Wq, const float* ws, bf16* Y,
     dit_gelu(Y, static_cast<size_t>(M) * N, stream);
 }
 
+void w8a8_linear_add(const bf16* X, const int8_t* Wq, const float* ws, const bf16* bias, const bf16* add,
+                     const bf16* ones, bf16* Y, int8_t* xq, float* xs, int M, int N, int K, int group,
+                     cudaStream_t stream) {
+    quantize(X, xq, xs, M, K, group, stream);
+    if (launch_cutlass_int8_dequant_residual(xq, Wq, xs, ws, bias, ones, add, Y, M, N, K, kDtypeBf16, stream)) return;
+    SRUP_CUDA(cudaGetLastError());
+    gemm(xq, Wq, xs, ws, bias, Y, M, N, K, stream);
+    dit_add(Y, add, static_cast<size_t>(M) * N, stream);
+}
+
 bool w8a8_linear_config(const bf16* X, const int8_t* Wq, const float* ws, bf16* Y, int8_t* xq, float* xs, int M,
                         int N, int K, int group, int config, cudaStream_t stream) {
     launch_quantize_int8_rowwise_convrot64_kernel(X, xq, xs, M, K, group, kDtypeBf16, false, kActNone, 0, nullptr,
@@ -119,6 +134,11 @@ bool w8a8_linear_config(const bf16*, const int8_t*, const float*, bf16*, int8_t*
 
 void w8a8_linear(const bf16*, const int8_t*, const float*, const bf16*, bf16*, int8_t*, float*, int, int, int, int,
                  cudaStream_t) {
+    throw std::runtime_error("this build has no INT8 kernels (SRUP_INT8=OFF)");
+}
+
+void w8a8_linear_add(const bf16*, const int8_t*, const float*, const bf16*, const bf16*, const bf16*, bf16*, int8_t*,
+                     float*, int, int, int, int, cudaStream_t) {
     throw std::runtime_error("this build has no INT8 kernels (SRUP_INT8=OFF)");
 }
 

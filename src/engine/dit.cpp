@@ -1,6 +1,7 @@
 #include "dit.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <cstdio>
 #include <cmath>
@@ -282,6 +283,93 @@ void Transformer::rope_for(int th, int tw, cudaStream_t s) {
     rope_h_ = th, rope_w_ = tw;
 }
 
+// ---- adapters ----------------------------------------------------------------------------------------------------
+
+void Transformer::free_adapter(std::unique_ptr<AdapterWeights>& a) {
+    if (!a) return;
+    SRUP_CUDA(cudaDeviceSynchronize());  // no queued pass still reads its weights
+    graphs_.drop_adapted(a->serial);
+    active_ = nullptr;
+    a.reset();
+}
+
+void Transformer::clear_adapter() { free_adapter(adapter_); }
+void Transformer::clear_spare_adapter() { free_adapter(spare_); }
+
+void Transformer::set_adapter(const SafeTensors& st, const AdapterInfo& info) {
+    clear_adapter();
+    if (info_.flash) throw AdapterUnsupported("adapter: made for the 4B model, not for Flash");
+    timestep_index(info.recipe.first_t);
+    if (info.recipe.two_passes()) timestep_index(info.recipe.tile_t);
+    auto ad = std::make_unique<AdapterWeights>();
+    size_t used = 0;
+    // layers: the names of the layers this matrix is made of (one below the other), N outputs each, K inputs
+    auto put = [&](Lora& lo, const std::vector<std::string>& layers, int N, int K) {
+        std::vector<std::vector<float>> down;
+        for (const std::string& layer : layers) {
+            const auto al = info.alphas.find(layer);
+            if (al == info.alphas.end()) throw std::runtime_error("adapter: the layer " + layer + " is missing");
+            const std::string na = layer + ".lora_A.weight", nb = layer + ".lora_B.weight";
+            const std::vector<int64_t>&sa = st.info(na).shape, &sb = st.info(nb).shape;
+            if (sa.size() != 2 || sb.size() != 2 || sa[1] != K || sb[0] != N || sa[0] != sb[1] || sa[0] < 1 || sa[0] > 1024)
+                throw std::runtime_error("adapter: " + layer + " has the shapes " + st.info(na).shape_str() + " and " +
+                                         st.info(nb).shape_str() + ", which do not fit a layer of " + std::to_string(K) +
+                                         " inputs and " + std::to_string(N) + " outputs");
+            const int r = static_cast<int>(sa[0]), r8 = (r + 7) / 8 * 8;  // the GEMMs take multiples of 8: zeros below
+            std::vector<float> a = st.read_f32(na), b = st.read_f32(nb), wide(static_cast<size_t>(N) * r8);
+            const float f = static_cast<float>(info.recipe.strength * al->second / r);
+            for (int i = 0; i < N; ++i)
+                for (int j = 0; j < r; ++j) wide[static_cast<size_t>(i) * r8 + j] = b[static_cast<size_t>(i) * r + j] * f;
+            a.resize(static_cast<size_t>(r8) * K);
+            down.push_back(std::move(a));
+            Lora::Part p;
+            p.b = upload_vec(to_bf16_host(wide));
+            p.n = N, p.rank = r8;
+            ad->bytes += p.b.bytes();
+            lo.parts.push_back(std::move(p));
+            lo.rank += r8;
+            ++used;
+        }
+        for (size_t i = 1; i < down.size(); ++i) down[0].insert(down[0].end(), down[i].begin(), down[i].end());
+        lo.a = upload_vec(to_bf16_host(down[0]));
+        ad->bytes += lo.a.bytes();
+        ad->max_rank = std::max(ad->max_rank, lo.rank);
+    };
+    put(ad->emb, {"visual_embeddings.in_layer"}, D_, kPatchFeatures);
+    put(ad->out, {"out_layer.out_layer"}, kPatchFeatures, D_);
+    ad->blocks.resize(blocks_.size());
+    for (size_t bi = 0; bi < blocks_.size(); ++bi) {
+        const std::string p = "visual_transformer_blocks." + std::to_string(bi) + ".", a = p + "self_attention.";
+        AdapterWeights::Layers& l = ad->blocks[bi];
+        put(l.qkv, {a + "to_query", a + "to_key", a + "to_value"}, D_, D_);
+        put(l.o, {a + "out_layer"}, D_, D_);
+        put(l.ff_in, {p + "feed_forward.in_layer"}, F_, D_);
+        put(l.ff_out, {p + "feed_forward.out_layer"}, D_, F_);
+    }
+    if (used != info.alphas.size())
+        throw std::runtime_error("adapter: it has " + std::to_string(info.alphas.size()) + " layers, the model " +
+                                 std::to_string(used) + " that an adapter can change");
+    ad->ones = upload_vec(to_bf16_host(std::vector<float>(std::max(3 * D_, F_), 1.0f)));
+    ad->bytes += ad->ones.bytes();
+    static std::atomic<uint64_t> serial{0};
+    ad->serial = ++serial;
+    adapter_ = std::move(ad);
+}
+
+void Transformer::run_lora(const Lora& lora, const bf16* X, int L, int N, int K, cudaStream_t stream) {
+    tile_linear(X, lora.a.as<bf16>(), nullptr, lora_mid_, L, lora.rank, K, stream);
+    int r0 = 0, n0 = 0;
+    for (const Lora::Part& p : lora.parts) {
+        GemmDesc d;
+        d.M = L, d.N = p.n, d.K = p.rank;
+        d.A = lora_mid_ + r0, d.lda = lora.rank;
+        d.B = p.b.as<bf16>(), d.ldb = p.rank, d.trans_b = true;
+        d.C = lora_out_ + n0, d.ldc = N;
+        gemm_.run(d, stream);
+        r0 += p.rank, n0 += p.n;
+    }
+}
+
 void Transformer::release_scratch() {
     arena_->free();
 }
@@ -388,16 +476,25 @@ void Transformer::attention(const bf16* qkv, bf16* out, int L, cudaStream_t stre
 }
 
 void Transformer::linear(const bf16* X, const DeviceBuffer& w, const DeviceBuffer& wq, const DeviceBuffer& ws,
-                         const bf16* bias, bf16* Y, int L, int N, int K, cudaStream_t stream) {
-    if (w8a8_)
+                         const bf16* bias, bf16* Y, int L, int N, int K, cudaStream_t stream, const Lora* lora) {
+    if (lora) run_lora(*lora, X, L, N, K, stream);
+    if (w8a8_ && lora) {
+        w8a8_linear_add(X, wq.as<int8_t>(), ws.as<float>(), bias, lora_out_, active_->ones.as<bf16>(), Y, xq_, xs_, L, N, K,
+                        group_, stream);
+    } else if (w8a8_) {
         w8a8_linear(X, wq.as<int8_t>(), ws.as<float>(), bias, Y, xq_, xs_, L, N, K, group_, stream);
-    else
+    } else {
         tile_linear(X, w.as<bf16>(), bias, Y, L, N, K, stream);
+        if (lora) dit_add(Y, lora_out_, static_cast<size_t>(L) * N, stream);
+    }
 }
 
 void Transformer::linear_gelu(const bf16* X, const DeviceBuffer& w, const DeviceBuffer& wq, const DeviceBuffer& ws,
-                              bf16* Y, int L, int N, int K, cudaStream_t stream) {
-    if (w8a8_) {
+                              bf16* Y, int L, int N, int K, cudaStream_t stream, const Lora* lora) {
+    if (lora) {  // the addition goes in before the GELU
+        linear(X, w, wq, ws, nullptr, Y, L, N, K, stream, lora);
+        dit_gelu(Y, static_cast<size_t>(L) * N, stream);
+    } else if (w8a8_) {
         w8a8_linear_gelu(X, wq.as<int8_t>(), ws.as<float>(), Y, xq_, xs_, L, N, K, group_, stream);
     } else {
         tile_linear(X, w.as<bf16>(), nullptr, Y, L, N, K, stream);
@@ -412,8 +509,10 @@ void Transformer::tile_linear(const bf16* X, const bf16* W, const bf16* bias, bf
     gemm_.linear(X, W, bias, Y, L, N, K, stream);
 }
 
-void Transformer::predict(const float* lq, int lh, int lw, float t, float* pred, cudaStream_t stream) {
+void Transformer::predict(const float* lq, int lh, int lw, float t, float* pred, cudaStream_t stream, bool adapted) {
     const int idx = timestep_index(t);
+    SRUP_REQUIRE(!adapted || adapter_, "transformer: no adapter is loaded");
+    active_ = adapted ? adapter_.get() : nullptr;
     SRUP_REQUIRE(lh > 0 && lw > 0 && lh % 2 == 0 && lw % 2 == 0 && lh <= kMaxLatent && lw <= kMaxLatent,
                  "transformer: latent sides must be even and at most " + std::to_string(kMaxLatent));
     rope_for(lh / 2, lw / 2, stream);
@@ -450,8 +549,15 @@ void Transformer::predict(const float* lq, int lh, int lw, float t, float* pred,
         o_v32 = take(static_cast<size_t>(L) * D * 4);
         o_o32 = take(static_cast<size_t>(L) * D * 4);
     }
+    size_t o_lm = 0, o_lo = 0;
+    if (active_) {
+        o_lm = take(static_cast<size_t>(L) * active_->max_rank * 2);
+        o_lo = take(static_cast<size_t>(L) * std::max(3 * D, F) * 2);
+    }
     ArenaLease lease(*arena_, total, stream);
     char* base = lease.base();
+    lora_mid_ = active_ ? reinterpret_cast<bf16*>(base + o_lm) : nullptr;
+    lora_out_ = active_ ? reinterpret_cast<bf16*>(base + o_lo) : nullptr;
     tok_in_ = reinterpret_cast<bf16*>(base + o_tok_in);
     x_ = reinterpret_cast<bf16*>(base + o_x);
     h_ = reinterpret_cast<bf16*>(base + o_h);
@@ -470,7 +576,7 @@ void Transformer::predict(const float* lq, int lh, int lw, float t, float* pred,
 
     cancel_points_.reset();
     if (graphs_on_ && !dbg_) {
-        const GraphKey key{lh, lw, idx, lq, pred, base, attention_};
+        const GraphKey key{lh, lw, idx, lq, pred, base, attention_, active_ ? active_->serial : 0};
         cancel_points_.point(stream);
         cudaGraphExec_t exec = graphs_.find(key);
         if (!exec) {
@@ -521,6 +627,10 @@ void Transformer::predict_pass(const float* lq, int lh, int lw, int idx, float* 
     cancel_point(stream);
     dit_patchify(lq, tok_in_, 16, lh, lw, stream);
     tile_linear(tok_in_, emb_w_.as<bf16>(), emb_b_.as<bf16>(), x, L, D, kPatchFeatures, stream);
+    if (active_) {
+        run_lora(active_->emb, tok_in_, L, D, kPatchFeatures, stream);
+        dit_add(x, lora_out_, LD, stream);
+    }
     if (flash) {
         dit_bf16_to_f32_2d(x, D, x32_, L, D, stream);
         tap("patch_embed", x32_, DType::F32, {1, L, D}, LD * 4, stream);
@@ -540,30 +650,31 @@ void Transformer::predict_pass(const float* lq, int lh, int lw, int idx, float* 
     for (int bi = 0; bi < nblocks; ++bi) {
         cancel_point(stream);
         const Block& B = blocks_[bi];
+        const AdapterWeights::Layers* ad = active_ ? &active_->blocks[bi] : nullptr;
         const bf16* m = B.mod.as<bf16>() + static_cast<size_t>(idx) * 6 * D;
         const bool tp = bi == 0 && dbg_;
         if (bi == 0) dit_ln_modulate(x, h, L, D, m, m + D, kLnEps, stream);
         if (tp) tap("b0_attn_in", h, DType::BF16, {1, L, D}, LD * 2, stream);
-        linear(h, B.qkv_w, B.qkv_q, B.qkv_s, B.qkv_b.as<bf16>(), qkv, L, 3 * D, D, stream);
+        linear(h, B.qkv_w, B.qkv_q, B.qkv_s, B.qkv_b.as<bf16>(), qkv, L, 3 * D, D, stream, ad ? &ad->qkv : nullptr);
         dit_qk_norm_rope(qkv, L, heads_, 3 * D, B.q_norm.as<bf16>(), B.k_norm.as<bf16>(), rope_.as<float2>(),
                          FLT_EPSILON, stream);
         if (tp) tap("b0_qkv", qkv, DType::BF16, {1, L, 3 * D}, 3 * LD * 2, stream);
         attention(qkv, att, L, stream);
         if (tp) tap("b0_attn_core", att, DType::BF16, {1, L, D}, LD * 2, stream);
-        linear(att, B.o_w, B.o_q, B.o_s, B.o_b.as<bf16>(), h, L, D, D, stream);
+        linear(att, B.o_w, B.o_q, B.o_s, B.o_b.as<bf16>(), h, L, D, D, stream, ad ? &ad->o : nullptr);
         if (tp) tap("b0_attn_out", h, DType::BF16, {1, L, D}, LD * 2, stream);
         dit_gated_residual_ln_modulate(x, h, m + 2 * D, B.xbias.as<float>() + static_cast<size_t>(idx) * D, h, L, D,
                                        m + 3 * D, m + 4 * D, kLnEps, stream);
         if (tp) tap("b0_ff_in", h, DType::BF16, {1, L, D}, LD * 2, stream);
         if (tp) {  // the dump has the activation before the GELU
-            linear(h, B.ff_in, B.ffi_q, B.ffi_s, nullptr, ff, L, F, D, stream);
+            linear(h, B.ff_in, B.ffi_q, B.ffi_s, nullptr, ff, L, F, D, stream, ad ? &ad->ff_in : nullptr);
             tap("b0_ff_mid", ff, DType::BF16, {1, L, F}, static_cast<size_t>(L) * F * 2, stream);
             dit_gelu(ff, static_cast<size_t>(L) * F, stream);
         } else {
-            linear_gelu(h, B.ff_in, B.ffi_q, B.ffi_s, ff, L, F, D, stream);
+            linear_gelu(h, B.ff_in, B.ffi_q, B.ffi_s, ff, L, F, D, stream, ad ? &ad->ff_in : nullptr);
         }
         if (tp) tap("b0_ff_act", ff, DType::BF16, {1, L, F}, static_cast<size_t>(L) * F * 2, stream);
-        linear(ff, B.ff_out, B.ffo_q, B.ffo_s, nullptr, h, L, D, F, stream);
+        linear(ff, B.ff_out, B.ffo_q, B.ffo_s, nullptr, h, L, D, F, stream, ad ? &ad->ff_out : nullptr);
         if (tp) tap("b0_ff_out", h, DType::BF16, {1, L, D}, LD * 2, stream);
         const bf16* next_mod =
             bi + 1 == nblocks ? om : blocks_[bi + 1].mod.as<bf16>() + static_cast<size_t>(idx) * 6 * D;
@@ -576,6 +687,10 @@ void Transformer::predict_pass(const float* lq, int lh, int lw, int idx, float* 
     }
     tap("final_in", x, DType::BF16, {1, L, D}, LD * 2, stream);
     tile_linear(h, out_w_.as<bf16>(), out_b_.as<bf16>(), tok_out_, L, kPatchFeatures, D, stream);
+    if (active_) {
+        run_lora(active_->out, h, L, kPatchFeatures, D, stream);
+        dit_add(tok_out_, lora_out_, static_cast<size_t>(L) * kPatchFeatures, stream);
+    }
     dit_unpatchify(tok_out_, pred, 16, lh, lw, stream);
 }
 
@@ -601,6 +716,13 @@ void Transformer::GraphCache::add(const GraphKey& k, cudaGraphExec_t exec) {
         cudaGraphExecDestroy(entries_.back().second);
         entries_.pop_back();
     }
+}
+
+void Transformer::GraphCache::drop_adapted(uint64_t serial) {
+    std::erase_if(entries_, [serial](const auto& e) {
+        if (e.first.adapter == serial) cudaGraphExecDestroy(e.second);
+        return e.first.adapter == serial;
+    });
 }
 
 cudaStream_t Transformer::GraphCache::capture_stream() {

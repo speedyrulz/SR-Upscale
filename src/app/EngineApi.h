@@ -90,7 +90,28 @@
     X(srup_colorize_chroma_size)                                                                                       \
     X(srup_colorize_predict)                                                                                           \
     X(srup_colorize_get_last)                                                                                          \
-    X(srup_colorize_apply)
+    X(srup_colorize_apply)                                                                                             \
+    X(srup_adapter_info_init)                                                                                          \
+    X(srup_adapter_identify)                                                                                           \
+    X(srup_adapter_step_count)                                                                                         \
+    X(srup_estimate_adapter_memory)                                                                                    \
+    X(srup_engine_set_adapter)                                                                                         \
+    X(srup_adapter_run_options_init)                                                                                   \
+    X(srup_adapter_first_size)                                                                                         \
+    X(srup_adapter_progress_create)                                                                                    \
+    X(srup_adapter_progress_destroy)                                                                                   \
+    X(srup_engine_colorize)                                                                                            \
+    X(srup_engine_colorize_first)                                                                                      \
+    X(srup_engine_adapter_pass)                                                                                        \
+    X(srup_restore_curve_init)                                                                                         \
+    X(srup_adapter_fields_size)                                                                                        \
+    X(srup_adapter_make_fields)                                                                                        \
+    X(srup_tone_tint_init)                                                                                             \
+    X(srup_tone_measure_tint)                                                                                          \
+    X(srup_tone_apply_options_init)                                                                                    \
+    X(srup_tone_apply)                                                                                                 \
+    X(srup_restore_apply_options_init)                                                                                 \
+    X(srup_restore_apply)
 
 namespace srup_app
 {
@@ -122,6 +143,7 @@ namespace srup_app
         uint64_t neededBytes = 0; // after SRUP_E_DEVICE_OUT_OF_MEMORY: "needs X MiB, Y MiB free"
         uint64_t freeBytes = 0;
         bool noModel = false;     // the request needed a loaded model and none was loaded (status SRUP_E_BUSY)
+        bool pass = false;        // of a tone or restoration adapter's pass (Engine::MakeFields), for the message
 
         bool Ok() const { return status == SRUP_OK; }
         bool Cancelled() const { return status == SRUP_CANCELLED; }

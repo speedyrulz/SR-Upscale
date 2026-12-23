@@ -46,34 +46,61 @@ namespace srup_app
              L"diffusion_pytorch_model.safetensors",
              L"taef1.safetensors", 9848636ull, "47a6c2bff850da04b267cab70fe3553fef57255eb9a8e76852baa0a87850e54d", 0,
              nullptr, false},
-            // The colorizers of Restore colors (the owner's repository, Apache-2.0; sizes and hashes checked against the
-            // local files on 2026-12-20). deviceBytes: Colorize.h's 0.45 GiB of weights and 0.3 GiB of working memory.
-            {"ddcolor-modelscope", L"DownloadNameColorizeNatural", L"DownloadNoteColorize", DownloadKind::Colorizer,
-             L"https://huggingface.co/aoleg/colorize/resolve/92e17917a55aade00d5c5289e956a5154da9da98/ddcolor-modelscope.safetensors",
-             L"ddcolor-modelscope.safetensors", 456624156ull, "4ba898f4158de6ba941f60a5c78e8b4fc5752032b2f66191b1fa0de8cceadb96", 768ull << 20,
-             nullptr, false},
-            {"ddcolor-artistic", L"DownloadNameColorizeArtistic", L"DownloadNoteColorize", DownloadKind::Colorizer,
-             L"https://huggingface.co/aoleg/colorize/resolve/92e17917a55aade00d5c5289e956a5154da9da98/ddcolor-artistic.safetensors",
-             L"ddcolor-artistic.safetensors", 456624156ull, "bd0256cc8afb7e2d753081b77370c965d9fc4cbb731e825eb519a97bbfae9011", 768ull << 20,
-             nullptr, false},
-            {"old-photos-1", L"DownloadNameColorizeOldPhotos", L"DownloadNoteColorize", DownloadKind::Colorizer,
-             L"https://huggingface.co/aoleg/colorize/resolve/92e17917a55aade00d5c5289e956a5154da9da98/old-photos-1.safetensors",
-             L"old-photos-1.safetensors", 456624348ull, "12a4f063d92399f84066b7e5d3d40adec2fffcde02fd7058ac208c7eedd82ad6", 768ull << 20,
-             nullptr, false},
         };
         return files;
+    }
+
+    namespace
+    {
+        // The page's files, each with the strings its entry points to. A deque: entries stay where they are.
+        struct PageEntry
+        {
+            PageFile own;
+            DownloadFile file{};
+        };
+        std::deque<PageEntry>& Held()
+        {
+            static std::deque<PageEntry> held;
+            return held;
+        }
+        constexpr int kPageKeys = 1000; // their keys start here, after the catalogue's
+
+        std::wstring SystemText(DWORD error);
     }
 
     DownloadFile const* FindDownload(std::string_view id)
     {
         for (auto const& f : DownloadFiles())
             if (id == f.id) return &f;
+        for (auto h = Held().rbegin(); h != Held().rend(); ++h) // the latest one with this id
+            if (id == h->file.id) return &h->file;
         return nullptr;
     }
 
-    DownloadFile const& DownloadAt(int key) { return DownloadFiles().at(static_cast<size_t>(key)); }
+    DownloadFile const& DownloadAt(int key)
+    {
+        return key >= kPageKeys ? Held().at(static_cast<size_t>(key - kPageKeys)).file : DownloadFiles().at(static_cast<size_t>(key));
+    }
 
-    int DownloadKey(DownloadFile const& f) { return static_cast<int>(&f - DownloadFiles().data()); }
+    int DownloadKey(DownloadFile const& f) { return f.key >= 0 ? f.key : static_cast<int>(&f - DownloadFiles().data()); }
+
+    DownloadFile const& AddPageFile(PageFile f)
+    {
+        for (auto const& h : Held())
+            if (h.own.sha256 == f.sha256 && h.own.url == f.url) return h.file;
+        PageEntry& h = Held().emplace_back();
+        h.own = std::move(f);
+        PageFile const& o = h.own;
+        h.file = {o.id.c_str(), nullptr, nullptr, o.kind, o.url.c_str(), o.fileName.c_str(), o.bytes, o.sha256.c_str(), 0,
+                  o.kind == DownloadKind::Adapter ? "int8" : nullptr, false};
+        h.file.name = o.name.c_str();
+        h.file.note = o.note.c_str();
+        h.file.group = o.group;
+        h.file.key = kPageKeys + static_cast<int>(Held().size()) - 1;
+        return h.file;
+    }
+
+    std::wstring WinHttpErrorText(uint32_t error) { return SystemText(error); }
 
     namespace
     {

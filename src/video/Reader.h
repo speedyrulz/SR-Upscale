@@ -50,6 +50,10 @@ namespace srup_video
         Deinterlace deinterlace = Deinterlace::Auto;
         int32_t threads = 0; // decoder threads; 0 = as many as FFmpeg chooses
 
+        // For a job, which must not lose frames: AV1 is decoded one frame at a time. With several at once, a damaged
+        // packet also costs intact frames long after it. It is about a third as fast, so the player leaves it off.
+        bool oneFrameAtATime = false;
+
         // For a file that is still being written (the job's output, for the player): returns how many bytes from the
         // start may be read now (Job::Progress().committedBytes). Reads never go past it; when the readable part is
         // used up, Next returns Code::NotYet and can be called again later, when the length has grown. Every frame of

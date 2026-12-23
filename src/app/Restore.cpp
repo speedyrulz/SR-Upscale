@@ -304,6 +304,14 @@ namespace srup_app
                     r.colorWeight = std::clamp(w->number, 0.0, 1.0);
             }
         }
+        // Recover tones (Adapters.h). A record made before it, or with it off, has none.
+        if (JsonValue const* t = root.Path({"options", "tone"}); t && t->type == JsonValue::Type::Object)
+        {
+            o.tone = true;
+            o.toneModel = StringOr(t->Find("model"));
+            o.toneHighlights = std::clamp(NumberOr(t->Find("highlights"), 1.0), 0.0, 1.5);
+            o.toneShadows = std::clamp(NumberOr(t->Find("shadows"), 1.0), 0.0, 1.5);
+        }
         // Colorize as the command line records it, with no Restore colors of its own: the colorizer, always applied.
         if (JsonValue const* cz = root.Path({"options", "colorize"}); cz && cz->type == JsonValue::Type::Object && o.colorRestore == ColorRestoreMode::Never)
         {

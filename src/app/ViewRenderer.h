@@ -37,10 +37,14 @@ namespace srup_app
         // The upscaled side: a pyramid whose level 0 is drawn over the whole displayed image, transparent where nothing
         // is computed yet (the source shows there). nullptr: the "after" side shows the source too.
         void SetAfter(std::shared_ptr<ImagePyramid const> after);
+        void ReplaceAfter(std::shared_ptr<ImagePyramid const> copy); // the same pixels in other memory
+        // What the "after" side shows where nothing is computed yet, in place of the source: the source with the colours to
+        // come (`region` of it fills the displayed image). nullptr: the source.
+        void SetAfterSource(std::shared_ptr<ImagePyramid const> source, SourceRect region);
         // Level-0 pixels [x0, x1) x [y0, y1) of the "after" pyramid changed: its cached tiles there are uploaded again.
         void InvalidateAfter(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1);
         // A stream of frames (the video player) drawn in place of the pyramids: `before` stretched over the displayed
-        // image, `after` over it right of the divider (null: "before" everywhere). Each frame is one texture, uploaded
+        // image, `after` over it on its side of the divider (null: "before" everywhere). Each frame is one texture, uploaded
         // when it changes. ClearStream returns to the pyramids, which are kept meanwhile.
         void SetStreamFrames(std::shared_ptr<HostImage const> before, std::shared_ptr<HostImage const> after);
         void ClearStream();
@@ -50,11 +54,12 @@ namespace srup_app
         bool Streaming() const { return m_streamBefore != nullptr; }
         // How the source maps to the displayed image: `region` of the source fills displayW x displayH.
         void SetGeometry(SourceRect region, double displayW, double displayH);
-        // Draws and presents. `dividerX` is the divider's position in physical pixels from the pane's left edge: the
-        // "before" side is left of it. `beforeOnly` shows the "before" side everywhere. False when the graphics device was
-        // lost while presenting (it is recreated by the next Render, which the caller should ask for); reported once per
-        // loss, so a device that keeps failing does not make the caller loop.
-        bool Render(ViewState const& view, double dividerX, bool beforeOnly);
+        // What is left and right of the divider; Before: that side everywhere.
+        enum class Sides { BeforeAfter, AfterBefore, Before };
+        // Draws and presents. `dividerX` is the divider's position in physical pixels from the pane's left edge. False when
+        // the graphics device was lost while presenting (it is recreated by the next Render, which the caller should ask
+        // for); reported once per loss, so a device that keeps failing does not make the caller loop.
+        bool Render(ViewState const& view, double dividerX, Sides sides);
 
         struct Stats
         {
@@ -84,11 +89,13 @@ namespace srup_app
         // `targetScale`; `targetVisible` is the target area that needs drawing. `layer` keys the tile cache.
         void DrawLayer(ImagePyramid const& src, SourceRect const& region, uint64_t layer, D2D1_INTERPOLATION_MODE enlarge,
                        D2D1_MATRIX_3X2_F const& displayToTarget, double targetScale, D2D1_RECT_F const& targetVisible);
-        void DrawBoth(D2D1_MATRIX_3X2_F const& displayToTarget, double targetScale, D2D1_RECT_F const& targetVisible, float afterFrom);
-        void DrawStream(D2D1_MATRIX_3X2_F const& displayToTarget, double targetScale, D2D1_RECT_F const& targetVisible, float afterFrom);
+        // `after`: the part of `targetVisible` that shows the "after" side; empty for none.
+        void DrawBoth(D2D1_MATRIX_3X2_F const& displayToTarget, double targetScale, D2D1_RECT_F const& targetVisible, D2D1_RECT_F const& after);
+        void DrawStream(D2D1_MATRIX_3X2_F const& displayToTarget, double targetScale, D2D1_RECT_F const& after);
         // The texture of a stream frame, uploaded again when the frame changed or the device was recreated.
         ID2D1Bitmap1* StreamBitmap(std::shared_ptr<HostImage const> const& frame, winrt::com_ptr<ID2D1Bitmap1>& bitmap, HostImage const*& uploaded);
         Tile* GetTile(ImagePyramid const& src, uint64_t layer, int level, uint32_t tx, uint32_t ty);
+        void DropLayer(uint64_t layer); // its cached tiles
         void Trim();
 
         winrt::Microsoft::UI::Xaml::Controls::SwapChainPanel m_panel{nullptr};
@@ -106,6 +113,8 @@ namespace srup_app
         std::shared_ptr<ImagePyramid const> m_source;
         std::shared_ptr<ImagePyramid const> m_after;
         SourceRect m_region{};
+        std::shared_ptr<ImagePyramid const> m_afterSource;
+        SourceRect m_afterSourceRegion{};
         double m_displayW = 0, m_displayH = 0;
         std::shared_ptr<HostImage const> m_streamBefore, m_streamAfter;
         winrt::com_ptr<ID2D1Bitmap1> m_streamBeforeBitmap, m_streamAfterBitmap;

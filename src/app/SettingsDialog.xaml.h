@@ -6,6 +6,7 @@
 #include "VideoOptions.h"
 
 #include <map>
+#include <set>
 
 namespace winrt::SRUpscale::implementation
 {
@@ -15,8 +16,9 @@ namespace winrt::SRUpscale::implementation
         void InitializeComponent();
         // The main window's models and downloads; set before the dialog is shown, released when it closes.
         void SetHost(srup_app::ModelsHost* host);
-        // Opens at Models with the download choice focused (the model drop-down's "Download models...").
-        void ShowDownloads();
+        // Opens at Models with the download choice focused (the model drop-down's "Download models..."); with `wanted`, with
+        // the list of adapters and colour models open at that group ("Download adapters...").
+        void ShowDownloads(std::optional<srup_app::PageGroup> wanted = {});
         void ShowVideo(); // opened from the main window's Videos group
 
         void OnSectionChanged(Microsoft::UI::Xaml::Controls::SelectorBar const&, Microsoft::UI::Xaml::Controls::SelectorBarSelectionChangedEventArgs const&);
@@ -26,6 +28,10 @@ namespace winrt::SRUpscale::implementation
         void OnAutoVaeFolder(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnRescan(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnDownloadChoiceChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
+        void OnPageOpening(Windows::Foundation::IInspectable const&, Windows::Foundation::IInspectable const&);
+        void OnPageAllClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnPageReloadClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnPageDownloadClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnDownloadClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnOutputLocationChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void OnSuffixChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::TextChangedEventArgs const&);
@@ -46,9 +52,11 @@ namespace winrt::SRUpscale::implementation
                                    Microsoft::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const&);
         void OnEngineChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnFastVaeToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnLoadOnDemandToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnTilePipelineToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnOverlapChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const&);
         void OnOverlapBoxChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
+        void OnVersionsChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnTileCapChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnGpuClicked(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
 
@@ -58,6 +66,9 @@ namespace winrt::SRUpscale::implementation
         void UpdateDownloadRows();
         void RefreshDownloadChoice();
         srup_app::DownloadFile const* ChosenDownload() const;
+        void RefreshPage();
+        void UpdatePageChoice();
+        void OpenPageList();
         void UpdateOutputUi();
         void UpdateVideoUi();
         void BuildGpuList();
@@ -67,6 +78,14 @@ namespace winrt::SRUpscale::implementation
         srup_app::ModelsHost* m_host = nullptr;
         // The download choice: the catalogue's files not yet here and not under way, as listed (by catalogue key).
         std::vector<int> m_offered;
+        // The list of adapters and colour models: a check box for each file of the project's page, under its group's
+        // heading. The marks are kept by catalogue key, so that the list can be built again.
+        std::optional<srup_app::PageGroup> m_wanted; // the group it is to open at
+        Microsoft::UI::Dispatching::DispatcherQueueTimer m_openTimer{nullptr}; // while it waits to be shown
+        std::wstring m_pageShown;                    // the files and their states, as listed
+        std::set<int> m_pageMarks;
+        std::map<int, Microsoft::UI::Xaml::Controls::CheckBox> m_pageBoxes; // of those that can be fetched
+        std::set<int> m_pageEarlier; // of those, the earlier versions of an adapter for tones: not marked by Select all
         // One line per download under way: its state, a bar, Pause or Resume, Cancel.
         struct ProgressRow
         {

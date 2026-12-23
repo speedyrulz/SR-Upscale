@@ -25,6 +25,12 @@ void w8a8_linear(const bf16* X, const int8_t* Wq, const float* ws, const bf16* b
 void w8a8_linear_gelu(const bf16* X, const int8_t* Wq, const float* ws, bf16* Y, int8_t* xq, float* xs, int M, int N,
                       int K, int group, cudaStream_t stream);
 
+// bf16(w8a8_linear(X) + add): an adapter's output `add` [M,N] put onto the layer's in the GEMM's epilogue. ones: at
+// least N times the BF16 value 1 (the factor the epilogue has on the layer's own output).
+void w8a8_linear_add(const bf16* X, const int8_t* Wq, const float* ws, const bf16* bias, const bf16* add,
+                     const bf16* ones, bf16* Y, int8_t* xq, float* xs, int M, int N, int K, int group,
+                     cudaStream_t stream);
+
 // The same as w8a8_linear without bias on one of comfy-kitchen's CUTLASS tile configurations (0 to 13; test aid). False if the
 // configuration does not take the shape.
 bool w8a8_linear_config(const bf16* X, const int8_t* Wq, const float* ws, bf16* Y, int8_t* xq, float* xs, int M,

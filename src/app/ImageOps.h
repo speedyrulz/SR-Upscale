@@ -1,15 +1,17 @@
 // The application's own image operations (UI design 3.3 and 5.3): the pre-resize before the engine, and after the
-// model Color fix, Fidelity, Restore colors and Sharpen. Plain C++, testable on its own; each call may use several threads.
+// model Color fix, Fidelity, Recover tones, Restore colors and Sharpen. Plain C++, testable on its own; each call may use several threads.
 //
 // Order after the model: Color fix (towards the original's colours), Fidelity (mix with the original enlarged by the
-// engine's per-tile bicubic), Restore colors (the colour model's transform, ColorRestore.h), Sharpen. Images are
-// interleaved RGB float in [0, 1].
+// engine's per-tile bicubic), Recover tones (a tone adapter's fields, Adapters.h), Restore colors (the colour model's
+// transform, ColorRestore.h), Sharpen. Images are interleaved RGB float in [0, 1].
 #pragma once
 
 #include <srup.h>
 
 #include <cstdint>
 #include <memory>
+#include <shared_mutex>
+#include <string>
 #include <vector>
 
 #include "Settings.h"
@@ -49,29 +51,64 @@ namespace srup_app
         bool local = false;         // made with the local pass
         int32_t localBatch = 0;     // its tiles per network run (9, 3 or 1), as the engine chose from free GPU memory
         bool localSkipped = false;  // the local pass was due but did not fit in free GPU memory: the global pass ran
+        // Made by a colour adapter (Adapters.h) instead, at the result's own size: its recipe (empty for a colorizer),
+        // the tiles it took and the file's SHA-256, for the record.
+        std::string recipe;
+        int32_t recipeVersion = 0;
+        int32_t tiles = 0;
+        std::string sha256;
+    };
+    // What the one pass of a tone or restoration adapter (Adapters.h) changed in a picture: smooth fields, made once from
+    // the picture the engine upscales (srup_adapter_make_fields) and laid on whatever is shown or saved of it, pixel by
+    // pixel, by srup_tone_apply (on the picture, before the upscale) or srup_restore_apply (on the upscale). No GPU: a control's
+    // change needs no new pass.
+    struct AdapterFields
+    {
+        srup_adapter_info info{};   // the adapter's: its id, its recipe and the recipe's numbers
+        std::vector<float> planes;  // info's planes of width x height each
+        int32_t width = 0, height = 0;
+        srup_restore_curve curve{}; // a restoration adapter's
+        bool ownTint = false;       // a tone adapter on a black-and-white or toned photo: what was healed gets `tint`
+        srup_tone_tint tint{};
+        std::string sha256;         // the adapter file's, for the record
+    };
+    // Recover tones: burnt-out highlights and blocked shadows, before the colours.
+    struct ToneStep
+    {
+        decltype(&srup_tone_apply) apply = nullptr;  // the engine's; nullptr = off
+        std::shared_ptr<AdapterFields const> fields;
+        double highlights = 0, shadows = 0;          // 0..2, 1 as the adapter wants it
+        bool Active() const { return apply && fields && (highlights > 0 || shadows > 0); }
     };
     struct ColorStep
     {
+        ToneStep tone; // first, and by itself; only on the source, shown where no tile is yet: the upscale is made of it healed
         ColorApplyFn apply = nullptr; // the engine's srup_color_apply; nullptr = off
         srup_color_transform transform{};
         ColorizeApplyFn colorize = nullptr;              // set instead of `apply` for a colorizer
         std::shared_ptr<ChromaPlanes const> chroma;      // for a colorizer
+        std::shared_ptr<std::shared_mutex> guard;        // set while `chroma` is still being made: held to read it
+        decltype(&srup_restore_apply) restore = nullptr; // set instead of both for a restoration adapter
+        std::shared_ptr<AdapterFields const> restored;   // for a restoration adapter
         double weight = 0;            // 0..1, as ColorWeight or ColorizeWeight gives it for the mode
         double keepTint = 0;          // 0..1 (Keep tone)
-        bool Active() const
+        bool Colors() const
         {
-            return weight > 0 && (colorize ? chroma && chroma->width > 0 && chroma->height > 0 : apply != nullptr);
+            return weight > 0 && (restore ? restored != nullptr : colorize ? chroma && chroma->width > 0 && chroma->height > 0 : apply != nullptr);
         }
+        bool Active() const { return tone.Active() || Colors(); }
     };
 
-    // Where an image being processed lies in the whole picture (the colorizer's chroma is stretched over the whole
-    // picture): its top-left corner and the picture's size; a size of 0 means the image is the whole picture.
+    // Where an image being processed lies in the whole picture (a colorizer's chroma and an adapter's fields are stretched
+    // over the whole picture): its top-left corner and the picture's size; a size of 0 means the image is the whole picture.
     struct ImagePlace
     {
         int32_t x = 0, y = 0, fullWidth = 0, fullHeight = 0;
     };
 
-    // The Restore colors step alone, on interleaved float RGB (0..1) in place.
+    // Recover tones alone, on interleaved float RGB (0..1) in place.
+    void ApplyToneStep(ToneStep const& tone, float* rgb, int32_t width, int32_t height, ImagePlace const& place);
+    // Recover tones and Restore colors, the same way.
     void ApplyColorStep(ColorStep const& color, float* rgb, int32_t width, int32_t height, ImagePlace const& place);
 
     struct PostOptions
@@ -81,7 +118,7 @@ namespace srup_app
         SharpenMethod sharpenMethod = SharpenMethod::Bilateral;
         ColorFix colorFix = ColorFix::None;
         ColorStats stats;      // for AdaIN
-        ColorStep color;       // Restore colors; per picture, so PostOptionsFrom leaves it off
+        ColorStep color;       // Recover tones and Restore colors; per picture, so PostOptionsFrom leaves it off
 
         bool IsIdentity() const { return fidelity <= 0 && sharpen <= 0 && colorFix == ColorFix::None && !color.Active(); }
         bool NeedsBicubic() const { return fidelity > 0 || colorFix == ColorFix::Wavelet; }
@@ -94,7 +131,7 @@ namespace srup_app
 
     // Applies the operations to `image` in place. `bicubic` is the original enlarged, same size (needed when
     // NeedsBicubic(); otherwise ignored). Pixels beyond the image edge repeat the edge. `beforeColor`, when given,
-    // receives the image as it is before Restore colors and Sharpen (the viewer recolours it at once on a change).
+    // receives the image as it is before Recover tones, Restore colors and Sharpen (the viewer recolours it at once on a change).
     // `place`: where the image lies in the whole picture.
     void ApplyOperations(PostOptions const& post, FloatImage& image, FloatImage const& bicubic, FloatImage* beforeColor = nullptr,
                          ImagePlace const& place = {});

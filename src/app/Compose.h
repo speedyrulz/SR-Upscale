@@ -5,7 +5,9 @@
 #pragma once
 
 #include "Engine.h"
+#include "ImageDecode.h"
 #include "ImageOps.h"
+#include "Sizes.h"
 
 #include <condition_variable>
 #include <cstdint>
@@ -23,6 +25,7 @@ namespace srup_app
         uint32_t x = 0, y = 0, w = 0, h = 0; // in displayed pixels (the result times the reduction)
         std::vector<uint8_t> bgra;           // w * h * 4
         std::vector<uint8_t> plain;          // the same area before Restore colors and Sharpen, when asked (else empty)
+        bool due = false;                    // one of those that make the picture whole (MainWindow: m_patchesDue)
     };
 
     // Composes the part of the result that `changed` (output pixels) affects, at `reduction` (1, or below 1 when the
@@ -36,11 +39,17 @@ namespace srup_app
     // at the size shown (fullWidth x fullHeight: the whole picture's, for a colorizer's chroma); the exact patches follow.
     void RecolorPlain(ColorStep const& color, uint8_t const* plain, size_t stride, int32_t fullWidth, int32_t fullHeight, AfterPatch& out);
 
+    // The part `region` of a source picture in `color`, whose chroma lies over that part: what the viewer shows where no
+    // tile is computed yet. At the source's own size (a very large one at a reduced level's), with its reduced levels.
+    // `placed` is where the region lies in the picture returned; nullptr when it does not fit in memory.
+    std::shared_ptr<ImagePyramid> ColorSource(ImagePyramid const& source, SourceRect const& region, ColorStep const& color, SourceRect& placed);
+
     // The whole result as 8-bit RGB (rows of width * 3 bytes), every tile present. Without operations it is the
     // engine's own final blend, byte for byte.
     EngineError ComposeResult(EngineJob const& job, PostOptions const& post, std::vector<uint8_t>& rgb, srup_cancel* cancel = nullptr);
 
-    // AdaIN's statistics (UI design 5.3): the input's own, and the model output's over the tiles present, sampled.
+    // AdaIN's statistics (UI design 5.3): the model output's over the tiles present, and the input's over the same area
+    // (with every tile present, the whole picture), sampled.
     ColorStats MeasureColorStats(EngineJob const& job);
 
     // One worker thread running functions in the order given: the viewer's patches must not overtake one another.

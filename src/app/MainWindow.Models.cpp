@@ -13,7 +13,31 @@ using namespace srup_app;
 
 namespace srup_app
 {
-    std::wstring DownloadName(DownloadFile const& f) { return std::wstring(Str(f.nameKey)); }
+    // Fits the messages' "The {0} ...": "INT8 model", "Vintage film adapter".
+    std::wstring DownloadName(DownloadFile const& f)
+    {
+        if (!f.name) return std::wstring(Str(f.nameKey));
+        return std::wstring(StrF(f.kind == DownloadKind::Adapter     ? L"PageNameAdapter"
+                                 : f.kind == DownloadKind::Colorizer ? L"PageNameColorizer"
+                                                                     : L"PageNameColorModel",
+                                 {f.name}));
+    }
+
+    // As the Color model list has it, under its group's heading.
+    std::wstring PageRowName(DownloadFile const& f) { return f.name ? std::wstring(f.name) : DownloadName(f); }
+
+    hstring PageGroupName(PageGroup group)
+    {
+        switch (group)
+        {
+        case PageGroup::Restore: return Str(L"GroupRestore");
+        case PageGroup::RestoreFast: return Str(L"GroupRestoreFast");
+        case PageGroup::Colorize: return Str(L"GroupColorize");
+        case PageGroup::ColorizeFast: return Str(L"GroupColorizeFast");
+        case PageGroup::Tones: return Str(L"GroupTones");
+        default: return {};
+        }
+    }
 
     // "INT8 model, 4.0 GB, about 6.6 GB of graphics memory": the three things to choose by (UI design 7).
     std::wstring DownloadChoiceText(DownloadFile const& f)
@@ -22,7 +46,7 @@ namespace srup_app
         return std::wstring(StrF(L"DownloadChoice", {DownloadName(f), FormatBytes(f.bytes), FormatBytes(f.deviceBytes)}));
     }
 
-    std::wstring DownloadNoteText(DownloadFile const& f) { return f.noteKey ? std::wstring(Str(f.noteKey)) : std::wstring(); }
+    std::wstring DownloadNoteText(DownloadFile const& f) { return f.note ? f.note : f.noteKey ? std::wstring(Str(f.noteKey)) : std::wstring(); }
 
     namespace
     {
@@ -103,6 +127,16 @@ namespace winrt::SRUpscale::implementation
 
         // A product token has no spaces: "SR-Upscale/0.1.0". Nothing about the user or the machine.
         std::wstring UserAgent() { return L"SR-Upscale/" + FromUtf8(kAppVersion); }
+
+        // The first name not taken: "tone-1.safetensors", "tone-1 (2).safetensors". Downloads replace no file they do not know.
+        std::wstring FreeName(std::wstring const& folder, std::wstring const& fileName)
+        {
+            std::wstring name = fileName;
+            size_t const dot = fileName.find_last_of(L'.');
+            for (int i = 2; i < 100 && GetFileAttributesW((folder + L"\\" + name).c_str()) != INVALID_FILE_ATTRIBUTES; ++i)
+                name = fileName.substr(0, dot) + L" (" + std::to_wstring(i) + L")" + fileName.substr(dot);
+            return name;
+        }
 
         bool SameFolder(std::wstring a, std::wstring b)
         {
@@ -259,6 +293,7 @@ namespace winrt::SRUpscale::implementation
 
     // Where a downloaded colorizer goes: res\colorize, where LoadColorModels lists them (no trailing backslash).
     std::wstring MainWindow::ColorizeFolder() const { return Ctx().exeDir + L"colorize"; }
+    std::wstring MainWindow::AdapterFolder() const { return Ctx().exeDir + L"adapters"; } // colour adapters likewise
 
     // Where a downloaded VAE goes: the VAE folder when one is settled or chosen, else the models folder (UI design 7).
     std::wstring MainWindow::VaeTarget() const
@@ -282,6 +317,12 @@ namespace winrt::SRUpscale::implementation
         if (std::string_view(f.id) == "taef1") return !m_catalog.tinyVae.path.empty();
         if (f.kind == DownloadKind::Vae) return !m_catalog.vae.path.empty();
         if (f.kind == DownloadKind::Colorizer) return m_colorizers && m_colorizers->Find(f.id);
+        if (f.kind == DownloadKind::Adapter) return m_adapters && m_adapters->Find(f.id);
+        if (f.kind == DownloadKind::ColorModel)
+        {
+            ColorModels::Entry const* const model = m_colorModels ? m_colorModels->Find(f.id) : nullptr; // the first one for an unknown id
+            return model && model->id == f.id;
+        }
         std::string_view const id = f.id;
         srup_variant const variant = id == "flash-int8" ? SRUP_VARIANT_FLASH : SRUP_VARIANT_4B;
         srup_precision const precision = id == "bf16" ? SRUP_PRECISION_BF16 : SRUP_PRECISION_INT8_CONVROT;
@@ -296,6 +337,50 @@ namespace winrt::SRUpscale::implementation
         return m_downloader->Find(DownloadKey(f));
     }
 
+    // An adapter runs on any 4B model: with one there, the model it names is not needed too.
+    DownloadFile const* MainWindow::Needed(DownloadFile const& f) const
+    {
+        DownloadFile const* need = f.needs ? FindDownload(f.needs) : nullptr;
+        if (!need || Installed(*need)) return nullptr;
+        if (f.kind == DownloadKind::Adapter && std::any_of(m_catalog.transformers.begin(), m_catalog.transformers.end(),
+                                                           [](ModelFile const& m) { return m.info.variant == SRUP_VARIANT_4B; }))
+            return nullptr;
+        return need;
+    }
+
+    // The project's page, read when its list is opened and never before: the application goes online only when asked.
+    void MainWindow::ReadPage()
+    {
+        if (m_page.state == PageState::Reading || !m_engine) return;
+        m_page.state = PageState::Reading;
+        if (!m_pageReader)
+        {
+            wchar_t host[256]{}; // for tests: a server that answers like the page's
+            DWORD const n = GetEnvironmentVariableW(L"SRUP_MODEL_PAGE", host, DWORD(std::size(host)));
+            m_pageReader = std::make_shared<ModelPage>(UserAgent(), n > 0 && n < std::size(host) ? std::wstring(host) : L"https://huggingface.co");
+        }
+        [](winrt::weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, std::shared_ptr<ModelPage> reader) -> winrt::fire_and_forget {
+            co_await winrt::resume_background();
+            auto const listing = std::make_shared<PageListing>(reader->Read(Ctx().engine));
+            dispatcher.TryEnqueue([weak, listing] {
+                auto self = weak.get();
+                if (!self || self->m_closing) return;
+                PageView& page = self->m_page;
+                page.state = listing->ok ? PageState::Ready : PageState::Failed;
+                page.error = listing->error;
+                if (listing->ok)
+                {
+                    page.newer = listing->newer;
+                    page.files.clear();
+                    for (PageFile const& f : listing->files) page.files.push_back(&AddPageFile(f));
+                    self->UpdateColorUi(); // names of what is not installed
+                }
+                self->NotifyModelsListener(false);
+            });
+        }(get_weak(), DispatcherQueue(), m_pageReader);
+        NotifyModelsListener(false);
+    }
+
     std::vector<DownloadFile const*> MainWindow::OfferedUpscalers(bool firstRunOnly) const
     {
         std::vector<DownloadFile const*> out;
@@ -304,9 +389,9 @@ namespace winrt::SRUpscale::implementation
         return out;
     }
 
-    // A model is saved into the models folder, the VAE into the VAE folder, a colorizer into the application's own
-    // colorize\ folder (made if missing); a model also fetches the file it needs (the VAE) when none is found, first,
-    // since it is small (UI design 7).
+    // A model is saved into the models folder, the VAE into the VAE folder, a file of the page into the application's own
+    // folder for its kind (made if missing). What the file needs and is missing (a model: the VAE; an adapter: a 4B
+    // model) comes with it, first (UI design 7).
     void MainWindow::StartDownload(DownloadFile const& f)
     {
         if (!m_downloader)
@@ -320,18 +405,23 @@ namespace winrt::SRUpscale::implementation
             Downloader::Request r;
             r.key = DownloadKey(o);
             r.url = o.url;
-            r.folder = o.kind == DownloadKind::Vae ? VaeTarget() : o.kind == DownloadKind::Colorizer ? ColorizeFolder() : Ctx().ModelsFolder();
-            r.fileName = o.fileName;
+            bool const own = o.group != PageGroup::None;
+            r.folder = o.kind == DownloadKind::Vae          ? VaeTarget()
+                       : o.kind == DownloadKind::Colorizer  ? ColorizeFolder()
+                       : o.kind == DownloadKind::Adapter    ? AdapterFolder()
+                       : o.kind == DownloadKind::ColorModel ? Ctx().exeDir + L"color"
+                                                            : Ctx().ModelsFolder();
+            r.fileName = own ? FreeName(r.folder, o.fileName) : std::wstring(o.fileName);
             r.bytes = o.bytes;
             r.sha256 = o.sha256;
-            // The same rule as the scan (RescanModels); the colorize folder is the application's own.
-            r.createFolder = o.kind == DownloadKind::Colorizer || Ctx().IsDefaultModelsFolder(r.folder);
+            // The same rule as the scan (RescanModels); the page's files go to the application's own folders.
+            r.createFolder = own || Ctx().IsDefaultModelsFolder(r.folder);
             return r;
         };
-        if (DownloadFile const* need = f.needs ? FindDownload(f.needs) : nullptr; need && !Installed(*need))
+        if (DownloadFile const* need = Needed(f))
         {
             auto st = DownloadState(*need);
-            if (!st || st->state != Downloader::State::Done) m_downloader->Start(request(*need));
+            if (!st || st->state == Downloader::State::Paused || st->state == Downloader::State::Failed) StartDownload(*need); // and what that needs
         }
         m_downloader->Start(request(f));
     }
@@ -354,12 +444,30 @@ namespace winrt::SRUpscale::implementation
         if (!removed && s.state == Downloader::State::Done)
         {
             m_downloader->Forget(s.key); // its row goes; the file is now in the list
-            if (f.kind == DownloadKind::Colorizer)
+            if (f.group != PageGroup::None)
             {
-                // Listed under Color model at once; it loads on the card at its first use.
-                ShowMessage(StrF(L"MsgColorizerDownloaded", {DownloadName(f)}), InfoBarSeverity::Success);
-                if (m_colorizers) m_colorizers->Scan(Ctx().engine, ColorizeFolder() + L"\\");
+                // Listed under Color model (or in use by Recover tones) at once; it loads on the card at its first use.
+                if (m_colorizers && f.kind == DownloadKind::Colorizer) m_colorizers->Scan(Ctx().engine, ColorizeFolder() + L"\\");
+                if (m_adapters && f.kind == DownloadKind::Adapter) m_adapters->Scan(Ctx().engine, AdapterFolder() + L"\\");
+                if (m_colorModels && f.kind == DownloadKind::ColorModel)
+                {
+                    auto models = std::make_shared<ColorModels>(); // a new list: other threads read the one there
+                    models->Load(Ctx().engine, Ctx().exeDir + L"color\\");
+                    m_earlierColorModels.push_back(std::exchange(m_colorModels, models));
+                }
+                Adapters::Entry const* const tone = f.group == PageGroup::Tones ? InstalledTone() : nullptr;
+                if (tone && tone->info.id != std::string_view(f.id))
+                    ShowMessage(StrF(L"MsgToneSuperseded", {to_hstring(f.id), to_hstring(tone->info.id)}), InfoBarSeverity::Informational);
+                else if (tone)
+                    ShowMessage(StrF(Ctx().settings.options.tone ? L"MsgToneInUse" : L"MsgToneDownloaded", {to_hstring(f.id)}), InfoBarSeverity::Success);
+                else ShowMessage(StrF(L"MsgColorizerDownloaded", {DownloadName(f)}), InfoBarSeverity::Success);
                 UpdateColorUi();
+                if (f.group == PageGroup::Tones) OnToneChanged(); // a later version replaces the one before it at once
+                else
+                {
+                    EnsureColorEstimate(m_current); // the one a restored result asked for: in use from now on
+                    OnPostOptionsChanged(true);
+                }
                 UpdateDownloadUi();
                 NotifyModelsListener(true);
                 return;
@@ -403,7 +511,7 @@ namespace winrt::SRUpscale::implementation
         default:
             // The target cannot be written to: the application's own models folder instead (UI design 7).
             text = StrF(L"MsgDownloadCannotWrite", {name, s.folder, s.detail});
-            if (f.kind != DownloadKind::Colorizer && !SameFolder(s.folder, Ctx().DefaultModelsFolder()))
+            if (f.group == PageGroup::None && !SameFolder(s.folder, Ctx().DefaultModelsFolder()))
                 actions.push_back({Str(L"UseAppModelsFolder"), [this, &f] {
                                        if (f.kind == DownloadKind::Vae) ChangeVaeFolder(Ctx().DefaultModelsFolder());
                                        else ChangeModelsFolder(L"");

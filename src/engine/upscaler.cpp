@@ -19,13 +19,10 @@ namespace {
 
 constexpr int kTile = 1024;  // output tile edge (128 x 128 latent)
 
-struct CubicTaps {
-    int idx[4];
-    float w[4];
-};
-
 float cubic1(float x, float A) { return ((A + 2) * x - (A + 3)) * x * x + 1; }
 float cubic2(float x, float A) { return ((A * x - 5 * A) * x + 8 * A) * x - 4 * A; }
+
+}  // namespace
 
 // PyTorch HelperInterpCubic::compute_indices_weights (align_corners = false, no explicit scale)
 std::vector<CubicTaps> cubic_taps(int in, int out) {
@@ -48,6 +45,8 @@ std::vector<CubicTaps> cubic_taps(int in, int out) {
     }
     return taps;
 }
+
+namespace {
 
 template <typename F>
 void parallel_rows(int rows, F&& fn) {

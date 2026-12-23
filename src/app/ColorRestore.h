@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "EngineApi.h"
+#include "ImageOps.h"
 #include "Settings.h"
 
 namespace srup_app
@@ -50,7 +51,13 @@ namespace srup_app
 
     // The record's "color_restore" object in the application's options: {"mode": "never"} when off, otherwise
     // {"mode": ..., "model": ..., "weight": <the weight applied>, "keep_tint": ...}.
-    std::string ColorRecordJson(ColorRestoreMode mode, std::string const& modelId, double weight, double keepTint);
+    // With a restoration adapter (Adapters.h), `adapter` its fields: also {"recipe": ..., "recipe_version": ..., "sha256": ...}, and
+    // `afterTone`: with "after_tone": true, made of the picture with its tones recovered.
+    std::string ColorRecordJson(ColorRestoreMode mode, std::string const& modelId, double weight, double keepTint,
+                                AdapterFields const* adapter = nullptr, bool afterTone = false);
+    // The record's "tone" object: {"model": ..., "highlights": ..., "shadows": ..., "recipe": ..., "recipe_version": ..., "sha256": ...}.
+    // "before_upscale": true, for earlier builds laid the tones on the finished upscale.
+    std::string ToneRecordJson(AdapterFields const& adapter, double highlights, double shadows);
 
     // The colour models of a folder, loaded on the CPU (device -1): no CUDA context, no GPU memory, nothing to release
     // before a device is. Loaded once; the list does not change while the application runs.

@@ -220,6 +220,7 @@ namespace winrt::SRUpscale::implementation
         // Tree copies found beside their sources were not scanned: said in the status line, ahead of the estimate,
         // until the next add or run.
         m_scanNote.clear();
+        m_runNote.clear();
         if (!plan.copies.empty())
             m_scanNote = plan.copies.size() == 1 ? std::wstring(StrF(L"StatusCopyLeftOut", {FileName(plan.copies.front())}))
                                                  : std::wstring(StrF(L"StatusCopiesLeftOut", {std::to_wstring(plan.copies.size())}));
@@ -232,6 +233,7 @@ namespace winrt::SRUpscale::implementation
             ClosePlayer();
             m_videoSources.clear();
             StopPreview();
+            StopColoring();
             m_work.clear(); // the tiles of the files replaced
             m_sizeById.clear();
             m_current = 0;
@@ -242,6 +244,7 @@ namespace winrt::SRUpscale::implementation
         else if (m_current == 0 && !added.empty()) ShowItem(added.front()); // joined an empty queue
         UpdateQueueSummary();
         UpdateRunEstimate();
+        LoadForFiles();
     }
 
     void MainWindow::OnIncludeSkippedClick(IInspectable const&, RoutedEventArgs const&)
@@ -250,6 +253,7 @@ namespace winrt::SRUpscale::implementation
         RefreshQueueRows();
         if (m_current == 0 && !added.empty()) ShowItem(added.front());
         UpdateQueueSummary();
+        LoadForFiles();
     }
 
     // ---- the queue list ----------------------------------------------------------------------------------------
@@ -264,7 +268,15 @@ namespace winrt::SRUpscale::implementation
         case ItemState::Waiting: return Str(L"QueueStateWaiting");
         case ItemState::Decoding: return Str(L"QueueStateDecoding");
         case ItemState::Decoded: return Str(L"QueueStateDecoded");
-        case ItemState::Running: return StrF(L"QueueStateTile", {std::to_wstring(item.tileDone), std::to_wstring(item.tileCount)});
+        case ItemState::Running:
+            if (ColorRun const* c = PassOf(item.id); c && (item.tileDone == 0 || item.tileDone == item.tileCount))
+            {
+                Adapters::Entry const* const adapter = m_adapters->Find(c->adapter);
+                return Str(adapter && adapter->info.kind == SRUP_ADAPTER_TONE ? L"QueueStateTones" : L"QueueStateRestoring");
+            }
+            if (ColorRun const* c = ColoringOf(item.id))
+                return c->done < 1 ? Str(L"QueueStateColoring") : StrF(L"QueueStateColoringTile", {std::to_wstring(c->done - 1), std::to_wstring(c->total - 1)});
+            return StrF(L"QueueStateTile", {std::to_wstring(item.tileDone), std::to_wstring(item.tileCount)});
         case ItemState::Saving: return Str(L"QueueStateSaving");
         case ItemState::Saved:
         {
@@ -516,6 +528,7 @@ namespace winrt::SRUpscale::implementation
                 m_pipeline.Removed(id);
                 m_sizeById.erase(id);
                 if (id == m_previewItem) StopPreview();
+                StopColoringOf(id);
                 m_work.erase(id);
                 if (id == m_playerItem) ClosePlayer();
                 m_videoSources.erase(id);
@@ -538,6 +551,7 @@ namespace winrt::SRUpscale::implementation
         m_pipeline.Removed(id);
         m_sizeById.erase(id);
         if (id == m_previewItem) StopPreview();
+        StopColoringOf(id);
         m_work.erase(id);
         if (id == m_playerItem) ClosePlayer();
         m_videoSources.erase(id);
@@ -574,8 +588,10 @@ namespace winrt::SRUpscale::implementation
         if (previous != id)
         {
             if (previous == m_previewItem) StopPreview();
+            StopColoring([previous](ColorRun const& c) { return c.item == previous && c.waiters.empty(); }); // as a preview
             ReleaseWork(previous);
         }
+        ResetHistory(id);
         QueueItem* item = m_queue.Find(id);
         UpdateVideoUi();
         if (m_playerItem != 0 && (!item || id != m_playerItem)) ClosePlayer();

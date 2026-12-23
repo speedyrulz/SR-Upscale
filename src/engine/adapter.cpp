@@ -1,0 +1,195 @@
+#include "adapter.h"
+
+#include <cmath>
+#include <set>
+#include <stdexcept>
+
+#include "json.h"
+#include "tiling.h"
+
+namespace srup {
+
+namespace {
+
+constexpr int kFormat = 1;
+constexpr const char* kArch = "kandinsky-imagesr-2.0-4b";
+
+struct KnownRecipe {
+    const char* name;
+    AdapterKind kind;
+    int version;  // the newest this program runs
+};
+constexpr KnownRecipe kRecipes[] = {
+    {"colorize-two-pass", AdapterKind::Colorize, 1},
+    {"tone-fields", AdapterKind::Tone, 1},
+    {"restore-guided", AdapterKind::Restore, 1},
+};
+
+std::string meta(const SafeTensors& st, const std::string& key) {
+    const auto it = st.metadata().find(key);
+    return it == st.metadata().end() ? std::string() : it->second;
+}
+
+[[noreturn]] void bad(const std::string& what) { throw std::runtime_error("adapter: " + what); }
+[[noreturn]] void unknown(const std::string& what) { throw AdapterUnsupported("adapter: " + what); }
+
+// A JSON object read key by key: a key nobody asked for is an error, so nothing the file says is ignored.
+class Fields {
+public:
+    Fields(const Json& j, std::string where) : j_(j), where_(std::move(where)) {
+        if (!j.is_object()) bad(where_ + " is not a JSON object");
+    }
+    double number(const std::string& key, double lo, double hi) {
+        const Json& v = get(key);
+        if (!v.is_number() || !(v.number() >= lo && v.number() <= hi))
+            unknown(where_ + "." + key + " is outside what this version can run");
+        return v.number();
+    }
+    int whole(const std::string& key, int lo, int hi) {
+        const double v = number(key, lo, hi);
+        if (v != std::floor(v)) unknown(where_ + "." + key + " must be a whole number");
+        return static_cast<int>(v);
+    }
+    std::string text(const std::string& key) {
+        const Json& v = get(key);
+        if (!v.is_string()) bad(where_ + "." + key + " is not a text");
+        return v.str();
+    }
+    const Json& get(const std::string& key) {
+        seen_.insert(key);
+        const Json* v = j_.find(key);
+        if (!v) bad(where_ + " has no \"" + key + "\"");
+        return *v;
+    }
+    void done() const {
+        for (const auto& [k, v] : j_.object())
+            if (!seen_.count(k)) unknown(where_ + " has the entry \"" + k + "\", which this version does not know");
+    }
+
+private:
+    const Json& j_;
+    std::string where_;
+    std::set<std::string> seen_;
+};
+
+Json parse(const std::string& text, const char* what) {
+    try {
+        return Json::parse(text);
+    } catch (const std::exception& e) {
+        bad(std::string("the metadata \"") + what + "\" cannot be read: " + e.what());
+    }
+}
+
+AdapterRecipe read_recipe(const std::string& text) {
+    if (text.empty()) bad("the file has no recipe");
+    const Json j = parse(text, "recipe");
+    AdapterRecipe r;
+    Fields f(j, "recipe");
+    r.name = f.text("name");
+    const KnownRecipe* known = nullptr;
+    for (const KnownRecipe& k : kRecipes)
+        if (r.name == k.name) known = &k;
+    if (!known) unknown("the recipe \"" + r.name + "\" needs another version of the program");
+    r.kind = known->kind;
+    r.version = f.whole("version", 1, 1 << 20);
+    if (r.version > known->version)
+        unknown("version " + std::to_string(r.version) + " of the recipe \"" + r.name + "\" needs a newer version of the program");
+    r.strength = static_cast<float>(f.number("strength", 0.0, 4.0));
+    if (!r.two_passes()) {
+        Fields pass(f.get("pass"), "recipe.pass");
+        r.first_t = static_cast<float>(pass.number("t", 1e-6, 1.0));
+        r.first_long_side = pass.whole("long_side", 256, kFitCeiling);
+        pass.done();
+    }
+    if (r.kind == AdapterKind::Tone) {
+        // two numbers between which something fades in
+        auto between = [](const char* key, Fields& g, double& from, double& to) {
+            from = g.number("from", 0.0, 50.0), to = g.number("to", 0.0, 50.0);
+            if (!(to > from)) unknown(std::string("recipe.") + key + ".to must be above " + key + ".from");
+        };
+        Fields changes(f.get("changes"), "recipe.changes");
+        between("changes", changes, r.tone.from, r.tone.to);
+        r.tone.radius = changes.whole("radius", 1, 64);
+        changes.done();
+        Fields lay(f.get("lay"), "recipe.lay");
+        r.tone.lay_radius = lay.whole("radius", 1, 16);
+        lay.done();
+        Fields color(f.get("color"), "recipe.color");
+        between("color", color, r.tone.color_from, r.tone.color_to);
+        color.done();
+        f.done();
+        return r;
+    }
+    if (r.kind == AdapterKind::Restore) {
+        Fields curve(f.get("curve"), "recipe.curve");
+        r.restore.steps = curve.whole("steps", 9, 129);
+        curve.done();
+        Fields guide(f.get("guide"), "recipe.guide");
+        r.restore.radius = guide.whole("radius", 4, 256);
+        r.restore.eps = guide.number("eps", 0.5, 50.0);
+        r.restore.remainder = guide.whole("remainder", 0, 64);
+        guide.done();
+        r.restore.saturation = f.number("saturation", 0.5, 2.0);
+        f.done();
+        return r;
+    }
+    Fields first(f.get("first"), "recipe.first");
+    r.first_t = static_cast<float>(first.number("t", 1e-6, 1.0));
+    r.first_long_side = first.whole("long_side", 256, kFitCeiling);
+    first.done();
+    Fields tiles(f.get("tiles"), "recipe.tiles");
+    r.tile_t = static_cast<float>(tiles.number("t", 1e-6, 1.0));
+    r.tile_side = tiles.whole("side", kFitFloor, kFitCeiling);
+    r.tile_overlap = tiles.whole("overlap", 16, r.tile_side / 2);
+    r.min_long_side = tiles.whole("min_long_side", 0, 1 << 16);
+    tiles.done();
+    Fields keep(f.get("keep_broad"), "recipe.keep_broad");
+    r.keep_sigma = keep.number("sigma", 8.0, 1024.0);
+    r.keep_gain = keep.number("gain", 0.1, 10.0);
+    keep.done();
+    f.done();
+    return r;
+}
+
+}  // namespace
+
+AdapterInfo read_adapter_info(const SafeTensors& st) {
+    if (meta(st, "srup.kind") != "adapter") bad("not an adapter file (its metadata srup.kind is not \"adapter\")");
+    const std::string format = meta(st, "srup.format");
+    if (format != std::to_string(kFormat)) unknown("format \"" + format + "\" needs a newer version of the program");
+    const std::string arch = meta(st, "srup.arch");
+    if (arch != kArch) unknown("made for the model \"" + arch + "\", not for " + kArch);
+
+    AdapterInfo a;
+    a.id = meta(st, "id");
+    if (a.id.empty() || a.id.size() > 63 ||
+        a.id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") != std::string::npos)
+        bad("the id must be 1 to 63 of the characters A-Z a-z 0-9 . _ -");
+    a.name = meta(st, "name");
+    if (a.name.empty()) a.name = a.id;
+    a.description = meta(st, "description");
+    a.base_model = meta(st, "base_model");
+    a.license = meta(st, "license");
+    a.recipe = read_recipe(meta(st, "recipe"));
+
+    const std::string alphas = meta(st, "alphas");
+    if (alphas.empty()) bad("the file has no alphas");
+    const Json j = parse(alphas, "alphas");
+    if (!j.is_object() || j.object().empty()) bad("the metadata \"alphas\" is not a list of layers");
+    for (const auto& [layer, v] : j.object()) {
+        if (!v.is_number() || !(v.number() > 0.0 && v.number() <= 65536.0)) bad("the alpha of " + layer + " is not a positive number");
+        for (const char* half : {".lora_A.weight", ".lora_B.weight"})
+            if (!st.has(layer + half)) bad("the tensor " + layer + half + " is missing");
+        a.alphas[layer] = v.number();
+    }
+    for (const auto& [name, t] : st.tensors()) {
+        const size_t p = name.rfind(".lora_");
+        if (p == std::string::npos || (name.compare(p, std::string::npos, ".lora_A.weight") != 0 &&
+                                       name.compare(p, std::string::npos, ".lora_B.weight") != 0))
+            bad("the tensor " + name + " is not part of an adapter this version knows");
+        if (!a.alphas.count(name.substr(0, p))) bad("the layer " + name.substr(0, p) + " has no alpha");
+    }
+    return a;
+}
+
+}  // namespace srup
