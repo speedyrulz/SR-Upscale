@@ -11,7 +11,7 @@ namespace winrt::SRUpscale::implementation
     {
         BeforeAfterDivider();
 
-        // 0 is the left edge (all "after"), 1 the right edge (all "before").
+        // 0 is the left edge, 1 the right edge.
         double Position() const { return m_position; }
         void Position(double value);
         // Where the divider may go, as fractions of the width (the picture's edges); the position is kept inside.

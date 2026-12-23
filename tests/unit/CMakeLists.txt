@@ -32,6 +32,7 @@ add_executable(srup_unit_cpu
     # app sources that need no WinRT (compiled the way SRUpscale.vcxproj compiles them)
     ${SRUP_ROOT}/src/app/Settings.cpp
     ${SRUP_ROOT}/src/app/Engine.cpp
+    ${SRUP_ROOT}/src/app/ImageOps.cpp
     ${SRUP_ROOT}/src/app/EngineApi.cpp
     ${SRUP_ROOT}/src/app/CrashLog.cpp
     ${SRUP_ROOT}/src/app/Gpus.cpp

@@ -65,6 +65,12 @@ namespace srup_app
         }
     }
 
+    std::string SafetensorsMetadata(std::wstring const& path, std::string_view key)
+    {
+        JsonValue metadata;
+        return ReadMetadata(path, metadata) ? StringOf(metadata, key) : std::string();
+    }
+
     double ColorizeWeight(ColorRestoreMode mode, double residue)
     {
         if (mode == ColorRestoreMode::Never) return 0.0;
@@ -73,17 +79,40 @@ namespace srup_app
         return std::clamp((kColorizeNone - residue) / (kColorizeNone - kColorizeAll), 0.0, 1.0);
     }
 
-    std::string ColorizeRecordJson(std::string const& modelId, double strength, ChromaPlanes const& chroma, double tone)
+    std::string ColorizeRecordJson(std::string const& modelId, double strength, ChromaPlanes const& chroma, bool afterTone, double tone)
     {
+        char const* const end = afterTone ? ", \"after_tone\": true}" : "}";
         double const s = std::round(std::clamp(strength, 0.0, 1.0) * 10000.0) / 10000.0;
+        if (!chroma.recipe.empty())
+            return "{\"model\": " + JsonString(modelId) + ", \"strength\": " + Number(s) + ", \"recipe\": " + JsonString(chroma.recipe) +
+                   ", \"recipe_version\": " + std::to_string(chroma.recipeVersion) + ", \"tiles\": " + std::to_string(chroma.tiles) +
+                   ", \"sha256\": " + JsonString(chroma.sha256) + end;
         double const t = std::round(std::clamp(tone, 0.0, 1.0) * 10000.0) / 10000.0;
         return "{\"model\": " + JsonString(modelId) + ", \"strength\": " + Number(s) + ", \"tone\": " + Number(t) +
                ", \"local\": " + (chroma.local ? "1" : "0") +
                (chroma.local ? ", \"local_batch\": " + std::to_string(chroma.localBatch) : std::string()) +
-               (chroma.localSkipped ? ", \"local_skipped\": \"memory\"" : "") + "}";
+               (chroma.localSkipped ? ", \"local_skipped\": \"memory\"" : "") + end;
     }
 
     Colorizers::~Colorizers() { Release(); }
+
+    bool Colorizers::Identify(std::wstring const& path, Entry& e, bool* newer)
+    {
+        JsonValue metadata;
+        if (!ReadMetadata(path, metadata) || StringOf(metadata, "srup.kind") != "colorize") return false;
+        // As the engine's loader has it (src/engine/colorize.cpp).
+        if (StringOf(metadata, "srup.format") != "1" || StringOf(metadata, "srup.arch") != "ddcolor-l")
+        {
+            if (newer) *newer = true;
+            return false;
+        }
+        e.path = path;
+        e.id = StringOf(metadata, "id");
+        e.name = StringOf(metadata, "name");
+        e.description = StringOf(metadata, "description");
+        if (e.name.empty()) e.name = e.id;
+        return !e.id.empty() && e.id.size() <= 63;
+    }
 
     size_t Colorizers::Scan(EngineApi const& api, std::wstring const& folder)
     {
@@ -105,15 +134,8 @@ namespace srup_app
         for (auto const& n : names)
         {
             Entry e;
-            e.path = folder + n;
-            JsonValue metadata;
-            if (!ReadMetadata(e.path, metadata) || StringOf(metadata, "srup.kind") != "colorize") continue;
-            e.id = StringOf(metadata, "id");
-            e.name = StringOf(metadata, "name");
-            e.description = StringOf(metadata, "description");
-            if (e.name.empty()) e.name = e.id;
-            bool const duplicate = std::any_of(m_entries.begin(), m_entries.end(), [&](Entry const& o) { return o.id == e.id; });
-            if (e.id.empty() || e.id.size() > 63 || duplicate) continue;
+            if (!Identify(folder + n, e)) continue;
+            if (std::any_of(m_entries.begin(), m_entries.end(), [&](Entry const& o) { return o.id == e.id; })) continue;
             std::lock_guard<std::mutex> guard(m_lock); // a prediction holds an entry's path
             m_entries.push_back(std::move(e));
         }

@@ -363,10 +363,44 @@ namespace srup_app
         if (post.sharpen > 0) Sharpen(image, post.sharpenMethod, float(post.sharpen));
     }
 
+    void ApplyToneStep(ToneStep const& tone, float* rgb, int32_t width, int32_t height, ImagePlace const& place)
+    {
+        if (!tone.Active() || !rgb || width < 1 || height < 1) return;
+        AdapterFields const& f = *tone.fields;
+        srup_tone_apply_options to{};
+        to.size = sizeof(to);
+        to.highlights = float(tone.highlights);
+        to.shadows = float(tone.shadows);
+        to.tint = f.ownTint ? &f.tint : nullptr;
+        to.x = place.x;
+        to.y = place.y;
+        to.full_width = place.fullWidth;
+        to.full_height = place.fullHeight;
+        to.color_from = f.info.numbers[4];
+        to.color_to = f.info.numbers[5];
+        tone.apply(f.planes.data(), f.width, f.height, &to, rgb, width, height);
+    }
+
     void ApplyColorStep(ColorStep const& color, float* rgb, int32_t width, int32_t height, ImagePlace const& place)
     {
-        if (!color.Active() || !rgb || width < 1 || height < 1) return;
+        if (!rgb || width < 1 || height < 1) return;
+        ApplyToneStep(color.tone, rgb, width, height, place);
+        if (!color.Colors()) return;
         size_t const n = size_t(width) * height;
+        if (color.restore)
+        {
+            AdapterFields const& f = *color.restored;
+            srup_restore_apply_options ro{};
+            ro.size = sizeof(ro);
+            ro.weight = float(std::clamp(color.weight, 0.0, 1.0));
+            ro.keep_tint = float(std::clamp(color.keepTint, 0.0, 1.0));
+            ro.x = place.x;
+            ro.y = place.y;
+            ro.full_width = place.fullWidth;
+            ro.full_height = place.fullHeight;
+            color.restore(f.planes.data(), f.width, f.height, &f.curve, &ro, rgb, width, height);
+            return;
+        }
         if (!color.colorize)
         {
             srup_color_apply_options co{};
@@ -389,6 +423,8 @@ namespace srup_app
         co.y = place.y;
         co.full_width = place.fullWidth;
         co.full_height = place.fullHeight;
+        std::shared_lock<std::shared_mutex> reading;
+        if (color.guard) reading = std::shared_lock(*color.guard);
         if (color.colorize(color.chroma->ab.data(), color.chroma->width, color.chroma->height, &co, rgb, width, height) != SRUP_OK)
         {
             if (!original.empty()) std::copy(original.begin(), original.end(), rgb);

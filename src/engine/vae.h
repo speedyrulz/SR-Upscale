@@ -66,6 +66,7 @@ public:
     ~Vae();
 
     const VaeInfo& info() const { return info_; }
+    bool tiny() const { return tiny_ != nullptr; }  // a TAEF1 file
     VaePrecision precision() const { return f16_ ? VaePrecision::Fp16 : VaePrecision::Bf16; }
 
     // rgb: device fp32 planar [3, H, W] in [0,1] (H, W multiples of 8).

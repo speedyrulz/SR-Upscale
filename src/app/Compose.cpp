@@ -211,6 +211,51 @@ namespace srup_app
         }
     }
 
+    std::shared_ptr<ImagePyramid> ColorSource(ImagePyramid const& source, SourceRect const& region, ColorStep const& color, SourceRect& placed)
+    {
+        if (source.levels.empty() || region.w <= 0 || region.h <= 0) return nullptr;
+        size_t level = 0;
+        for (double area = region.w * region.h; area > 16e6 && level + 1 < source.levels.size(); area /= 4) ++level;
+        HostImage const& s = source.levels[level];
+        double const fx = double(s.w) / source.Width(), fy = double(s.h) / source.Height();
+        uint32_t const x0 = uint32_t(std::clamp(std::floor(region.x * fx), 0.0, s.w - 1.0)), y0 = uint32_t(std::clamp(std::floor(region.y * fy), 0.0, s.h - 1.0));
+        uint32_t const x1 = uint32_t(std::clamp(std::ceil((region.x + region.w) * fx), x0 + 1.0, double(s.w)));
+        uint32_t const y1 = uint32_t(std::clamp(std::ceil((region.y + region.h) * fy), y0 + 1.0, double(s.h)));
+        placed = {region.x * fx - x0, region.y * fy - y0, region.w * fx, region.h * fy};
+        try
+        {
+            auto out = std::make_shared<ImagePyramid>();
+            HostImage& d = out->levels.emplace_back();
+            if (!d.Allocate(x1 - x0, y1 - y0)) return nullptr;
+            constexpr uint32_t kBand = 512;
+            for (uint32_t y = 0; y < d.h; y += kBand)
+            {
+                AfterPatch band;
+                band.y = y;
+                band.w = d.w;
+                band.h = std::min(kBand, d.h - y);
+                RecolorPlain(color, s.Row(y0 + y) + size_t(x0) * 4, s.stride, int32_t(d.w), int32_t(d.h), band);
+                for (uint32_t i = 0; i < band.h; ++i)
+                {
+                    uint8_t const* from = s.Row(y0 + y + i) + size_t(x0) * 4;
+                    uint8_t const* colored = band.bgra.data() + size_t(i) * d.w * 4;
+                    uint8_t* to = d.Row(y + i);
+                    for (uint32_t x = 0; x < d.w; ++x)
+                    {
+                        uint8_t const a = from[x * 4 + 3]; // as transparent as the source
+                        for (int c = 0; c < 3; ++c) to[x * 4 + c] = std::min(colored[x * 4 + c], a);
+                        to[x * 4 + 3] = a;
+                    }
+                }
+            }
+            return BuildPyramid(*out, 512, [] { return false; }) ? out : nullptr;
+        }
+        catch (std::bad_alloc const&)
+        {
+            return nullptr;
+        }
+    }
+
     EngineError ComposeResult(EngineJob const& job, PostOptions const& post, std::vector<uint8_t>& rgb, srup_cancel* cancel)
     {
         srup_grid const& g = job.Grid();
@@ -258,11 +303,31 @@ namespace srup_app
         srup_image const* image = job.Image().get();
         int32_t const iw = api.srup_image_width(image), ih = api.srup_image_height(image);
         uint8_t const* rgb = api.srup_image_rgb8(image);
+        srup_grid const& g = job.Grid();
+        // With only some tiles present the original is measured where they are: one tile's colours stretched to the
+        // whole picture's would be wrong everywhere (a dark tile makes the picture burn out).
+        std::vector<srup_rect> present;
+        for (int32_t i = 0; i < g.tile_count; ++i)
+        {
+            if (!job.TileDone(i)) continue;
+            srup_tile_info info{};
+            info.size = sizeof(info);
+            if (api.srup_grid_tile(&g, i, 0, &info) == SRUP_OK) present.push_back(info.visible);
+        }
+        if (present.empty()) return st;
+        bool const whole = int32_t(present.size()) == g.tile_count;
+        auto const measured = [&](int32_t x, int32_t y) {
+            int32_t const ox = x * g.scale, oy = y * g.scale;
+            return std::any_of(present.begin(), present.end(), [&](srup_rect const& r) {
+                return ox >= r.x && ox < r.x + r.width && oy >= r.y && oy < r.y + r.height;
+            });
+        };
         double sum[3]{}, sq[3]{};
         double count = 0;
         for (int32_t y = 0; y < ih; y += 4)
             for (int32_t x = 0; x < iw; x += 4)
             {
+                if (!whole && !measured(x, y)) continue;
                 uint8_t const* p = rgb + (size_t(y) * iw + x) * 3;
                 for (int c = 0; c < 3; ++c)
                 {
@@ -283,7 +348,6 @@ namespace srup_app
 
         // The model's output: every 8th row of the result, where a computed tile covers it. Blended in bands: Flash's
         // blend reads 31 rows around each region, so row by row it would cost many times the whole picture's.
-        srup_grid const& g = job.Grid();
         constexpr int32_t kBand = 512;
         size_t const w = size_t(g.output_width);
         std::vector<float> band(w * std::min(kBand, g.output_height) * 3);

@@ -70,6 +70,11 @@ void write_struct(T* out, const T& v) {
     out->size = sz;
 }
 
+// Opens an adapter file and reads its header, with the statuses of srup_adapter_identify.
+class SafeTensors;
+struct AdapterInfo;
+AdapterInfo open_adapter(const wchar_t* path, SafeTensors& st);
+
 }  // namespace srup
 
 struct srup_cancel {

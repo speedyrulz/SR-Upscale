@@ -1,0 +1,369 @@
+// Earlier versions of the picture shown, for a quick comparison (Settings.h: earlierVersions): the upscale made with other
+// settings stays in host memory with the tiles it has and its colours, finished or as far as they came, and is there again,
+// at once, when the settings come back to it. And undo and redo of the settings (Ctrl+Z, Ctrl+Y), which step through them.
+// Only for the picture shown: all of it goes with another file, a video or a run over several files. Videos and their
+// stills have none.
+#include "pch.h"
+#include "MainWindow.xaml.h"
+
+#include "AppContext.h"
+#include "MemoryCheck.h"
+
+using namespace winrt;
+using namespace Microsoft::UI::Xaml;
+using namespace Microsoft::UI::Xaml::Controls;
+using namespace srup_app;
+
+namespace winrt::SRUpscale::implementation
+{
+    namespace
+    {
+        // Host memory a result takes beside its tiles, per pixel: 6 to compose and save it (measured: 160 MB for 27 megapixels),
+        // 8 for the side on screen and what the colours are laid on, 8 for a colour adapter's colours.
+        constexpr uint64_t kResultBytes = 24;
+
+        uint64_t InputBytes(srup_grid const& g) // of a job: its padded copy (float), and the picture itself, also healed
+        {
+            return uint64_t(g.padded_width) * uint64_t(g.padded_height) * 12 + uint64_t(g.width) * uint64_t(g.height) * 6;
+        }
+
+        // A colour step that was stopped: the engine's sums, and the viewer's colours.
+        uint64_t PartBytes(srup_grid const& g) { return uint64_t(g.output_width) * uint64_t(g.output_height) * 20; }
+
+        // The side on screen with its reduced levels, and what the colours are laid on.
+        uint64_t SideBytes(ImagePyramid const& after, HostImage const* plain)
+        {
+            uint64_t bytes = plain ? uint64_t(plain->stride) * plain->h : 0;
+            for (HostImage const& level : after.levels) bytes += uint64_t(level.stride) * level.h;
+            return bytes;
+        }
+
+        uint64_t TileBytes(srup_grid const& g, int32_t tiles) { return uint64_t(tiles) * uint64_t(g.tile_width) * uint64_t(g.tile_height) * 6; }
+    }
+
+    // ---- the versions ------------------------------------------------------------------------------------------
+
+    bool MainWindow::KeepsVersions(uint64_t id)
+    {
+        QueueItem const* item = m_queue.Find(id);
+        return Ctx().settings.earlierVersions > 0 && item && id == m_current && item->kind == ItemKind::Picture && !item->viewOnly && !m_running && !m_videoRunning;
+    }
+
+    // Called wherever the settings may have changed: the picture's upscale for the settings before goes to its earlier versions,
+    // and the one for the settings now comes back when it is among them (its tiles, all or some, and its colours).
+    // True when it did.
+    bool MainWindow::SwitchVersion(uint64_t id)
+    {
+        auto it = m_work.find(id);
+        if (it == m_work.end() || !KeepsVersions(id)) return false;
+        ItemWork& w = it->second;
+        std::wstring const key = JobKey(id);
+        if (w.job && w.key == key) return false;
+        if (m_previewItem == id) StopPreview(); // of the version before
+        if (w.job && w.job->TilesDone() > 0)
+        {
+            std::erase_if(w.kept, [&](Version const& v) { return v.key == w.key; });
+            w.kept.push_back(w); // the last one is the newest
+            w.job.reset();       // what else belongs to the input stays for the job to come (OnJobPrepared)
+            w.healing.reset();
+            w.input.reset();
+            w.chroma.clear();
+            w.parts.clear();
+        }
+        auto const found = std::find_if(w.kept.begin(), w.kept.end(), [&](Version const& v) { return v.key == key; });
+        bool const back = found != w.kept.end();
+        if (back)
+        {
+            Version v = std::move(*found);
+            w.kept.erase(found);
+            if (w.overlayInput && SamePixels(Ctx().engine, v.input, w.overlayInput))
+            {
+                v.fields.merge(w.fields); // of the same input: what was made since
+                v.overlay.merge(w.overlay);
+                v.overlayInput = w.overlayInput; // passes under way are for it
+            }
+            else
+            {
+                StopColoring([id](ColorRun const& c) { return c.pass && c.item == id; });
+                w.overlayAsked.clear();
+                w.overlayPending = false;
+            }
+            static_cast<Version&>(w) = std::move(v);
+            w.healing = nullptr;
+            w.skipped = false;
+            w.error.clear();
+            // A preparation under way was for other settings; who waits for it gets this job.
+            w.preparing = false;
+            if (auto waiters = std::exchange(w.waiters, {}); !waiters.empty())
+                DispatcherQueue().TryEnqueue([strong = get_strong(), waiters = std::move(waiters)] {
+                    for (auto const& fn : waiters)
+                        if (fn && !strong->m_closing) fn(true);
+                });
+            if (QueueItem* item = m_queue.Find(id))
+            {
+                item->tileCount = w.job->Grid().tile_count;
+                item->tileDone = w.job->TilesDone();
+            }
+            if (w.automatic) UpdateSizesText();
+        }
+        // The colours being made for the version before stop where they are (Version::parts); a pass is the input's and goes on.
+        StopColoring([id, job = w.job](ColorRun const& c) { return c.item == id && !c.pass && c.job != job; });
+        TrimVersions();
+        return back;
+    }
+
+    // Whether unfinished colours are still those of a version: a side that shows them can come back only then.
+    bool MainWindow::PartThere(ItemWork const& w, uint64_t part)
+    {
+        auto has = [&](Version const& v) { return std::any_of(v.parts.begin(), v.parts.end(), [&](auto const& p) { return p.second->id == part; }); };
+        return !part || has(w) || std::any_of(w.kept.begin(), w.kept.end(), has);
+    }
+
+    // The "after" side on screen, before another state of the settings takes its place: kept when it is whole.
+    void MainWindow::KeepSide()
+    {
+        if (!m_afterWhole || !m_after || m_patchesDue != 0 || m_afterSignature.empty() || m_afterJob.expired() || !KeepsVersions(m_current)) return;
+        auto it = m_work.find(m_current);
+        std::shared_ptr<EngineJob> const job = m_afterJob.lock();
+        // of this picture, not of the one shown before it
+        if (it == m_work.end() || (it->second.job != job && std::none_of(it->second.kept.begin(), it->second.kept.end(), [&](Version const& v) { return v.job == job; })))
+            return;
+        if (!PartThere(it->second, m_afterPart)) return; // the same settings, whose colours have just been finished
+        std::erase_if(m_sides, [&](AfterSide const& s) { return s.signature == m_afterSignature; });
+        m_sides.push_back({m_afterSignature, m_plainKey, m_sharpKey, m_afterJob, m_afterPart, m_after, m_plainKey.empty() ? nullptr : m_afterPlain});
+        TrimVersions();
+    }
+
+    bool MainWindow::TakeSide(std::wstring const& signature, std::wstring const& place, std::wstring const& base, ItemWork const& w)
+    {
+        auto const found = std::find_if(m_sides.begin(), m_sides.end(), [&](AfterSide const& s) { return s.signature == signature && s.job.lock() == w.job; });
+        if (found == m_sides.end() || !m_renderer) return false;
+        AfterSide side = std::move(*found);
+        m_sides.erase(found);
+        ++*m_afterGeneration;
+        if (m_composer) m_composer->Clear();
+        m_patchesDue = 0;
+        m_recolorAll = false;
+        m_afterStats = std::make_shared<ColorStats>();
+        m_afterStatsTiles = w.job->Grid().tile_count;
+        m_after = std::move(side.after);
+        m_afterPlain = std::move(side.plain);
+        m_afterSignature = signature;
+        m_afterPlace = place;
+        m_afterBase = base;
+        m_plainKey = std::move(side.plainKey);
+        m_sharpKey = std::move(side.sharpKey);
+        m_afterWhole = true;
+        m_afterJob = w.job;
+        m_afterPart = side.part;
+        m_renderer->SetAfter(m_after);
+        RequestRender();
+        return true;
+    }
+
+    void MainWindow::DropVersions()
+    {
+        m_sides.clear();
+        Adapters::Entry const* const adapter = SelectedAdapter();
+        for (auto& [id, w] : m_work)
+        {
+            w.kept.clear();
+            // The colour step of the picture shown can still go on, in a run too.
+            std::string const wanted = adapter && id == m_current ? ColorKey(id, adapter->info.id) : std::string();
+            std::erase_if(w.parts, [&](auto const& p) { return p.first != wanted; });
+        }
+        if (m_versionTimer) m_versionTimer.Stop();
+    }
+
+    // Host memory the picture shown can still need: the tiles it lacks (with its job, while that is being made), and its result
+    // composed and saved.
+    uint64_t MainWindow::HostMemoryToCome() const
+    {
+        srup_grid g{};
+        g.size = sizeof(g);
+        if (!CurrentGrid(g)) return 0;
+        auto it = m_work.find(m_current);
+        bool const made = it != m_work.end() && it->second.job && it->second.key == JobKey();
+        return TileBytes(g, g.tile_count - (made ? it->second.job->TilesDone() : 0)) + (made ? 0 : InputBytes(g)) +
+               uint64_t(g.output_width) * uint64_t(g.output_height) * kResultBytes;
+    }
+
+    // The earlier versions the setting and the memory allow, the oldest going first. The memory: what the picture shown can still
+    // need must be free, and beside it an eighth of the RAM (at least 2 GB) for the system and other programs. Looked at whenever
+    // a version is added, at every tile, before a model is loaded (`besides`: what that takes), and every two seconds as long as
+    // there are any. The sides kept for the screen go first: they can be made again without the card. The colour steps of the
+    // picture shown that were stopped, for another adapter, go last.
+    void MainWindow::TrimVersions(uint64_t besides)
+    {
+        auto it = m_work.find(m_current);
+        auto none = [&] { return it->second.kept.empty() && it->second.parts.empty() && m_sides.empty(); };
+        if (it == m_work.end() || none())
+        {
+            if (m_versionTimer) m_versionTimer.Stop();
+            return;
+        }
+        ItemWork& w = it->second;
+        auto dropGone = [&] { std::erase_if(m_sides, [&](AfterSide const& s) { return s.job.expired() || !PartThere(w, s.part); }); };
+        dropGone();
+        size_t const most = size_t(std::max(0, Ctx().settings.earlierVersions));
+        if (w.kept.size() > most) w.kept.erase(w.kept.begin(), w.kept.end() - std::ptrdiff_t(most));
+        if (m_sides.size() > most) m_sides.erase(m_sides.begin(), m_sides.end() - std::ptrdiff_t(most));
+        HostMemory const memory = ReadHostMemory();
+        if (memory.total)
+        {
+            uint64_t const wanted = besides + HostMemoryToCome() + std::max<uint64_t>(memory.total / 8, 2ull << 30);
+            uint64_t free = memory.free;
+            while (!m_sides.empty() && free < wanted)
+            {
+                free += SideBytes(*m_sides.front().after, m_sides.front().plain.get());
+                m_sides.erase(m_sides.begin());
+            }
+            while (!w.kept.empty() && free < wanted)
+            {
+                Version const& v = w.kept.front();
+                free += TileBytes(v.job->Grid(), v.job->TilesDone()) + InputBytes(v.job->Grid());
+                for (auto const& [key, chroma] : v.chroma)
+                    if (chroma) free += chroma->ab.size() * sizeof(float);
+                for (auto const& [key, part] : v.parts)
+                    if (part->done > 0) free += PartBytes(v.job->Grid());
+                w.kept.erase(w.kept.begin());
+            }
+            if (free < wanted)
+                std::erase_if(w.parts, [&](auto const& p) {
+                    return std::none_of(m_colorings.begin(), m_colorings.end(), [&](auto const& c) { return c->part == p.second; });
+                });
+        }
+        dropGone();
+        if (none())
+        {
+            if (m_versionTimer) m_versionTimer.Stop();
+            return;
+        }
+        if (!m_versionTimer)
+        {
+            m_versionTimer = DispatcherQueue().CreateTimer();
+            m_versionTimer.Interval(std::chrono::seconds(2));
+            m_versionTimer.Tick([weak = get_weak()](auto const&, auto const&) {
+                if (auto self = weak.get(); self && !self->m_closing) self->TrimVersions();
+            });
+        }
+        if (!m_versionTimer.IsRunning()) m_versionTimer.Start();
+    }
+
+    // ---- undo and redo -----------------------------------------------------------------------------------------
+
+    MainWindow::SettingsStep MainWindow::CurrentStep() const
+    {
+        auto const& s = Ctx().settings;
+        return {s.options, s.overlap, s.tiling, s.model, s.vaePrecision, s.fastVae, s.flashAttention, s.int8Attention, s.int8Fused};
+    }
+
+    // Another file is shown (or the same one again): with another one, everything here starts anew.
+    void MainWindow::ResetHistory(uint64_t id)
+    {
+        if (m_stepsItem == id) return;
+        m_stepsItem = id;
+        DropVersions();
+        if (m_stepTimer) m_stepTimer.Stop();
+        m_steps.clear();
+        m_step = 0;
+        CommitStep();
+    }
+
+    // The settings changed: a step of their own once they have been left alone for a moment, so that a drag of a slider is one.
+    void MainWindow::NoteStep()
+    {
+        if (m_closing || !StepsHere()) return;
+        if (!m_stepTimer)
+        {
+            m_stepTimer = DispatcherQueue().CreateTimer();
+            m_stepTimer.Interval(std::chrono::milliseconds(500));
+            m_stepTimer.IsRepeating(false);
+            m_stepTimer.Tick([weak = get_weak()](auto const&, auto const&) {
+                if (auto self = weak.get()) self->CommitStep();
+            });
+        }
+        m_stepTimer.Stop();
+        m_stepTimer.Start();
+    }
+
+    bool MainWindow::StepsHere()
+    {
+        QueueItem const* item = m_queue.Find(m_current);
+        return Ctx().settings.earlierVersions > 0 && item && item->kind == ItemKind::Picture && !item->viewOnly;
+    }
+
+    void MainWindow::CommitStep()
+    {
+        if (m_stepTimer) m_stepTimer.Stop();
+        if (m_closing || !StepsHere())
+        {
+            m_steps.clear();
+            m_step = 0;
+            return;
+        }
+        SettingsStep now = CurrentStep();
+        if (!m_steps.empty())
+        {
+            if (now == m_steps[m_step]) return;
+            m_steps.resize(m_step + 1); // what was undone is replaced
+        }
+        m_steps.push_back(std::move(now));
+        size_t const most = size_t(Ctx().settings.earlierVersions) + 1;
+        if (m_steps.size() > most) m_steps.erase(m_steps.begin(), m_steps.end() - std::ptrdiff_t(most));
+        m_step = m_steps.size() - 1;
+    }
+
+    // One step back (-1) or forward (1) through the settings of the picture shown.
+    void MainWindow::StepSettings(int32_t by)
+    {
+        if (m_closing || m_settingsOpen || m_running || m_videoRunning || m_scanPending || !StepsHere()) return;
+        CommitStep(); // a change not yet a step of its own
+        if (by < 0 ? m_step == 0 : m_step + 1 >= m_steps.size()) return;
+        m_step = by < 0 ? m_step - 1 : m_step + 1;
+        ApplyStep(m_steps[m_step]);
+        m_steps[m_step] = CurrentStep(); // as they could be set: a model may be gone by now
+    }
+
+    void MainWindow::ApplyStep(SettingsStep const step)
+    {
+        auto& s = Ctx().settings;
+        s.options = step.options;
+        s.overlap = step.overlap;
+        s.tiling = step.tiling;
+        s.vaePrecision = step.vaePrecision;
+        s.fastVae = step.fastVae;
+        s.flashAttention = step.flashAttention;
+        s.int8Attention = step.int8Attention;
+        s.int8Fused = step.int8Fused;
+        LoadOptionsToUi();
+        for (size_t i = 0; i < m_catalog.transformers.size(); ++i)
+            if (SamePath(m_catalog.transformers[i].path, step.model) && int32_t(i) != ModelCombo().SelectedIndex()) ModelCombo().SelectedIndex(int32_t(i));
+        CheckScaleForModel();
+        UpdateScaleButtons();
+        // Another VAE or precision: loaded again (nothing happens when the model is loaded as it is wanted).
+        if (!m_ejected && (m_modelState == ModelState::Loaded || m_modelState == ModelState::Loading)) LoadSelectedModel();
+        Ctx().Save();
+        ReleaseColorizer();
+        UpdateViewerGeometry();
+        UpdateSizesText();
+        DropStaleJobs();
+        OnColorStepsChanged();
+        OnJobOptionsChanged();
+    }
+
+    // Text being edited keeps its own undo and redo.
+    void MainWindow::OnAcceleratorUndo(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)
+    {
+        if (Input::FocusManager::GetFocusedElement(Content().XamlRoot()).try_as<TextBox>()) return;
+        e.Handled(true);
+        StepSettings(-1);
+    }
+
+    void MainWindow::OnAcceleratorRedo(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)
+    {
+        if (Input::FocusManager::GetFocusedElement(Content().XamlRoot()).try_as<TextBox>()) return;
+        e.Handled(true);
+        StepSettings(1);
+    }
+}

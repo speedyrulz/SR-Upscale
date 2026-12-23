@@ -20,18 +20,26 @@
   <data name="AboutTitleFormat" xml:space="preserve"><value>{0} {1}</value></data>
   <data name="ActualButton.Content" xml:space="preserve"><value>100%</value></data>
   <data name="ActualButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Zoom to 100 percent</value></data>
+  <data name="AdapterNote" xml:space="preserve"><value>Needs the 4B model.</value></data>
+  <data name="AdapterNoteFlash" xml:space="preserve"><value>Needs the 4B model; not available with Flash.</value></data>
+  <data name="RestorerNoteFlash" xml:space="preserve"><value>Needs the 4B model; not available with Flash.</value></data>
+  <data name="RestorerTip" xml:space="preserve"><value>{0} Can neutralize sunsets and warm lighting; raise Keep tone to preserve them.</value></data>
   <data name="AdvancedSection.Text" xml:space="preserve"><value>Advanced</value></data>
   <data name="AfterInterruptedAsk.Content" xml:space="preserve"><value>Offer to rewrite it as a standard MP4</value></data>
   <data name="AfterInterruptedLeave.Content" xml:space="preserve"><value>Leave the file as written</value></data>
   <data name="AfterInterruptedNote.Text" xml:space="preserve"><value>An interrupted MP4 is saved as a fragmented MP4. Some TVs and editors need a standard MP4. Rewriting does not re-encode.</value></data>
   <data name="AfterInterruptedRadios.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>After an interrupted video</value></data>
   <data name="AfterInterruptedRadios.Header" xml:space="preserve"><value>After an interrupted video</value></data>
-  <data name="AfterLabelText.Text" xml:space="preserve"><value>After</value></data>
+  <data name="AfterButton.Content" xml:space="preserve"><value>After</value></data>
+  <data name="AfterButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Click to swap the sides</value></data>
+  <data name="AfterButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Swaps the sides.</value></data>
   <data name="AppTitle" xml:space="preserve"><value>SR Upscale</value></data>
   <data name="ApplySettingsButton" xml:space="preserve"><value>Apply settings</value></data>
   <data name="AutoDetail" xml:space="preserve"><value>{0}, {1}</value></data>
   <data name="AutoDetailTier" xml:space="preserve"><value>{0} at tier {1}, {2}</value></data>
-  <data name="BeforeLabelText.Text" xml:space="preserve"><value>Before</value></data>
+  <data name="BeforeButton.Content" xml:space="preserve"><value>Before</value></data>
+  <data name="BeforeButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Click to swap the sides</value></data>
+  <data name="BeforeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Swaps the sides.</value></data>
   <data name="BucketsHeader.Text" xml:space="preserve"><value>Training buckets</value></data>
   <data name="BucketsIntro.Text" xml:space="preserve"><value>Used when Resize before is Auto (training buckets).</value></data>
   <data name="CancelButtonText" xml:space="preserve"><value>Cancel</value></data>
@@ -52,19 +60,56 @@
   <data name="ColorFixRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Pulls the result's colors toward the original's.</value></data>
   <data name="ColorModelCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Color model</value></data>
   <data name="ColorModelLabel.Text" xml:space="preserve"><value>Color model</value></data>
-  <data name="ColorModelRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Color correction for faded prints, or a colorizer for black-and-white pictures.</value></data>
+  <data name="ColorModelMissing" xml:space="preserve"><value>{0} (not installed)</value></data>
+  <data name="ColorModelMissingNote" xml:space="preserve"><value>{0} is not installed: the colors are left as they are.</value></data>
+  <data name="ColorModelRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Model that restores faded colors or colorizes black-and-white pictures.</value></data>
+  <data name="ToneDownloadLater" xml:space="preserve"><value>Newer version: {0}...</value></data>
+  <data name="ToneLabel.Text" xml:space="preserve"><value>Recover tones</value></data>
+  <data name="ToneTip" xml:space="preserve"><value>Generative recovery of blown-out highlights and clipped shadows.</value></data>
+  <data name="ToneTipAdapter" xml:space="preserve"><value>{0} Adapter: {1}.</value></data>
+  <data name="ToneSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
+  <data name="ToneSwitch.OnContent" xml:space="preserve"><value>On</value></data>
+  <data name="ToneSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Recover tones</value></data>
+  <data name="ToneHighlightsLabel.Text" xml:space="preserve"><value>Highlights</value></data>
+  <data name="ToneHighlightsRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Highlight recovery strength: 0 is off, 1 as generated, above 1 exaggerated.</value></data>
+  <data name="ToneHighlightsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Highlights</value></data>
+  <data name="ToneHighlightsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Highlight recovery strength: 0 is off, 1 as generated, above 1 exaggerated.</value></data>
+  <data name="ToneHighlightsValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Highlights value</value></data>
+  <data name="ToneShadowsLabel.Text" xml:space="preserve"><value>Shadows</value></data>
+  <data name="ToneShadowsRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Shadow recovery strength: 0 is off, 1 as generated, above 1 exaggerated.</value></data>
+  <data name="ToneShadowsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Shadows</value></data>
+  <data name="ToneShadowsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Shadow recovery strength: 0 is off, 1 as generated, above 1 exaggerated.</value></data>
+  <data name="ToneShadowsValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Shadows value</value></data>
+  <data name="ToneNoteNoGpu" xml:space="preserve"><value>Needs a graphics card.</value></data>
   <data name="ColorRestoreAlways.Content" xml:space="preserve"><value>Always</value></data>
+  <data name="ColorRestoreAlways.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Every picture. Colorizers then recolor color photos too.</value></data>
   <data name="ColorRestoreAuto.Content" xml:space="preserve"><value>Auto</value></data>
-  <data name="ColorRestoreCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Fixes faded colors, or colorizes black-and-white pictures. Auto: only where needed.</value></data>
+  <data name="ColorRestoreAuto.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Only pictures that need it: faded or black-and-white.</value></data>
+  <data name="ColorRestoreCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Restores faded colors or colorizes black-and-white pictures. Auto: only where needed. Always: every picture.</value></data>
   <data name="ColorRestoreCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Restore colors</value></data>
   <data name="ColorRestoreLabel.Text" xml:space="preserve"><value>Restore colors</value></data>
   <data name="ColorRestoreNever.Content" xml:space="preserve"><value>Never</value></data>
-  <data name="ColorRestoreRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Fixes faded colors, or colorizes black-and-white pictures. Auto: only where needed.</value></data>
-  <data name="ColorizeAlwaysNote.Text" xml:space="preserve"><value>Always also recolors color photos. Auto colors only black-and-white ones.</value></data>
+  <data name="ColorRestoreNever.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Leaves the colors as they are.</value></data>
+  <data name="ColorRestoreRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Restores faded colors or colorizes black-and-white pictures. Auto: only where needed. Always: every picture.</value></data>
   <data name="ColorRestoreNoModel.Text" xml:space="preserve"><value>No color model in the res\color folder.</value></data>
-  <data name="ColorizeHeading" xml:space="preserve"><value>Colorize black and white</value></data>
-  <data name="ColorizeHeadingNoGpu" xml:space="preserve"><value>Colorize (needs a graphics card)</value></data>
-  <data name="ColorizeItem" xml:space="preserve"><value>Colorize: {0}</value></data>
+  <data name="GroupRestore" xml:space="preserve"><value>Restore (Kandinsky)</value></data>
+  <data name="GroupRestoreNot4B" xml:space="preserve"><value>Restore (needs 4B)</value></data>
+  <data name="GroupRestoreNoGpu" xml:space="preserve"><value>Restore (no graphics card)</value></data>
+  <data name="GroupRestoreFast" xml:space="preserve"><value>Restore (fast)</value></data>
+  <data name="GroupColorize" xml:space="preserve"><value>Colorize (Kandinsky)</value></data>
+  <data name="GroupColorizeNot4B" xml:space="preserve"><value>Colorize (needs 4B)</value></data>
+  <data name="GroupColorizeNoGpu" xml:space="preserve"><value>Colorize (no graphics card)</value></data>
+  <data name="GroupColorizeFast" xml:space="preserve"><value>Colorize (fast)</value></data>
+  <data name="GroupTones" xml:space="preserve"><value>Recover tones</value></data>
+  <data name="ColorDownloadKandinsky" xml:space="preserve"><value>Download adapters...</value></data>
+  <data name="ColorDownloadDDColor" xml:space="preserve"><value>Download models...</value></data>
+  <data name="ColorizerTip" xml:space="preserve"><value>{0} Uses DDColor.</value></data>
+  <data name="ColorizerLookArtistic" xml:space="preserve"><value>Colors black-and-white photographs in vivid, saturated colors.</value></data>
+  <data name="ColorizerLookNatural" xml:space="preserve"><value>Colors black-and-white photographs in calm, restrained colors.</value></data>
+  <data name="ColorizerLookOldPhotos" xml:space="preserve"><value>Colors old black-and-white photographs, especially film from the 1950s to the 1980s.</value></data>
+  <data name="ColorizerNameArtistic" xml:space="preserve"><value>Artistic</value></data>
+  <data name="ColorizerNameNatural" xml:space="preserve"><value>Natural</value></data>
+  <data name="ColorizerNameOldPhotos" xml:space="preserve"><value>Old photos</value></data>
   <data name="ConditionAlways.Content" xml:space="preserve"><value>Always</value></data>
   <data name="ConditionOnlyIfLarger.Content" xml:space="preserve"><value>Only if larger</value></data>
   <data name="ConditionOnlyIfSmaller.Content" xml:space="preserve"><value>Only if smaller</value></data>
@@ -90,6 +135,7 @@
   <data name="DiceButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>New random seed</value></data>
   <data name="DiceButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>New random seed</value></data>
   <data name="DividerName" xml:space="preserve"><value>Before and after divider</value></data>
+  <data name="DividerNameSwapped" xml:space="preserve"><value>After and before divider</value></data>
   <data name="DownloadButton.Content" xml:space="preserve"><value>Download</value></data>
   <data name="DownloadCancel" xml:space="preserve"><value>Cancel</value></data>
   <data name="DownloadChoice" xml:space="preserve"><value>{0}, {1}, needs about {2} of graphics memory</value></data>
@@ -106,15 +152,11 @@
   <data name="DownloadModelsButtonText.Text" xml:space="preserve"><value>Download models</value></data>
   <data name="DownloadModelsCommand" xml:space="preserve"><value>Download models...</value></data>
   <data name="DownloadNameBf16" xml:space="preserve"><value>BF16 model</value></data>
-  <data name="DownloadNameColorizeArtistic" xml:space="preserve"><value>Artistic colorizer</value></data>
-  <data name="DownloadNameColorizeNatural" xml:space="preserve"><value>Natural colorizer</value></data>
-  <data name="DownloadNameColorizeOldPhotos" xml:space="preserve"><value>Old photos colorizer</value></data>
   <data name="DownloadNameFlash" xml:space="preserve"><value>Flash model</value></data>
   <data name="DownloadNameInt8" xml:space="preserve"><value>INT8 model</value></data>
   <data name="DownloadNameTaef1" xml:space="preserve"><value>TAEF1 fast VAE</value></data>
   <data name="DownloadNameVae" xml:space="preserve"><value>VAE</value></data>
   <data name="DownloadNoteBf16" xml:space="preserve"><value>Full precision. For cards with 16 GB or more.</value></data>
-  <data name="DownloadNoteColorize" xml:space="preserve"><value>Colorizes black-and-white photos. Choose it under Color model.</value></data>
   <data name="DownloadNoteFlash" xml:space="preserve"><value>Faster, for quick jobs and video. Less detail than the full model.</value></data>
   <data name="DownloadNoteInt8" xml:space="preserve"><value>Recommended. Needs less graphics memory.</value></data>
   <data name="DownloadNoteNeeds" xml:space="preserve"><value>The {0} ({1}) is downloaded with it.</value></data>
@@ -197,7 +239,7 @@
   <data name="GpuMemory" xml:space="preserve"><value>{0} GB</value></data>
   <data name="GpuNone.Text" xml:space="preserve"><value>No NVIDIA graphics card was found.</value></data>
   <data name="GpuNote.Text" xml:space="preserve"><value>Several cards share the tiles. Each card loads its own copy of the model.</value></data>
-  <data name="GreyNote.Text" xml:space="preserve"><value>Black-and-white and toned sources (such as sepia) are saved as greyscale: no tint, smaller files.</value></data>
+  <data name="GreyNote.Text" xml:space="preserve"><value>Black-and-white and toned sources (such as sepia) are saved as greyscale: no tint, smaller files. Colorized ones stay in color.</value></data>
   <data name="ExplorerHeader.Text" xml:space="preserve"><value>Explorer</value></data>
   <data name="MsgCrashLogOff" xml:space="preserve"><value>The crash log is off: SR Upscale cannot write to {0} ({1}). Move SR Upscale to a folder you can write to, such as Documents.</value></data>
   <data name="SendToFailed" xml:space="preserve"><value>The Send to entry could not be changed: {0}.</value></data>
@@ -239,6 +281,9 @@
   <data name="ModelProblemMemory" xml:space="preserve"><value>not enough graphics memory</value></data>
   <data name="ModelRowCaption" xml:space="preserve"><value>Needs about {0} of graphics memory. {1}</value></data>
   <data name="ModelScaleFallback" xml:space="preserve"><value>{0} is not available with this model; using 2x.</value></data>
+  <data name="LoadOnDemandNote.Text" xml:space="preserve"><value>Loads the model with the first file instead of at startup. Until then, almost no graphics memory is used.</value></data>
+  <data name="LoadOnDemandSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Load the model on demand</value></data>
+  <data name="LoadOnDemandSwitch.Header" xml:space="preserve"><value>Load the model on demand</value></data>
   <data name="ModelStatusCannotCreate" xml:space="preserve"><value>Cannot create the folder {0}</value></data>
   <data name="ModelStatusEjected" xml:space="preserve"><value>Ejected. Press Eject again or Upscale to load it.</value></data>
   <data name="ModelStatusEjecting" xml:space="preserve"><value>Ejecting…</value></data>
@@ -253,6 +298,7 @@
   <data name="ModelStatusNoVae" xml:space="preserve"><value>No VAE found</value></data>
   <data name="ModelStatusNone" xml:space="preserve"><value>No model in the models folder</value></data>
   <data name="ModelStatusNotLoaded" xml:space="preserve"><value>Not loaded</value></data>
+  <data name="ModelStatusOnDemand" xml:space="preserve"><value>Not loaded. Loads when you open a file.</value></data>
   <data name="ModelStatusScanning" xml:space="preserve"><value>Looking for models…</value></data>
   <data name="ModelsFolderBox.Header" xml:space="preserve"><value>Models folder</value></data>
   <data name="ModelsFolderBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Models folder</value></data>
@@ -261,10 +307,22 @@
   <data name="ModelsFolderReset.Content" xml:space="preserve"><value>Default</value></data>
   <data name="ModelsFolderReset.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Use the models folder beside the program</value></data>
   <data name="ModelsSection.Text" xml:space="preserve"><value>Models</value></data>
+  <data name="MsgColorModelDownload" xml:space="preserve"><value>Download {0}</value></data>
+  <data name="MsgColorModelMissing" xml:space="preserve"><value> {0} is not installed: the colors are left as they are.</value></data>
   <data name="MsgColorizeFailed" xml:space="preserve"><value>The colorizer could not run, so the result has no new colors. Free some graphics memory, or download the colorizer again.</value></data>
   <data name="MsgColorizerDownloaded" xml:space="preserve"><value>The {0} is downloaded: choose it under Color model.</value></data>
+  <data name="MsgPassFailed" xml:space="preserve"><value>The tones or colors could not be restored: {0}</value></data>
+  <data name="MsgPassNoMemory" xml:space="preserve"><value>Not enough graphics memory to restore the tones or colors: needs about {0}, {1} free. Close programs that use the graphics card and try again.</value></data>
+  <data name="MsgToneDownloaded" xml:space="preserve"><value>{0} is downloaded: switch on Recover tones to use it.</value></data>
+  <data name="MsgToneInUse" xml:space="preserve"><value>{0} is downloaded and used by Recover tones from now on.</value></data>
+  <data name="MsgToneOther" xml:space="preserve"><value> Its tones were recovered with {0}; {1} is used now, so they can differ slightly.</value></data>
+  <data name="MsgToneSuperseded" xml:space="preserve"><value>{0} is downloaded, but Recover tones uses the newer {1}.</value></data>
+  <data name="MsgToneNone" xml:space="preserve"><value> No adapter for tones is installed: they are left as they are.</value></data>
+  <data name="MsgColoringFailed" xml:space="preserve"><value>The picture could not be colored: {0}</value></data>
+  <data name="MsgColoringNoMemory" xml:space="preserve"><value>Not enough graphics memory to color the picture: needs about {0}, {1} free. Close programs that use the graphics card and try again.</value></data>
   <data name="MsgCopied" xml:space="preserve"><value>The result is on the clipboard.</value></data>
   <data name="MsgCrashedLastTime" xml:space="preserve"><value>SR Upscale closed unexpectedly last time. To report it, post an issue on GitHub with SRUpscale.log.</value></data>
+  <data name="MsgCopyCancelled" xml:space="preserve"><value>Cancelled: nothing was copied.</value></data>
   <data name="MsgCopyFailed" xml:space="preserve"><value>The result could not be copied: {0}</value></data>
   <data name="MsgDeviceLost" xml:space="preserve"><value>The graphics card stopped responding and the model was unloaded. Press Upscale to reload it.</value></data>
   <data name="MsgDownloadCannotWrite" xml:space="preserve"><value>The {0} cannot be saved in {1}: {2}.</value></data>
@@ -300,6 +358,7 @@
   <data name="MsgResultRestored" xml:space="preserve"><value>This is an SR Upscale result. Settings restored from {0}.</value></data>
   <data name="MsgResultRestoredAlone" xml:space="preserve"><value>This is an SR Upscale result. Settings restored from {0}; the original was not found.</value></data>
   <data name="MsgRunNoMemory" xml:space="preserve"><value>Not enough graphics memory to upscale: needs about {0}, {1} free. Close programs that use the graphics card and try again.</value></data>
+  <data name="MsgSaveCancelled" xml:space="preserve"><value>Cancelled: {0} was not saved.</value></data>
   <data name="MsgSaveFailed" xml:space="preserve"><value>{0} could not be saved: {1}</value></data>
   <data name="MsgSavedAs" xml:space="preserve"><value>Saved as {0}</value></data>
   <data name="MsgTilingFitted" xml:space="preserve"><value> Tiles set to Fitted (Settings &gt; Advanced) to match it.</value></data>
@@ -380,6 +439,28 @@
   <data name="QueueStateResult" xml:space="preserve"><value>Upscaled result, original not found</value></data>
   <data name="QueueStateSaved" xml:space="preserve"><value>Saved</value></data>
   <data name="QueueStateSaving" xml:space="preserve"><value>Saving</value></data>
+  <data name="PageAll.Content" xml:space="preserve"><value>Select all</value></data>
+  <data name="PageButton.Content" xml:space="preserve"><value>Choose adapters and color models</value></data>
+  <data name="PageButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Models for color restoration, colorizing and tone recovery, from huggingface.co/aoleg/colorize.</value></data>
+  <data name="PageComing" xml:space="preserve"><value>Downloading</value></data>
+  <data name="PageDownload.Content" xml:space="preserve"><value>Download</value></data>
+  <data name="PageEarlier" xml:space="preserve"><value>Earlier version, {0}</value></data>
+  <data name="PageEmpty" xml:space="preserve"><value>There are no files for this version.</value></data>
+  <data name="PageFailed" xml:space="preserve"><value>The list could not be read: {0}. What is installed works as before.</value></data>
+  <data name="PageInstalled" xml:space="preserve"><value>Installed</value></data>
+  <data name="PageLabel.Text" xml:space="preserve"><value>Adapters</value></data>
+  <data name="PageMarked" xml:space="preserve"><value>{0} selected, {1}.</value></data>
+  <data name="PageNameAdapter" xml:space="preserve"><value>{0} adapter</value></data>
+  <data name="PageNameColorModel" xml:space="preserve"><value>{0} color model</value></data>
+  <data name="PageNameColorizer" xml:space="preserve"><value>{0} colorizer</value></data>
+  <data name="PageNewer" xml:space="preserve"><value>A newer version of SR Upscale can use more files.</value></data>
+  <data name="PageReading" xml:space="preserve"><value>Reading the list…</value></data>
+  <data name="PageRefresh" xml:space="preserve"><value>Refresh</value></data>
+  <data name="PageRetry" xml:space="preserve"><value>Try again</value></data>
+  <data name="QueueStateRestoring" xml:space="preserve"><value>Restoring colors</value></data>
+  <data name="QueueStateTones" xml:space="preserve"><value>Recovering tones</value></data>
+  <data name="QueueStateColoring" xml:space="preserve"><value>Coloring</value></data>
+  <data name="QueueStateColoringTile" xml:space="preserve"><value>Coloring, tile {0} of {1}</value></data>
   <data name="QueueStateTile" xml:space="preserve"><value>Tile {0} of {1}</value></data>
   <data name="QueueStateVideo" xml:space="preserve"><value>{0}, {1} x {2}</value></data>
   <data name="QueueStateVideoTooLarge" xml:space="preserve"><value>{0}, {1} x {2}: too large to encode; choose another size</value></data>
@@ -440,6 +521,11 @@
   <data name="RunEstimateDone" xml:space="preserve"><value>{0}, all computed</value></data>
   <data name="RunProgress.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Progress</value></data>
   <data name="RunStatusCancelled" xml:space="preserve"><value>Cancelled</value></data>
+  <data name="RunStatusRestoring" xml:space="preserve"><value>{0}: restoring colors</value></data>
+  <data name="RunStatusTones" xml:space="preserve"><value>{0}: recovering tones</value></data>
+  <data name="RunStatusColoring" xml:space="preserve"><value>{0}: coloring, tile {1} of {2}</value></data>
+  <data name="RunStatusColoringFirst" xml:space="preserve"><value>{0}: coloring</value></data>
+  <data name="RunStatusColoringLeft" xml:space="preserve"><value>{0}: coloring, tile {1} of {2}, about {3} left</value></data>
   <data name="RunStatusDone" xml:space="preserve"><value>Done: {0} upscaled</value></data>
   <data name="RunStatusDoneFailed" xml:space="preserve"><value>Done: {0} of {1} upscaled</value></data>
   <data name="RunStatusLoading" xml:space="preserve"><value>Loading the model…</value></data>
@@ -517,6 +603,9 @@
   <data name="ThemeSystemButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>System theme</value></data>
   <data name="ThemeSystemButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Follow the Windows theme</value></data>
   <data name="TierItem" xml:space="preserve"><value>{0} px</value></data>
+  <data name="VersionsBox.Header" xml:space="preserve"><value>Earlier versions to keep</value></data>
+  <data name="VersionsBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Earlier versions to keep</value></data>
+  <data name="VersionsNote.Text" xml:space="preserve"><value>Compare settings on the picture shown without upscaling it again: Ctrl+Z and Ctrl+Y step through its last versions, kept in memory. Fewer are kept when memory is short. 0 turns this off.</value></data>
   <data name="TileCapBox.Header" xml:space="preserve"><value>Preview tiles at most</value></data>
   <data name="TileCapBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Maximum preview tiles</value></data>
   <data name="TileCount" xml:space="preserve"><value>{0} tiles</value></data>

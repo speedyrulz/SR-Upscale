@@ -33,6 +33,7 @@ extern "C"
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
+#include <libavutil/dict.h>
 #include <libavutil/display.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/pixdesc.h>
@@ -386,7 +387,11 @@ namespace srup_video
             dec_->pkt_timebase = st_->time_base;
             dec_->thread_count = opt_.threads;
             dec_->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
-            r = avcodec_open2(dec_, codec, nullptr);
+            AVDictionary* options = nullptr;
+            if (opt_.oneFrameAtATime && st_->codecpar->codec_id == AV_CODEC_ID_AV1)
+                av_dict_set_int(&options, "max_frame_delay", 1, 0); // dav1d's own option; another decoder leaves it unused
+            r = avcodec_open2(dec_, codec, &options);
+            av_dict_free(&options);
             if (r < 0) return Status::Error(Code::Unsupported, std::string("The ") + codec->name + " decoder cannot be opened (" + AvErrorText(r) + ").");
             return Status::Success();
         }

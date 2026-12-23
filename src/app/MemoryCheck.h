@@ -16,7 +16,16 @@ namespace srup_app
     // Physical memory available to programs now.
     uint64_t AvailableHostMemory();
 
+    // The RAM, and what programs can still take without swapping: the physical memory available, or what is left of the
+    // commit limit when that is less (a small page file). Zeros when unknown.
+    struct HostMemory
+    {
+        uint64_t total = 0, free = 0;
+    };
+    HostMemory ReadHostMemory();
+
     // The engine's estimate; false when it has none for these files.
     bool EstimateMemory(EngineApi const& api, srup_file_info const& transformer, srup_file_info const& vae, srup_int8_path int8,
-                        srup_attention attention, srup_grid const* grid, srup_memory_estimate& out);
+                        srup_attention attention, srup_grid const* grid, srup_memory_estimate& out,
+                        srup_adapter_info const* adapter = nullptr);
 }

@@ -30,9 +30,12 @@ extern "C" {
 #define SRUP_API __declspec(dllimport)
 #endif
 
-#define SRUP_API_VERSION 4 /* 2: engines on several devices, colour restoration, image writing (PNG, JPEG, WebP);
+#define SRUP_API_VERSION 7 /* 2: engines on several devices, colour restoration, image writing (PNG, JPEG, WebP);
                               3: whole pictures through Flash (SRUP_TILING_WHOLE, srup_engine_choose_tiling);
-                              4: the tile pipeline (srup_run_options.tile_pipeline) */
+                              4: the tile pipeline (srup_run_options.tile_pipeline);
+                              5: colour adapters (srup_adapter_identify, srup_engine_colorize);
+                              6: tone and restoration adapters (srup_engine_adapter_pass);
+                              7: a colour run that goes on (srup_adapter_progress) */
 
 /* Most devices one engine can use (srup_engine_options.devices). */
 #define SRUP_MAX_DEVICES 8
@@ -650,6 +653,207 @@ SRUP_API void srup_colorize_apply_options_init(srup_colorize_apply_options* o); 
 SRUP_API srup_status srup_colorize_apply(const float* ab, int32_t ab_width, int32_t ab_height,
                                          const srup_colorize_apply_options* o, float* rgb, int32_t width,
                                          int32_t height);
+
+/* ---- colour adapters (API version 5) --------------------------------------------------------------------------- */
+/* A colour adapter is a small addition to the 4B upscaler itself (low-rank weights that run beside the model's own,
+   never merged into them) with the recipe it is run by. It colours a finished picture, normally an upscale's result,
+   at its own size: the model looks at the whole picture small and chooses the colours, then goes over it in tiles at
+   the full size and fits them to the borders of things. Like the colouriser above it returns only CIELAB a* and b*,
+   for srup_colorize_apply; the lightness stays the picture's. An upscale never uses the adapter: its result is the
+   same byte for byte whether one is loaded or not. */
+
+typedef enum srup_adapter_kind {
+    SRUP_ADAPTER_COLORIZE = 0, /* "colorize-two-pass": srup_engine_colorize */
+    SRUP_ADAPTER_TONE = 1,     /* "tone-fields": srup_engine_adapter_pass, then srup_tone_apply */
+    SRUP_ADAPTER_RESTORE = 2   /* "restore-guided": srup_engine_adapter_pass, then srup_restore_apply */
+} srup_adapter_kind;
+
+typedef struct srup_adapter_info {
+    uint32_t size;
+    int32_t recipe_version;
+    char id[64];           /* "vintage-film-1"; the characters A-Z a-z 0-9 . _ - */
+    char name[128];        /* for menus (UTF-8) */
+    char description[512]; /* one line about its colours (UTF-8), may be empty */
+    char recipe[64];       /* "colorize-two-pass"; srup_adapter_kind has the others */
+    char base_model[128];  /* the model it was made from, as the file says; may be empty */
+    uint64_t weight_bytes; /* device memory its weights take beside the model's */
+    /* The recipe's sizes in pixels, from which srup_adapter_step_count plans. tile_side, tile_overlap and min_long_side
+       are 0 for the kinds with one pass. */
+    int32_t first_long_side, tile_side, tile_overlap, min_long_side;
+    /* What the adapter is for (srup_adapter_kind, told by its recipe) and the recipe's other numbers, for
+       srup_adapter_make_fields (API version 6). SRUP_ADAPTER_TONE: changes.from, .to, .radius, lay.radius, color.from,
+       color.to; SRUP_ADAPTER_RESTORE: curve.steps, guide.radius, .eps, .remainder, saturation; the rest 0. */
+    int32_t kind;
+    float numbers[8];
+} srup_adapter_info;
+SRUP_API void srup_adapter_info_init(srup_adapter_info* info);
+/* Reads and checks the file's header; no GPU, no weights. SRUP_E_UNSUPPORTED_FILE: not an adapter, or a damaged one;
+   SRUP_E_UNSUPPORTED_SETTING: an adapter whose format, model or recipe this version does not know (never run by a
+   recipe that is only partly understood). */
+SRUP_API srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out);
+/* How many steps srup_engine_colorize takes for a picture of this size: the first pass and every tile; 1 for the kinds
+   with one pass. A step costs about what a tile of an upscale does. */
+SRUP_API srup_status srup_adapter_step_count(const srup_adapter_info* info, int32_t width, int32_t height,
+                                             srup_tiling tiling, int32_t* count);
+/* srup_estimate_memory for a configuration that also holds this adapter and runs it. */
+SRUP_API srup_status srup_estimate_adapter_memory(const srup_adapter_info* info, const srup_file_info* transformer,
+                                                  const srup_file_info* vae, srup_int8_path int8,
+                                                  srup_attention attention, const srup_grid* grid /* may be NULL */,
+                                                  srup_memory_estimate* out);
+
+/* The size of the first pass's colours, or of the only pass of the other kinds, for a picture of this size: its shape,
+   the long side first_long_side. */
+SRUP_API srup_status srup_adapter_first_size(const srup_adapter_info* info, int32_t width, int32_t height,
+                                             int32_t* first_width, int32_t* first_height);
+
+/* Puts the adapter at `path` beside the engine's transformer, in place of the one there (well under a second); path
+   NULL only takes away what is there. With several devices it goes on the first only. It stays until it is taken away
+   or the engine is destroyed; srup_engine_get_memory counts it with the weights.
+   An adapter of another kind that was there before waits on the device: naming it again costs nothing, so a batch can
+   use two for every picture. At most one waits, and a run or another adapter that needs its memory takes it away.
+   vae_path: the official VAE, needed when the engine was loaded with TAEF1, with which the adapters were not made; it
+   is then held beside TAEF1 for the colour runs, while upscales go on using TAEF1. Ignored (may be NULL) otherwise.
+   After any failure the engine has no adapter and works as before. SRUP_E_MISMATCH: the engine's transformer is not
+   the 4B model (Flash), or lacks the recipe's timesteps; the file errors of srup_adapter_identify;
+   SRUP_E_DEVICE_OUT_OF_MEMORY with its figures when it does not fit in dedicated memory. */
+SRUP_API srup_status srup_engine_set_adapter(srup_engine* e, const wchar_t* path, const wchar_t* vae_path,
+                                             srup_cancel* cancel);
+
+/* Colours of a part of the picture as they are so far (srup_adapter_run_options.on_colors). */
+typedef struct srup_adapter_colors {
+    uint32_t size;
+    /* The size the picture is coloured at, the same in every call: its own, or larger for one smaller than the
+       recipe's min_long_side. */
+    int32_t full_width, full_height;
+    srup_rect rect;
+    const float *a, *b; /* CIELAB a* and b*, rows of rect.width; valid during the call */
+} srup_adapter_colors;
+
+/* What a colour run has made so far. A run that is given one leaves there the first pass and every tile it finished, so
+   that after a cancel the next run with it, for the same picture, does only the rest; the result is the same. It is empty
+   when it is created and after a run that succeeded, and takes about 12 bytes for every pixel in between. With another size,
+   tiling or adapter the run starts anew; that the picture is the same is the caller's to see to. For one run at a time,
+   and not to be destroyed during it. */
+typedef struct srup_adapter_progress srup_adapter_progress;
+SRUP_API srup_status srup_adapter_progress_create(srup_adapter_progress** out);
+SRUP_API void srup_adapter_progress_destroy(srup_adapter_progress* p); /* NULL is allowed */
+
+typedef struct srup_adapter_run_options {
+    uint32_t size;
+    /* SRUP_TILING_FITTED (the default): the fewest tiles from 896 to 1152 pixels, as an upscale's.
+       SRUP_TILING_GRID1024: the tiles of the recipe, as the adapter was tested. */
+    srup_tiling tiling;
+    /* After each step, on the calling thread; `total` as srup_adapter_step_count. When the run goes on from `progress`, the
+       first call says how many are there already. May be NULL. */
+    void (*on_step)(void* user, int32_t done, int32_t total);
+    void* user;
+    /* The tiles nearest this point of the picture are done first; -1 (the default): from the top left. The result is
+       the same. */
+    int32_t focus_x, focus_y;
+    /* For a preview, on the calling thread before on_step: the first pass's colours over the whole picture, a band of
+       rows at a time, then each tile's with what it changes around it, laid softly into them. After the last tile the
+       whole is the result but for rounding. When the run goes on from `progress`, the whole picture comes first with the
+       tiles there are. May be NULL; it takes a little time on the CPU for every tile. */
+    void (*on_colors)(void* user, const srup_adapter_colors* c);
+    srup_adapter_progress* progress; /* where a cancelled run is gone on with (API version 7); may be NULL */
+} srup_adapter_run_options;
+SRUP_API void srup_adapter_run_options_init(srup_adapter_run_options* o);
+/* Colours a picture with the engine's adapter. rgb: interleaved float RGB, 0..1, rows of width * 3; its colours are not
+   looked at (each pixel's mean is taken), so a tinted or colour picture is coloured anew. ab receives the a* plane, then
+   the b* plane, width x height each, for srup_colorize_apply at the picture's own size (never enlarge them: they
+   follow the borders of this picture); ab_count is its length in floats, at least 2 * width * height.
+   SRUP_E_NOT_FOUND without an adapter, SRUP_E_MISMATCH with one of another kind. Cancel, Eject, the memory check and
+   lost devices as srup_engine_run; SRUP_CANCELLED leaves the adapter in place and the engine ready. The host memory is
+   about 35 bytes per pixel. */
+SRUP_API srup_status srup_engine_colorize(srup_engine* e, const float* rgb, int32_t width, int32_t height,
+                                          const srup_adapter_run_options* o, float* ab, size_t ab_count,
+                                          srup_cancel* cancel);
+/* Only the first pass: the whole picture seen small, in well under a second. ab receives 2 * w * h floats (w x h from
+   srup_adapter_first_size). Stretched over the picture by srup_colorize_apply they show at once about what its colours
+   will be, but run over the borders of things: for a preview only, for instance of a picture still to be upscaled.
+   (A colour run makes its own from the finished upscale, whose colours come out stronger.) */
+SRUP_API srup_status srup_engine_colorize_first(srup_engine* e, const float* rgb, int32_t width, int32_t height,
+                                                float* ab, size_t ab_count, srup_cancel* cancel);
+
+/* ---- tone and restoration adapters (API version 6) --------------------------------------------------------------- */
+/* Adapters like the ones above that look at a photo once, small and as a whole: a tone adapter paints back what
+   burnt-out skies and blocked shadows lost, a restoration adapter gives a faded photo its colours back. What they painted
+   is never used as a picture. It is turned into smooth fields that say what changed, and these are laid on the photo or on
+   its upscale, pixel by pixel at its own size, so that no detail is lost and nothing runs over a border.
+
+   The order: srup_engine_adapter_pass on the photo that is upscaled (not on the upscale: one step whatever its size),
+   srup_adapter_make_fields, then srup_restore_apply on whatever is to be shown or saved, as often as a control moves; or
+   srup_tone_apply, best on the photo before its upscale: the upscaler then draws the detail that was too dark or too bright
+   to see, while tones laid on a finished upscale stay flat there. Only the pass needs a GPU. */
+
+/* What the pass shows the model: the picture at srup_adapter_first_size, in its own colours, or greyed (grey = 1: a
+   tone adapter with a black-and-white or toned photo; refused for the others). No GPU; srup_engine_adapter_pass does this
+   itself and returns it. seen: interleaved RGB 0..1; count: its length in floats, at least 3 * w * h. */
+SRUP_API srup_status srup_adapter_pass_input(const srup_adapter_info* info, const float* rgb, int32_t width,
+                                             int32_t height, int32_t grey, float* seen, size_t count);
+/* The one step of the engine's tone or restoration adapter. rgb: interleaved float RGB, 0..1, rows of width * 3.
+   seen: what the model was shown; made: what it painted; both interleaved RGB 0..1 of srup_adapter_first_size, `count`
+   floats each (at least 3 * w * h). SRUP_E_NOT_FOUND without an adapter, SRUP_E_MISMATCH with a colouring one; the rest as
+   srup_engine_colorize. */
+SRUP_API srup_status srup_engine_adapter_pass(srup_engine* e, const float* rgb, int32_t width, int32_t height,
+                                              int32_t grey, float* seen, float* made, size_t count, srup_cancel* cancel);
+
+/* How a restoration changes the lightness: L* x[i] becomes y[i], straight between the points. */
+typedef struct srup_restore_curve {
+    uint32_t size;
+    int32_t points;
+    float x[131], y[131];
+} srup_restore_curve;
+SRUP_API void srup_restore_curve_init(srup_restore_curve* c); /* no change */
+/* The size of the fields of a pass of w x h: planes of field_w x field_h, one after the other. */
+SRUP_API srup_status srup_adapter_fields_size(const srup_adapter_info* info, int32_t w, int32_t h, int32_t* field_w,
+                                              int32_t* field_h, int32_t* planes);
+/* The fields from the two pictures of the pass. No GPU, no engine; some hundredths of a second on several CPU threads.
+   count: the length of `fields` in floats, at least field_w * field_h * planes. curve: SRUP_ADAPTER_RESTORE only,
+   else NULL. */
+SRUP_API srup_status srup_adapter_make_fields(const srup_adapter_info* info, const float* seen, const float* made,
+                                              int32_t w, int32_t h, float* fields, size_t count,
+                                              srup_restore_curve* curve);
+
+/* The tint of a black-and-white or toned photo at each lightness: L* x[i] has a[i], b[i], straight between the points,
+   constant beyond them. */
+typedef struct srup_tone_tint {
+    uint32_t size;
+    int32_t points;
+    float x[33], a[33], b[33];
+} srup_tone_tint;
+SRUP_API void srup_tone_tint_init(srup_tone_tint* t); /* neutral */
+/* Measures it on the photo that is given to the pass, in its own colours (it is reduced as the pass does). No GPU. */
+SRUP_API srup_status srup_tone_measure_tint(const srup_adapter_info* info, const float* rgb, int32_t width,
+                                            int32_t height, srup_tone_tint* tint);
+
+typedef struct srup_tone_apply_options {
+    uint32_t size;
+    float highlights, shadows; /* 0..2: 1 as the adapter wants it, 0 leaves burnt-out or blocked parts as they are */
+    /* For black-and-white and toned photos: what was healed gets this tint. NULL: a colour photo, which gets the
+       adapter's colours where much was healed. */
+    const srup_tone_tint* tint;
+    /* The buffer is the rectangle at (x, y) of a picture full_width x full_height (0 = the buffer's own size), so
+       patches and tiles get the same pixels as the whole picture. */
+    int32_t x, y, full_width, full_height;
+    float color_from, color_to; /* the recipe's: srup_adapter_info.numbers[4] and [5] */
+} srup_tone_apply_options;
+SRUP_API void srup_tone_apply_options_init(srup_tone_apply_options* o); /* 1 and 1, no tint, the whole picture, 4 to 12 */
+/* Lays the fields of a tone adapter on interleaved float RGB (sRGB, 0..1; values outside are clamped) in place. With
+   highlights and shadows 0, and wherever the adapter changed nothing, the values stay as they are. No GPU. */
+SRUP_API srup_status srup_tone_apply(const float* fields, int32_t field_w, int32_t field_h,
+                                     const srup_tone_apply_options* o, float* rgb, int32_t width, int32_t height);
+
+typedef struct srup_restore_apply_options {
+    uint32_t size;
+    float weight, keep_tint;               /* as srup_color_apply_options */
+    int32_t x, y, full_width, full_height; /* as srup_tone_apply_options */
+} srup_restore_apply_options;
+SRUP_API void srup_restore_apply_options_init(srup_restore_apply_options* o); /* weight 1, keep_tint 0, the whole picture */
+/* The same for a restoration adapter. With weight 0 the values stay as they are. No GPU. */
+SRUP_API srup_status srup_restore_apply(const float* fields, int32_t field_w, int32_t field_h,
+                                        const srup_restore_curve* curve, const srup_restore_apply_options* o, float* rgb,
+                                        int32_t width, int32_t height);
 
 /* ---- parameter record and PNG ---------------------------------------------------------------------------------- */
 

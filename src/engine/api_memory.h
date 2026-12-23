@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "model_info.h"
+#include "safetensors.h"
 #include "srup.h"
 #include "tiling.h"
 
@@ -21,6 +22,12 @@ uint64_t vae_device_bytes(bool tiny);
 // arenas side by side, and two tiles' buffers.
 uint64_t scratch_device_bytes(bool fused, srup_attention attention, bool tiny, int tile_w = kMaxTileOut,
                               int tile_h = kMaxTileOut, bool pipeline = false);
+// The same for a colour run with an adapter (adapter_colorize.h), whose largest pass is w x h pixels: the official VAE
+// and the transformer with the adapter beside its weights, the run's own buffers, and an upscale's per-tile buffers,
+// which stay. pipeline: the two arenas are apart already (a pipelined upscale left them so).
+uint64_t adapter_scratch_bytes(bool fused, int w, int h, bool pipeline = false);
+// Device bytes of an adapter's weights as Transformer::set_adapter allocates them.
+uint64_t adapter_weight_bytes(const SafeTensors& st);
 // The same for a whole picture of W x H input pixels at this scale through the Flash pipeline (flash_pipeline.h):
 // the shared arena (the transformer's lease over the whole latent, or the VAE's for a 1024-pixel tile), the
 // pipeline's own buffers, GroupNorm scratch and the per-tile buffers the run allocates anyway.

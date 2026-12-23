@@ -72,6 +72,28 @@ EXPORTS
     srup_colorize_get_last
     srup_colorize_apply_options_init
     srup_colorize_apply
+    srup_adapter_info_init
+    srup_adapter_identify
+    srup_adapter_step_count
+    srup_adapter_first_size
+    srup_estimate_adapter_memory
+    srup_engine_set_adapter
+    srup_adapter_run_options_init
+    srup_adapter_progress_create
+    srup_adapter_progress_destroy
+    srup_engine_colorize
+    srup_engine_colorize_first
+    srup_adapter_pass_input
+    srup_engine_adapter_pass
+    srup_restore_curve_init
+    srup_adapter_fields_size
+    srup_adapter_make_fields
+    srup_tone_tint_init
+    srup_tone_measure_tint
+    srup_tone_apply_options_init
+    srup_tone_apply
+    srup_restore_apply_options_init
+    srup_restore_apply
     srup_record_extra_init
     srup_job_record
     srup_record_json

@@ -16,14 +16,31 @@ namespace srup_app
     std::wstring DownloadNoteText(DownloadFile const& f);   // what it is for: "Suggested for cards with less than 16 GB."
     std::wstring DownloadStatusText(Downloader::Status const& s); // "INT8 model: 1.4 of 4.0 GB, 48 MB/s, about 1 min left"
 
+    // The project's page of colour and tone files, as last read (ModelPage.h).
+    enum class PageState { Unread, Reading, Ready, Failed };
+    struct PageView
+    {
+        PageState state = PageState::Unread;
+        std::vector<DownloadFile const*> files; // group by group; kept while it is read again
+        int newer = 0;                          // files there that need a newer version
+        std::wstring error;                     // Failed
+    };
+    std::wstring PageRowName(DownloadFile const& f); // "Vintage film", under its group's heading
+    winrt::hstring PageGroupName(PageGroup group);   // that heading: "Colorize (Kandinsky)"
+
     struct ModelsHost
     {
         virtual ModelCatalog const& Catalog() const = 0;
         virtual ModelFile const* Selected() const = 0;     // the model chosen in the main window, or none
         virtual bool CatalogPending() const = 0;           // a scan is running
         virtual bool Installed(DownloadFile const& f) const = 0; // the file (or, for the VAE, any VAE) is in the list
+        virtual bool Superseded(DownloadFile const& f) const = 0; // an adapter for tones of which a later version is here or on the page
         virtual std::optional<Downloader::Status> DownloadState(DownloadFile const& f) const = 0;
-        virtual void StartDownload(DownloadFile const& f) = 0;   // a model also fetches the file it needs (the VAE) when missing
+        virtual std::vector<Downloader::Status> Downloads() const = 0; // every one there is
+        virtual DownloadFile const* Needed(DownloadFile const& f) const = 0; // the file it needs that is missing (the VAE), or null
+        virtual PageView const& Page() const = 0;
+        virtual void ReadPage() = 0; // in the background; the listener hears of its end
+        virtual void StartDownload(DownloadFile const& f) = 0;   // fetches Needed() too
         virtual void PauseDownload(DownloadFile const& f) = 0;
         virtual void CancelDownload(DownloadFile const& f) = 0;
         virtual void ChangeModelsFolder(std::wstring const& folder) = 0; // empty: the application's own models folder

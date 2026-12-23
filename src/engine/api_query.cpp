@@ -7,6 +7,8 @@
 
 #include <cuda_runtime.h>
 
+#include "adapter.h"
+#include "adapter_colorize.h"
 #include "api_internal.h"
 #include "api_memory.h"
 #include "hash.h"
@@ -131,6 +133,23 @@ Grid grid_of(const srup_grid* grid) {
 }
 
 }  // namespace
+
+AdapterInfo open_adapter(const wchar_t* path, SafeTensors& st) {
+    const std::filesystem::path p(path);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(p, ec))
+        throw ApiError(SRUP_E_NOT_FOUND, "adapter not found: " + utf8_from_wide(p.wstring()));
+    try {
+        st.open(p);
+        return read_adapter_info(st);
+    } catch (const AdapterUnsupported& e) {
+        throw ApiError(SRUP_E_UNSUPPORTED_SETTING, e.what());
+    } catch (const std::bad_alloc&) {
+        throw;
+    } catch (const std::exception& e) {
+        throw ApiError(SRUP_E_UNSUPPORTED_FILE, e.what());
+    }
+}
 
 srup_grid grid_struct(const Grid& g) {
     srup_grid r{};
@@ -384,6 +403,107 @@ srup_status srup_estimate_memory(const srup_file_info* transformer, const srup_f
                                    : scratch_device_bytes(fused, attention, tiny, g.tile_w, g.tile_h);
         }
         r.device_runtime = runtime_device_bytes(fused && have_w8a8());
+        r.device_total = r.device_weights + r.device_scratch + r.device_runtime + device_margin_bytes();
+        write_struct(out, r);
+        return SRUP_OK;
+    });
+}
+
+void srup_adapter_info_init(srup_adapter_info* info) {
+    if (!info) return;
+    std::memset(info, 0, sizeof *info);
+    info->size = sizeof *info;
+}
+
+srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out) {
+    return api_guard([&] {
+        if (!path || !size_ok(out)) throw ApiError(SRUP_E_INVALID_ARGUMENT, "path or out is null");
+        SafeTensors st;
+        const AdapterInfo a = open_adapter(path, st);
+        srup_adapter_info r{};
+        srup_adapter_info_init(&r);
+        copy_str(r.id, sizeof r.id, a.id);
+        copy_str(r.name, sizeof r.name, a.name);
+        copy_str(r.description, sizeof r.description, a.description);
+        copy_str(r.recipe, sizeof r.recipe, a.recipe.name);
+        copy_str(r.base_model, sizeof r.base_model, a.base_model);
+        r.recipe_version = a.recipe.version;
+        r.weight_bytes = adapter_weight_bytes(st);
+        r.first_long_side = a.recipe.first_long_side, r.tile_side = a.recipe.tile_side;
+        r.tile_overlap = a.recipe.tile_overlap, r.min_long_side = a.recipe.min_long_side;
+        r.kind = static_cast<int32_t>(a.recipe.kind);
+        const ToneNumbers& t = a.recipe.tone;
+        const RestoreNumbers& g = a.recipe.restore;
+        std::vector<double> numbers;
+        if (a.recipe.kind == AdapterKind::Tone)
+            numbers = {t.from, t.to, double(t.radius), double(t.lay_radius), t.color_from, t.color_to};
+        if (a.recipe.kind == AdapterKind::Restore)
+            numbers = {double(g.steps), double(g.radius), g.eps, double(g.remainder), g.saturation};
+        std::transform(numbers.begin(), numbers.end(), r.numbers, [](double v) { return static_cast<float>(v); });
+        write_struct(out, r);
+        return SRUP_OK;
+    });
+}
+
+srup_status srup_adapter_first_size(const srup_adapter_info* info, int32_t width, int32_t height, int32_t* first_width,
+                                    int32_t* first_height) {
+    return api_guard([&] {
+        if (!size_ok(info) || !first_width || !first_height || width < 1 || height < 1)
+            throw ApiError(SRUP_E_INVALID_ARGUMENT, "info or a size is null, or the picture is empty");
+        srup_adapter_info d;
+        srup_adapter_info_init(&d);
+        AdapterRecipe r;
+        r.first_long_side = read_struct(info, d).first_long_side;
+        if (r.first_long_side < 16) throw ApiError(SRUP_E_INVALID_ARGUMENT, "info is not from srup_adapter_identify");
+        int w = 0, h = 0;
+        adapter_first_size(r, width, height, w, h);
+        *first_width = w, *first_height = h;
+        return SRUP_OK;
+    });
+}
+
+srup_status srup_adapter_step_count(const srup_adapter_info* info, int32_t width, int32_t height, srup_tiling tiling,
+                                    int32_t* count) {
+    return api_guard([&] {
+        if (!size_ok(info) || !count || width < 1 || height < 1)
+            throw ApiError(SRUP_E_INVALID_ARGUMENT, "info or count is null, or the picture is empty");
+        if (tiling != SRUP_TILING_FITTED && tiling != SRUP_TILING_GRID1024)
+            throw ApiError(SRUP_E_INVALID_ARGUMENT, "colour runs use fitted tiles or the 1024 grid");
+        srup_adapter_info d;
+        srup_adapter_info_init(&d);
+        const srup_adapter_info i = read_struct(info, d);
+        if (i.kind != SRUP_ADAPTER_COLORIZE && i.first_long_side >= 16) {  // one pass, and no tiles
+            *count = 1;
+            return SRUP_OK;
+        }
+        if (i.first_long_side < 16 || i.tile_side < 16 || i.tile_overlap < 1 || i.tile_overlap >= i.tile_side)
+            throw ApiError(SRUP_E_INVALID_ARGUMENT, "info is not from srup_adapter_identify");
+        AdapterRecipe r;
+        r.first_long_side = i.first_long_side, r.tile_side = i.tile_side;
+        r.tile_overlap = i.tile_overlap, r.min_long_side = i.min_long_side;
+        *count = 1 + adapter_plan(r, width, height, tiling == SRUP_TILING_GRID1024).tiles;
+        return SRUP_OK;
+    });
+}
+
+srup_status srup_estimate_adapter_memory(const srup_adapter_info* info, const srup_file_info* transformer,
+                                         const srup_file_info* vae, srup_int8_path int8, srup_attention attention,
+                                         const srup_grid* grid, srup_memory_estimate* out) {
+    return api_guard([&] {
+        if (!size_ok(info) || !size_ok(out)) throw ApiError(SRUP_E_INVALID_ARGUMENT, "info or out is null");
+        srup_memory_estimate r{};
+        r.size = sizeof r;
+        const srup_status s = srup_estimate_memory(transformer, vae, int8, attention, grid, &r);
+        if (s != SRUP_OK) throw ApiError(s, srup_last_error_message());
+        srup_adapter_info d;
+        srup_adapter_info_init(&d);
+        const srup_file_info t = read_struct(transformer, srup_file_info{}), v = read_struct(vae, srup_file_info{});
+        const srup_adapter_info i = read_struct(info, d);
+        r.device_weights += i.weight_bytes;
+        if (v.vae_layout == SRUP_VAE_TAEF1) r.device_weights += vae_device_bytes(false);  // the official one beside it
+        const bool fused = t.precision == SRUP_PRECISION_INT8_CONVROT && int8 != SRUP_INT8_DEQUANT;
+        const int side = i.kind == SRUP_ADAPTER_COLORIZE ? kMaxTileOut : (std::clamp(i.first_long_side, 16, kMaxTileOut) + 15) / 16 * 16;
+        r.device_scratch = std::max(r.device_scratch, adapter_scratch_bytes(fused, side, side));
         r.device_total = r.device_weights + r.device_scratch + r.device_runtime + device_margin_bytes();
         write_struct(out, r);
         return SRUP_OK;

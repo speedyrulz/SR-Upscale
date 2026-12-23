@@ -1,7 +1,7 @@
 // Downloads of the official model files (UI design 7): Windows' own HTTP stack (WinHTTP, the system's proxy
 // settings), one file at a time on a worker thread, written as "<name>.part" and resumed with a range request after a
 // pause or a dropped connection, free disk space checked first, and the SHA-256 checked at the end against a hash
-// built into the application (Windows CNG). Plain C++: no WinRT, so it can be tested on its own.
+// built into the application, or given by the project's page (Windows CNG). Plain C++: no WinRT, so it can be tested on its own.
 #pragma once
 
 #include <condition_variable>
@@ -18,15 +18,33 @@
 
 namespace srup_app
 {
-    // The files the application offers for download (UI design 7): one catalogue, so a new file is one more entry and
-    // no more buttons or commands. The URLs name the upstream commit, so the files cannot change under the hashes.
+    // The files the application offers for download (UI design 7). The upscalers and the VAEs are one catalogue built in,
+    // whose URLs name the upstream commit, so the files cannot change under the hashes. Everything for colours and tones
+    // comes from the project's page (ModelPage.h, owner 2026-12-23) and is added as it is read there.
     // Upscalers and the VAE go to the models and VAE folders; colorizers to the application's own colorize\ folder,
-    // where Colorizers::Scan lists them (owner, 2026-12-20: never the models folder).
-    enum class DownloadKind { Upscaler, Vae, Colorizer };
+    // where Colorizers::Scan lists them (owner, 2026-12-20: never the models folder), and adapters likewise to
+    // adapters\ (Adapters::Scan) and small colour restoration models to color\ (ColorModels::Load).
+    enum class DownloadKind { Upscaler, Vae, Colorizer, Adapter, ColorModel };
+
+    // What a file of the page is for: the headings of its list and of the Color model list, in this order. By job; the
+    // upscaler with an adapter first, then the small models that are fast and need no upscaler.
+    enum class PageGroup { None, Restore, RestoreFast, Colorize, ColorizeFast, Tones };
+
+    // A file of the page that this version can run (ModelPage::Read).
+    struct PageFile
+    {
+        DownloadKind kind = DownloadKind::Adapter;
+        PageGroup group = PageGroup::None;
+        std::string id;
+        std::wstring name, note; // from the file's own metadata
+        std::wstring url, fileName;
+        uint64_t bytes = 0;
+        std::string sha256;
+    };
 
     struct DownloadFile
     {
-        char const* id;          // stable name: "int8", "flash-int8", "bf16", "vae", "taef1"; a colorizer's is its metadata id
+        char const* id;          // stable name: "int8", "flash-int8", "bf16", "vae", "taef1"; a file's of the page is its metadata id
         wchar_t const* nameKey;  // resource key of the display name ("INT8 model")
         wchar_t const* noteKey;  // resource key of the line under the choice, with {0} the graphics memory; may be null
         DownloadKind kind;
@@ -35,17 +53,27 @@ namespace srup_app
         uint64_t bytes;
         char const* sha256;      // 64 lower-case hex digits
         uint64_t deviceBytes;    // graphics memory the engine's estimate gives for it with the other default choices (0: a VAE)
-        char const* needs;       // id of the file it cannot run without (the VAE), or null
+        char const* needs;       // id of the file it cannot run without (the VAE; an adapter: "int8", or any 4B model), or null
         bool firstRun;           // offered in the first-run banner's menu
+        // A file of the page only (AddPageFile); its nameKey and noteKey are null.
+        wchar_t const* name = nullptr;
+        wchar_t const* note = nullptr;
+        PageGroup group = PageGroup::None;
+        int key = -1;
     };
 
-    // In the order the lists show them: the suggested upscaler first, the VAE after the upscalers (it comes with the
-    // first one), then the colorizers.
-    // A download's key (Downloader::Request::key) is its index here.
+    // The catalogue, in the order the lists show it: the suggested upscaler first, the VAE after the upscalers (it comes
+    // with the first one). A download's key (Downloader::Request::key) is its index here; the page's files have their own.
     std::vector<DownloadFile> const& DownloadFiles();
-    DownloadFile const* FindDownload(std::string_view id);
+    // Adds a file of the page, or finds it when it is there already. The entry stays for the life of the process, also
+    // when the page no longer lists it: a download may be under way. These functions are for the UI thread.
+    DownloadFile const& AddPageFile(PageFile f);
+    DownloadFile const* FindDownload(std::string_view id); // of the catalogue or the page
     DownloadFile const& DownloadAt(int key);
     int DownloadKey(DownloadFile const& f);
+
+    // The system's text for a WinHTTP or Win32 error, without the closing period.
+    std::wstring WinHttpErrorText(uint32_t error);
 
     class Downloader
     {

@@ -43,6 +43,7 @@ namespace srup_app
         int32_t height = 1024;
         FitMode fit = FitMode::Proportional;
         ResizeCondition condition = ResizeCondition::OnlyIfLarger;
+        bool operator==(ResizeSettings const&) const = default;
     };
 
     // "Auto (training buckets)" (Settings > Advanced; Buckets.h): the trainer whose buckets are used, the target tier and the
@@ -77,8 +78,12 @@ namespace srup_app
         ColorRestoreMode colorRestore = ColorRestoreMode::Never;
         std::string colorModel;  // the colour model's id ("faded-prints-1"); empty = the first one found
         double keepTint = 0.0;   // 0..1, step 0.05: share of the original's tint given back by the colour restoration
+        bool tone = false;       // Recover tones
+        std::string toneModel;   // the tone adapter a result was made with, from its record; not a setting: the latest version here is used
+        double toneHighlights = 1.0, toneShadows = 1.0; // 0..1.5, step 0.05
         ResizeSettings resize;
         BucketSettings buckets; // with resize.mode Auto
+        bool operator==(UpscaleOptions const&) const = default;
     };
 
     // Settings > Video (video plan, section 5, work package V5). How an upscaled video is encoded; the output mode (HD,
@@ -145,6 +150,12 @@ namespace srup_app
         VaePrecision vaePrecision = VaePrecision::Fp16;
         bool fastVae = false;       // TAEF1 instead of the VAE once it is in the list (faster; a little darker, grainier)
         bool tilePipeline = true;   // srup_run_options.tile_pipeline: the same pixels, faster, more graphics memory
+        // Settings, Advanced: the app loads the model by itself only once a file is in the list, not at its start, so that
+        // it leaves a busy graphics card alone until there is something to do.
+        bool loadOnDemand = true;
+        // Settings, Advanced: how many earlier versions of the picture shown stay in memory, and steps of undo there are
+        // (MainWindow.Versions.cpp). 0..20; 0 = neither. Fewer versions when the memory is short.
+        int32_t earlierVersions = 5;
         bool crashLog = false;      // SRUpscale.log beside the program (Settings, Advanced; CrashLog.h): off, no logs at all
         double overlap = 0.25;      // 0.05..0.75, step 0.05
         Tiling tiling = Tiling::Fitted; // Settings, Advanced
@@ -163,6 +174,7 @@ namespace srup_app
         std::wstring lastFolderFolder;
         std::wstring lastSaveFolder;
         double divider = 0.5; // before | after divider, fraction of the viewer width
+        bool afterOnLeft = false; // the sides swapped: "after" left of the divider, "before" right of it
         double optionsPaneWidth = 0.0; // width of the options pane in effective pixels; 0 = the default (fits its contents)
         std::map<std::wstring, double> secondsPerTile; // per 1024 x 1024 tile; key: model fingerprint + "|x" + scale
 

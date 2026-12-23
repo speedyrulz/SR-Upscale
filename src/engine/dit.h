@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "adapter.h"
 #include "device.h"
 #include "gemm.h"
 #include "linear_backend.h"
@@ -50,11 +51,24 @@ public:
     int timestep_index(float t) const;
 
     // lq: device fp32 planar [16, h, w] (scaled latent); pred: fp32 planar [16, h, w]. h and w even, at most
-    // kMaxLatent.
-    void predict(const float* lq, int h, int w, float t, float* pred, cudaStream_t stream);
+    // kMaxLatent. adapted: with the adapter (set_adapter) beside the weights; without it a loaded adapter changes
+    // nothing.
+    void predict(const float* lq, int h, int w, float t, float* pred, cudaStream_t stream, bool adapted = false);
     void predict(const float* lq, float t, float* pred, cudaStream_t stream) {
         predict(lq, kLatent, kLatent, t, pred, stream);
     }
+
+    // Puts an adapter's weights on the device beside the model's, in place of the one there; the model's own are never
+    // touched. The adapter must have exactly the 302 linear layers of the 4B model (six in every block, the patch
+    // embedding and the output layer) and timesteps the file has. If it throws, no adapter is loaded. Not during a
+    // predict().
+    void set_adapter(const SafeTensors& st, const AdapterInfo& info);
+    void clear_adapter();
+    // A second adapter can wait on the device: swap_adapters() makes it the one that runs, and the other the one that
+    // waits (either may be none). set_adapter() and clear_adapter() leave the waiting one alone.
+    void swap_adapters() { std::swap(adapter_, spare_); }
+    void clear_spare_adapter();
+    size_t adapter_bytes() const { return adapter_ ? adapter_->bytes : 0; }
 
     // Flash over the whole picture (flash_pipeline.h): lq and pred as predict, h and w even and at most
     // kFlashMaxLatent (a result of 8192 x 8192, the largest the model card names). The scratch grows with h * w.
@@ -87,6 +101,7 @@ private:
         const float* pred = nullptr;
         const char* scratch = nullptr;
         AttentionKind attention = AttentionKind::Mea;
+        uint64_t adapter = 0;  // AdapterWeights::serial, 0: the model alone
         bool operator==(const GraphKey&) const = default;
     };
     class GraphCache {
@@ -97,10 +112,11 @@ private:
         GraphCache& operator=(const GraphCache&) = delete;
         cudaGraphExec_t find(const GraphKey& k);
         void add(const GraphKey& k, cudaGraphExec_t exec);
+        void drop_adapted(uint64_t serial);  // the passes with this adapter (its memory goes away)
         cudaStream_t capture_stream();
 
     private:
-        static constexpr size_t kEntries = 4;
+        static constexpr size_t kEntries = 6;  // an upscale's two sets of tile buffers and the adapters' passes
         std::vector<std::pair<GraphKey, cudaGraphExec_t>> entries_;
         cudaStream_t stream_ = nullptr;
     };
@@ -124,12 +140,37 @@ private:
         DeviceBuffer mod;    // BF16 [T, 6D]: attention shift, scale, gate; feed-forward shift, scale, gate
         DeviceBuffer xbias;  // fp32 [T, D]
     };
+    // One linear layer's low-rank addition: x A^T B^T. The Q, K and V layers are one matrix here, so their three A are
+    // stacked and their B are the parts, each writing its own columns.
+    struct Lora {
+        struct Part {
+            DeviceBuffer b;  // BF16 [n, rank], strength * alpha / rank multiplied in
+            int n = 0, rank = 0;
+        };
+        DeviceBuffer a;  // BF16 [rank, K]
+        std::vector<Part> parts;
+        int rank = 0;  // of all parts together
+    };
+    struct AdapterWeights {
+        struct Layers {
+            Lora qkv, o, ff_in, ff_out;
+        };
+        std::vector<Layers> blocks;
+        Lora emb, out;
+        DeviceBuffer ones;  // BF16 1.0, as many as the widest layer has outputs
+        int max_rank = 0;
+        size_t bytes = 0;
+        uint64_t serial = 0;  // never the same twice in a process: a recorded pass is not taken for another adapter's
+    };
     void load(const SafeTensors& st, Int8Path int8);
+    // lora (or nullptr): added to the layer's output
     void linear(const bf16* X, const DeviceBuffer& w, const DeviceBuffer& wq, const DeviceBuffer& ws,
-                const bf16* bias, bf16* Y, int L, int N, int K, cudaStream_t stream);
+                const bf16* bias, bf16* Y, int L, int N, int K, cudaStream_t stream, const Lora* lora = nullptr);
     // gelu(linear(X)) without bias, the feed-forward input: with INT8 weights the GELU runs in the GEMM's epilogue
     void linear_gelu(const bf16* X, const DeviceBuffer& w, const DeviceBuffer& wq, const DeviceBuffer& ws, bf16* Y,
-                     int L, int N, int K, cudaStream_t stream);
+                     int L, int N, int K, cudaStream_t stream, const Lora* lora = nullptr);
+    // lora_out_[L, N] = the addition for a layer of N outputs and K inputs X
+    void run_lora(const Lora& lora, const bf16* X, int L, int N, int K, cudaStream_t stream);
     // A per-tile BF16 linear (L token rows) on the library linear_backend() names.
     void tile_linear(const bf16* X, const bf16* W, const bf16* bias, bf16* Y, int L, int N, int K,
                      cudaStream_t stream);
@@ -155,11 +196,15 @@ private:
     DeviceBuffer rope_;            // float2 [tokens, 64] of the last grid, room for kMaxTokens
     int rope_h_ = 0, rope_w_ = 0;
     std::vector<Block> blocks_;
+    std::unique_ptr<AdapterWeights> adapter_, spare_;
+    void free_adapter(std::unique_ptr<AdapterWeights>& a);
+    const AdapterWeights* active_ = nullptr;  // the adapter of the pass being laid out, or nullptr
 
     // scratch: one lease of the arena per predict(), laid out in a fixed order
     std::shared_ptr<SharedArena> arena_ = std::make_shared<SharedArena>();
     bf16 *tok_in_ = nullptr, *x_ = nullptr, *h_ = nullptr, *qkv_ = nullptr, *att_ = nullptr, *ff_ = nullptr,
          *tok_out_ = nullptr;
+    bf16 *lora_mid_ = nullptr, *lora_out_ = nullptr;  // a pass with the adapter: [L, max_rank], [L, widest output]
     int8_t* xq_ = nullptr;
     float *xs_ = nullptr, *scores_ = nullptr, *v32_ = nullptr, *o32_ = nullptr, *lse_ = nullptr;
     float* x32_ = nullptr;  // Flash: the float32 residual stream [L, D]

@@ -1,6 +1,7 @@
 #pragma once
 #include "MainWindow.g.h"
 
+#include "Adapters.h"
 #include "ColorRestore.h"
 #include "Colorize.h"
 #include "Compose.h"
@@ -12,6 +13,7 @@
 #include "Gpus.h"
 #include "ImageDecode.h"
 #include "ModelCatalog.h"
+#include "ModelPage.h"
 #include "ModelsHost.h"
 #include "Restore.h"
 #include "RunPipeline.h"
@@ -64,7 +66,7 @@ namespace winrt::SRUpscale::implementation
         void OnThemeClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         Windows::Foundation::IAsyncAction OnSettingsClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         // Opens Settings; `downloads`: at Models, with the download choice focused ("Download models...").
-        winrt::fire_and_forget OpenSettings(bool downloads, bool video = false);
+        winrt::fire_and_forget OpenSettings(bool downloads, bool video = false, std::optional<srup_app::PageGroup> wanted = {}); // `wanted`: the list of adapters opened there
         void OnDownloadModelsClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&) { OpenSettings(true); }
 
         // Keyboard accelerators
@@ -74,6 +76,8 @@ namespace winrt::SRUpscale::implementation
         void OnAcceleratorUpscale(Microsoft::UI::Xaml::Input::KeyboardAccelerator const&, Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs const&);
         void OnAcceleratorCancel(Microsoft::UI::Xaml::Input::KeyboardAccelerator const&, Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs const&);
         void OnAcceleratorPaste(Microsoft::UI::Xaml::Input::KeyboardAccelerator const&, Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs const&);
+        void OnAcceleratorUndo(Microsoft::UI::Xaml::Input::KeyboardAccelerator const&, Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs const&);
+        void OnAcceleratorRedo(Microsoft::UI::Xaml::Input::KeyboardAccelerator const&, Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs const&);
         void OnAcceleratorCopy(Microsoft::UI::Xaml::Input::KeyboardAccelerator const&, Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs const&);
 
         // Options pane
@@ -97,6 +101,11 @@ namespace winrt::SRUpscale::implementation
         void OnSeedChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnDiceClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnComboChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
+        void OnToneToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnToneDownloadClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnColorModelListOpened(Windows::Foundation::IInspectable const&, Windows::Foundation::IInspectable const&) { m_colorListOpen = true; }
+        void OnColorModelListClosed(Windows::Foundation::IInspectable const&, Windows::Foundation::IInspectable const&);
+        void OnColorDownloadRow(int32_t row);
         void OnResizeNumberChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnResizeExpanding(Microsoft::UI::Xaml::Controls::Expander const&, Microsoft::UI::Xaml::Controls::ExpanderExpandingEventArgs const&);
         void OnResizeCollapsed(Microsoft::UI::Xaml::Controls::Expander const&, Microsoft::UI::Xaml::Controls::ExpanderCollapsedEventArgs const&);
@@ -106,6 +115,8 @@ namespace winrt::SRUpscale::implementation
 
         // Viewer, messages, queue
         void OnZoomModeClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnSwapSidesClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void PlaceSides();
         // The video player's controls (MainWindow.Player.cpp)
         void OnPlayClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnFrameStepClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -166,7 +177,15 @@ namespace winrt::SRUpscale::implementation
         srup_app::ModelCatalog const& Catalog() const override { return m_catalog; }
         bool CatalogPending() const override { return m_scanPending; }
         bool Installed(srup_app::DownloadFile const& f) const override;
+        bool Superseded(srup_app::DownloadFile const& f) const override;
         std::optional<srup_app::Downloader::Status> DownloadState(srup_app::DownloadFile const& f) const override;
+        std::vector<srup_app::Downloader::Status> Downloads() const override
+        {
+            return m_downloader ? m_downloader->All() : std::vector<srup_app::Downloader::Status>{};
+        }
+        srup_app::DownloadFile const* Needed(srup_app::DownloadFile const& f) const override;
+        srup_app::PageView const& Page() const override { return m_page; }
+        void ReadPage() override;
         void StartDownload(srup_app::DownloadFile const& f) override;
         void PauseDownload(srup_app::DownloadFile const& f) override;
         void CancelDownload(srup_app::DownloadFile const& f) override;
@@ -204,6 +223,8 @@ namespace winrt::SRUpscale::implementation
         srup_app::ModelFile const* SelectedModel() const;
         void CheckScaleForModel();
         void LoadSelectedModel(std::function<void(bool)> then = {});
+        bool LoadsByItself() const;
+        void LoadForFiles();
         void OnModelLoaded(uint64_t request, srup_app::EngineError const& e, std::wstring const& model, std::wstring const& vae, bool bf16);
         void OnModelReady() { RequestPreview(); }
         void RefreshModelMemory();
@@ -232,21 +253,35 @@ namespace winrt::SRUpscale::implementation
         std::vector<srup_app::DownloadFile const*> OfferedUpscalers(bool firstRunOnly) const;
 
         // Upscaling (MainWindow.Run.cpp).
-        struct ItemWork
+        // The job of a file being made anew, of its input with the tones recovered (HealJob), and who waits for it.
+        struct Healing
         {
-            srup_app::EngineImage source;              // the file as the engine read it (hash, metadata)
-            srup_app::EngineImage input;               // after the pre-resize
+            std::shared_ptr<srup_app::EngineJob> job; // the one it replaces
+            std::vector<std::function<void(srup_app::EngineError const&)>> waiters;
+        };
+        // One upscale of a file: the job with its tiles, and what was made of its input and its result.
+        // An adapter's colour step (MainWindow.Color.cpp) as far as it has come: one that was stopped goes on from there.
+        struct ColorPart
+        {
+            uint64_t id = 0;             // a number of its own
+            int32_t done = 0, total = 0; // steps: the pass over the whole picture, then the tiles
+            std::shared_ptr<srup_app::Engine::LiveChroma> live; // the colours so far, for the viewer
+            std::shared_ptr<srup_adapter_progress> progress;    // the same for the engine
+        };
+        struct Version
+        {
+            srup_app::EngineImage input;               // after the pre-resize; the photo's own tones, whatever Recover tones does
             std::shared_ptr<srup_app::EngineJob> job;  // the tiles
+            // Recover tones comes before the upscale. The job is made for the adapter `toneId` ("": none); until that has made
+            // its pass, `toned` is empty, and the job says only which tiles there will be: none is computed (JobWaits). Then
+            // HealJob makes the job anew, of `input` with `toned` laid on as far as `options` say.
+            std::string toneId;
+            srup_app::Engine::Fields toned;
             std::wstring key;                          // JobKey() the job was made for
             int64_t seed = 0;                          // the seed used
             srup_app::UpscaleOptions options;          // the options the job was made with (its pre-resize goes into the record)
-            bool preparing = false;
-            std::wstring preparingKey;
-            std::vector<std::function<void(bool)>> waiters;
-            std::wstring error;
-            // Auto (training buckets): what the decoded source gave; with `skipped` there is no job.
+            // Auto (training buckets): what the decoded source gave.
             bool automatic = false;
-            bool skipped = false;
             srup_app::PixelSize sourceSize;
             srup_app::InputPlan plan;
             srup_app::BwMeasure bw;
@@ -254,19 +289,48 @@ namespace winrt::SRUpscale::implementation
             // Restore colors: every colour model's estimate of `input` (ColorRestore.h); made with the job when the
             // mode is not Never, otherwise when the mode is turned on.
             srup_app::ColorEstimates colors;
-            bool colorPredicting = false;
             // Colorize (Colorize.h): the chroma of `input` by each colorizer used on it (the selected one's made with the
             // job, another's when it is chosen), and the black-and-white measure Auto weighs (negative: not measured).
+            // A colour adapter's is of the finished upscale (MainWindow.Color.cpp). By ColorKey: with Recover tones on they are
+            // other colours.
             srup_app::ChromaMaps chroma;
+            std::map<std::string, std::shared_ptr<ColorPart>> parts; // of the steps not finished, by ColorKey
             double bwResidue = -1;
+            // For the viewer only, before a colour adapter's own colours are there: its first pass on `input`, stretched
+            // over the picture. Never in a result: they run over the borders of things. `overlayInput` is the input
+            // they belong to.
+            srup_app::ChromaMaps overlay;
+            srup_app::EngineImage overlayInput; // and `fields`
+            std::string colorDeclined; // the colours (ColorKey) whose step was cancelled or failed: not started by itself again
+            // What the passes of a tone and a restoration adapter on `input` gave, by Pass::key (MainWindow.Color.cpp): small,
+            // and kept, with `overlayInput`, through every change that leaves the input as it is.
+            std::map<std::string, srup_app::Engine::Fields> fields;
+            std::set<std::string> passDeclined; // the passes that were cancelled or failed: not started by themselves again
+        };
+        struct ItemWork : Version // the version of the settings as they are, or were when it was made (`key`)
+        {
+            std::vector<Version> kept;    // earlier ones of the picture shown, the oldest first (MainWindow.Versions.cpp)
+            srup_app::EngineImage source; // the file as the engine read it (hash, metadata)
+            std::shared_ptr<Healing> healing;
+            bool preparing = false;
+            std::wstring preparingKey;
+            std::vector<std::function<void(bool)>> waiters;
+            std::wstring error;
+            bool skipped = false; // in Auto (training buckets), too small: there is no job
+            bool colorPredicting = false;
             bool colorizing = false;
+            std::string overlayAsked;    // the adapter whose overlay was asked for (once: not again after a failure)
+            bool overlayPending = false; // not there yet: until then the viewer keeps the colours it shows
+            srup_app::EngineError passFailed; // in a run: why this file gets no result
             bool colorizeFailed = false; // the colorizer could not run for the last result written: it has no new colours
         };
-        // What PrepareJob gives Colorize: the measure and, when a colorizer is selected, its chroma.
+        // What PrepareJob gives Colorize: the measure and, when a colorizer is selected, its chroma. And the adapter of Recover
+        // tones the job is made for.
         struct ColorizePrepared
         {
             double residue = -1;
             srup_app::ChromaMaps chroma;
+            std::string toneId;
         };
         // What PrepareJob learns of a picture in Auto (training buckets), on its worker thread.
         struct AutoPrepared
@@ -290,14 +354,108 @@ namespace winrt::SRUpscale::implementation
         // after the model for one file (its colour transform included).
         void LoadColorModels();
         void UpdateColorUi();
+        void UpdateToneUi(); // Recover tones: its controls, and why they are off
+        void OnToneStrengthChanged(); // Highlights or Shadows: other tiles, a moment after the last change
+        void OnColorStepsChanged(); // another choice in Recover tones or Restore colors
         void EnsureColorEstimate(uint64_t id);
+        void EstimateColors(uint64_t id); // the colour models' part of it
         // The estimate of `w`'s input by the selected colour model, or nullptr (also when a colorizer is selected).
         srup_app::ColorEstimate const* SelectedColor(ItemWork const& w) const;
         // Colorize: the selected colorizer's id ("" when the selection is a colour restoration model), the card it runs
         // on (-1: none, the control is off), and whether `w` has what the selection needs (estimate or chroma).
         std::string SelectedColorizer() const;
         int32_t ColorizeDevice() const;
-        bool ColorReady(ItemWork const& w) const;
+        // The colour adapters (MainWindow.Color.cpp). Missing: the chosen id is not installed; the colour step is off
+        // and the id is kept, never replaced by another model. Adapter: one that colours; Restorer: one that restores faded
+        // colours, beside the small models.
+        enum class ColorKind { None, Model, Colorizer, Adapter, Restorer, Missing };
+        ColorKind SelectedColorKind() const;
+        ColorKind ColorKindOf(std::string const& id) const;
+        srup_app::Adapters::Entry const* SelectedAdapter() const; // the one in use, or nullptr
+        srup_app::Adapters::Entry const* SelectedRestorer() const; // the same for a restoration adapter
+        bool AdaptersRun() const;                                 // the 4B model and a card are there for one
+        // Recover tones: the adapter the settings mean (nullptr: not installed), and the one in use (on, not 0 and 0, and it
+        // runs).
+        srup_app::Adapters::Entry const* InstalledTone() const;
+        srup_app::DownloadFile const* LaterTone() const; // the page's latest, when it is later than the one here
+        void OnToneChanged();
+        void ReleaseColorizer();
+        srup_app::Adapters::Entry const* ToneAdapter() const;
+        // The passes that tone and restoration adapters make on a file's input, the first steps of the file, in their order:
+        // its tones, then its faded colours, those of the photo with its tones recovered.
+        // `now`: what Auto weighs is made here if it is missing.
+        struct Pass
+        {
+            srup_app::Adapters::Entry const* adapter = nullptr;
+            std::string key; // of ItemWork::fields: ColorKey's for a restoration adapter, the id for a tone adapter
+        };
+        double RestoredWeight(srup_app::UpscaleOptions const& o, ItemWork& w, bool now); // negative: not known yet
+        srup_app::Adapters::Entry const* TonePass(uint64_t id);
+        static bool JobWaits(ItemWork const& w) { return w.job && !w.toneId.empty() && !w.toned; } // for its tones: no tiles before
+        // Sees to it that the job of `id` is of the photo with its tones recovered: the pass, if it is still to be made, then
+        // HealJob, the job made anew on a worker thread. `then` runs on the UI thread.
+        void WithTones(uint64_t id, std::function<void(srup_app::EngineError const&)> then, bool ofRun = false);
+        void HealJob(uint64_t id, std::function<void(srup_app::EngineError const&)> then = {});
+        void OnJobHealed(uint64_t id, std::shared_ptr<Healing> const& healing, std::shared_ptr<srup_app::EngineJob> const& job,
+                         srup_app::Engine::Fields const& fields, srup_app::EngineError const& e);
+        srup_app::Adapters::Entry const* RestorePass(uint64_t id, bool now = false);
+        std::vector<Pass> PassesFor(uint64_t id, bool now = false);
+        bool NeedsPass(uint64_t id);
+        int32_t PassSteps(uint64_t id);
+        std::string ColorKey(uint64_t id, std::string const& adapter); // of ItemWork::chroma, overlay and fields
+        srup_app::Engine::PendingFields FieldsToCome(uint64_t id, std::string const& key);
+        void EnsurePasses(uint64_t id); // the picture shown: by themselves, before its tiles
+        // `tones`: `then` runs once the first of them, the tones, is there, whatever comes of the other.
+        void StartPasses(uint64_t id, std::function<void(srup_app::EngineError const&)> then, bool ofRun = false, bool tones = false);
+        void AddPass(srup_app::ColorStep& color, Pass const& pass, srup_app::Engine::Fields const& fields, srup_app::UpscaleOptions const& o,
+                     double weight) const;
+        std::wstring MissingColorName(std::string const& id) const;
+        std::wstring AdapterFolder() const;
+        double BwResidue(ItemWork& w);
+        struct ColorRun
+        {
+            uint64_t item = 0, request = 0;
+            bool pass = false;           // the pass of a tone or restoration adapter, not a colour step
+            srup_app::Engine::PendingFields fields; // a pass: what it will give
+            std::string adapter;
+            std::string key;             // what it gives is kept under: a colour step's ColorKey, a Pass::key
+            std::shared_ptr<srup_app::EngineJob> job;
+            int32_t done = 0, total = 0; // steps: the pass over the whole picture, then the tiles
+            bool ofRun = false;          // the last step of a file of the run
+            std::shared_ptr<ColorPart> part; // of the picture shown
+            std::vector<std::function<void(srup_app::EngineError const&)>> waiters;
+        };
+        std::vector<std::shared_ptr<ColorRun>> m_colorings; // in the order the engine takes them
+        bool NeedsColoring(uint64_t id);
+        int32_t ColorSteps(uint64_t id, srup_grid const* planned = nullptr);
+        int32_t ColorStepsDone(uint64_t id, int32_t steps);
+        ColorRun const* ColoringOf(uint64_t id) const; // its colour step under way
+        ColorPart const* ShownPart(uint64_t id, ItemWork const& w); // the colours so far, for the viewer
+        ColorRun const* PassOf(uint64_t id, std::string const& key = {}) const; // its pass under way: the first, or that one
+        void OnPassDone(std::shared_ptr<ColorRun> const& run, srup_app::EngineError const& e, srup_app::Engine::Fields const& fields);
+        bool StepWanted(ColorRun const& c); // by the settings as they are now
+        bool ColoringWaited() const; // a Save as, a Copy or the run waits for one
+        void StartColoring(uint64_t id, std::function<void(srup_app::EngineError const&)> then, bool ofRun = false);
+        void OnColored(std::shared_ptr<ColorRun> const& run, srup_app::EngineError const& e, srup_app::ChromaMap const& chroma);
+        void OnColoredLate(std::shared_ptr<ColorRun> const& run, srup_app::EngineError const& e, srup_app::ChromaMap const& chroma);
+        void StopColoring(std::function<bool(ColorRun const&)> const& which);
+        void StopColoring();
+        void StopColoringOf(uint64_t id);
+        void CancelColoring();
+        void ColorShown();
+        // The colours to come of the picture shown, for the viewer (MainWindow.Color.cpp): the overlay is made when it is
+        // missing, before the tiles, and what the viewer has of the colours so far: ColorStep::chroma and guard.
+        void EnsureOverlay(uint64_t id);
+        bool ColorsToCome(uint64_t id, ItemWork& w); // the adapter's step is still ahead of this file
+        bool PreviewColors(uint64_t id, ItemWork const& w, srup_app::ColorStep& color);
+        std::wstring ColorState(uint64_t id, ItemWork const& w); // for the viewer's signature
+        void SyncAfterSource();
+        void OnColorsChanged(srup_rect const& changed);
+        void WithColors(uint64_t id, std::function<void(srup_app::EngineError const&)> then);
+        void UpdateColoringUi();
+        winrt::hstring ColoringText(ColorRun const& c, std::wstring const& name, std::wstring const& left = {}) const;
+        winrt::hstring ColoringErrorText(srup_app::EngineError const& e) const;
+        bool ColorReady(uint64_t id, ItemWork const& w);
         srup_app::PostOptions PostFor(uint64_t id, bool wait = false); // wait: an estimate still missing is made now
         // The options for one file: the settings', or for a video only what its job applies (VideoFrameOptions).
         srup_app::UpscaleOptions OptionsFor(uint64_t id);
@@ -346,9 +504,13 @@ namespace winrt::SRUpscale::implementation
         // keepShown: the old side stays until the new patches cover it; recolor: first the instant answer from
         // m_afterPlain (PostRecolor), then the exact patches.
         void ResyncAfter(bool keepShown = false, bool recolor = false);
+        void RefreshAfterStats(); // AdaIN: measured again when tiles have come since
+        // The instant answer to other colours: the part in view, or with `all` the rest after it, band by band.
+        void PostRecolor(bool all = false);
+        void RecolorRows(uint32_t y0);
+        void RecolorPart(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, std::function<void()> then = {});
         // The shown file once every tile is there: what the patches so far could not have is composed now.
         void ResyncComplete(uint64_t id);
-        void PostRecolor();
         void ShowSavedResult(uint64_t id, std::wstring const& path);
         void ComposeAfter(uint64_t id, srup_rect changed);
         void ComposeAfter(uint64_t id, std::vector<srup_rect> changed); // several tiles at once
@@ -484,13 +646,19 @@ namespace winrt::SRUpscale::implementation
         std::unique_ptr<srup_app::SerialWorker> m_composer; // the viewer's "after" patches, in order
         std::shared_ptr<srup_app::ColorModels> m_colorModels; // Restore colors; set with the engine, then fixed
         std::shared_ptr<srup_app::Colorizers> m_colorizers;   // Colorize, in the same list; set with the engine
-        std::vector<std::string> m_colorModelIds;             // the Color model list's ids by index ("" for its heading)
+        std::shared_ptr<srup_app::Adapters> m_adapters;       // colour adapters, in the same list; set with the engine
+        std::vector<std::string> m_colorModelIds;             // the Color model list's ids by index ("" for a heading, "?..." for a download)
         std::wstring m_colorListKey;                          // what the list holds now (UpdateColorUi)
+        bool m_colorListOpen = false;                         // dropped down, or closed by the choice being handled
+        std::string m_missingColor;                           // the last id set that is not installed: its row stays
         bool m_closing = false;
         std::shared_ptr<srup_app::IdentifyCache> m_identify = std::make_shared<srup_app::IdentifyCache>();
         srup_app::ModelCatalog m_catalog;
         bool m_scanPending = false;
         std::unique_ptr<srup_app::Downloader> m_downloader; // made at the first download
+        srup_app::PageView m_page;                          // the project's page of colour and tone files
+        std::shared_ptr<srup_app::ModelPage> m_pageReader;  // made when it is first asked for
+        std::vector<std::shared_ptr<srup_app::ColorModels>> m_earlierColorModels; // lists replaced after a download: work under way may use them
         std::function<void(bool)> m_modelsListener;          // the open Settings dialog
         int32_t m_comboIndex = -1;                           // the model shown in the drop-down (commands never stay)
         bool m_comboOpen = false;                            // its list is open: a command runs on a click or Enter only
@@ -520,6 +688,49 @@ namespace winrt::SRUpscale::implementation
         bool m_ejected = false;
         std::function<void(bool)> m_afterLoad; // waits for the model being loaded
         std::unordered_map<uint64_t, ItemWork> m_work;
+
+        // Earlier versions of the picture shown, undo and redo (MainWindow.Versions.cpp).
+        bool KeepsVersions(uint64_t id);
+        bool SwitchVersion(uint64_t id);
+        void DropVersions();
+        void TrimVersions(uint64_t besides = 0);
+        // The "after" side of a state of the settings, whole, as it was when the settings changed: shown again as it is.
+        struct AfterSide
+        {
+            std::wstring signature, plainKey, sharpKey; // as m_afterSignature, m_plainKey, m_sharpKey
+            std::weak_ptr<srup_app::EngineJob> job;     // gone with its version
+            uint64_t part = 0;                          // the unfinished colours it shows (ColorPart::id): gone with them
+            std::shared_ptr<srup_app::ImagePyramid> after;
+            std::shared_ptr<srup_app::HostImage> plain; // may be the one of other sides too
+        };
+        std::vector<AfterSide> m_sides; // the oldest first; the one on screen is not among them
+        void KeepSide();
+        static bool PartThere(ItemWork const& w, uint64_t part);
+        bool TakeSide(std::wstring const& signature, std::wstring const& place, std::wstring const& base, ItemWork const& w);
+        bool ComposedTogether(uint64_t id);
+        uint64_t HostMemoryToCome() const;
+        // The settings an upscale of a still and its operations are made with: all that JobKey has, and the operations.
+        struct SettingsStep
+        {
+            srup_app::UpscaleOptions options;
+            double overlap = 0.25;
+            srup_app::Tiling tiling = srup_app::Tiling::Fitted;
+            std::wstring model;
+            srup_app::VaePrecision vaePrecision = srup_app::VaePrecision::Fp16;
+            bool fastVae = false, flashAttention = true, int8Attention = false, int8Fused = true;
+            bool operator==(SettingsStep const&) const = default;
+        };
+        SettingsStep CurrentStep() const;
+        bool StepsHere(); // the picture shown has undo
+        void ResetHistory(uint64_t id);
+        void NoteStep();
+        void CommitStep();
+        void StepSettings(int32_t by);
+        void ApplyStep(SettingsStep const step);
+        std::vector<SettingsStep> m_steps; // of the picture `m_stepsItem`; the settings are those of m_steps[m_step]
+        size_t m_step = 0;
+        uint64_t m_stepsItem = 0;
+        Microsoft::UI::Dispatching::DispatcherQueueTimer m_stepTimer{nullptr}, m_versionTimer{nullptr};
         std::vector<uint64_t> m_runIds;
         srup_app::RunPipeline m_pipeline;   // the order of decoding, GPU and writing (files in parallel)
         std::set<uint64_t> m_runWrites;     // files of this run whose PNG is being written
@@ -529,6 +740,9 @@ namespace winrt::SRUpscale::implementation
         int32_t m_writesMeasured = 0;
         uint64_t m_runItem = 0, m_runRequest = 0, m_runGeneration = 0;
         size_t m_runSkipped = 0;
+        // What the last run says when files of it have no result, and the picture and settings it is shown for: until another
+        // picture or other settings, the next add or run.
+        std::wstring m_runNote, m_runNoteKey;
         std::wstring m_scanNote; // the last scan's note for the status line (tree copies left out), until the next add or run
         std::set<std::wstring> m_reportsFailed; // report files that could not be written in this run (said once)
         std::map<std::wstring, std::set<std::string>> m_reportSkipped; // per report: sources listed as skipped already
@@ -541,25 +755,29 @@ namespace winrt::SRUpscale::implementation
         winrt::com_ptr<ITaskbarList3> m_taskbar;
         std::unordered_map<uint64_t, DroppedResult> m_dropped; // rows made from a dropped result, with its record
         uint64_t m_restoreAfterScan = 0; // a dropped result whose settings wait for the model list (0 = none)
-        struct RestoreUndo
-        {
-            srup_app::UpscaleOptions options;
-            double overlap = 0.25;
-            srup_app::Tiling tiling = srup_app::Tiling::Fitted;
-            std::wstring model;
-            bool valid = false;
-            srup_app::VaePrecision vaePrecision = srup_app::VaePrecision::Fp16;
-        } m_restoreUndo;
+        std::optional<SettingsStep> m_restoreUndo;
         std::shared_ptr<srup_app::ImagePyramid> m_after; // the viewer's "after" side of the current file
         std::shared_ptr<std::atomic<uint64_t>> m_afterGeneration = std::make_shared<std::atomic<uint64_t>>(0);
         std::shared_ptr<srup_app::ColorStats> m_afterStats = std::make_shared<srup_app::ColorStats>();
+        int32_t m_afterStatsTiles = 0; // the tiles present when m_afterStats was last started (UI thread)
         std::wstring m_afterSignature;
+        std::wstring m_afterPlace; // the picture and its size on screen
         std::wstring m_afterBase; // its part before the operations: same file, same job, same displayed size
         // The "after" side before Restore colors and Sharpen, at the displayed size, kept while Restore colors is on:
         // a change of the colour settings (or of Sharpen) recolours it at once, before the exact patches come.
         std::shared_ptr<srup_app::HostImage> m_afterPlain;
+        int64_t m_patchesDue = 0; // patches still to come: at 0 it is complete, and the "after" side as well
+        bool m_recolorAll = false; // then its colours are brought up to date once (OnColorsChanged)
+        bool m_afterWhole = false; // apart from those, the "after" side has all it is to show (SyncAfter): it can be kept
+        std::weak_ptr<srup_app::EngineJob> m_afterJob; // then: whose it is
+        uint64_t m_afterPart = 0; // the unfinished colours it shows, as AfterSide::part
+        // What the "after" side shows where no tile is computed yet: the source with the colours to come
+        // (SyncAfterSource), and the picture and part of it that belongs to.
+        std::wstring m_afterSourceKey, m_afterSourcePlace;
         std::wstring m_plainKey; // what m_afterPlain holds: m_afterBase with Fidelity and Color fix; empty = nothing usable
+        std::wstring m_sharpKey; // the Sharpen the "after" side shows
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_afterTimer{nullptr};
+        bool m_tonesMoved = false; // its next tick is for other tiles too
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_previewTimer{nullptr};
         uint64_t m_previewRequest = 0, m_previewItem = 0;
         std::shared_ptr<srup_app::TileOrder> m_previewOrder;

@@ -42,6 +42,13 @@ namespace srup_app
             }
             return out + "\"";
         }
+
+        // What says which adapter it was, whatever its file is called by then.
+        std::string AdapterJson(AdapterFields const& f)
+        {
+            return ", \"recipe\": " + JsonString(f.info.recipe) + ", \"recipe_version\": " + std::to_string(f.info.recipe_version) + ", \"sha256\": " +
+                   JsonString(f.sha256);
+        }
     }
 
     ColorEstimate const* FindEstimate(ColorEstimates const& estimates, std::string const& id)
@@ -74,7 +81,8 @@ namespace srup_app
         return true;
     }
 
-    std::string ColorRecordJson(ColorRestoreMode mode, std::string const& modelId, double weight, double keepTint)
+    std::string ColorRecordJson(ColorRestoreMode mode, std::string const& modelId, double weight, double keepTint, AdapterFields const* adapter,
+                                bool afterTone)
     {
         std::string j = std::string("{\"mode\": \"") + ColorRestoreKey(mode) + "\"";
         if (mode != ColorRestoreMode::Never)
@@ -82,8 +90,16 @@ namespace srup_app
             // The weight as applied, rounded to 4 decimals: it is information, not a setting.
             double const w = std::round(std::clamp(weight, 0.0, 1.0) * 10000.0) / 10000.0;
             j += ", \"model\": " + JsonString(modelId) + ", \"weight\": " + Number(w) + ", \"keep_tint\": " + Number(keepTint);
+            if (adapter) j += AdapterJson(*adapter);
+            if (adapter && afterTone) j += ", \"after_tone\": true";
         }
         return j + "}";
+    }
+
+    std::string ToneRecordJson(AdapterFields const& adapter, double highlights, double shadows)
+    {
+        return "{\"model\": " + JsonString(adapter.info.id) + ", \"highlights\": " + Number(highlights) + ", \"shadows\": " + Number(shadows) +
+               AdapterJson(adapter) + ", \"before_upscale\": true}";
     }
 
     ColorModels::~ColorModels()

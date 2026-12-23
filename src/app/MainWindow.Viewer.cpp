@@ -72,9 +72,9 @@ namespace winrt::SRUpscale::implementation
         divider.HorizontalAlignment(HorizontalAlignment::Stretch);
         divider.VerticalAlignment(VerticalAlignment::Stretch);
         divider.Visibility(Visibility::Collapsed);
-        Automation::AutomationProperties::SetName(divider, Str(L"DividerName"));
         ViewerHost().Children().InsertAt(1, divider);
         m_divider->Moved = [this](double) { RequestRender(); };
+        PlaceSides();
 
         // Holding B shows the "before" side everywhere (except while typing in a field).
         RootGrid().AddHandler(UIElement::KeyDownEvent(), box_value(Input::KeyEventHandler([this](IInspectable const&, Input::KeyRoutedEventArgs const& e) {
@@ -125,7 +125,8 @@ namespace winrt::SRUpscale::implementation
         m_renderPending = false;
         if (!m_renderer) return;
         // A lost graphics device is recreated by the next frame, so one is asked for (the renderer reports a loss once).
-        if (!m_renderer->Render(m_view, m_divider ? m_divider->Position() * m_view.viewW : 0, m_holdBefore)) RequestRender();
+        auto const shows = m_holdBefore ? ViewRenderer::Sides::Before : Ctx().settings.afterOnLeft ? ViewRenderer::Sides::AfterBefore : ViewRenderer::Sides::BeforeAfter;
+        if (!m_renderer->Render(m_view, m_divider ? m_divider->Position() * m_view.viewW : 0, shows)) RequestRender();
     }
 
     void MainWindow::OnViewerSizeChanged()
@@ -303,6 +304,22 @@ namespace winrt::SRUpscale::implementation
         ZoomText().Text(shown ? hstring(percent + L" %") : hstring());
         Automation::AutomationProperties::SetItemStatus(
             ViewerPanel(), shown ? StrF(m_view.fit ? L"ViewerStatusFit" : L"ViewerStatusZoom", {percent}) : hstring());
+    }
+
+    // The labels over the sides they name; the divider stays where it is.
+    void MainWindow::PlaceSides()
+    {
+        bool const swapped = Ctx().settings.afterOnLeft;
+        BeforeLabel().HorizontalAlignment(swapped ? HorizontalAlignment::Right : HorizontalAlignment::Left);
+        AfterLabel().HorizontalAlignment(swapped ? HorizontalAlignment::Left : HorizontalAlignment::Right);
+        if (m_divider) Automation::AutomationProperties::SetName(m_divider.as<Control>(), Str(swapped ? L"DividerNameSwapped" : L"DividerName"));
+        RequestRender();
+    }
+
+    void MainWindow::OnSwapSidesClick(IInspectable const&, RoutedEventArgs const&)
+    {
+        Ctx().settings.afterOnLeft = !Ctx().settings.afterOnLeft;
+        PlaceSides();
     }
 
     void MainWindow::OnZoomModeClick(IInspectable const& sender, RoutedEventArgs const&)

@@ -51,6 +51,14 @@ inline void bicubic_tile(const float* img, int Hp, int Wp, int top, int left, in
     bicubic_tile(img, Hp, Wp, top, left, lq, lq, out, out, dst);
 }
 
+// One output sample of a bicubic enlargement from `in` to `out` samples: four input samples and their weights, as
+// PyTorch's CPU upsample_bicubic2d (A = -0.75, align_corners = false).
+struct CubicTaps {
+    int idx[4];
+    float w[4];
+};
+std::vector<CubicTaps> cubic_taps(int in, int out);
+
 class Upscaler {
 public:
     // transformer / vae may be empty paths only for identity runs.
@@ -65,6 +73,8 @@ public:
     // The tile pipeline runs the VAE beside the transformer: the VAE then has a scratch arena of its own (on) instead
     // of sharing the transformer's (off, as opened; frees the VAE's own arena). Not while either one runs.
     void set_separate_vae_arena(bool on);
+    // Gives another VAE the transformer's arena (a colour run's official VAE beside TAEF1).
+    void share_arena(Vae& vae) { vae.set_arena(arena_); }
 
     float resolve_timestep(const UpscaleOptions& o) const;
     // img: planar fp32 [3, H, W] in [0, 1]; returns planar fp32 [3, H*scale, W*scale].

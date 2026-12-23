@@ -26,6 +26,7 @@
 #include <thread>
 #include <vector>
 
+#include "cielab.h"
 #include "colorize_kernels.h"
 #include "conv2d.h"
 #include "device.h"
@@ -1099,26 +1100,6 @@ void Colorizer::predict(const uint8_t* rgb, int width, int height, int size, flo
 // ---- applying the chroma (CPU) --------------------------------------------------------------------------------------
 
 namespace {
-
-struct LabCpu {
-    float minv[9];
-    LabCpu() {
-        const double a[9] = {0.412453, 0.357580, 0.180423, 0.212671, 0.715160, 0.072169, 0.019334, 0.119193, 0.950227};
-        const double det = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) +
-                           a[2] * (a[3] * a[7] - a[4] * a[6]);
-        const double c[9] = {a[4] * a[8] - a[5] * a[7], a[2] * a[7] - a[1] * a[8], a[1] * a[5] - a[2] * a[4],
-                             a[5] * a[6] - a[3] * a[8], a[0] * a[8] - a[2] * a[6], a[2] * a[3] - a[0] * a[5],
-                             a[3] * a[7] - a[4] * a[6], a[1] * a[6] - a[0] * a[7], a[0] * a[4] - a[1] * a[3]};
-        for (int i = 0; i < 9; ++i) minv[i] = static_cast<float>(c[i] / det);
-    }
-};
-const LabCpu kLab;
-
-inline float srgb_lin(float c) { return c > 0.04045f ? std::pow((c + 0.055f) / 1.055f, 2.4f) : c / 12.92f; }
-inline float lin_srgb(float l) {
-    return l > 0.0031308f ? 1.055f * std::pow(std::max(l, 1e-12f), 1.0f / 2.4f) - 0.055f : 12.92f * l;
-}
-inline float lab_finv(float f) { return f > 0.206893f ? f * f * f : (f - 16.0f / 116.0f) / 7.787f; }
 
 // PyTorch's source index for bilinear resizing without corner alignment
 inline void src_index(int dst, float scale, int in, int& i0, int& i1, float& lam) {

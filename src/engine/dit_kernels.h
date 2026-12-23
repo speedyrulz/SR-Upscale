@@ -46,6 +46,9 @@ double dit_cosine_bf16(const bf16* a, const bf16* b, size_t n, cudaStream_t stre
 void dit_dequant_convrot(const int8_t* q, const float* scale, int N, int K, int group, bf16* out,
                          cudaStream_t stream);
 
+// y = bf16(y + r) in place (an adapter's output onto its layer's).
+void dit_add(bf16* y, const bf16* r, size_t n, cudaStream_t stream);
+
 // x = bf16(gelu_exact(x)) in place.
 void dit_gelu(bf16* x, size_t n, cudaStream_t stream);
 
