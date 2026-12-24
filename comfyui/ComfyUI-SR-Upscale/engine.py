@@ -3,7 +3,9 @@ import atexit
 import contextvars
 import ctypes as C
 import functools
+import logging
 import math
+import os
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -54,6 +56,15 @@ class Post:
     color_fix: str  # "none" | "wavelet" | "adain"
 
 
+def _hidden_cards_hint():
+    """ComfyUI on Windows sets CUDA_VISIBLE_DEVICES to 0 by itself, and the engine then sees one card only."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is None:
+        return ""
+    return (f" ComfyUI was started with only these graphics cards visible: {visible or 'none'}. "
+            "To use the others, start it with --cuda-device all.")
+
+
 def parse_devices(library, text):
     count = C.c_int32()
     library.check(library.srup_device_count(C.byref(count)), "look for graphics cards")
@@ -68,6 +79,8 @@ def parse_devices(library, text):
         raise SRUpError("No supported NVIDIA graphics card was found (compute capability 8.6 or newer).")
     text = str(text).strip().lower()
     if text == "all":
+        if len(supported) == 1 and _hidden_cards_hint():
+            logging.warning("SR Upscale: 'all' is one GPU here.%s", _hidden_cards_hint())
         return tuple(supported[:8])
     try:
         chosen = tuple(dict.fromkeys(int(part) for part in text.split(",")))
@@ -76,7 +89,8 @@ def parse_devices(library, text):
     for index in chosen:
         if index not in supported:
             found = ", ".join(map(str, supported))
-            raise SRUpError(f"GPU {index} is not there or not supported. Supported GPUs: {found}.")
+            raise SRUpError(f"GPU {index} is not there or not supported. Supported GPUs: {found}."
+                            + _hidden_cards_hint())
     if len(chosen) > 8:
         raise SRUpError("At most 8 GPUs can be used.")
     return chosen

@@ -176,6 +176,23 @@ class SessionTest(unittest.TestCase):
             with self.assertRaises(api.SRUpError):
                 engine.parse_devices(library, bad)
 
+    def test_cards_hidden_by_comfyui(self):
+        library = api.load(self.app / "res" / "srupengine.dll")
+        with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0"}):
+            with self.assertRaisesRegex(api.SRUpError, "--cuda-device all"):
+                engine.parse_devices(library, "0,5")
+            with self.assertNoLogs(level="WARNING"):  # the fake has two supported cards
+                engine.parse_devices(library, "all")
+            with (mock.patch.object(library, "srup_device_count", self.one_card),
+                  self.assertLogs(level="WARNING") as log):
+                self.assertEqual(engine.parse_devices(library, "all"), (0,))
+        self.assertIn("--cuda-device all", log.output[0])
+
+    @staticmethod
+    def one_card(count):
+        count._obj.value = 1
+        return api.OK
+
     def test_plain_upscale_and_post(self):
         steps = []
         out = self.run_upscale(step=lambda *s: steps.append(s))

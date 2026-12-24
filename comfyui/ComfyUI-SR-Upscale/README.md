@@ -83,6 +83,12 @@ them into parts.
 
 Set `gpus` to `0,1` (or `all`) and the two cards share the tiles of each picture.
 
+On Windows, ComfyUI shows only the first card to its nodes unless you start it with `--cuda-device all`. Add that to the
+line that starts ComfyUI, for example in `run_nvidia_gpu.bat`. Without it, `all` means one card.
+
+A picture whose result is at most 1152 pixels on both sides is a single tile, which only one card can work on. The
+adapters (tones, Kandinsky colors) always run on the first card in the list.
+
 ## Memory
 
 The app and ComfyUI each load their own copy of the model. Close the app, or press Eject there, before running here.
