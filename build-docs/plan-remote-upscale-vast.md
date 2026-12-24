@@ -1,0 +1,198 @@
+# Plan: upscale the queue on a rented vast.ai GPU
+
+Status: proposal, nothing built. Written 2026-12-24 against 0.4.0.
+
+## Goal
+
+An "Upscale on" choice in the app: **This PC** or **Rented GPU (vast.ai)**. With the second, clicking Upscale rents a
+machine, sends the queued pictures, saves each result where a local run would have saved it, and destroys the machine
+when the queue is done. Nothing is rented without a confirmation showing the price.
+
+**In version 1:** pictures, all three upscalers, the VAE and TAEF1, every resize and output option, one instance with one
+GPU, on-demand rentals.
+
+**Not in version 1:** videos, live previews, multiple instances, interruptible rentals, and the steps that run an adapter
+or colorizer on the GPU (Recover tones, the colorizers, adapter-based restore). A queue that needs one of those is
+refused before renting, naming the option. The small colour models can run on the CPU, so they stay available.
+
+## The main constraint, and the design that follows
+
+vast.ai machines run Linux; I found no documented Windows support. The engine is Windows-only today: Windows Imaging
+Component, colour management, DXGI, BCrypt and Win32 files.
+
+So only the GPU step moves. The app already splits a picture into three stages, and only the middle one needs the GPU:
+
+| Stage | Where | Code today |
+| --- | --- | --- |
+| Decode, orientation, sRGB, resize or crop | PC | `MainWindow::PrepareJob` |
+| Tiles through the model, then the blend | **Rented GPU** | `srup_engine_run`, `srup_job_blend` |
+| Fidelity, colour fix, sharpen, metadata, file writing, sidecars | PC | `MainWindow::WriteResult`, `Compose.cpp` |
+
+This has three benefits:
+
+- The Linux worker needs no image codecs, colour management or metadata code, which is most of the Windows dependency.
+- File names, folder-tree copies, training buckets and reports keep using today's code.
+- The machine never gets the original file, its name, or its EXIF and GPS data. It gets pixels and settings.
+
+### Alternatives turned down
+
+| Option | Why not |
+| --- | --- |
+| Port the whole command-line tool to Linux | Needs replacements for the Windows codecs and colour code, whose output could differ from the app's |
+| Run the Windows build under Wine | CUDA under Wine is unofficial, and would depend on each host's driver |
+| Python or ComfyUI on the machine | A second implementation of the model with different output and speed |
+| Send back raw tiles, not the blended picture | Simplest for the engine, but tiles overlap and are 6 bytes per pixel, so the paid GPU waits for the download |
+
+## Parts to build
+
+### 1. Linux worker (`src/worker`, new)
+
+A small program linking a reduced engine library: model loading, tiling, the transformer and VAE, blending, CUDA kernels.
+
+- Port `device.cpp` (DXGI), `safetensors.cpp` (file mapping), `hash.cpp` (BCrypt), `common.cpp` (UTF-16), and the
+  Windows parts of `api_engine.cpp`. Leave out `image_io.cpp`, `image_write.cpp` and `record.cpp`.
+- Put platform code in `platform_win.cpp` and `platform_linux.cpp`, not `#ifdef`s through the engine. This keeps merges
+  from upstream (aoleg/SR-Upscale) manageable.
+- Make the MSVC-only flags in `src/engine/CMakeLists.txt` conditional.
+- Build with CUDA 12.8, the project's minimum, to accept more hosts than the 13.x toolkit used for releases.
+- Ship it as a public container image, pinned by digest in the app. Model files are not in the image; the worker downloads
+  them from the pinned Hugging Face URLs and checks the hashes already in `Downloader.cpp`.
+
+### 2. Engine API addition (`include/srup.h`)
+
+One new function imports a finished model layer and the identity of the model that made it into a local `srup_job`. After
+that, `srup_job_blend` and `srup_job_record` work as if the tiles had been computed here, so composing, the viewer,
+Save as and the result's record need no remote version. The API version goes up by one.
+
+### 3. vast.ai client (`src/app/VastClient.*`, new)
+
+Plain C++ on WinHTTP, like `Downloader`, with JSON handling covered by unit tests.
+
+| Need | Call |
+| --- | --- |
+| Find offers | `POST /api/v0/bundles/` |
+| Rent | `PUT /api/v0/asks/{offer}/`, with a label unique to this copy of the app |
+| Attach the session's SSH key | `POST /api/v0/instances/{id}/ssh/` |
+| Watch startup | `GET /api/v0/instances/{id}/` |
+| Find leftovers | `GET /api/v1/instances/`, filtered by our label |
+| Destroy | `DELETE /api/v0/instances/{id}/`, retried until the instance is gone |
+
+**Offer filter:** verified, one GPU, compute capability 8.6, 8.9 or 12.0 (what the kernels are built for), CUDA 12.8 or
+newer, enough memory for the chosen model, reliability of at least 0.98, a direct port, and not on the user's ignored list.
+
+**Ranking:** by estimated total for this queue (GPU time, disk and traffic), not hourly price. Traffic matters: in a
+sample of 200 offers it ranged from free to $0.08 per GB.
+
+### 4. Connection (`src/app/RemoteSession.*`, new)
+
+Windows 11's own `ssh.exe`, started hidden, carrying a small framed protocol over its input and output. No port of ours is
+exposed and no library is added. If `ssh.exe` is missing, the app says how to add it.
+
+- A new key pair per rental, deleted afterwards. The host key is accepted on first connection and pinned for the session.
+- Messages: `hello` (versions), `load`, `picture`, `progress`, `result`, `ack`, `cancel`, `ping`.
+- The worker runs apart from the SSH connection and keeps each result until it is acknowledged, so a dropped connection
+  resumes without computing anything twice.
+- Every picture and result carries a SHA-256.
+- Results travel as the blended picture, losslessly compressed, at 16 bits per channel so later steps don't work on rounded
+  values. Phase 1 measures this against 8 bits, which would be much smaller.
+
+### 5. Run controller and queue (`src/app/MainWindow.Remote.cpp`, new)
+
+A separate controller, as videos already have, not a change to the local run. `RunPipeline` allows one picture on the GPU
+at a time. A remote run needs three stages overlapping: one uploading, one computing, one downloading. It reuses
+`PrepareJob` and `SaveResult`. Rows gain the states Uploading, On the rented GPU and Downloading.
+
+`JobKey` and the model checks currently assume a model file on this PC. Remote runs need a catalogue entry instead, so the
+app works on a PC without the model or a supported card.
+
+### 6. Interface
+
+- **Options pane:** "Upscale on", beside the Upscale button.
+- **Settings > Remote (new section):** API key with Test, maximum price per hour, maximum spend per run, minimum
+  reliability, datacenter hosts only, ignored machine IDs, idle minutes before the machine is destroyed.
+- **Confirmation before every rental:** GPU, location, price per hour, estimated time and total, the spending limit, and
+  that the host could technically see the pictures.
+- **During a run:** status, elapsed time, cost so far, and **Stop and destroy**, always visible while a machine exists.
+
+The API key goes in Windows Credential Manager, never in `SRUpscale.ini`, the crash log or the rented machine. The settings
+page names the permissions a restricted key needs: `instance_read`, `instance_write`, `misc`.
+
+## Making sure no machine is left running
+
+vast.ai has no documented expiry option at rental, so this needs several independent layers:
+
+1. The app destroys the machine when the run finishes, fails, is cancelled or reaches the spending limit, and confirms it
+   is gone.
+2. A label is chosen and saved **before** the rental request, so a machine is findable even if the app dies before the reply.
+3. At every start, the app looks for machines with its label and offers to destroy them. It never touches others.
+4. A watchdog on the machine destroys it after 10 minutes without contact from the app, or at the run's time limit. It uses
+   the restricted key vast.ai puts in each container and is separate from the worker, so a worker crash cannot stop it.
+5. If a destroy cannot be confirmed, the app keeps a red message with a link to the vast.ai console.
+
+Machines are destroyed, not stopped: a stopped one still costs storage.
+
+## Failures
+
+| What happens | Response |
+| --- | --- |
+| The offer is taken | Try the next one within the confirmed price, up to three times |
+| Startup is stuck or too slow (10 minutes) | Destroy, try one other machine, then stop |
+| Connection drops | Reconnect for 5 minutes, then destroy; unfinished pictures go back to Waiting |
+| One picture fails | Mark it Failed and continue, as today |
+| GPU out of memory or lost | Destroy and stop with the reason |
+| Balance runs out | Stop, keep finished results, link to billing |
+| App closed during a run | Ask, then destroy; finished results are already saved |
+
+## Order of work
+
+Each phase is useful to check on its own, and the first two decide whether the rest is worth building.
+
+| Phase | Work | Done when |
+| --- | --- | --- |
+| **0. Trial** | Build the reduced engine on Linux; rent one cheap machine by hand; check startup, SSH and the self-destroy key | One test picture's tiles come back, and the machine destroys itself |
+| **1. Worker** | Worker, protocol, container image, CI build; measure 16-bit against 8-bit results | A scripted batch survives a cut connection, with output matching a local run within the agreed tolerance |
+| **2. Engine import** | The new API function | A job made from imported pixels saves the same file as the local job they came from |
+| **3. vast.ai client** | Client, key storage, offer ranking, leftover search | Unit tests pass against recorded replies; one supervised rent and destroy works |
+| **4. App** | Controller, queue states, interface, spending limit | A mixed folder runs from click to saved files, and the machine is gone |
+| **5. Hardening** | Every row of the failure table forced on purpose; README and privacy section | No case leaves a machine running |
+
+Phases 2 and 3 can run alongside phase 1. Phases 0, 1, 3, 4 and 5 need paid rentals, each agreed beforehand. The app needs a
+Windows PC to test, and the comparison with local output needs a local RTX card.
+
+**Tests without a GPU or spending:** offer filtering and ranking, cost estimates, JSON, protocol framing, the controller's
+states against a fake worker and a fake vast.ai server, and the watchdog's timing.
+
+## What it might cost
+
+An illustration, not a measurement: 500 pictures of 1024 x 1024 at x4 are about 25 tiles each. At the README's 0.69 s per
+tile on an RTX 5060 Ti that is about 2.4 hours. The cheapest such offers on 2026-12-24 were about $0.08 to $0.09 per hour, so
+about **$0.20** of GPU time. If each result is about 70 MB (a guess until phase 1), 35 GB of traffic adds about $0.18 at the
+sample's typical $0.005 per GB, but $2.80 at its highest. Startup and disk are extra.
+
+## Risks
+
+- **The Linux build is the largest unknown.** The kernels should carry over, but nothing here has been compiled on Linux.
+- **Slow home connections.** The GPU waits if downloads can't keep up. The estimate must include the user's speed.
+- **Slightly different pixels.** `srup.h` already warns that GPU architectures differ slightly, so a remote result may not be
+  byte-identical to a local one.
+- **Privacy.** vast.ai says hosts can technically access files on their machines. Encryption in transit does not change that.
+- **vast.ai's documentation contradicts itself** on the format of `env` and on which machines get an account's SSH key.
+  Phase 0 settles both.
+
+## Decisions needed
+
+1. **Is leaving out videos and GPU colour steps acceptable for version 1?** Recommended: yes. Pictures prove the design first.
+2. **Can the worker be a public image on GitHub's registry under your account?** Recommended: yes. A private one would put a
+   registry password in the app.
+3. **Rent automatically, or show a list of offers?** Recommended: pick the best automatically, with "Choose another" in the
+   confirmation.
+4. **What default limits?** Recommended: $0.50 per hour and $2 per run, both editable.
+5. **How should the ignored machines get in?** Recommended: a file path in Settings pointing to your existing list, plus manual
+   entries. Its format is needed, as it is only on your PC.
+6. **Keep this in your fork, or offer it upstream?** Recommended: build in the fork, and offer the Linux platform split
+   upstream early, since that is the part most likely to conflict in merges.
+
+## Sources
+
+vast.ai's [API reference](https://docs.vast.ai/api-reference) and [guides](https://docs.vast.ai/guides), read 2026-12-24. The offer
+filter was also run as a live, read-only search that day. Nothing was rented.
