@@ -1,0 +1,21 @@
+# The build context: only what the worker's build reads. Docker uses this file for src/worker/container/Dockerfile.
+**
+!CMakeLists.txt
+!CMakePresets.json
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!cmake
+!include
+!src/engine
+!src/worker
+!third_party/cutlass/include
+!third_party/cutlass/tools/util/include
+!third_party/cutlass/examples/41_fused_multi_head_attention
+!third_party/flash-attention/csrc
+!third_party/comfy-kitchen/comfy_kitchen
+!third_party/libwebp
+src/worker/testclient
+src/worker/container/test_*
+**/__pycache__
+**/*.pyc
+**/.git

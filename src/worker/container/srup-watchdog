@@ -1,0 +1,305 @@
+#!/bin/bash
+# srup-watchdog: destroys this vast.ai machine when nobody is using it, so that a forgotten rental stops costing money.
+# It is separate from srup-worker on purpose: a hung or dead worker cannot keep the machine alive.
+#
+# It destroys the instance when the first of these happens, and then retries until the machine is gone:
+#   - SRUP_MAX_MINUTES (240) have passed since the first start on this machine;
+#   - the contact file, which the worker touches on every frame from the application, is SRUP_IDLE_MINUTES (15) old;
+#   - no contact was ever made within SRUP_FIRST_CONTACT_MINUTES (30) of the first start.
+# A value that is missing or not a whole number from 1 to 10080 means the default, never "no limit".
+#
+# The values, CONTAINER_ID and CONTAINER_API_KEY come from the environment, else /etc/environment, else the environment
+# of PID 1 (vast.ai does not always pass the container's variables on to SSH or onstart processes).
+#
+#   srup-watchdog                 watch (never returns)
+#   srup-watchdog --print-config  print the settings in effect (never the key) and return
+#
+# For the tests only: SRUP_WATCHDOG_API_URL replaces https://console.vast.ai, and only a localhost URL is accepted.
+# Only when one is accepted, these are read too: SRUP_WATCHDOG_MINUTE_SECONDS (60), SRUP_WATCHDOG_TICK (seconds between
+# checks), SRUP_WATCHDOG_BACKOFF_MS, SRUP_WATCHDOG_ENV_FILE, SRUP_WATCHDOG_PROC_ENVIRON and SRUP_WATCHDOG_INIT_PID.
+#
+# No "set -e": a failed command must not end the watchdog.
+set -u
+
+API_DEFAULT=https://console.vast.ai
+STATE_DIR=${SRUP_STATE_DIR:-/var/lib/srup} # on the container's disk, so that it survives a container restart
+RUN_DIR=${SRUP_RUN_DIR:-/run/srup}
+CONTACT=$RUN_DIR/contact
+
+log() { printf '%s srup-watchdog: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+
+# ---- settings ----
+
+API=$API_DEFAULT
+TEST_MODE=0
+ENV_FILE=/etc/environment
+PROC_ENVIRON=/proc/1/environ
+MINUTE=60
+TICK=5
+BACKOFF_MS=5000
+INIT_PID=1
+
+if [[ -n ${SRUP_WATCHDOG_API_URL:-} ]]; then
+    localhost_url='^http://(127\.0\.0\.1|localhost)(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?$'
+    if [[ $SRUP_WATCHDOG_API_URL =~ $localhost_url ]]; then
+        API=${SRUP_WATCHDOG_API_URL%/}
+        TEST_MODE=1
+        ENV_FILE=${SRUP_WATCHDOG_ENV_FILE:-$ENV_FILE}
+        PROC_ENVIRON=${SRUP_WATCHDOG_PROC_ENVIRON:-$PROC_ENVIRON}
+        MINUTE=${SRUP_WATCHDOG_MINUTE_SECONDS:-$MINUTE}
+        TICK=${SRUP_WATCHDOG_TICK:-$TICK}
+        BACKOFF_MS=${SRUP_WATCHDOG_BACKOFF_MS:-$BACKOFF_MS}
+        INIT_PID=${SRUP_WATCHDOG_INIT_PID:-}
+    else
+        log "ignoring SRUP_WATCHDOG_API_URL: only a localhost URL is accepted"
+    fi
+fi
+
+# lookup NAME: the value from the environment, /etc/environment or PID 1's environment; nothing when it is in none.
+lookup() {
+    local name=$1 value=${!1:-}
+    if [[ -z $value && -r $ENV_FILE ]]; then
+        # NAME=value, export NAME="value": the last line wins. The file is read, not run.
+        value=$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?${name}=//p" "$ENV_FILE" 2>/dev/null | tail -n 1)
+        value=${value%$'\r'}
+        if [[ ${#value} -ge 2 && ( $value == \"*\" || $value == \'*\' ) ]]; then
+            value=${value:1:${#value}-2}
+        fi
+    fi
+    if [[ -z $value && -r $PROC_ENVIRON ]]; then
+        value=$(tr '\0' '\n' 2>/dev/null <"$PROC_ENVIRON" | sed -n "s/^${name}=//p" | tail -n 1)
+    fi
+    printf '%s' "$value"
+}
+
+# minutes NAME DEFAULT: a limit in minutes. Anything that is not a whole number from 1 to 10080 (a week) is DEFAULT.
+minutes() {
+    local value
+    value=$(lookup "$1")
+    if [[ -z $value ]]; then
+        printf '%s' "$2"
+    elif [[ $value =~ ^[0-9]{1,5}$ ]] && ((10#$value >= 1 && 10#$value <= 10080)); then
+        printf '%s' "$((10#$value))"
+    else
+        log "$1 is not a whole number from 1 to 10080; using $2" >&2
+        printf '%s' "$2"
+    fi
+}
+
+container_id() {
+    local id
+    id=$(lookup CONTAINER_ID)
+    [[ $id =~ ^[0-9]+$ ]] && printf '%s' "$id"
+}
+
+# The key, or nothing when there is none or it holds control characters (it could not be put in a header).
+api_key() {
+    local key
+    key=$(lookup CONTAINER_API_KEY)
+    [[ -n $key && ! $key =~ [[:cntrl:]] ]] && printf '%s' "$key"
+}
+
+MAX_MINUTES=$(minutes SRUP_MAX_MINUTES 240)
+IDLE_MINUTES=$(minutes SRUP_IDLE_MINUTES 15)
+FIRST_MINUTES=$(minutes SRUP_FIRST_CONTACT_MINUTES 30)
+
+print_config() {
+    local id key=missing
+    id=$(container_id)
+    [[ -n $(api_key) ]] && key=present
+    printf 'api=%s\nmax_minutes=%s\nidle_minutes=%s\nfirst_contact_minutes=%s\ncontainer_id=%s\nkey=%s\n' \
+        "$API" "$MAX_MINUTES" "$IDLE_MINUTES" "$FIRST_MINUTES" "${id:-missing}" "$key"
+}
+
+if [[ ${1:-} == --print-config ]]; then
+    print_config
+    exit 0
+fi
+
+# ---- state ----
+# start: the wall-clock time of the first start, written once.
+# state: elapsed (seconds since then, never decreasing), and what is known of the last contact and of a reached limit.
+# Time is the larger of the wall clock's and what /proc/uptime has counted, so that setting the clock back gives no time.
+
+uptime_s() {
+    local up
+    read -r up _ </proc/uptime
+    printf '%s' "${up%.*}"
+}
+
+trap '' HUP
+# Stay alive when the machine runs out of memory (inherited by sleep and curl); not allowed in every container.
+{ echo -900 >/proc/self/oom_score_adj; } 2>/dev/null
+
+mkdir -p "$STATE_DIR" 2>/dev/null
+
+start=
+if [[ -e $STATE_DIR/start ]]; then
+    read -r start <"$STATE_DIR/start"
+    if [[ ! $start =~ ^[0-9]+$ ]]; then
+        log "the start file is damaged; using its own time"
+        start=$(stat -c %Y "$STATE_DIR/start")
+    fi
+else
+    start=$EPOCHSECONDS
+    if ! { printf '%s\n' "$start" >"$STATE_DIR/start.tmp" && mv -f "$STATE_DIR/start.tmp" "$STATE_DIR/start"; }; then
+        log "CANNOT SAVE the start time in $STATE_DIR: a restart would start the time limit again"
+    fi
+fi
+
+elapsed=0
+last_uptime=
+contacted=0
+contact_at=0
+stamp=
+trigger=
+if [[ -r $STATE_DIR/state ]]; then
+    while IFS='=' read -r name value; do
+        case $name in
+            elapsed) [[ $value =~ ^[0-9]+$ ]] && elapsed=$value ;;
+            last_uptime) [[ $value =~ ^[0-9]+$ ]] && last_uptime=$value ;;
+            contacted) [[ $value == 1 ]] && contacted=1 ;;
+            contact_at) [[ $value =~ ^[0-9]+$ ]] && contact_at=$value ;;
+            stamp) stamp=$value ;;
+            trigger) trigger=$value ;;
+        esac
+    done <"$STATE_DIR/state"
+fi
+
+save_state() {
+    printf 'elapsed=%s\nlast_uptime=%s\ncontacted=%s\ncontact_at=%s\nstamp=%s\ntrigger=%s\n' \
+        "$elapsed" "$last_uptime" "$contacted" "$contact_at" "$stamp" "$trigger" 2>/dev/null >"$STATE_DIR/state.tmp" &&
+        mv -f "$STATE_DIR/state.tmp" "$STATE_DIR/state" 2>/dev/null
+}
+
+tick() {
+    local up wall changed mtime age
+    up=$(uptime_s)
+    if [[ -n $last_uptime ]] && ((up >= last_uptime)); then
+        elapsed=$((elapsed + up - last_uptime))
+    fi
+    last_uptime=$up
+    wall=$((EPOCHSECONDS - start))
+    ((wall > elapsed)) && elapsed=$wall
+
+    # A new modification time is a contact. Its age is counted once; from then on the age grows with "elapsed".
+    if changed=$(stat -c '%y' "$CONTACT" 2>/dev/null) && [[ $changed != "$stamp" ]] &&
+        mtime=$(stat -c %Y "$CONTACT" 2>/dev/null); then
+        age=$((EPOCHSECONDS - mtime))
+        ((age < 0)) && age=0
+        contacted=1
+        stamp=$changed
+        contact_at=$((elapsed - age))
+        ((contact_at < 0)) && contact_at=0
+    fi
+
+    if [[ -z $trigger ]]; then
+        if ((elapsed >= MAX_MINUTES * MINUTE)); then
+            trigger="time limit of $MAX_MINUTES minutes reached"
+        elif ((contacted && elapsed - contact_at >= IDLE_MINUTES * MINUTE)); then
+            trigger="no contact for $IDLE_MINUTES minutes"
+        elif ((!contacted && elapsed >= FIRST_MINUTES * MINUTE)); then
+            trigger="no first contact within $FIRST_MINUTES minutes"
+        fi
+    fi
+    save_state
+}
+
+# ---- destroying ----
+
+pause_ms() {
+    local s
+    printf -v s '%d.%03d' $(($1 / 1000)) $(($1 % 1000))
+    sleep "$s"
+}
+
+# Without a key the machine cannot be destroyed: stop the worker and the container, so that at least no work goes on.
+stop_machine() {
+    local pid cmdline file
+    log "CANNOT DESTROY THIS MACHINE (no CONTAINER_ID or CONTAINER_API_KEY). Stopping the worker and the container." \
+        "DESTROY THE INSTANCE IN THE VAST.AI CONSOLE: it may still cost money."
+    mkdir -p "$RUN_DIR" 2>/dev/null
+    : >"$RUN_DIR/stop" # srup-start does not restart the worker while this exists
+    if [[ -r $RUN_DIR/worker.pid ]]; then
+        read -r pid <"$RUN_DIR/worker.pid"
+        if [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)); then
+            cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline")
+            if [[ $cmdline == *srup-worker* ]]; then
+                kill -TERM "$pid" 2>/dev/null
+                sleep 1
+                kill -KILL "$pid" 2>/dev/null
+            fi
+        fi
+    fi
+    if ((!TEST_MODE)); then
+        for file in /proc/[0-9]*/comm; do # a worker that was not started by srup-start
+            if [[ $(cat "$file" 2>/dev/null) == srup-worker ]]; then
+                pid=${file#/proc/}
+                kill -KILL "${pid%/comm}" 2>/dev/null
+            fi
+        done
+    fi
+    [[ -n $INIT_PID ]] && kill -TERM "$INIT_PID" 2>/dev/null
+}
+
+# One DELETE request. Prints the HTTP status (000 for none) and returns curl's exit code, or 100 when the server
+# answered 2xx with "success": false. The key goes to curl on its standard input, never on a command line.
+send_delete() {
+    local id=$1 key=$2 code rc
+    local -a local_only=()
+    ((TEST_MODE)) && local_only=(--noproxy '*')
+    key=${key//\\/\\\\}
+    key=${key//\"/\\\"}
+    code=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
+        curl -q --config - --silent --globoff "${local_only[@]}" --request DELETE --connect-timeout 10 --max-time 30 \
+            --output "$STATE_DIR/reply" --write-out '%{http_code}' "$API/api/v0/instances/$id/" 2>/dev/null)
+    rc=$?
+    printf '%s' "${code:-000}"
+    if ((rc == 0)) && [[ $code == 2* ]] && grep -Eq '"success"[[:space:]]*:[[:space:]]*false' "$STATE_DIR/reply" 2>/dev/null; then
+        rc=100
+    fi
+    rm -f "$STATE_DIR/reply"
+    return "$rc"
+}
+
+destroy() {
+    local id key code rc delay=$BACKOFF_MS longest=$((BACKOFF_MS * 12))
+    log "$trigger: destroying this machine"
+    while :; do
+        id=$(container_id)
+        key=$(api_key)
+        if [[ -z $id || -z $key ]]; then
+            stop_machine
+            pause_ms $((BACKOFF_MS * 6))
+        else
+            code=$(send_delete "$id" "$key")
+            rc=$?
+            # 404: there is no such instance any more. A network failure never gives 404.
+            if [[ $code == 404 ]] || { ((rc == 0)) && [[ $code == 2* ]]; }; then
+                log "destroy accepted (HTTP $code); asking again in case this machine stays up"
+                delay=$BACKOFF_MS
+                pause_ms "$longest"
+            else
+                log "destroy failed (HTTP $code, curl exit $rc); trying again"
+                pause_ms "$delay"
+                delay=$((delay * 2))
+                ((delay > longest)) && delay=$longest
+            fi
+        fi
+        tick
+    done
+}
+
+# ---- watch ----
+
+log "watching: limit $MAX_MINUTES min, idle $IDLE_MINUTES min, first contact $FIRST_MINUTES min"
+if [[ -z $(container_id) || -z $(api_key) ]]; then
+    log "NO CONTAINER_ID OR CONTAINER_API_KEY FOUND: this machine CANNOT BE DESTROYED from inside." \
+        "At the limit the worker and the container will only be stopped."
+fi
+
+while :; do
+    tick
+    [[ -n $trigger ]] && destroy
+    sleep "$TICK"
+done

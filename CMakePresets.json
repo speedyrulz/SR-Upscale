@@ -38,7 +38,7 @@
     },
     {
       "name": "linux",
-      "displayName": "Linux: static engine and smoke test (Ninja, g++, nvcc)",
+      "displayName": "Linux: static engine, srup-worker and their tests (Ninja, g++, nvcc)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/linux",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },

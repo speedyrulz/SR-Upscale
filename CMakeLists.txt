@@ -45,7 +45,7 @@ if(WIN32)
     add_subdirectory(src/video)
     add_subdirectory(src/cli)
 else()
-    add_subdirectory(src/worker)  # Linux: the static engine and its smoke test only
+    add_subdirectory(src/worker)  # Linux: the static engine, the remote worker on it, and their tests
 endif()
 
 # The deliverable folder, filled by the release preset: the command-line program and the licence texts at the top, the engine DLL in res\ beside the desktop application (src\app\build-app.cmd puts

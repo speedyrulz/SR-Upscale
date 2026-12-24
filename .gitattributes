@@ -10,3 +10,10 @@ RESTORE.md text eol=crlf
 TRAIN.md text eol=crlf
 VIDEO.md text eol=crlf
 img/*.svg text eol=crlf
+# What runs on Linux (the worker's image and its tests): LF in every checkout.
+*.sh text eol=lf
+Dockerfile text eol=lf
+Dockerfile.dockerignore text eol=lf
+src/worker/container/srup-start text eol=lf
+src/worker/container/srup-watchdog text eol=lf
+src/worker/**/*.py text eol=lf

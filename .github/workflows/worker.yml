@@ -1,0 +1,149 @@
+# The worker of the rented GPU (src/worker), on pull requests and pushes to main that change it, the engine, the public
+# header or the build.
+#
+# - worker: the CPU-only build (fake engine), its unit tests, the same under the address and undefined-behaviour
+#   sanitizers, the protocol tests from outside, and the tests of the machine's watchdog and start script. No GPU.
+# - image (Run workflow only): builds the container image with the CUDA engine, and with "publish" pushes it to
+#   ghcr.io/speedyrulz/srup-worker, tagged with the commit and with the worker's version. No pull request can publish.
+name: Worker
+
+on:
+  pull_request:
+    paths:
+      - 'src/worker/**'
+      - 'src/engine/**'
+      - 'include/**'
+      - 'cmake/**'
+      - 'third_party/**'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - '.gitmodules'
+      - '.gitattributes'
+      - '.github/workflows/worker.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/worker/**'
+      - 'src/engine/**'
+      - 'include/**'
+      - 'cmake/**'
+      - 'third_party/**'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - '.gitmodules'
+      - '.gitattributes'
+      - '.github/workflows/worker.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Push the image to ghcr.io/speedyrulz/srup-worker
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true  # libwebp; not recursive (see release.yml)
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build shellcheck python3-pil
+
+      - name: Check the scripts
+        run: shellcheck src/worker/container/srup-start src/worker/container/srup-watchdog
+
+      - name: Test the watchdog and the start script
+        run: /usr/bin/python3 src/worker/container/test_watchdog.py
+
+      - name: Build
+        run: |
+          cmake -S src/worker -B build/worker -G Ninja
+          ninja -C build/worker
+
+      - name: Unit tests
+        run: ctest --test-dir build/worker --output-on-failure --no-tests=error
+
+      - name: Protocol tests
+        run: SRUP_WORKER="$PWD/build/worker/srup-worker" /usr/bin/python3 src/worker/testclient/test_protocol.py
+
+      - name: Build with the sanitizers
+        run: |
+          # ASan can fail to start with the runner kernel's address randomisation
+          sudo sysctl vm.mmap_rnd_bits=28
+          flags='-O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer'
+          cmake -S src/worker -B build/worker-san -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_C_FLAGS='-O1 -fsanitize=address' \
+            -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined'
+          ninja -C build/worker-san
+
+      - name: Unit tests with the sanitizers
+        run: ctest --test-dir build/worker-san --output-on-failure --no-tests=error
+
+      - name: Protocol tests with the sanitizers
+        run: SRUP_WORKER="$PWD/build/worker-san/srup-worker" /usr/bin/python3 src/worker/testclient/test_protocol.py
+
+  image:
+    if: github.event_name == 'workflow_dispatch'
+    needs: worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350  # CUTLASS and FlashAttention kernels for three architectures on 4 vCPUs
+    permissions:
+      contents: read
+      packages: write  # used only by the push step, with "publish"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Free disk space
+        # NVIDIA's development image needs more than the runner has free with its preinstalled SDKs.
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          docker image prune --all --force
+          df -h /
+
+      - name: Build the image
+        run: docker build --file src/worker/container/Dockerfile --build-arg BUILD_JOBS=3 --tag srup-worker:ci .
+
+      - name: Read the worker's version
+        id: version
+        run: |
+          version="$(docker run --rm --entrypoint /opt/srup/bin/srup-worker srup-worker:ci --version |
+            grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          docker image ls srup-worker:ci
+
+      - name: Push the image
+        if: ${{ inputs.publish }}
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          image=ghcr.io/speedyrulz/srup-worker
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for tag in "$GITHUB_SHA" "$VERSION"; do
+            docker tag srup-worker:ci "$image:$tag"
+            docker push "$image:$tag"
+          done
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$VERSION")"
+          echo "Published \`$digest\` (tags $GITHUB_SHA, $VERSION)" >> "$GITHUB_STEP_SUMMARY"
