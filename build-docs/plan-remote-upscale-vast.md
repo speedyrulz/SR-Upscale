@@ -181,7 +181,7 @@ sample's typical $0.005 per GB, but $2.80 at its highest. Startup and disk are e
 
 ## Decisions needed
 
-1. **Is leaving out videos and GPU colour steps acceptable for version 1?** Recommended: yes. Pictures prove the design first.
+1. **Decided 2026-12-24:** version 1 is pictures only, without videos or GPU colour steps.
 2. **Can the worker be a public image on GitHub's registry under your account?** Recommended: yes. A private one would put a
    registry password in the app.
 3. **Rent automatically, or show a list of offers?** Recommended: pick the best automatically, with "Choose another" in the
