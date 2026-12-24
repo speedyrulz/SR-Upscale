@@ -1,0 +1,174 @@
+// Parts, fixed point and codecs (wire_parts.h).
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <random>
+#include <vector>
+
+#include <webp/encode.h>
+
+#include "test.h"
+#include "wire_parts.h"
+
+using namespace srup::wire;
+
+TEST(part_grid) {
+    for (const auto& [w, h, cols, rows] : {std::array{1, 1, 1, 1},
+                                           {2048, 2048, 1, 1},
+                                           {2049, 2048, 2, 1},
+                                           {2048, 4097, 1, 3},
+                                           {5000, 3000, 3, 2},
+                                           {16384, 16384, 8, 8},
+                                           {1, 65536, 1, 32}}) {
+        const PartGrid g{w, h};
+        CHECK(g.columns() == cols && g.rows() == rows && g.count() == cols * rows);
+        size_t pixels = 0;
+        for (int i = 0; i < g.count(); ++i) {
+            const PartRect r = g.rect(i);
+            CHECK(r.x == i % cols * 2048 && r.y == i / cols * 2048);
+            CHECK(r.w >= 1 && r.h >= 1 && r.w <= 2048 && r.h <= 2048 && r.x + r.w <= w && r.y + r.h <= h);
+            CHECK((r.w == 2048 || r.x + r.w == w) && (r.h == 2048 || r.y + r.h == h));
+            pixels += r.pixels();
+        }
+        CHECK(pixels == static_cast<size_t>(w) * static_cast<size_t>(h));
+    }
+}
+
+namespace {
+
+// The contract's formula, one value at a time.
+void check_fixed(const std::vector<float>& v, int low_bits) {
+    const size_t n = v.size();
+    std::vector<uint8_t> hi(n + 1, 0xee), lo(low_bytes(n, low_bits) + 1, 0xee);
+    to_fixed(v.data(), n, low_bits, hi.data(), lo.data());
+    CHECK(hi.back() == 0xee && lo.back() == 0xee);  // nothing written past the end
+    std::vector<float> back(n);
+    from_fixed(hi.data(), lo.data(), n, low_bits, back.data());
+    const float steps = static_cast<float>(1 << low_bits);
+    int wrong = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const float f = std::isnan(v[i]) ? 0.0f : std::min(std::max(v[i] * 255.0f, 0.0f), 255.0f);  // as to_u8
+        const int h = static_cast<int>(std::floor(f));
+        const int l = std::min(static_cast<int>(std::floor((f - static_cast<float>(h)) * steps)), (1 << low_bits) - 1);
+        const int got = low_bits == 8 ? lo[i] : low_bits == 4 ? (lo[i / 2] >> (i % 2 ? 4 : 0)) & 15 : 0;
+        wrong += hi[i] != h || got != l;
+        wrong += low_bits == 0 ? back[i] * 255.0f != static_cast<float>(h) &&
+                                     std::fabs(back[i] * 255.0f - static_cast<float>(h)) > 1e-4f
+                               : std::fabs(back[i] * 255.0f - f) > 0.5f / steps + 1e-4f && f < 255.0f;
+    }
+    CHECK(wrong == 0);
+    if (low_bits == 4 && n % 2) CHECK(lo[n / 2] >> 4 == 0);  // the padding
+}
+
+}  // namespace
+
+TEST(fixed_point) {
+    const float inf = std::numeric_limits<float>::infinity();
+    std::vector<float> v{0.0f,
+                         -0.0f,
+                         1.0f,
+                         -1.0f,
+                         2.0f,
+                         inf,
+                         -inf,
+                         std::nanf(""),
+                         0.5f,
+                         1e-30f,
+                         1e-45f,
+                         std::nextafter(1.0f, 0.0f),
+                         std::nextafter(1.0f, 2.0f)};
+    for (int b = 0; b < 256; ++b) {  // each level's edge, and the values beside it
+        const float e = static_cast<float>(b) / 255.0f;
+        v.insert(v.end(),
+                 {std::nextafter(e, -1.0f), e, std::nextafter(e, 2.0f), (static_cast<float>(b) + 0.25f) / 255.0f});
+    }
+    std::mt19937 rng(1);
+    std::uniform_real_distribution<float> d(-0.05f, 1.05f);
+    for (int i = 0; i < 100000; ++i) v.push_back(d(rng));
+    for (int l : {0, 4, 8})
+        for (size_t n : {v.size(), v.size() - 1, size_t(1), size_t(2), size_t(3), size_t(9), size_t(0)})
+            check_fixed({v.end() - static_cast<ptrdiff_t>(n), v.end()}, l);
+    CHECK(low_bytes(3, 8) == 3 && low_bytes(3, 4) == 2 && low_bytes(4, 4) == 2 && low_bytes(3, 0) == 0);
+    CHECK(valid_low_bits(0) && valid_low_bits(4) && valid_low_bits(8) && !valid_low_bits(1) && !valid_low_bits(-4) &&
+          !valid_low_bits(16));
+}
+
+TEST(low_nibble_first) {
+    const float v[3] = {(10 + 1 / 16.0f + 0.01f) / 255.0f, (20 + 2 / 16.0f + 0.01f) / 255.0f,
+                        (30 + 3 / 16.0f + 0.01f) / 255.0f};
+    uint8_t hi[3], lo[2];
+    to_fixed(v, 3, 4, hi, lo);
+    CHECK(hi[0] == 10 && hi[1] == 20 && hi[2] == 30 && lo[0] == 0x21 && lo[1] == 0x03);
+}
+
+namespace {
+
+std::vector<uint8_t> noise(int w, int h, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::vector<uint8_t> v(static_cast<size_t>(3 * w * h));
+    for (uint8_t& b : v) b = static_cast<uint8_t>(rng());
+    return v;
+}
+
+std::vector<uint8_t> lossy_webp(const std::vector<uint8_t>& rgb, int w, int h) {
+    uint8_t* out = nullptr;
+    const size_t n = WebPEncodeRGB(rgb.data(), w, h, 3 * w, 80, &out);
+    std::vector<uint8_t> v(out, out + n);
+    WebPFree(out);
+    return v;
+}
+
+}  // namespace
+
+TEST(codec_round_trip) {
+    for (const auto& [w, h] : {std::pair{1, 1}, {1, 7}, {7, 1}, {64, 33}, {2048, 3}}) {
+        const std::vector<uint8_t> px = noise(w, h, 7);
+        const auto webp = encode_webp(px.data(), w, h);
+        CHECK(webp.has_value());
+        const size_t row = static_cast<size_t>(3 * w), stride = row + 5;
+        for (Codec c : {Codec::Raw, Codec::Webp}) {
+            const std::vector<uint8_t>& data = c == Codec::Raw ? px : *webp;
+            std::vector<uint8_t> out(stride * static_cast<size_t>(h), 0xaa);
+            CHECK(decode_part(c, data.data(), data.size(), w, h, out.data(), stride));
+            bool same = true;
+            for (int y = 0; y < h; ++y) {
+                const uint8_t* o = out.data() + static_cast<size_t>(y) * stride;
+                same = same && std::memcmp(o, px.data() + static_cast<size_t>(y) * row, row) == 0;
+                same = same && std::all_of(o + row, o + stride, [](uint8_t b) { return b == 0xaa; });
+            }
+            CHECK(same);
+        }
+    }
+}
+
+TEST(codec_refuses) {
+    const std::vector<uint8_t> px = noise(16, 8, 3);
+    const std::vector<uint8_t> webp = *encode_webp(px.data(), 16, 8);
+    std::vector<uint8_t> out(4096);
+    const auto ok = [&](Codec c, const std::vector<uint8_t>& d, int w, int h) {
+        return decode_part(c, d.data(), d.size(), w, h, out.data(), static_cast<size_t>(3 * w));
+    };
+    CHECK(ok(Codec::Webp, webp, 16, 8) && ok(Codec::Raw, px, 16, 8) && ok(Codec::Raw, px, 8, 16));
+    CHECK(!ok(Codec::Webp, webp, 8, 16) && !ok(Codec::Webp, webp, 16, 7) && !ok(Codec::Webp, webp, 17, 8));
+    CHECK(!ok(Codec::Raw, px, 16, 9) && !ok(Codec::Raw, px, 15, 8) && !ok(Codec::Raw, {}, 1, 1));
+    CHECK(!ok(Codec::Webp, px, 16, 8) && !ok(Codec::Webp, {}, 16, 8));
+    CHECK(!ok(Codec::Webp, lossy_webp(px, 16, 8), 16, 8));
+    for (size_t n = 0; n < webp.size(); ++n)
+        CHECK(!ok(Codec::Webp, {webp.begin(), webp.begin() + static_cast<ptrdiff_t>(n)}, 16, 8));
+    // damage must not crash; whether it decodes is the hash's business
+    std::mt19937 rng(5);
+    for (int i = 0; i < 3000; ++i) {
+        std::vector<uint8_t> bad = webp;
+        for (int k = 0; k < 3; ++k) bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
+        ok(Codec::Webp, bad, 16, 8);
+    }
+    CHECK(!codec_from_name("png") && codec_from_name("raw") == Codec::Raw && codec_from_name("webp") == Codec::Webp);
+}
+
+TEST(hash_text) {
+    CHECK(sha256_hex("abc", 3) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(is_sha256_hex(sha256_hex("", 0)) && !is_sha256_hex("") && !is_sha256_hex(std::string(64, 'A')) &&
+          !is_sha256_hex(std::string(63, 'a')));
+}
