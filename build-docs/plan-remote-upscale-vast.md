@@ -1,6 +1,6 @@
 # Plan: upscale the queue on a rented vast.ai GPU
 
-Status: proposal, nothing built. Written 2026-12-24 against 0.4.0.
+Status: phase 0 mostly done (see its results), the rest is a proposal. Written 2026-12-24 against 0.4.0.
 
 ## Goal
 
@@ -162,6 +162,20 @@ Windows PC to test, and the comparison with local output needs a local RTX card.
 **Tests without a GPU or spending:** offer filtering and ranking, cost estimates, JSON, protocol framing, the controller's
 states against a fake worker and a fake vast.ai server, and the watchdog's timing.
 
+### Phase 0 results, 2026-12-24
+
+The engine builds on Linux and ran on a rented RTX 5060 Ti (vast.ai, $0.114 per hour, driver 610.57), from the
+`claude/linux-engine-trial` branch with the INT8 model:
+
+- 1024 x 1024 at x4: 25 tiles in 19.5 s, 0.78 s per tile (the README gives 0.69 s for this card on Windows).
+- Two runs gave the same bytes. The picture looked right by eye. Not yet compared with a Windows result.
+- Model load 3.1 s, engine peak 5.27 GiB.
+- Rental to running container: about 3 minutes, with NVIDIA's large development image. The worker's image will be smaller.
+- The container does get its own key and ID. **Self-destroy is still unproven:** the test script's own command was wrong,
+  and the machine was destroyed from outside, as the plan's other layers intend.
+
+Still open from phase 0: self-destroy, and SSH from Windows with a key per rental.
+
 ## What it might cost
 
 An illustration, not a measurement: 500 pictures of 1024 x 1024 at x4 are about 25 tiles each. At the README's 0.69 s per
@@ -171,7 +185,7 @@ sample's typical $0.005 per GB, but $2.80 at its highest. Startup and disk are e
 
 ## Risks
 
-- **The Linux build is the largest unknown.** The kernels should carry over, but nothing here has been compiled on Linux.
+- **Linux output is not yet compared with Windows output.** The engine runs on Linux, but no Windows reference was available.
 - **Slow home connections.** The GPU waits if downloads can't keep up. The estimate must include the user's speed.
 - **Slightly different pixels.** `srup.h` already warns that GPU architectures differ slightly, so a remote result may not be
   byte-identical to a local one.
