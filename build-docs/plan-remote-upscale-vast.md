@@ -1,6 +1,6 @@
 # Plan: upscale the queue on a rented vast.ai GPU
 
-Status: phase 0 mostly done (see its results), the rest is a proposal. Written 2026-12-24 against 0.4.0.
+Status: phases 0 and 1 done except SSH from Windows (see their results), the rest is a proposal. Written 2026-12-24 against 0.4.0.
 
 ## Goal
 
@@ -174,7 +174,22 @@ The engine builds on Linux and ran on a rented RTX 5060 Ti (vast.ai, $0.114 per 
 - The container does get its own key and ID. **Self-destroy is still unproven:** the test script's own command was wrong,
   and the machine was destroyed from outside, as the plan's other layers intend.
 
-Still open from phase 0: self-destroy, and SSH from Windows with a key per rental.
+Self-destroy was settled in phase 1.
+
+### Phase 1 results, 2026-12-24
+
+Merged as pull request 30: the worker, its protocol (`src/worker/PROTOCOL.md`, which replaces the outline above where they differ),
+the watchdog, and the image `ghcr.io/speedyrulz/srup-worker:0.4.0` (216 MB, public). Two rentals of an RTX 5060 Ti:
+
+- Running 40 to 80 seconds after the rental. The first picture took 2.5 minutes, most of it the 4 GB model download.
+- 1024 x 1024 at x4: 20.2 s through the worker, and exactly the pixels of phase 0's direct run.
+- Three pictures over SSH from the machine to itself, with the link cut twice: all complete, nothing computed twice.
+- **Self-destroy works**, twice, with the machine's own key, after 5 idle minutes.
+- vast.ai starts sshd before `onstart`. The image has no host keys, so that sshd ends; `srup-start` makes keys and starts it.
+- vast.ai's `authorized_keys` ends without a line break: whoever appends a key must start with one.
+- A 4096 x 4096 result is 13.8 MB at 8 bits and 38.9 MB at 12 (a generated pattern; photos will differ).
+
+Still open: SSH from Windows with a key per rental, a comparison with a Windows result, photos, and cards other than this one.
 
 ## What it might cost
 
@@ -191,13 +206,13 @@ sample's typical $0.005 per GB, but $2.80 at its highest. Startup and disk are e
   byte-identical to a local one.
 - **Privacy.** vast.ai says hosts can technically access files on their machines. Encryption in transit does not change that.
 - **vast.ai's documentation contradicts itself** on the format of `env` and on which machines get an account's SSH key.
-  Phase 0 settles both.
+  `env` was not needed so far; the SSH key question is for phase 2 or 3.
 
 ## Decisions needed
 
 1. **Decided 2026-12-24:** version 1 is pictures only, without videos or GPU colour steps.
-2. **Can the worker be a public image on GitHub's registry under your account?** Recommended: yes. A private one would put a
-   registry password in the app.
+2. **Decided 2026-12-24:** the worker is a public image on GitHub's registry under your account, and the app talks to it with
+   messages over SSH.
 3. **Rent automatically, or show a list of offers?** Recommended: pick the best automatically, with "Choose another" in the
    confirmation.
 4. **What default limits?** Recommended: $0.50 per hour and $2 per run, both editable.
