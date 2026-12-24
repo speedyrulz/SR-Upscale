@@ -192,6 +192,8 @@
     <ClInclude Include="RunPipeline.h" />
     <ClInclude Include="Downloader.h" />
     <ClInclude Include="ModelPage.h" />
+    <ClInclude Include="Vast.h" />
+    <ClInclude Include="VastWin.h" />
     <ClInclude Include="ModelsHost.h" />
     <ClInclude Include="QueueRow.h"><DependentUpon>QueueRow.idl</DependentUpon></ClInclude>
   </ItemGroup>
@@ -231,6 +233,9 @@
     <ClCompile Include="RunPipeline.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Downloader.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="ModelPage.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="Vast.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="VastWin.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\engine\json.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SettingsDialog.xaml.cpp"><DependentUpon>SettingsDialog.xaml</DependentUpon></ClCompile>
     <ClCompile Include="AppContext.cpp" />
     <ClCompile Include="CrashLog.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>

@@ -1,0 +1,210 @@
+// Tests of the vast.ai client's Windows side (VastWin.cpp): the connection, against a small server on 127.0.0.1, and the
+// key in the Credential Manager, under a name of its own.
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include <windows.h>
+
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "VastWin.h"
+#include "test.h"
+
+using namespace srup_app;
+using State = VastReply::State;
+
+namespace
+{
+    // Answers each connection with what `answer` makes of the request; an empty answer drops the line.
+    class Server
+    {
+    public:
+        explicit Server(std::function<std::string(std::string const&)> answer) : m_answer(std::move(answer))
+        {
+            WSADATA data;
+            WSAStartup(MAKEWORD(2, 2), &data);
+            m_listen = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            int size = sizeof(a);
+            bind(m_listen, reinterpret_cast<sockaddr*>(&a), size);
+            listen(m_listen, 8);
+            getsockname(m_listen, reinterpret_cast<sockaddr*>(&a), &size);
+            port = ntohs(a.sin_port);
+            m_thread = std::thread([this] { Run(); });
+        }
+        ~Server()
+        {
+            closesocket(m_listen);
+            m_thread.join();
+            WSACleanup();
+        }
+
+        uint16_t port = 0;
+        std::vector<std::string> requests; // read them after a call has returned
+        std::atomic<int> count{0};
+
+    private:
+        void Run()
+        {
+            for (;;)
+            {
+                SOCKET const s = accept(m_listen, nullptr, nullptr);
+                if (s == INVALID_SOCKET) return;
+                std::string text;
+                char buffer[4096];
+                for (;;)
+                {
+                    size_t const head = text.find("\r\n\r\n");
+                    if (head != std::string::npos)
+                    {
+                        size_t const at = text.find("Content-Length: ");
+                        size_t const body = at < head ? size_t(std::stoul(text.substr(at + 16))) : 0;
+                        if (text.size() >= head + 4 + body) break;
+                    }
+                    int const n = recv(s, buffer, sizeof(buffer), 0);
+                    if (n <= 0) break;
+                    text.append(buffer, size_t(n));
+                }
+                requests.push_back(text);
+                std::string const reply = m_answer(text);
+                ++count;
+                for (size_t sent = 0; sent < reply.size();)
+                {
+                    int const n = send(s, reply.data() + sent, int(reply.size() - sent), 0);
+                    if (n <= 0) break;
+                    sent += size_t(n);
+                }
+                shutdown(s, SD_SEND);
+                closesocket(s);
+            }
+        }
+
+        std::function<std::string(std::string const&)> m_answer;
+        SOCKET m_listen = INVALID_SOCKET;
+        std::thread m_thread;
+    };
+
+    std::string Http(char const* status, std::string const& body, std::string const& headers = {})
+    {
+        return "HTTP/1.1 " + std::string(status) + "\r\n" + headers + "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    }
+
+    std::atomic<bool> const never{false};
+    char const kKey[] = "test-key-0123456789";
+}
+
+TEST(vastwin_sends_the_request)
+{
+    Server server([](std::string const&) { return Http("200 OK", "{\"a\":1}"); });
+    VastWinHttp http(std::string(" ") + kKey + "\r\n", {server.port});
+    VastReply r = http.Call("PUT", "/api/v0/asks/5/?x=a%2Fb", "{\"b\":2}", never);
+    CHECK(r.state == State::Answered && r.status == 200 && r.body == "{\"a\":1}" && r.error.empty());
+    r = http.Call("GET", "/api/v0/instances/7/", {}, never);
+    CHECK(r.state == State::Answered);
+    CHECK(server.requests.size() == 2);
+    if (server.requests.size() == 2)
+    {
+        std::string const &put = server.requests[0], &get = server.requests[1];
+        CHECK(put.starts_with("PUT /api/v0/asks/5/?x=a%2Fb HTTP/1.1\r\n") && put.ends_with("\r\n\r\n{\"b\":2}"));
+        CHECK(put.find(std::string("\r\nAuthorization: Bearer ") + kKey + "\r\n") != std::string::npos);
+        CHECK(put.find("\r\nContent-Type: application/json\r\n") != std::string::npos);
+        CHECK(get.starts_with("GET /api/v0/instances/7/ HTTP/1.1\r\n") && get.find("Content-Type") == std::string::npos);
+    }
+}
+
+TEST(vastwin_returns_errors_and_follows_no_redirect)
+{
+    Server other([](std::string const&) { return Http("200 OK", "{}"); });
+    std::string status = "302 Found", body;
+    Server server([&](std::string const&) {
+        return Http(status.c_str(), body, "Location: http://127.0.0.1:" + std::to_string(other.port) + "/x\r\n");
+    });
+    VastWinHttp http(kKey, {server.port});
+    CHECK(http.Call("GET", "/", {}, never).status == 302);
+    status = "307 Temporary Redirect";
+    CHECK(http.Call("PUT", "/", "{}", never).status == 307);
+    CHECK(other.count == 0);
+    status = "401 Unauthorized";
+    body = std::string("{\"msg\":\"no such key: ") + kKey + "\"}";
+    VastReply const r = http.Call("DELETE", "/", "{}", never);
+    CHECK(r.state == State::Answered && r.status == 401 && r.body == "{\"msg\":\"no such key: ***\"}");
+}
+
+TEST(vastwin_tells_not_sent_from_perhaps_received)
+{
+    uint16_t closed = 0;
+    {
+        Server server([](std::string const&) { return std::string(); });
+        closed = server.port;
+        VastWinHttp http(kKey, {server.port});
+        VastReply const r = http.Call("PUT", "/", "{}", never); // read, then dropped
+        CHECK(r.state == State::Unknown && r.status == 0 && !r.error.empty() && r.error.find(kKey) == std::string::npos);
+        CHECK(server.count == 1); // and not sent again
+    }
+    VastReply r = VastWinHttp(kKey, {closed}).Call("PUT", "/", "{}", never);
+    CHECK(r.state == State::NotSent && !r.error.empty());
+    r = VastWinHttp("two\nlines", {closed}).Call("PUT", "/", "{}", never);
+    CHECK(r.state == State::NotSent && !r.error.empty());
+
+    // Cut in the middle of the body.
+    Server cut([](std::string const&) { return std::string("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"success\":true"); });
+    r = VastWinHttp(kKey, {cut.port}).Call("PUT", "/", "{}", never);
+    CHECK(r.state == State::Unknown && r.body.empty());
+}
+
+TEST(vastwin_limits_the_reply)
+{
+    Server server([](std::string const& request) { return Http("200 OK", std::string(request.starts_with("GET /a") ? 100000 : 100001, 'x')); });
+    VastWinHttp http(kKey, {server.port, 100000});
+    CHECK(http.Call("GET", "/a", {}, never).body.size() == 100000);
+    VastReply const r = http.Call("GET", "/b", {}, never);
+    CHECK(r.state == State::Unknown && r.body.empty());
+}
+
+TEST(vastwin_stops_waiting)
+{
+    std::atomic<bool> done{false};
+    Server server([&](std::string const&) {
+        for (int i = 0; i < 200 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        return std::string();
+    });
+    std::atomic<bool> cancel{false};
+    std::thread user([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        cancel = true;
+    });
+    auto const start = std::chrono::steady_clock::now();
+    VastReply const r = VastWinHttp(kKey, {server.port}).Call("PUT", "/", "{}", cancel);
+    CHECK(r.state == State::Unknown && std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
+    user.join();
+    done = true;
+    CHECK(VastWinHttp(kKey, {server.port}).Call("PUT", "/", "{}", cancel).state == State::NotSent);
+
+    done = false;
+    VastReply const late = VastWinHttp(kKey, {server.port, 0, 400}).Call("PUT", "/", "{}", never);
+    CHECK(late.state == State::Unknown && std::chrono::steady_clock::now() - start < std::chrono::seconds(6));
+    done = true;
+}
+
+TEST(vastwin_key_round_trip)
+{
+    wchar_t const target[] = L"SRUpscale/vast.ai unit test";
+    std::string key = "old";
+    if (!SaveVastKey(std::string("  ") + kKey + "\n", target))
+    {
+        std::printf("  skipped: this machine has no credential store\n");
+        return;
+    }
+    CHECK(LoadVastKey(key, target) == VastKeyState::Found && key == kKey);
+    CHECK(!SaveVastKey("a b", target) && LoadVastKey(key, target) == VastKeyState::Found && key == kKey);
+    CHECK(SaveVastKey("other", target) && LoadVastKey(key, target) == VastKeyState::Found && key == "other");
+    CHECK(DeleteVastKey(target) && DeleteVastKey(target));
+    CHECK(LoadVastKey(key, target) == VastKeyState::None && key.empty());
+}
