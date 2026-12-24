@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -209,6 +210,8 @@ namespace srup_app
         bool deleted = false; // not seen, but the server has accepted to destroy it
         int64_t looks = 0;    // complete looks in a row that did not show it (not seen: since it was deleted)
         int64_t missingSince = 0; // id 0: the first of them, unix seconds
+        bool tried = false;   // not seen: the server has answered a request to destroy it, if only that it knows no such machine
+        bool foreign = false; // id 0: the server has shown the ID we had with another label, so it is nothing to touch
         bool unreadable = false;  // not stored: the file is there but cannot be read now, so only the label is known
     };
 
@@ -238,6 +241,14 @@ namespace srup_app
         int64_t KnownSince(std::string const& label, int64_t nowMs) { return m_known.try_emplace(label, nowMs).first->second; }
         void KnowFrom(std::string const& label, int64_t nowMs) { m_known[label] = nowMs; }
 
+        // Close, for a machine that is surely gone. A copy of its rental that is still around must not bring the entry back.
+        void CloseGone(std::string const& label)
+        {
+            m_gone.insert(label);
+            Close(label);
+        }
+        bool WasGone(std::string const& label) const { return m_gone.count(label) != 0; }
+
     protected:
         std::string m_install;
 
@@ -247,6 +258,7 @@ namespace srup_app
         std::filesystem::path m_folder;
         std::vector<std::filesystem::path> m_damaged;
         std::map<std::string, int64_t> m_known;
+        std::set<std::string> m_gone;
         int m_lock = -1; // the lock file, open
     };
 
@@ -341,7 +353,7 @@ namespace srup_app
         };
         Outcome outcome = Outcome::NotConfirmed;
         VastError last; // the latest trouble on the way
-        bool byTime = false; // Destroyed: the server never showed the machine, nor accepted to destroy it, for ten minutes
+        bool byTime = false; // Destroyed: for ten minutes the server never showed the machine, and it answered that it knows none to destroy
     };
 
     struct VastCheck
@@ -363,7 +375,7 @@ namespace srup_app
         // Set: the search is not complete, so an empty list below does not mean that there is nothing.
         VastError error;
         std::vector<VastRental> running;
-        std::vector<VastRental> possible; // noted, not found and not surely gone (with an error: every noted one)
+        std::vector<VastRental> possible; // noted, not found and not surely gone (with an error: every noted one). Those with an ID need Destroy
         struct Other
         {
             int64_t id = 0;
@@ -404,7 +416,7 @@ namespace srup_app
         VastReply CallPaced(char const* method, std::string const& path, std::string const& body, VastStop const& stop);
         Look LookAt(int64_t id, Instance& instance, VastError& error, VastStop const& stop);
         VastError List(std::vector<Instance>& all, VastStop const& stop);
-        VastError Rent(VastStart const& request, size_t& next, int64_t avoid, std::optional<VastRental>& rental, VastOffer& offer,
+        VastError Rent(VastStart const& request, size_t& next, int64_t avoid, double spent, std::optional<VastRental>& rental, VastOffer& offer,
                        VastStop const& cancel, VastStop const& abandon);
         VastError FindUnclear(VastRental& rental, VastStop const& abandon);
         VastError WaitUntilReady(VastStart const& request, VastRental& rental, VastOffer& offer, std::vector<VastSsh>& ssh, VastStop const& cancel);
@@ -412,6 +424,8 @@ namespace srup_app
         static Owner OwnerOf(Instance const& instance, VastEntry const& entry);
         void SetId(VastEntry& entry, int64_t id);
         static void ForgetId(VastEntry& entry);
+        void Disown(VastRental& rental);
+        VastError Refresh(VastRental& rental);
         bool Settled(VastEntry const& entry);
 
         VastTransport& m_transport;

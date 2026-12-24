@@ -1196,8 +1196,92 @@ TEST(vast_unseen_machine_is_gone_only_by_the_rules)
     MemoryJournal journal(f.stored);
     VastClient client(f.vast, f.clock, journal);
     for (int i = 0; i < 4; ++i) CHECK(client.FindLeftovers(f.cancel).possible.size() == 1);
+    // And even then not before it was asked to be destroyed.
     f.clock.ms += 600000;
-    CHECK(client.FindLeftovers(f.cancel).possible.empty() && f.stored.empty());
+    VastLeftovers const l = client.FindLeftovers(f.cancel);
+    CHECK(l.possible.size() == 1 && f.stored.size() == 1);
+    VastDestroyed const g = client.Destroy(l.possible.at(0), 60000);
+    CHECK(g.outcome == Outcome::Destroyed && g.byTime && f.vast.Count("DELETE") >= 1 && f.stored.empty());
+
+    // Nothing can be read until long after the time has passed, and the machine is later still.
+    Bench h;
+    h.vast.showDelay = 3600000;
+    h.vast.fault = [&](std::string const& method, auto const&) { return method == "PUT" || h.clock.ms > 700000 ? Fault::None : Fault::ErrorBefore; };
+    h.Go();
+    CHECK(h.vast.Count("DELETE") >= 1 && h.vast.Ours() == 0);
+}
+
+TEST(vast_another_label_is_remembered)
+{
+    // The label is another one once, and then nothing can be read: not even the ID from our own request is destroyed.
+    Bench b;
+    bool shown = false;
+    std::optional<VastRental> copy;
+    b.vast.rented = [](Machine& m) { m.label = "other"; };
+    b.vast.fault = [&](std::string const& method, std::string const& path) {
+        if (method != "GET" || !path.starts_with("/api/v0/instances/")) return Fault::None;
+        return std::exchange(shown, true) ? Fault::ErrorBefore : Fault::None;
+    };
+    b.start.events = [&](VastEvent const& e) {
+        if (e.kind == VastEvent::Kind::Rented) copy = *e.rental;
+    };
+    VastStarted const s = b.Go();
+    CHECK(shown && s.error.kind == Kind::WrongMachine && s.rental && s.rental->Id() == 0 && b.stored.size() == 1);
+    // A copy from before that does not bring the ID back.
+    CHECK(copy && copy->Id() == 1000 && b.client.Destroy(*copy, 60000).outcome == Outcome::NotOurs);
+    CHECK(b.vast.Count("DELETE") == 0 && b.stored.size() == 1 && b.stored.begin()->second.id == 0);
+
+    // The same when Check has read it.
+    Bench c;
+    VastStarted const t = c.Go();
+    c.vast.machines[1000].label = "other";
+    CHECK(c.client.Check(*t.rental, c.cancel).error.kind == Kind::WrongMachine);
+    c.vast.fault = [](std::string const&, std::string const& path) { return path.starts_with("/api/v0/instances/") ? Fault::ErrorBefore : Fault::None; };
+    CHECK(c.client.Destroy(*t.rental, 60000).outcome == Outcome::NotOurs && c.vast.Count("DELETE") == 0);
+}
+
+TEST(vast_old_copy_does_not_bring_an_entry_back)
+{
+    Bench b;
+    std::optional<VastRental> copy;
+    b.start.events = [&](VastEvent const& e) {
+        if (e.kind == VastEvent::Kind::Rented) copy = *e.rental;
+    };
+    VastStarted const s = b.Go();
+    CHECK(b.client.Destroy(*s.rental, 60000).outcome == Outcome::Destroyed && b.stored.empty());
+    CHECK(b.client.Check(*copy, b.cancel).state == VastCheck::State::Gone);
+    CHECK(b.client.Destroy(*copy, 60000).outcome == Outcome::Destroyed && b.stored.empty());
+}
+
+TEST(vast_second_machine_counts_the_first_one)
+{
+    // What the first one cost no longer leaves room for the second.
+    for (double total : {0.2001, 0.5})
+    {
+        Bench b;
+        b.start.confirmedTotal = total;
+        b.vast.rented = [&](Machine& m) {
+            if (b.vast.nextId == 1000) m.status = "exited";
+        };
+        VastStarted const s = b.Go();
+        CHECK(s.earlier.size() == 1 && b.vast.Count("PUT") == (total < 0.5 ? 1 : 2));
+        CHECK(total < 0.5 ? s.error.kind == Kind::StartFailed && !s.rental : !s.error);
+    }
+}
+
+TEST(vast_unreadable_folder_overwrites_nothing)
+{
+    struct Broken : MemoryJournal
+    {
+        using MemoryJournal::MemoryJournal;
+        bool Entries(std::vector<VastEntry>&) override { return false; }
+    };
+    Bench b;
+    VastStarted const s = b.Go();
+    VastEntry const before = b.stored.begin()->second;
+    Broken journal(b.stored);
+    VastLeftovers const l = VastClient(b.vast, b.clock, journal).FindLeftovers(b.cancel);
+    CHECK(l.error.kind == Kind::Journal && l.running.size() == 1 && b.stored.begin()->second.offer == before.offer && before.offer != 0);
 }
 
 TEST(vast_only_a_clear_answer_counts_as_gone)
@@ -1258,6 +1342,7 @@ TEST(vast_only_a_clear_answer_counts_as_gone)
 
     // The PC's clock is put back by a day: the entry does not stay for that long.
     b.stored[label] = {label, 10, 100, 0.1, now + 86400, 1000, now + 86400};
+    b.stored[label].tried = true;
     CHECK(client.FindLeftovers(b.cancel).possible.size() == 1);
     b.clock.ms += 600000;
     CHECK(client.FindLeftovers(b.cancel).possible.empty() && b.stored.empty());
@@ -1398,12 +1483,15 @@ TEST(vast_check_looks_once)
     m.label = "other";
     c = b.client.Check(*s.rental, b.cancel);
     CHECK(c.state == Is::Unknown && c.error.kind == Kind::WrongMachine);
-    b.vast.fault = [](auto const&, auto const&) { return Fault::ErrorBefore; };
-    CHECK(b.client.Check(*s.rental, b.cancel).state == Is::Unknown);
-    b.vast.fault = nullptr;
-    b.vast.machines.erase(1000);
-    CHECK(b.client.Check(*s.rental, b.cancel).state == Is::Gone);
     CHECK(b.vast.Count("DELETE") == 0);
+
+    Bench d;
+    VastStarted const t = d.Go();
+    d.vast.fault = [](auto const&, auto const&) { return Fault::ErrorBefore; };
+    CHECK(d.client.Check(*t.rental, d.cancel).state == Is::Unknown);
+    d.vast.fault = nullptr;
+    d.vast.machines.erase(1000);
+    CHECK(d.client.Check(*t.rental, d.cancel).state == Is::Gone);
 }
 
 // Everything goes wrong at random, over and over: lost, slow and refused calls, storms of "too many requests", machines
