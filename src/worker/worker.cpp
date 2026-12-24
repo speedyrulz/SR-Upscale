@@ -2,7 +2,15 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <new>
+#include <random>
+#include <string_view>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "srup.h"
 
@@ -51,6 +59,33 @@ uint64_t raw_result_bytes(const PictureSettings& s) {
     return samples + wire::low_bytes(samples, s.low_bits);
 }
 
+std::string random_text() {
+    std::random_device random;
+    std::string s;
+    for (int i = 0; i < 4; ++i) {
+        char hex[9];
+        std::snprintf(hex, sizeof hex, "%08x", static_cast<unsigned>(random()));
+        s += hex;
+    }
+    return s;
+}
+
+// The watchdog's word for its state; null when the file is not there, not fresh or says anything else.
+Json watchdog_state(const std::string& path) {
+    const int fd = path.empty() ? -1 : ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return {};
+    struct stat st {};
+    char buf[16];
+    const ssize_t n = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? ::read(fd, buf, sizeof buf) : -1;
+    ::close(fd);
+    if (n <= 0 || std::abs(std::time(nullptr) - st.st_mtime) > 60) return {};
+    std::string_view word(buf, static_cast<size_t>(n));
+    if (word.ends_with('\n')) word.remove_suffix(1);
+    for (const char* known : {"ok", "no_key", "failing"})
+        if (word == known) return known;
+    return {};
+}
+
 // What fn returns, or its exception as a status.
 template <typename F>
 Status guarded(F&& fn) {
@@ -65,7 +100,12 @@ Status guarded(F&& fn) {
 
 }  // namespace
 
-Worker::Worker(Backend& backend, const WorkerLimits& limits) : backend_(backend), limits_(limits), gpu_(backend.gpu()) {
+Worker::Worker(Backend& backend, const WorkerLimits& limits, std::string watchdog_file)
+    : backend_(backend),
+      limits_(limits),
+      watchdog_file_(std::move(watchdog_file)),
+      boot_(random_text()),
+      gpu_(backend.gpu()) {
     gpu_thread_ = std::thread([this] { gpu_loop(); });
     finish_thread_ = std::thread([this] { finish_loop(); });
 }
@@ -133,6 +173,7 @@ bool Worker::on_hello(Connection& c, const Json& h) {
     }
     in.str("app");
     if (!in.ok()) return bad_field(c, in);
+    Json watchdog = watchdog_state(watchdog_file_);
 
     std::lock_guard lk(m_);
     if (attached_.get() != &c) return false;
@@ -145,6 +186,7 @@ bool Worker::on_hello(Connection& c, const Json& h) {
     for (const auto& [id, p] : pictures_) pictures.add(state_json(*p));
     Json j = message("welcome");
     j.set("protocol", wire::kProtocol), j.set("worker", SRUP_WORKER_VERSION), j.set("api", SRUP_API_VERSION);
+    j.set("boot", boot_), j.set("watchdog", std::move(watchdog));
     j.set("gpu", gpu_), j.set("limits", std::move(limits));
     j.set("loaded", loaded_ ? loaded_json() : Json()), j.set("pictures", std::move(pictures));
     c.send(j);
@@ -448,8 +490,10 @@ void Worker::gpu_loop() {
     for (;;) {
         cv_.wait(lk, [&] { return stop_ || wanted_ || may_run(); });
         if (stop_) return;
+        gpu_work_.step();
         if (wanted_) load_model(lk);
         else run_picture(lk);
+        gpu_work_.rest();
     }
 }
 
@@ -460,7 +504,11 @@ void Worker::load_model(std::unique_lock<std::mutex>& lk) {
     const auto cancel = load_cancel_ = std::make_shared<Cancel>();
     lk.unlock();
     std::optional<Clock::time_point> told;
+    std::string at;
     const LoadProgress progress = [&](const char* stage, const std::string& file, uint64_t done, uint64_t total) {
+        std::string next = stage + (' ' + file) + ' ' + std::to_string(done);
+        if (next != at) gpu_work_.step();  // it is also called while nothing arrives
+        at = std::move(next);
         const Clock::time_point now = Clock::now();
         if (told && now - *told < std::chrono::milliseconds(250)) return;
         told = now;
@@ -474,7 +522,15 @@ void Worker::load_model(std::unique_lock<std::mutex>& lk) {
     lk.lock();
     loading_.reset();
     load_cancel_.reset();
-    if (stop_ || wanted_) return;  // another load took its place
+    if (stop_) return;
+    if (wanted_) {  // another load took its place, and needs a device that works
+        if (st.code != "device_lost") return;
+        std::fprintf(stderr, "srup-worker: the GPU was lost in a load no longer wanted: %s\n", st.message.c_str());
+        lk.unlock();
+        backend_.unload(true);
+        lk.lock();
+        return;
+    }
     if (st.ok()) {
         std::fprintf(stderr, "srup-worker: loaded %s with %s\n", s.model.c_str(), s.vae.c_str());
         loaded_ = s;
@@ -499,6 +555,7 @@ void Worker::run_picture(std::unique_lock<std::mutex>& lk) {
     lk.unlock();
     std::unique_ptr<Rendered> out;
     const auto on_tile = [&](int done) {
+        gpu_work_.step();
         std::lock_guard g(m_);
         if (p->forgotten || p->state != State::Running) return;
         p->tiles_done = done;
@@ -517,7 +574,9 @@ void Worker::run_picture(std::unique_lock<std::mutex>& lk) {
             fail(p, st);
         }
     } else {
+        gpu_work_.rest();  // the other thread's work now
         cv_.wait(lk, [&] { return !wanted() || !finishing_; });
+        gpu_work_.step();
         if (wanted()) {
             finishing_ = p;
             rendered_ = std::move(out);
@@ -539,9 +598,12 @@ void Worker::finish_loop() {
         const PicturePtr p = finishing_;
         std::unique_ptr<Rendered> r = std::move(rendered_);
         lk.unlock();
+        finish_work_.step();
         auto result = std::make_shared<Result>();
-        const Status st = guarded([&] { return encode_result(*r, p->set, p->cancel, result.get()); });
+        const auto on_part = [&] { finish_work_.step(); };
+        const Status st = guarded([&] { return encode_result(*r, p->set, p->cancel, on_part, result.get()); });
         r.reset();
+        finish_work_.rest();
         lk.lock();
         finishing_.reset();
         cv_.notify_all();

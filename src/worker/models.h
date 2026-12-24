@@ -42,7 +42,10 @@ private:
     // {} also when the hash is wrong: *good says
     Status verify(const ModelFile& f, const std::string& path, Cancel& cancel, const LoadProgress& progress,
                   bool* good);
-    Status download(const ModelFile& f, const std::string& part, Cancel& cancel, const LoadProgress& progress);
+    // lock_fd: held by curl too, so that the lock lasts until nothing writes to the part file any more, even when this
+    // process is killed
+    Status download(const ModelFile& f, const std::string& part, int lock_fd, Cancel& cancel,
+                    const LoadProgress& progress);
 
     std::string dir_, base_url_;
     std::map<std::string, Stamp> verified_;  // by path

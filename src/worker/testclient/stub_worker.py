@@ -3,6 +3,18 @@
 
 It is one reading of PROTOCOL.md, not a reference: that the tests pass against it shows that they can pass, no more.
 
+The --stub-* options are faults for test_client.py, about a picture id (ID):
+  --stub-restart-on ID[:N]     when ID starts to run, the worker "starts again" (new boot, nothing kept); N times only
+  --stub-hang-on ID            ID runs and never gets a tile done
+  --stub-device-lost-on ID     when ID starts to run, every unfinished picture fails with device_lost
+  --stub-cut-on ID             when ID starts to run, the first time: the connection is cut and the watchdog file says
+                               failing
+  --stub-silent ID             the result of ID is not sent when it is done: only `get` gives it
+  --stub-reject-part ID:INDEX  the first time, that input part is refused as bad_part
+  --stub-enforce-pictures N    refuse more than N pictures, while `welcome` states --max-pictures
+  --stub-state-delay-ms N      the reply to `picture` is this late
+  --stub-log FILE              what was received, and when the replies to `picture` left
+
     SRUP_WORKER=src/worker/testclient/stub_worker.py python3 src/worker/testclient/test_protocol.py
 """
 import argparse
@@ -18,6 +30,7 @@ import struct
 import sys
 import threading
 import time
+import uuid
 
 try:
     from PIL import Image
@@ -132,7 +145,7 @@ FIELDS = {
 }
 
 RANGES = {
-    "scale": lambda v: v in (1, 2, 4), "creativity": lambda v: 0 <= v <= 8, "timestep": lambda v: v >= 0,
+    "scale": lambda v: v in (1, 2, 4), "creativity": lambda v: 0 <= v <= 8, "timestep": lambda v: 0 <= v <= 1_000_000,
     "overlap": lambda v: 0 < v < 1, "attention": lambda v: v in ("default", "flash2", "mea", "int8"),
     "tiling": lambda v: v in ("fitted", "grid1024", "whole"), "low_bits": lambda v: v in (0, 4, 8),
     "codec": lambda v: v in ("raw", "webp"), "width": lambda v: v >= 1, "height": lambda v: v >= 1,
@@ -161,6 +174,26 @@ class Server:
         self.queue = collections.deque()
         self.session = None
         self.load_settings = None
+        self.boot = uuid.uuid4().hex
+        self.restarts = 0
+        self.rejected = False
+        self.cut = False
+
+    def log(self, *words):
+        if self.args.stub_log:
+            with open(self.args.stub_log, "a") as f:
+                f.write(" ".join(str(w) for w in words) + "\n")
+
+    def watchdog(self):
+        path = self.args.watchdog_file
+        try:
+            if time.time() - os.stat(path).st_mtime > 60:
+                return None
+            with open(path, "rb") as f:
+                word = f.read(64).strip().decode("ascii", "replace")
+        except (OSError, TypeError):
+            return None
+        return word if word in ("ok", "no_key", "failing") else None
 
     def limits(self):
         return {"pictures": self.args.max_pictures, "pixels_in": 40_000_000, "pixels_out": 160_000_000,
@@ -176,6 +209,8 @@ class Server:
         if picture["state"] == "receiving":
             count = len(rects(picture["header"]["width"], picture["header"]["height"]))
             out["missing"] = [i for i in range(count) if i not in picture["parts"]]
+        if picture["state"] == "failed":
+            out.update(code=picture["code"], message=picture["code"])
         if picture["state"] == "done":
             out.update({k: v for k, v in picture["result"].items() if k not in ("type", "id")})
         return out
@@ -186,6 +221,7 @@ class Server:
     def handle(self, session, header, data):
         kind = checked(header)
         picture = self.pictures.get(header.get("id"))
+        self.log("recv", kind, header.get("id", "-"), header.get("index", "-"))
         if kind == "hello":
             if header["protocol"] != 1:
                 session.send({"type": "error", "code": "version", "message": "version 1 only"})
@@ -196,6 +232,7 @@ class Server:
             if loaded:
                 del loaded["type"]
             session.send({"type": "welcome", "protocol": 1, "worker": "0.0.0-stub", "api": 2, "gpu": None,
+                          "boot": self.boot, "watchdog": self.watchdog(),
                           "limits": self.limits(), "loaded": loaded, "pictures": held})
         elif kind == "ping":
             session.send({"type": "pong", "n": header["n"]})
@@ -222,11 +259,7 @@ class Server:
                 raise Refuse("invalid", header["id"])
             for i in header["parts"]:
                 session.send(*picture["out"][i], bulk=True)
-        elif kind == "ack":
-            if picture and picture["state"] in ("done", "failed"):
-                del self.pictures[header["id"]]
-                self.changed.notify_all()
-        elif kind == "cancel":
+        elif kind in ("ack", "cancel"):  # an `ack` of an unfinished picture forgets it too
             for name in [header["id"]] if "id" in header else list(self.pictures):
                 if name in self.pictures:
                     self.pictures.pop(name)["cancelled"] = True
@@ -244,34 +277,53 @@ class Server:
         if picture:
             if picture["header"] != fields:
                 raise Refuse("id_in_use", name)
-            session.send(self.state(picture))
+            self.reply(session, picture)
             return
         if not all(check(header[k]) for k, check in RANGES.items()):
             raise Refuse("invalid", name)
         pixels = header["width"] * header["height"]
+        if max(header["width"], header["height"]) > 65536:
+            raise Refuse("too_large", name)
         if pixels > self.limits()["pixels_in"] or pixels * header["scale"] ** 2 > self.limits()["pixels_out"]:
             raise Refuse("too_large", name)
         if not self.load_settings:
             raise Refuse("not_loaded", name)
-        if len(self.pictures) >= self.args.max_pictures:
+        enforced = self.args.stub_enforce_pictures
+        if len(self.pictures) >= (self.args.max_pictures if enforced is None else enforced):
             raise Refuse("limit", name)
         w, h = header["width"] * header["scale"], header["height"] * header["scale"]
         picture = {"id": name, "header": fields, "state": "receiving", "parts": {}, "tiles_done": 0,
                    "tiles": math.ceil(w / 1024) * math.ceil(h / 1024), "cancelled": False}
         self.pictures[name] = picture
-        session.send(self.state(picture))
+        self.reply(session, picture)
+
+    def reply(self, session, picture):
+        """The `state` that answers `picture`."""
+        message = self.state(picture)
+
+        def send():
+            self.log("sent", "state", picture["id"])
+            session.send(message)
+
+        if self.args.stub_state_delay_ms:
+            threading.Timer(self.args.stub_state_delay_ms / 1000, send).start()
+        else:
+            send()
 
     def part(self, session, header, data, picture):
         name, index = header["id"], header["index"]
         if not picture:
             raise Refuse("unknown_id", name)
-        if picture["state"] != "receiving":
+        if picture["state"] != "receiving" or index in picture["parts"]:
             return
         fields = picture["header"]
         all_rects = rects(fields["width"], fields["height"])
         if not 0 <= index < len(all_rects):
             raise Refuse("invalid", name)
         _, _, w, h = all_rects[index]
+        if self.args.stub_reject_part == "%s:%d" % (name, index) and not self.rejected:
+            self.rejected = True
+            raise Refuse("bad_part", name)
         if hashlib.sha256(data).hexdigest() != header["sha256"]:
             raise Refuse("bad_part", name)
         if header["codec"] == "webp":
@@ -313,6 +365,12 @@ class Server:
                 picture = self.pictures[self.queue.popleft()]
                 picture["state"] = "running"
                 self.tell(self.state(picture))
+                if self.fault(picture):
+                    continue
+            if picture["id"] == self.args.stub_hang_on:
+                while not picture["cancelled"]:
+                    time.sleep(0.02)
+                continue
             started = time.monotonic()
             for tile in range(picture["tiles"]):
                 end = time.monotonic() + self.args.fake_tile_ms / 1000
@@ -325,6 +383,36 @@ class Server:
                     self.tell(self.state(picture))
             if not picture["cancelled"]:
                 self.encode(picture, time.monotonic() - started)
+
+    def fault(self, picture):
+        """The faults that happen when a picture starts to run; True when it is not to be computed."""
+        name, args = picture["id"], self.args
+        restart, _, times = (args.stub_restart_on or "").partition(":")
+        if name == restart and (not times or self.restarts < int(times)):
+            self.restarts += 1
+            time.sleep(0.2)  # let the `state` out
+            for other in self.pictures.values():
+                other["cancelled"] = True
+            self.pictures, self.queue, self.load_settings = {}, collections.deque(), None
+            self.boot = uuid.uuid4().hex
+            self.session.drop()
+            return True
+        if name == args.stub_device_lost_on:
+            for other in self.pictures.values():
+                if other["state"] != "done":
+                    other["state"] = "failed"
+                    other["code"] = "device_lost"
+                    self.tell(self.state(other))
+            self.queue.clear()
+            self.load_settings = None
+            return True
+        if name == args.stub_cut_on and not self.cut:
+            self.cut = True
+            with open(args.watchdog_file, "w") as f:
+                f.write("failing\n")
+            time.sleep(0.2)
+            self.session.drop()
+        return False
 
     def encode(self, picture, seconds):
         fields = picture["header"]
@@ -356,7 +444,7 @@ class Server:
             picture["result"] = {"type": "result", "id": picture["id"], "width": width, "height": height,
                                  "parts": len(out), "low_bits": low_bits, "seconds": seconds,
                                  "binding": {"model": "fake"}}
-            if self.session:
+            if self.session and picture["id"] != self.args.stub_silent:
                 self.session.send(picture["result"], bulk=True)
                 for header, data in out:
                     self.session.send(header, data, bulk=True)
@@ -397,6 +485,8 @@ class Server:
                         message = {"type": "error", "code": error.code, "message": error.code}
                         if error.picture is not None:
                             message["id"] = error.picture
+                        if error.code == "bad_part":
+                            message["index"] = header["index"]
                         session.send(message)
         except Bad as error:
             session.send({"type": "error", "code": "protocol", "message": str(error)})
@@ -464,6 +554,11 @@ def main():
     p.add_argument("--fake-tile-ms", type=int, default=0)
     p.add_argument("--max-pictures", type=int, default=32)
     p.add_argument("--max-result-bytes", type=int, default=1 << 30)
+    p.add_argument("--watchdog-file")
+    for name in ("restart-on", "hang-on", "device-lost-on", "cut-on", "silent", "reject-part", "log"):
+        p.add_argument("--stub-" + name)
+    p.add_argument("--stub-enforce-pictures", type=int)
+    p.add_argument("--stub-state-delay-ms", type=int, default=0)
     args = p.parse_args()
     if args.command == "connect":
         connect(args.socket)

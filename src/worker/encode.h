@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -24,7 +25,9 @@ struct Result {
     uint64_t bytes = 0;  // of all parts
 };
 
-// Several parts at once, one on each processor core. Throws std::bad_alloc.
-Status encode_result(Rendered& r, const PictureSettings& s, Cancel& cancel, Result* out);
+// Several parts at once, one on each processor core. on_part: called after each, from any of their threads. Throws
+// std::bad_alloc.
+Status encode_result(Rendered& r, const PictureSettings& s, Cancel& cancel, const std::function<void()>& on_part,
+                     Result* out);
 
 }  // namespace srup

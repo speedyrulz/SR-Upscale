@@ -8,6 +8,10 @@ COMMAND carries the protocol on its standard input and output; without one it is
 
     srup_client.py --scale 4 in.png -- ssh -p 1234 root@host /opt/srup/bin/srup-worker connect --socket /run/srup/worker.sock
 
+It follows the protocol's rules for not wasting money on a rented machine, and where those end in "destroy the machine"
+it stops with GiveUp, after fetching the results that are done. It does not destroy anything itself. Against a worker that
+is not on a rented machine there is no watchdog: give --no-watchdog-needed.
+
 Standard library only; Pillow, when installed, does WebP and reads picture files (without it: PPM input, raw codecs).
 """
 import argparse
@@ -53,10 +57,13 @@ class ProtocolError(Exception):
 
 
 class RemoteError(Exception):
-    def __init__(self, code, message, picture=None):
+    def __init__(self, code, message):
         super().__init__("%s: %s" % (code, message))
         self.code = code
-        self.picture = picture
+
+
+class GiveUp(RemoteError):
+    """Nothing more is to be expected of this machine: it should be destroyed."""
 
 
 # ---- frames and pixels ----
@@ -135,6 +142,7 @@ class Link:
     def __init__(self, command, stderr=None, reading=True, magic=True):
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, bufsize=0)
         self.last_progress = time.monotonic()  # bytes received, or bytes of a large frame taken
+        self.last_bulk = 0.0  # the same for large frames that bring something new: pings and pongs do not count
         self.bytes_received = 0
         self.bytes_sent = 0
         self._in = queue.Queue()
@@ -154,13 +162,14 @@ class Link:
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
 
-    def send(self, header, data=b""):
-        self.send_raw(encode_frame(header, data))
+    def send(self, header, data=b"", new=True):
+        """`new` is False for data that was sent before."""
+        self.send_raw(encode_frame(header, data), new)
 
-    def send_raw(self, data):
+    def send_raw(self, data, new=True):
         with self._flushed:
             self._pending += 1
-        self._out.put(data)
+        self._out.put((data, new))
 
     def flush(self, timeout):
         """True when everything sent has been written within `timeout` seconds."""
@@ -169,9 +178,10 @@ class Link:
 
     def _write(self):
         while True:
-            data = self._out.get()
-            if data is None:
+            item = self._out.get()
+            if item is None:
                 return
+            data, new = item
             try:
                 view = memoryview(data)
                 while view:
@@ -180,6 +190,8 @@ class Link:
                     self.bytes_sent += n
                     if len(data) > 65536:
                         self.last_progress = time.monotonic()
+                        if new:
+                            self.last_bulk = self.last_progress
             except (OSError, ValueError) as error:
                 self._failed = self._failed or LinkLost("cannot write: %s" % error)
                 self._in.put(self._failed)
@@ -207,9 +219,11 @@ class Link:
                     del buffer[:at + len(MAGIC)]
                     break
 
-            def exactly(n):
+            def exactly(n, bulk=False):
                 while len(buffer) < n:
                     buffer.extend(self._chunk(1 << 20))
+                    if bulk:
+                        self.last_bulk = self.last_progress
                 out = bytes(buffer[:n])
                 del buffer[:n]
                 return out
@@ -224,7 +238,8 @@ class Link:
                     raise ProtocolError("a header that is not UTF-8 JSON: %s" % error) from None
                 if not isinstance(header, dict) or not isinstance(header.get("type"), str):
                     raise ProtocolError("a header without a type: %r" % (header,))
-                self._in.put((header, exactly(data_length)))
+                # only parts carry data, and only those asked for or not had yet are sent
+                self._in.put((header, exactly(data_length, data_length > 65536)))
         except (LinkLost, ProtocolError) as error:
             self._failed = self._failed or error
             self._in.put(error)
@@ -309,28 +324,40 @@ class Result:
         return out.tobytes()
 
 
+_RANK = {"receiving": 1, "queued": 2, "running": 3, "done": 4, "failed": 4}
+
+
 class _Job:
     def __init__(self, picture):
         self.picture = picture
         self.times = {"announced": time.monotonic()}
         self.up = 0
         self.attempts = collections.Counter()
-        self.send_missing = False  # send what the next `state` lists as missing
+        self.awaiting = False  # `picture` was sent: its parts wait for the `state` reply
+        self.state = None  # the last `state` of the worker that holds it
+        self.mark = (0, 0)  # the furthest it has come: (rank of the state, tiles done)
+        self.sent = set()  # input parts sent at least once
         self.meta = None
         self.parts = {}
+
+    def forget(self):
+        """The worker does not hold it (any more): nothing it said counts."""
+        self.awaiting, self.state, self.meta, self.parts = False, None, None, {}
 
 
 class Client:
     """Sends pictures and collects their results, reconnecting as often as it takes."""
 
     def __init__(self, command, load=None, app="srup-testclient/1", reconnect_seconds=300, silence_seconds=60,
-                 ping_seconds=5, stderr=None, log=None):
+                 ping_seconds=5, no_progress_seconds=600, require_watchdog=True, stderr=None, log=None):
         self.command = list(command)
         self.load_settings = dict(LOAD_DEFAULTS, **(load or {}))
         self.app = app
         self.reconnect_seconds = reconnect_seconds
         self.silence_seconds = silence_seconds
         self.ping_seconds = ping_seconds
+        self.no_progress_seconds = no_progress_seconds
+        self.require_watchdog = require_watchdog
         self.stderr = stderr
         self.log = log or (lambda text: None)
         self.link = None
@@ -341,11 +368,12 @@ class Client:
         self._ping = 0
         self._last_ping = 0.0
         self._lost_at = None
+        self._bulk_at = 0.0  # the latest new bulk data of links already closed
 
     # -- connection --
 
-    def _send(self, header, data=b""):
-        self.link.send(header, data)
+    def _send(self, header, data=b"", new=True):
+        self.link.send(header, data, new)
 
     def connect(self):
         """Connects and says hello; returns `welcome`."""
@@ -367,6 +395,7 @@ class Client:
         if self.link:
             self.bytes_sent += self.link.bytes_sent
             self.bytes_received += self.link.bytes_received
+            self._bulk_at = max(self._bulk_at, self.link.last_bulk)
             self.link.close()
             self.link = None
 
@@ -374,41 +403,104 @@ class Client:
 
     def process(self, pictures, on_result):
         """Runs `pictures`. on_result(picture, result) must store the result: it is acknowledged when that returns.
-        Returns {picture id: (code, message)} of those that failed."""
+        Returns {picture id: (code, message)} of those that failed. When it raises GiveUp, RemoteError, ProtocolError or
+        LinkLost, it has first stored what was done, as far as the worker still answered."""
         self._waiting = collections.deque(pictures)
         self._active = {}
-        self._stored = set()
+        self.stored = set()
         self._failed = {}
         self._on_result = on_result
-        self._capacity = None
-        self._hold_until = 0.0
-        while self._waiting or self._active:
-            try:
-                if self.link is None:
-                    self._resume()
-                self._announce_more()
+        self._capacity = None  # lower than the worker's limit once it has refused a picture
+        self._boot = None
+        self._loading = {}  # (stage, file) -> the largest `done` seen
+        self._was_loaded = False
+        self._progress()
+        self._bulk_at = 0.0
+        try:
+            while self._waiting or self._active:
+                try:
+                    if self.link is None:
+                        self._resume()
+                    self._announce_more()
+                    try:
+                        header, data = self.link.recv(0.2)
+                    except TimeoutError:
+                        pass
+                    else:
+                        self._handle(header, data)
+                    self._keep_alive()
+                    self._check_progress()
+                    if time.monotonic() - self.link.last_progress > self.silence_seconds:
+                        raise LinkLost("silent for %d s" % self.silence_seconds)
+                except LinkLost as error:
+                    self.log("connection lost: %s" % error)
+                    self.close()
+                    self._lost_at = self._lost_at or time.monotonic()
+                    if time.monotonic() - self._lost_at > self.reconnect_seconds:
+                        raise
+                    self._check_progress()
+                    time.sleep(0.2)
+        except (RemoteError, ProtocolError, LinkLost) as error:
+            self.log("giving up: %s" % error)
+            self._salvage()
+            raise
+        self._confirm()
+        return self._failed
+
+    def _keep_alive(self):
+        now = time.monotonic()
+        if now - self._last_ping >= self.ping_seconds:
+            self._ping += 1
+            self._send({"type": "ping", "n": self._ping})
+            self._last_ping = now
+
+    def _progress(self):
+        self._progress_at = time.monotonic()
+
+    def _check_progress(self):
+        """A `pong` is not progress: only a new state, tile, part or `loading` figure is."""
+        last = max(self._progress_at, self._bulk_at, self.link.last_bulk if self.link else 0.0)
+        if (self._waiting or self._active) and time.monotonic() - last > self.no_progress_seconds:
+            raise GiveUp("no_progress", "nothing has advanced for %g s" % self.no_progress_seconds)
+
+    def _salvage(self):
+        """Before giving up: the results that are done are still in the worker. Fetches and stores those."""
+        self.close()
+        if not self._active:
+            return
+        try:
+            welcome = self.connect()
+            held = {s["id"]: s for s in welcome["pictures"]}
+            wanted = []
+            for job in list(self._active.values()):
+                state = held.get(job.picture.id)
+                if not state or state["state"] != "done":
+                    continue
+                if welcome.get("boot") != self._boot:
+                    job.parts = {}
+                job.meta = state
+                wanted.append(job.picture.id)
+                self._fetch(job)
+            since = time.monotonic()  # pongs and other pictures' states do not put this off
+            while any(picture_id in self._active for picture_id in wanted):
+                self._keep_alive()
+                if time.monotonic() - max(since, self.link.last_bulk) > self.silence_seconds:
+                    raise LinkLost("the results do not come")
                 try:
                     header, data = self.link.recv(0.2)
                 except TimeoutError:
-                    pass
-                else:
-                    self._handle(header, data)
-                now = time.monotonic()
-                if now - self._last_ping >= self.ping_seconds:
-                    self._ping += 1
-                    self._send({"type": "ping", "n": self._ping})
-                    self._last_ping = now
-                if now - self.link.last_progress > self.silence_seconds:
-                    raise LinkLost("silent for %d s" % self.silence_seconds)
-            except LinkLost as error:
-                self.log("connection lost: %s" % error)
-                self.close()
-                self._lost_at = self._lost_at or time.monotonic()
-                if time.monotonic() - self._lost_at > self.reconnect_seconds:
-                    raise
-                time.sleep(0.2)
-        self._confirm()
-        return self._failed
+                    continue
+                job = self._active.get(header.get("id"))
+                if header["type"] == "error" and header.get("id") in wanted:
+                    wanted.remove(header["id"])
+                elif header["type"] == "result_part" and job and job.picture.id in wanted:
+                    had = len(job.parts)
+                    self._part(job, header, data)
+                    if len(job.parts) > had:
+                        since = time.monotonic()
+            self._confirm()
+        except (LinkLost, ProtocolError, RemoteError) as error:
+            self.log("could not fetch the results that are done: %s" % error)
 
     def _confirm(self):
         """Waits until the worker has read what was sent: the last `ack` must not be lost when the command ends."""
@@ -429,53 +521,94 @@ class Client:
         """A new connection: compares what the worker holds with what is wanted."""
         welcome = self.connect()
         self._lost_at = None
-        self._send(dict(self.load_settings, type="load"))  # the same settings again are answered at once
+        if self.require_watchdog and welcome.get("watchdog") != "ok":
+            raise GiveUp("watchdog", "the machine's watchdog is %r, not 'ok'" % welcome.get("watchdog"))
+        boot = welcome.get("boot")
+        restarted = self._boot is not None and boot != self._boot
+        self._boot = boot
         held = {s["id"]: s for s in welcome["pictures"]}
+        # Before `load`: what is not ours counts against the limits, and would keep our pictures waiting.
+        ours = set(self._active) | {p.id for p in self._waiting}
         for picture_id in held:
-            if picture_id in self._stored:  # the ack was lost
+            if picture_id in self.stored:  # the ack was lost
                 self._send({"type": "ack", "id": picture_id})
+            elif picture_id not in ours:
+                self._send({"type": "cancel", "id": picture_id})
+        self._send(dict(self.load_settings, type="load"))  # the same settings again are answered at once
+        if restarted:
+            self._restarted()
         for job in list(self._active.values()):
             state = held.get(job.picture.id)
-            job.send_missing = False
+            job.awaiting = False
             if state is None:  # never arrived, or the worker restarted
-                job.parts, job.meta = {}, None
-                self._upload(job)
-            elif state["state"] == "receiving":
+                job.forget()
+                self._announce(job)
+                continue
+            self._note_state(job, state)
+            if state["state"] == "receiving":
                 self._send_parts(job, state["missing"])
             elif state["state"] == "done":
                 job.meta = state
-                lacking = [i for i in range(state["parts"]) if i not in job.parts]
-                if lacking:
-                    self._send({"type": "get", "id": job.picture.id, "parts": lacking})
-                else:
-                    self._finish(job)
+                self._fetch(job)
             elif state["state"] == "failed":
-                self._fail(job, state.get("code"), state.get("message"))
+                self._failed_state(job, state)
+
+    def _restarted(self):
+        """The worker has started again. A picture it was running may be why: it gets two attempts."""
+        jobs = list(self._active.values())
+        # the one that ran; if that was not heard, the first that could have
+        suspects = [j for j in jobs if j.state == "running"] or [j for j in jobs if j.state == "queued"][:1] or \
+            [j for j in jobs if len(j.sent) == len(part_rects(j.picture.width, j.picture.height))][:1]
+        for job in jobs:
+            if job.state == "done" and not job.attempts["lost"]:  # its result is gone: computing it again is progress
+                job.attempts["lost"] += 1
+                job.mark = (0, 0)
+            job.forget()
+        for job in suspects:
+            job.attempts["restart"] += 1
+            job.mark = (0, 0)  # its second attempt is progress again; bounded by the count above
+            if job.attempts["restart"] >= 2:
+                self._fail(job, "worker_restarted", "the worker ended twice while running it")
 
     def _announce_more(self):
-        if time.monotonic() < self._hold_until:
-            return
-        capacity = self.welcome["limits"]["pictures"]
+        capacity = max(1, self.welcome["limits"]["pictures"])
+        if self._capacity is not None:
+            capacity = min(capacity, self._capacity)
         while self._waiting and len(self._active) < capacity:
             job = _Job(self._waiting.popleft())
             self._active[job.picture.id] = job
-            self._upload(job)
+            self._announce(job)
 
-    def _upload(self, job):
+    def _announce(self, job):
+        """Sends `picture`. The parts follow its `state` reply, so that no late refusal is taken for a new attempt's."""
+        job.awaiting = True
         self._send(job.picture.header())
-        self._send_parts(job, range(len(part_rects(job.picture.width, job.picture.height))))
 
     def _send_parts(self, job, indices):
         for index in indices:
             header, data = job.picture.part(index)
             job.up += len(data)
-            self._send(header, data)
+            self._send(header, data, index not in job.sent)
+            job.sent.add(index)
+
+    def _fetch(self, job):
+        """A `done` picture: asks for the result parts that are lacking."""
+        lacking = [i for i in range(job.meta["parts"]) if i not in job.parts]
+        if lacking:
+            self._send({"type": "get", "id": job.picture.id, "parts": lacking})
+        else:
+            self._finish(job)
 
     def _fail(self, job, code, message):
         self.log("%s failed: %s: %s" % (job.picture.name, code, message))
         self._failed[job.picture.id] = (code, message)
         del self._active[job.picture.id]
         self._send({"type": "cancel", "id": job.picture.id})  # so that it does not count against the limit
+
+    def _failed_state(self, job, state):
+        if state.get("code") == "device_lost":
+            raise GiveUp("device_lost", state.get("message"))
+        self._fail(job, state.get("code"), state.get("message"))
 
     def _retry(self, job, what):
         job.attempts[what] += 1
@@ -484,30 +617,48 @@ class Client:
             return False
         return True
 
+    def _note_state(self, job, header):
+        job.state = header["state"]
+        if job.state != "receiving":
+            job.times.setdefault("uploaded", time.monotonic())
+        if job.state == "running":
+            job.times.setdefault("running", time.monotonic())
+        mark = (_RANK.get(job.state, 0), header.get("tiles_done") or 0)
+        if mark > job.mark:
+            job.mark = mark
+            self._progress()
+
     def _handle(self, header, data):
         kind = header["type"]
         job = self._active.get(header.get("id"))
         if kind == "loading":
-            self.log("loading: %s %s %s/%s" % tuple(header.get(k) for k in ("stage", "file", "done", "total")))
+            key, done = (header.get("stage"), header.get("file")), header.get("done")
+            if key not in self._loading or done > self._loading[key]:
+                self._loading[key] = done
+                self._progress()
+            self.log("loading: %s %s %s/%s" % (key + (done, header.get("total"))))
         elif kind == "loaded":
+            if not self._was_loaded:  # every new connection is told again
+                self._was_loaded = True
+                self._progress()
             self.log("model ready")
         elif kind == "error":
             self._error(job, header)
         elif job is None:
             return
         elif kind == "state":
-            state = header["state"]
-            if state != "receiving":
-                job.times.setdefault("uploaded", time.monotonic())
-            if state == "running":
-                job.times.setdefault("running", time.monotonic())
-            if state == "receiving" and job.send_missing:
-                job.send_missing = False
-                self._send_parts(job, header["missing"])
-            elif state == "done":
+            self._note_state(job, header)
+            if header["state"] == "failed":
+                self._failed_state(job, header)
+            elif job.awaiting:  # the reply to `picture`
+                job.awaiting = False
+                if header["state"] == "receiving":
+                    self._send_parts(job, header["missing"])
+                elif header["state"] == "done":
+                    job.meta = header
+                    self._fetch(job)
+            elif header["state"] == "done":
                 job.meta = header
-            elif state == "failed":
-                self._fail(job, header.get("code"), header.get("message"))
         elif kind == "result":
             job.meta = header
             job.times.setdefault("result", time.monotonic())
@@ -516,6 +667,8 @@ class Client:
 
     def _error(self, job, header):
         code, message = header.get("code"), header.get("message")
+        if code == "device_lost":
+            raise GiveUp(code, message)
         if header.get("id") is None:
             if code == "unknown_type":
                 self.log("the worker: %s: %s" % (code, message))
@@ -523,19 +676,26 @@ class Client:
             raise RemoteError(code, message)
         if job is None:
             return
-        if code in ("bad_part", "bad_picture"):
-            # The error does not say which part: the same `picture` again is answered with a `state` that lists them.
+        if code == "bad_part":
             if self._retry(job, code):
-                job.send_missing = True
-                self._send(job.picture.header())
+                index = header.get("index")
+                if index in job.sent:
+                    self._send_parts(job, [index])
+                else:  # not said which: the reply to `picture` lists what is missing
+                    self._announce(job)
+        elif code == "bad_picture":
+            if self._retry(job, code):
+                self._announce(job)
         elif code == "limit":
             del self._active[job.picture.id]
             self._waiting.appendleft(job.picture)
-            self._hold_until = time.monotonic() + 0.5
+            if not self._active:  # nothing of ours can end and make room
+                raise GiveUp(code, "the worker refuses a picture while it holds none of ours: %s" % message)
+            self._capacity = len(self._active)
         elif code == "unknown_id":
             if self._retry(job, code):
-                job.parts, job.meta = {}, None
-                self._upload(job)
+                job.forget()
+                self._announce(job)
         else:
             self._fail(job, code, message)
 
@@ -571,6 +731,8 @@ class Client:
                 self._send({"type": "get", "id": picture.id, "parts": [index]})
             return
         low = unpack_low(data[hi_bytes:], low_bits, samples) if low_bits else None
+        if index not in job.parts:
+            self._progress()
         job.parts[index] = (hi, low, len(data))
         if len(job.parts) == len(rects):
             self._finish(job)
@@ -594,9 +756,10 @@ class Client:
                           "total_s": now - t["announced"], "gpu_s": job.meta.get("seconds"),
                           "download_s": now - t.get("result", now), "download_bytes": down}
         self._on_result(picture, result)
-        self._stored.add(picture.id)
+        self.stored.add(picture.id)
         del self._active[picture.id]
         self._send({"type": "ack", "id": picture.id})
+        self._progress()  # storing took our time, not the worker's
 
 
 # ---- files ----
@@ -671,6 +834,8 @@ def main(argv=None):
     p.add_argument("--input-codec", choices=["raw", "webp"], default=PICTURE_DEFAULTS["codec"])
     p.add_argument("--png-bits", type=int, choices=[8, 16], help="default: 16 unless --low-bits 0")
     p.add_argument("--reconnect-seconds", type=float, default=300)
+    p.add_argument("--no-progress-seconds", type=float, default=600, help="give up when nothing advances for this long")
+    p.add_argument("--no-watchdog-needed", action="store_true", help="for a worker that is not on a rented machine")
     a = p.parse_args(argv)
 
     settings = {k: getattr(a, k) for k in PICTURE_DEFAULTS}
@@ -704,12 +869,14 @@ def main(argv=None):
              t["download_bytes"] / 1e6, t["download_s"], t["download_bytes"] / 1e6 / max(t["download_s"], 1e-3)))
 
     client = Client(command or [a.worker, "connect", "--socket", a.socket],
-                    load={k: getattr(a, k) for k in LOAD_DEFAULTS}, reconnect_seconds=a.reconnect_seconds, log=say)
+                    load={k: getattr(a, k) for k in LOAD_DEFAULTS}, reconnect_seconds=a.reconnect_seconds,
+                    no_progress_seconds=a.no_progress_seconds, require_watchdog=not a.no_watchdog_needed, log=say)
     started = time.monotonic()
     try:
         failed = client.process(pictures, store)
     except (LinkLost, ProtocolError, RemoteError) as error:
-        say("stopped: %s" % error)
+        say("stopped: %s. %d of %d pictures were stored. DESTROY THE MACHINE and check that it is gone." %
+            (error, len(client.stored), len(pictures)))
         return 2
     finally:
         client.close()

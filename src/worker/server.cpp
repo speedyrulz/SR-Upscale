@@ -52,20 +52,14 @@ void check_folder(const std::string& socket_path) {
         refuse("the socket's folder " + dir.string() + " must belong to this user and be closed to others (chmod 700)");
 }
 
-// Removes a socket that nobody listens on. Anything else at the path stays, and is an error.
-void remove_stale(const std::string& path, const sockaddr_un& a) {
+// Removes the socket of a worker that is gone (we hold the lock). Anything else at the path stays, and is an error.
+void remove_stale(const std::string& path) {
     struct stat st {};
     if (::lstat(path.c_str(), &st) != 0) {
         if (errno == ENOENT) return;
         refuse(path, errno);
     }
     if (!S_ISSOCK(st.st_mode)) refuse(path + " exists and is not a socket");
-    const int fd = new_socket();
-    const bool alive = try_connect(fd, a);
-    const int err = errno;
-    ::close(fd);
-    if (alive) refuse("a worker is already running on " + path);
-    if (err != ECONNREFUSED) refuse(path, err);
     if (::unlink(path.c_str()) != 0) refuse("cannot remove the old " + path, errno);
 }
 
@@ -78,11 +72,17 @@ void touch(const std::string& path) {
 
 }  // namespace
 
-Server::Server(std::string socket_path, std::string contact_file, Backend& backend, const WorkerLimits& limits)
-    : path_(std::move(socket_path)), contact_(std::move(contact_file)), worker_(backend, limits) {
+Server::Server(std::string socket_path, std::string contact_file, Backend& backend, const WorkerLimits& limits,
+               std::string watchdog_file)
+    : path_(std::move(socket_path)),
+      contact_(std::move(contact_file)),
+      worker_(backend, limits, std::move(watchdog_file)) {
     const sockaddr_un a = address(path_);
     check_folder(path_);
-    remove_stale(path_, a);
+    lock_.emplace(path_ + ".lock");
+    if (const int err = lock_->try_lock(); err == EWOULDBLOCK) refuse("a worker is already running on " + path_);
+    else if (err != 0) refuse("cannot lock " + path_ + ".lock", err);
+    remove_stale(path_);
     try {
         listener_ = new_socket();
         const mode_t mask = ::umask(0177);  // the socket is 0600 from the start
@@ -156,7 +156,7 @@ void Server::read_frames(Connection& c) {
                 if (status == wire::FrameReader::Status::More) break;
                 bool go_on = false;
                 if (status == wire::FrameReader::Status::Frame) {
-                    if (!contact_.empty()) touch(contact_);
+                    if (!contact_.empty() && !worker_.stalled()) touch(contact_);
                     wire::Frame f = std::move(reader.frame());
                     go_on = worker_.handle(c, f);
                 } else {

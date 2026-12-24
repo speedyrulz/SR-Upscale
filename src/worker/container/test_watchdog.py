@@ -35,19 +35,31 @@ kill() {
 
 
 class FakeApi:
-    """Records DELETE requests. `replies` are used in turn as (status, body); after them, a success."""
+    """Records DELETE requests in `requests` and PUT requests in `puts`. `replies` answer the DELETEs in turn as
+    (status, body); after them, a success."""
 
     def __init__(self, port=0, replies=(), delay=0.0):
         self.requests = []
+        self.puts = []
+        self.bodies = []  # (Content-Type, body) of every request
         self.replies = list(replies)
         self.delay = delay
         api = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_DELETE(self):
-                api.requests.append((time.monotonic(), self.command, self.path, self.headers.get("Authorization")))
+                self.answer(api.requests)
+
+            def do_PUT(self):
+                self.answer(api.puts)
+
+            def answer(self, record):
+                sent = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+                api.bodies.append((self.headers.get("Content-Type"), sent))
+                record.append((time.monotonic(), self.command, self.path, self.headers.get("Authorization")))
                 time.sleep(api.delay)
-                status, body = api.replies.pop(0) if api.replies else (200, '{"success": true}')
+                reply = api.replies.pop(0) if api.replies and record is api.requests else (200, '{"success": true}')
+                status, body = reply
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -163,7 +175,7 @@ class Base(unittest.TestCase):
             "SRUP_RUN_DIR": self.run_dir,
             "SRUP_WATCHDOG_API_URL": url,
             "SRUP_WATCHDOG_MINUTE_SECONDS": "1",
-            "SRUP_WATCHDOG_TICK": "0.2",
+            "SRUP_WATCHDOG_TICK_MS": "200",
             "SRUP_WATCHDOG_BACKOFF_MS": "100",
             "SRUP_WATCHDOG_ENV_FILE": os.path.join(self.dir, "no-environment"),
             "SRUP_WATCHDOG_PROC_ENVIRON": os.path.join(self.dir, "no-environ"),
@@ -225,7 +237,7 @@ class Triggers(Base):
     def test_hard_limit_although_contact_continues(self):
         api = self.api()
         started = time.monotonic()
-        self.start(self.env(api.url, SRUP_MAX_MINUTES="4", SRUP_IDLE_MINUTES="3"))
+        self.start(self.env(api.url, SRUP_MAX_MINUTES="4", SRUP_IDLE_MINUTES="5"))
         self.keep_touching(1.8, api)
         while not api.requests and time.monotonic() - started < 10:
             self.touch()
@@ -240,18 +252,18 @@ class Triggers(Base):
 
     def test_idle(self):
         api = self.api()
-        self.start(self.env(api.url, SRUP_IDLE_MINUTES="3", SRUP_FIRST_CONTACT_MINUTES="4"))
-        self.keep_touching(5, api)
+        self.start(self.env(api.url, SRUP_IDLE_MINUTES="5", SRUP_FIRST_CONTACT_MINUTES="4"))
+        self.keep_touching(6, api)
         last = time.monotonic()
         when = self.first_request(api)[0]
-        self.assertGreater(when - last, 1.0)
-        self.assertLess(when - last, 6)
-        self.assertIn("no contact for 3 minutes", self.log())
+        self.assertGreater(when - last, 3.0)
+        self.assertLess(when - last, 8)
+        self.assertIn("no contact for 5 minutes", self.log())
 
     def test_no_first_contact(self):
         api = self.api()
         started = time.monotonic()
-        self.start(self.env(api.url, SRUP_FIRST_CONTACT_MINUTES="3", SRUP_IDLE_MINUTES="1"))
+        self.start(self.env(api.url, SRUP_FIRST_CONTACT_MINUTES="3", SRUP_IDLE_MINUTES="5"))
         when = self.first_request(api)[0]
         self.assertGreater(when - started, 0.9)
         self.assertLess(when - started, 6)
@@ -322,9 +334,11 @@ class Settings(Base):
         c = self.config(self.env("http://127.0.0.1:1", SRUP_MAX_MINUTES=None, SRUP_IDLE_MINUTES=None,
                                  SRUP_FIRST_CONTACT_MINUTES=None))
         self.assertEqual((c["max_minutes"], c["idle_minutes"], c["first_contact_minutes"]), ("240", "15", "30"))
-        c = self.config(self.env("http://127.0.0.1:1", SRUP_MAX_MINUTES="08", SRUP_IDLE_MINUTES="1",
-                                 SRUP_FIRST_CONTACT_MINUTES="10080"))
-        self.assertEqual((c["max_minutes"], c["idle_minutes"], c["first_contact_minutes"]), ("8", "1", "10080"))
+        c = self.config(self.env("http://127.0.0.1:1", SRUP_MAX_MINUTES="08", SRUP_IDLE_MINUTES="5",
+                                 SRUP_FIRST_CONTACT_MINUTES="1"))
+        self.assertEqual((c["max_minutes"], c["idle_minutes"], c["first_contact_minutes"]), ("8", "5", "1"))
+        for short in ("1", "4"):  # an idle limit under 5 minutes would destroy a machine in use
+            self.assertEqual(self.config(self.env("http://127.0.0.1:1", SRUP_IDLE_MINUTES=short))["idle_minutes"], "15")
 
     def test_an_invalid_limit_still_limits(self):
         api = self.api()
@@ -461,7 +475,7 @@ class Persistence(Base):
 
     def test_a_reached_limit_stays_reached(self):
         api = self.api()
-        env = self.env(api.url, SRUP_IDLE_MINUTES="2")
+        env = self.env(api.url, SRUP_IDLE_MINUTES="5")
         self.touch()
         child = self.start(env)
         self.first_request(api)
@@ -493,9 +507,9 @@ class Persistence(Base):
     def test_a_contact_file_dated_in_the_future_still_ages(self):
         api = self.api()
         self.touch(offset=10000)
-        self.start(self.env(api.url, SRUP_IDLE_MINUTES="3"))
-        self.first_request(api, timeout=7)
-        self.assertIn("no contact for 3 minutes", self.log())
+        self.start(self.env(api.url, SRUP_IDLE_MINUTES="5"))
+        self.first_request(api, timeout=9)
+        self.assertIn("no contact for 5 minutes", self.log())
 
     def test_a_damaged_start_file_does_not_start_the_limit_again(self):
         api = self.api()
@@ -512,6 +526,112 @@ class Persistence(Base):
         self.preseed(start_ago=0, elapsed="x[$(id)]", last_uptime="-1", contacted="yes", contact_at="")
         self.start(self.env(api.url, SRUP_MAX_MINUTES="3"))
         self.first_request(api, timeout=7)
+
+
+class Clock(Base):
+    def set_clock(self, offset):
+        path = os.path.join(self.dir, "clock")
+        with open(path + ".tmp", "w") as f:
+            f.write("%d\n" % offset)
+        os.replace(path + ".tmp", path)
+        return path
+
+    def clock_env(self, url, **extra):
+        return self.env(url, SRUP_WATCHDOG_CLOCK_FILE=self.set_clock(0), **extra)
+
+    def test_a_clock_correction_while_running_trips_no_limit(self):
+        api = self.api()
+        env = self.clock_env(api.url, SRUP_MAX_MINUTES="30", SRUP_IDLE_MINUTES="20", SRUP_FIRST_CONTACT_MINUTES="30")
+        self.touch()
+        child = self.start(env)
+        time.sleep(1)
+        self.set_clock(100000)
+        time.sleep(2)
+        self.assertEqual(api.requests, [], self.log())
+        self.stop(child)  # and after a restart only the time it was not running counts
+        self.start(env)
+        time.sleep(2)
+        self.assertEqual(api.requests, [], self.log())
+
+    def test_the_idle_time_is_not_measured_by_the_wall_clock(self):
+        api = self.api()
+        self.start(self.clock_env(api.url, SRUP_IDLE_MINUTES="5", SRUP_MAX_MINUTES="30"))
+        self.set_clock(-100000)  # set back: the contact file's time is now far in the "future"
+        time.sleep(0.5)
+        self.touch()
+        touched = time.monotonic()
+        when = self.first_request(api, timeout=9)[0]
+        self.assertGreater(when - touched, 3)
+        self.assertIn("no contact for 5 minutes", self.log())
+
+    def test_a_contact_made_while_not_running_counts_with_its_age(self):
+        api = self.api()
+        self.preseed(start_ago=30, elapsed=30, contacted=1, contact_at=30, saved_wall=int(time.time()))
+        self.touch(offset=-100)
+        self.start(self.env(api.url, SRUP_IDLE_MINUTES="20", SRUP_MAX_MINUTES="600"))
+        self.first_request(api, timeout=3)
+        self.assertIn("no contact for 20 minutes", self.log())
+
+
+class Failing(Base):
+    def status(self):
+        return read(os.path.join(self.run_dir, "watchdog")).strip()
+
+    def age_of_status(self):
+        return time.time() - os.stat(os.path.join(self.run_dir, "watchdog")).st_mtime
+
+    def test_the_state_word(self):
+        self.start(self.env("http://127.0.0.1:1"))
+        wait_for(lambda: self.status() == "ok", 3, "ok")
+        for _ in range(8):  # rewritten all the time
+            time.sleep(0.25)
+            self.assertLess(self.age_of_status(), 1.5)
+
+    def test_the_state_word_without_a_key(self):
+        self.start(self.env("http://127.0.0.1:1", CONTAINER_API_KEY=None, SRUP_WATCHDOG_INIT_PID=None))
+        wait_for(lambda: self.status() == "no_key", 3, "no_key")
+
+    def test_the_state_word_while_destroying_and_delete_has_a_body(self):
+        api = self.api(replies=[(403, "no")])
+        self.preseed(start_ago=100)
+        self.start(self.env(api.url, SRUP_WATCHDOG_BACKOFF_MS="3000"))
+        self.first_request(api)
+        wait_for(lambda: self.status() == "failing", 3, "failing")
+        for _ in range(8):  # also during the pause before the next attempt
+            time.sleep(0.25)
+            self.assertLess(self.age_of_status(), 1.5)
+        wait_for(lambda: self.status() == "ok", 6, "ok again after a success")
+        self.assertEqual(api.bodies[0], ("application/json", "{}"))
+        self.assertEqual(api.puts, [])
+
+    def test_after_10_minutes_of_failures_the_worker_is_stopped_and_so_is_the_instance(self):
+        api = self.api(replies=[(403, "no")] * 1000)
+        worker = subprocess.Popen(["bash", "-c", 'exec -a srup-worker sleep 60'], start_new_session=True)
+        self.children.append(worker)
+        with open(os.path.join(self.run_dir, "worker.pid"), "w") as f:
+            f.write("%d\n" % worker.pid)
+        self.preseed(start_ago=100)
+        started = time.monotonic()
+        env = self.env(api.url)
+        child = self.start(env)
+        time.sleep(7)
+        self.assertEqual(api.puts, [])
+        self.assertIsNone(worker.poll())
+        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "stop")))
+        wait_for(lambda: api.puts, 9, "the request to stop\n" + self.log())
+        self.assertGreater(api.puts[0][0] - started, 8)  # 10 "minutes"
+        self.assertEqual(api.puts[0][1:], ("PUT", "/api/v0/instances/%s/" % ID, "Bearer " + KEY))
+        self.assertIn(("application/json", '{"state": "stopped"}'), api.bodies)
+        wait_for(lambda: worker.poll() is not None, 3, "the worker to end")
+        self.assertTrue(os.path.exists(os.path.join(self.run_dir, "stop")))
+        self.assertEqual(self.status(), "failing")
+        count = len(api.requests)
+        wait_for(lambda: len(api.requests) > count and len(api.puts) >= 2, 6, "both to go on")
+        self.stop(child)  # a restart does not give it another 10 minutes
+        count = len(api.puts)
+        self.start(env)
+        wait_for(lambda: len(api.puts) > count, 4, "a request to stop after the restart")
+        self.assert_key_not_logged()
 
 
 class Secrets(Base):
@@ -590,8 +710,9 @@ class Start(Base):
         self.assertIn(" watchdog=yes ", line)
         self.assertIn(" key=none ", line)
         run = self.run_dir
-        self.assertIn("args=serve --socket %s/worker.sock --models %s --contact-file %s/contact" %
-                      (run, self.models, run), line)
+        self.assertIn("args=serve --socket %s/worker.sock --models %s --contact-file %s/contact --watchdog-file "
+                      "%s/watchdog" % (run, self.models, run, run), line)
+        self.assertEqual(read(os.path.join(run, "watchdog")).strip(), "ok")
         self.assertTrue([c for _, c in self.running("srup-watchdog") if c.endswith("srup-watchdog")])
         self.assertIn("watching: limit 60 min", read(os.path.join(self.logs, "watchdog.log")))
         self.assertEqual(os.stat(run).st_mode & 0o777, 0o700)
@@ -612,6 +733,67 @@ class Start(Base):
         # its subshells show the same command line, so only those that are not a child of another are counted
         dogs = [pid for pid, cmd in self.running("srup-watchdog") if cmd.endswith("bin/srup-watchdog")]
         self.assertEqual(len([pid for pid in dogs if parent(pid) not in dogs]), 1, self.running("srup-"))
+
+    def test_without_a_running_watchdog_no_worker_is_started(self):
+        with open(os.path.join(self.bin, "srup-watchdog"), "w") as f:
+            f.write("#!/bin/bash\nexit 1\n")
+        for result in (self.srup_start_without_watchdog(), self.foreground_until_it_ends()):
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("THE WATCHDOG DID NOT START", result.stdout)
+        time.sleep(1)
+        self.assertEqual(self.starts(), [])
+
+    def srup_start_without_watchdog(self):
+        # its watchdog loop goes on trying, and in this test keeps nothing of the caller's open
+        return subprocess.run([os.path.join(self.bin, "srup-start")], env=self.start_env(), capture_output=True,
+                              text=True, timeout=30, stdin=subprocess.DEVNULL, start_new_session=True)
+
+    def foreground_until_it_ends(self):
+        # its watchdog loop keeps the caller's output open: in a container it ends with PID 1
+        path = os.path.join(self.dir, "foreground.out")
+        with open(path, "w") as out:
+            child = subprocess.Popen([os.path.join(self.bin, "srup-start"), "--foreground"], env=self.start_env(),
+                                     stdout=out, stderr=out, stdin=subprocess.DEVNULL, start_new_session=True)
+        self.children.append(child)
+        child.wait(timeout=30)
+        return subprocess.CompletedProcess(child.args, child.returncode, read(path), "")
+
+    def ssh_env(self, **extra):
+        """A fake ssh-keygen and sshd; `events` records what they saw."""
+        keys, tools = os.path.join(self.dir, "ssh"), os.path.join(self.dir, "tools")
+        os.makedirs(keys, exist_ok=True)
+        os.makedirs(tools, exist_ok=True)
+        events = os.path.join(self.dir, "events")
+        sshd = os.path.join(tools, "sshd-%s" % uuid.uuid4().hex[:8])  # its own name, at most 15 characters
+        for path, text in (
+                (os.path.join(tools, "ssh-keygen"),
+                 'if flock -n "$SRUP_RUN_DIR/watchdog.lock" true; then dog=no; else dog=yes; fi\n'
+                 'echo "keygen $* watchdog=$dog" >>"%s"\n: >"%s/ssh_host_ed25519_key"\n' % (events, keys)),
+                # like the real one, it puts itself in the background
+                (sshd, 'if [[ ${1:-} != -D ]]; then "$0" -D </dev/null >/dev/null 2>&1 & exit 0; fi\n'
+                       'echo sshd >>"%s"\nsleep 30\n' % events)):
+            with open(path, "w") as f:
+                f.write("#!/bin/bash\n" + text)
+            os.chmod(path, 0o755)
+        env = self.start_env(PATH=tools + ":" + os.environ["PATH"], SRUP_SSH_KEY_DIR=keys, SRUP_SSHD=sshd, **extra)
+        return env, keys, events, sshd
+
+    def test_host_keys_are_made_after_the_watchdog_and_sshd_started_once(self):
+        env, keys, events, sshd = self.ssh_env()
+        self.assertEqual(self.srup_start(env).returncode, 0)
+        wait_for(lambda: "sshd\n" in read(events), 5, "sshd")
+        self.assertEqual(read(events).splitlines(), ["keygen -A watchdog=yes", "sshd"])
+        os.remove(os.path.join(keys, "ssh_host_ed25519_key"))  # sshd runs: keys again, no second sshd
+        self.assertEqual(self.srup_start(env).returncode, 0)
+        time.sleep(0.5)
+        self.assertEqual(read(events).splitlines(), ["keygen -A watchdog=yes", "sshd", "keygen -A watchdog=yes"])
+
+    def test_with_host_keys_already_there_ssh_is_left_alone(self):
+        env, keys, events, sshd = self.ssh_env()
+        open(os.path.join(keys, "ssh_host_rsa_key"), "w").close()
+        self.assertEqual(self.srup_start(env).returncode, 0)
+        time.sleep(0.5)
+        self.assertEqual(read(events), "")
 
     def test_a_dead_worker_is_started_again(self):
         self.srup_start(self.start_env())

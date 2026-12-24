@@ -420,6 +420,34 @@ class Session(Base):
         self.assertIsNone(welcome["loaded"])
         self.assertEqual(welcome["pictures"], [])
 
+    def test_boot_is_new_each_time_the_worker_starts(self):
+        first = self.open().hello()
+        self.assertIsInstance(first.get("boot"), str)
+        self.assertTrue(first["boot"])
+        self.assertEqual(self.open().hello()["boot"], first["boot"])
+        self.assertIsNone(first["watchdog"])  # no --watchdog-file
+        self.restart()
+        self.assertNotEqual(self.open().hello()["boot"], first["boot"])
+
+    def test_the_watchdog_file_is_passed_on(self):
+        path = os.path.join(self.dir, "watchdog")
+        self.restart("--watchdog-file", path)
+
+        def told(text, age=0):
+            if text is not None:
+                with open(path, "w") as f:
+                    f.write(text)
+                then = time.time() - age
+                os.utime(path, (then, then))
+            return self.open().hello()["watchdog"]
+
+        self.assertIsNone(told(None))  # no such file
+        for word in ("ok", "no_key", "failing"):
+            self.assertEqual(told(word + "\n"), word)
+        self.assertIsNone(told("ok\n", age=90))
+        for junk in ("", "fine\n", "ok failing\n", "x" * 100000):
+            self.assertIsNone(told(junk), junk[:20])
+
     def test_another_protocol_version(self):
         conn = self.open()
         conn.send({"type": "hello", "protocol": 2, "app": "test"})
@@ -706,7 +734,7 @@ class Pictures(Base):
         }.items():
             with self.subTest(name):
                 conn.send(*bad)
-                conn.error("bad_part", pic.id)
+                self.assertEqual(conn.error("bad_part", pic.id).get("index"), 0)
         conn.send(dict(header, index=2), data)
         conn.error(("bad_part", "invalid"), pic.id)
         conn.send(dict(header, index=-1), data)
@@ -955,7 +983,8 @@ class Reconnect(Base):
 
         counter = os.path.join(self.dir, "count")
         with open(os.path.join(self.dir, "client.err"), "ab") as errors:
-            client = c.Client([sys.executable, proxy, counter, *self.command()], reconnect_seconds=30, stderr=errors)
+            client = c.Client([sys.executable, proxy, counter, *self.command()], reconnect_seconds=30, stderr=errors,
+                              require_watchdog=False)
             try:
                 failed = client.process(pictures, store)
             finally:
@@ -1042,7 +1071,7 @@ class Limits(Base):
     def test_the_client_sends_more_pictures_than_the_limit(self):
         pictures = [c.Picture(bytes([i]) * 12, 2, 2, {"scale": 1, "codec": "raw"}, "n%d" % i) for i in range(7)]
         results = {}
-        client = c.Client(self.command())
+        client = c.Client(self.command(), require_watchdog=False)
         try:
             self.assertEqual(client.process(pictures, lambda p, r: results.__setitem__(p.id, r.hi)), {})
         finally:
@@ -1125,7 +1154,7 @@ class CommandLine(Base):
         out = os.path.join(self.dir, "out")
         for low_bits, codec in ((0, "webp"), (4, "raw")):
             result = subprocess.run(
-                [sys.executable, CLIENT, "--scale", "2", "--low-bits", str(low_bits), "--codec", codec, "-o", out,
+                [sys.executable, CLIENT, "--no-watchdog-needed", "--scale", "2", "--low-bits", str(low_bits), "--codec", codec, "-o", out,
                  source, "--", *self.command()], capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("MB/s", result.stderr)

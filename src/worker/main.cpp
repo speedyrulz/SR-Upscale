@@ -13,8 +13,9 @@
 namespace {
 
 constexpr const char* kUsage =
-    "usage: srup-worker serve --socket <path> --models <dir> [--contact-file <path>] [--device <n>]\n"
-    "                   [--max-pictures <n>] [--max-result-bytes <n>] [--fake] [--fake-tile-ms <n>]\n"
+    "usage: srup-worker serve --socket <path> --models <dir> [--contact-file <path>] [--watchdog-file <path>]\n"
+    "                   [--device <n>] [--max-pictures <n>] [--max-result-bytes <n>]\n"
+    "                   for tests: [--fake] [--fake-tile-ms <n>] [--stall-seconds <n>]\n"
     "       srup-worker connect --socket <path>\n"
     "       srup-worker --version\n";
 
@@ -40,7 +41,7 @@ int run(int argc, char** argv) {
     }
     const bool serve = command == "serve";
     if (!serve && command != "connect") throw UsageError();
-    std::string socket, models, contact;
+    std::string socket, models, contact, watchdog;
     srup::WorkerLimits limits;
     int device = 0, tile_ms = 20;
     bool fake = false;
@@ -56,6 +57,8 @@ int run(int argc, char** argv) {
         else if (!serve) throw UsageError();
         else if (a == "--models") models = v;
         else if (a == "--contact-file") contact = v;
+        else if (a == "--watchdog-file") watchdog = v;
+        else if (a == "--stall-seconds") limits.stall = std::chrono::seconds(number(v, 1, 86400));
         else if (a == "--device") device = number(v, 0, 1000);
         else if (a == "--fake-tile-ms") tile_ms = number(v, 0, 3600000);
         else if (a == "--max-pictures") limits.pictures = number(v, 1, 10000);
@@ -73,7 +76,7 @@ int run(int argc, char** argv) {
     if (!fake) throw std::runtime_error("this build has no engine; only --fake works");
     const auto backend = srup::make_fake_backend(tile_ms);
 #endif
-    srup::Server s(socket, contact, *backend, limits);
+    srup::Server s(socket, contact, *backend, limits, watchdog);
     server = &s;
     struct sigaction sa {};
     sa.sa_handler = on_signal;

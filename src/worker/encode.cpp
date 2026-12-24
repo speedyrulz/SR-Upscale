@@ -10,7 +10,8 @@
 
 namespace srup {
 
-Status encode_result(Rendered& r, const PictureSettings& s, Cancel& cancel, Result* out) {
+Status encode_result(Rendered& r, const PictureSettings& s, Cancel& cancel, const std::function<void()>& on_part,
+                     Result* out) {
     // each thread holds up to 17 bytes for a pixel of its part (71 MB), and the WebP encoder's memory
     constexpr int kMaxThreads = 16;
     const wire::PartGrid grid{s.width * s.scale, s.height * s.scale};
@@ -47,6 +48,7 @@ Status encode_result(Rendered& r, const PictureSettings& s, Cancel& cancel, Resu
         p.data.insert(p.data.end(), lo.begin(), lo.end());
         p.data.shrink_to_fit();
         p.sha256 = wire::sha256_hex(p.data.data(), p.data.size());
+        on_part();
     });
     if (failed.ok() && cancel.requested()) failed = {kCancelled, ""};
     for (const ResultPart& p : out->parts) out->bytes += p.data.size();

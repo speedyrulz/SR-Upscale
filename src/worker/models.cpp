@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "hash.h"
+#include "lock_file.h"
 
 extern char** environ;
 
@@ -86,7 +87,8 @@ Status ModelStore::verify(const ModelFile& f, const std::string& path, Cancel& c
 }
 
 // One or more runs of curl, until the part file has its full size.
-Status ModelStore::download(const ModelFile& f, const std::string& part, Cancel& cancel, const LoadProgress& progress) {
+Status ModelStore::download(const ModelFile& f, const std::string& part, int lock_fd, Cancel& cancel,
+                            const LoadProgress& progress) {
     const std::string url = base_url_.empty() ? f.url : base_url_ + "/" + f.name;
     std::vector<const char*> args{"curl",         "-q", "--fail",   "--location",
                                   "--max-redirs", "5",  "--silent", "--show-error"};
@@ -94,15 +96,26 @@ Status ModelStore::download(const ModelFile& f, const std::string& part, Cancel&
     args.insert(args.end(), {"--connect-timeout", "20", "--speed-limit", "10000", "--speed-time", "60", "--continue-at",
                              "-", "--output", part.c_str(), "--url", url.c_str(), nullptr});
 
+    constexpr int kCurlWriteError = 23;
     int exit_code = 0;
     for (int failures = 0; failures < 5;) {
-        const uint64_t before = stamp(part).size;
+        uint64_t before = stamp(part).size;
         if (before == f.bytes) return {};
-        if (before > f.bytes) unlink(part.c_str());
+        if (before > f.bytes) unlink(part.c_str()), before = 0;
+        const auto no_room = [&] {
+            std::error_code ec;  // on an error the figure is the largest there is
+            return fs::space(dir_, ec).available < f.bytes - before;
+        };
+        if (exit_code == kCurlWriteError || no_room())  // give up what other models have of theirs
+            for (const ModelFile& other : model_files())
+                if (other.name != f.name) unlink((dir_ + "/" + other.name + ".part").c_str());
+        if (no_room())
+            return {"download", "disk full: " + f.name + " needs " + std::to_string((f.bytes - before) / 1000000 + 1) +
+                                    " MB more"};
 
         posix_spawn_file_actions_t files;
         posix_spawn_file_actions_init(&files);
-        posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_adddup2(&files, lock_fd, 0);  // an empty file, which curl does not read
         posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
         pid_t pid = 0;
         const int err = posix_spawnp(&pid, "curl", &files, nullptr, const_cast<char* const*>(args.data()), environ);
@@ -132,6 +145,7 @@ Status ModelStore::download(const ModelFile& f, const std::string& part, Cancel&
         failures = after > before && !useless ? 0 : failures + 1;
         if (failures > 0 && cancel.wait(std::chrono::seconds(failures))) return {kCancelled, ""};
     }
+    if (exit_code == kCurlWriteError) return {"download", "disk full or not writable: " + f.name};
     return {"download", "download of " + f.name + " failed (curl exit code " + std::to_string(exit_code) + ")"};
 }
 
@@ -140,20 +154,35 @@ Status ModelStore::get(const ModelFile& f, Cancel& cancel, const LoadProgress& p
     fs::create_directories(dir_, ec);
     const std::string file = dir_ + "/" + f.name, part = file + ".part";
     *path = file;
-    const Stamp have = stamp(file);
-    if (const auto it = verified_.find(file); it != verified_.end() && it->second == have) return {};
-    verified_.erase(file);
     bool good = false;
-    if (have.size == f.bytes) {
-        if (const Status s = verify(f, file, cancel, progress, &good); !s.ok()) return s;
-        if (good) {
-            verified_[file] = have;
+    Stamp have;
+    const auto check = [&]() -> Status {
+        have = stamp(file);
+        if (const auto it = verified_.find(file); it != verified_.end() && it->second == have) {
+            good = true;
             return {};
         }
+        verified_.erase(file);
+        if (have.size != f.bytes) return {};
+        const Status s = verify(f, file, cancel, progress, &good);
+        if (good) verified_[file] = have;
+        return s;
+    };
+    if (const Status s = check(); !s.ok() || good) return s;
+
+    // One writer in the folder: a worker that was killed may have left a curl that still writes.
+    LockFile lock(dir_ + "/.lock");
+    for (int err; (err = lock.try_lock()) != 0;) {
+        if (err != EWOULDBLOCK)
+            return {"download", "cannot lock the models folder: " + std::string(std::strerror(err))};
+        progress("download", f.name, stamp(part).size, f.bytes);
+        if (cancel.wait(std::chrono::milliseconds(50))) return {kCancelled, ""};
     }
+    if (!(stamp(file) == have))  // the other one finished it
+        if (const Status s = check(); !s.ok() || good) return s;
     // A wrong hash after going on with an earlier download: once more from the start.
     for (bool again = stamp(part).size > 0;; again = false) {
-        if (const Status s = download(f, part, cancel, progress); !s.ok()) return s;
+        if (const Status s = download(f, part, lock.fd(), cancel, progress); !s.ok()) return s;
         if (const Status s = verify(f, part, cancel, progress, &good); !s.ok()) return s;
         if (good) break;
         unlink(part.c_str());

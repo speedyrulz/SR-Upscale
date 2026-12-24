@@ -2,6 +2,7 @@
 // Connections come and go; only the current one is told what happens.
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -29,11 +30,28 @@ struct WorkerLimits {
     // Not in `welcome`:
     int side = 65536;                                // of a picture's input: keeps the number of parts small
     uint64_t input_bytes = uint64_t(2) << 30;        // of all pictures not yet computed
+    std::chrono::milliseconds stall = std::chrono::minutes(10);  // work without progress for this long is stalled
+};
+
+// Whether a thread gets on with its work.
+class Activity {
+public:
+    void step() { last_ = Clock::now().time_since_epoch().count(); }  // the work began or went on
+    void rest() { last_ = 0; }  // there is none, or it waits for something else
+    bool stalled(std::chrono::milliseconds limit) const {
+        const Clock::rep last = last_;
+        return last != 0 && Clock::now().time_since_epoch() - Clock::duration(last) > limit;
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+    std::atomic<Clock::rep> last_{0};
 };
 
 class Worker {
 public:
-    Worker(Backend& backend, const WorkerLimits& limits);
+    // watchdog_file: where the machine's watchdog keeps its state for `welcome`; may be empty
+    Worker(Backend& backend, const WorkerLimits& limits, std::string watchdog_file = {});
     ~Worker();
 
     // The new connection takes the place of the one before, which is told nothing from now on.
@@ -41,6 +59,8 @@ public:
     void detach(const Connection& c);  // the connection has ended
     // One frame of the current connection, on its reader thread, one at a time. False: the connection is to end.
     bool handle(Connection& c, wire::Frame& f);
+    // Whether a load or a picture, also one no longer wanted, has made no progress for too long. Any thread.
+    bool stalled() const { return gpu_work_.stalled(limits_.stall) || finish_work_.stalled(limits_.stall); }
 
 private:
     enum class State { Receiving, Queued, Running, Done, Failed };
@@ -92,7 +112,9 @@ private:
 
     Backend& backend_;
     const WorkerLimits limits_;
+    const std::string watchdog_file_, boot_;
     const wire::Json gpu_;
+    Activity gpu_work_, finish_work_;  // of the two threads
 
     std::mutex m_;
     std::condition_variable cv_;

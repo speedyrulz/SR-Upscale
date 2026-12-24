@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <csignal>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -45,11 +46,14 @@ public:
     Status check(const PictureSettings& s, int* tiles) override { return fake_->check(s, tiles); }
     Status load(const LoadSettings& s, Cancel& c, const LoadProgress& p, Json* b) override {
         ++loads;
-        if (pass("load", c)) return {kCancelled, ""};
+        const bool cancelled = pass("load", c);
         if (const Status f = failure("load"); !f.ok()) return f;
+        if (cancelled) return {kCancelled, ""};
         return fake_->load(s, c, p, b);
     }
-    void unload(bool lost) override { lost_unloads += lost; }
+    void unload(bool lost) override {
+        if (lost) lost_unloads = loads.load();
+    }
     Status run(const PictureSettings& s, std::shared_ptr<const uint8_t[]> rgb, Cancel& c,
                const std::function<void(int)>& on_tile, std::unique_ptr<Rendered>* out) override {
         ++runs;
@@ -80,7 +84,9 @@ public:
         fail_stage_ = stage, fail_ = std::move(s);
     }
 
-    std::atomic<int> loads{0}, runs{0}, lost_unloads{0};
+    std::atomic<int> loads{0}, runs{0};
+    std::atomic<int> lost_unloads{0};  // the loads there had been when the device was last given up
+    std::atomic<bool> stuck{false};    // what is held does not hear a cancel
 
 private:
     struct HeldRendered : Rendered {
@@ -99,7 +105,7 @@ private:
         if (!held_.count(stage)) return c.requested();
         at_ = stage;
         cv_.notify_all();
-        while (held_.count(stage) && !c.requested()) cv_.wait_for(lk, milliseconds(2));
+        while (held_.count(stage) && (stuck || !c.requested())) cv_.wait_for(lk, milliseconds(2));
         at_.clear();
         return c.requested();
     }
@@ -122,10 +128,11 @@ struct TestServer {
     TempDir dir;
     HeldBackend backend;
     std::string path = (dir.path / "s").string(), contact = (dir.path / "contact").string();
+    std::string watchdog = (dir.path / "watchdog").string();
     Server server;
     std::thread thread;
     explicit TestServer(const WorkerLimits& l = {})
-        : server(path, contact, backend, l), thread([this] { server.run(); }) {}
+        : server(path, contact, backend, l, watchdog), thread([this] { server.run(); }) {}
     ~TestServer() {
         server.stop();
         thread.join();
@@ -892,6 +899,103 @@ TEST(session_device_lost) {
     CHECK(a.receive(c));
 }
 
+TEST(session_device_lost_in_a_replaced_load) {
+    TestServer s;
+    Client c(s.path);
+    c.hello();
+    s.backend.stuck = true;
+    s.backend.hold("load");
+    s.backend.fail_next("load", {"device_lost", "gone"});
+    c.send(load_json());
+    CHECK(s.backend.reached("load"));
+    c.send(load_json("bf16"));
+    const TestPicture p("p", 20, 20);
+    p.send(c);
+    c.settled();
+    s.backend.release("load");
+    CHECK(text(c.until("loaded").header, "model") == "bf16");
+    CHECK(s.backend.lost_unloads == 1 && s.backend.loads == 2);  // given up between the two
+    c.until("result");  // the picture waited for the load that counts
+    CHECK(p.receive(c));
+}
+
+namespace {
+
+void set_age(const std::string& path, int seconds) {
+    const timespec t{std::time(nullptr) - seconds, 0}, both[2] = {t, t};
+    CHECK(utimensat(AT_FDCWD, path.c_str(), both, 0) == 0);
+}
+// Whether a frame from the client is noted in the contact file.
+bool noted(Client& c, const std::string& contact) {
+    set_age(contact, 100000);
+    c.settled();
+    struct stat st {};
+    return stat(contact.c_str(), &st) == 0 && std::time(nullptr) - st.st_mtime < 50000;
+}
+
+}  // namespace
+
+TEST(session_stalled_work_is_no_contact) {
+    WorkerLimits l;
+    l.stall = milliseconds(200);
+    TestServer s(l);
+    Client c(s.path);
+    c.hello();
+    s.backend.stuck = true;
+    const auto stalls = [&](const char* stage) {
+        CHECK(s.backend.reached(stage));
+        std::this_thread::sleep_for(milliseconds(300));
+        const bool stalled = !noted(c, s.contact);
+        s.backend.release(stage);
+        return stalled;
+    };
+    s.backend.hold("load");
+    c.send(load_json());
+    CHECK(stalls("load"));
+    c.until("loaded");
+    std::this_thread::sleep_for(milliseconds(300));
+    CHECK(noted(c, s.contact));  // idle, for longer than the limit
+    // cancelled, but it does not come back: nothing is listed, and still it is a stall
+    for (const char* stage : {"run", "blend"}) {
+        s.backend.hold(stage);
+        const TestPicture p("p", 20, 20), q("q", 20, 20);
+        p.send(c);
+        CHECK(s.backend.reached(stage));
+        c.send(obj({{"type", "cancel"}}));
+        CHECK(stalls(stage));
+        q.send(c);
+        c.until("result");
+        CHECK(q.receive(c));
+        c.send(about("ack", "q"));
+        c.settled();
+        CHECK(noted(c, s.contact));
+    }
+}
+
+TEST(session_boot_and_watchdog) {
+    TestServer s, other;
+    const auto welcome = [&] { return Client(s.path).hello(); };
+    const auto watchdog = [&](const std::string& content, int age = 0) {
+        std::ofstream(s.watchdog) << content;
+        set_age(s.watchdog, age);
+        const Json w = welcome();
+        return w.find("watchdog")->dump();
+    };
+    const std::string boot = text(welcome(), "boot");
+    CHECK(boot.size() == 32 && text(welcome(), "boot") == boot && text(Client(other.path).hello(), "boot") != boot);
+    CHECK(welcome().find("watchdog")->is_null());  // no file
+    for (const char* word : {"ok", "no_key", "failing"}) {
+        CHECK(watchdog(word) == '"' + std::string(word) + '"' && watchdog(std::string(word) + "\n", 40) != "null");
+        CHECK(watchdog(word, 100) == "null" && watchdog(word, -100) == "null");
+        CHECK(watchdog(std::string(word) + " ") == "null");
+    }
+    for (const std::string& bad : {std::string(), std::string("\n"), std::string("ok\nok"), std::string("OK"),
+                                   std::string("no_key\n") + std::string(1000, 'x'), std::string("ok\0", 3)})
+        CHECK(watchdog(bad) == "null");
+    std::filesystem::remove(s.watchdog);
+    CHECK(mkfifo(s.watchdog.c_str(), 0600) == 0 && welcome().find("watchdog")->is_null());
+}
+
 TEST(session_garbage) {
     TestServer s;
     const TestPicture p("p", 20, 20);
@@ -957,6 +1061,23 @@ TEST(session_many_connections) {
     c.hello();
     c.send(get("p", {0, 1, 2, 3}));
     CHECK(p.receive(c) && s.backend.runs == 1);
+}
+
+TEST(server_started_twice) {
+    TestServer s;
+    Client c(s.path);
+    c.hello();
+    HeldBackend b;
+    bool refused = false;
+    try {
+        Server second(s.path, "", b, {});
+    } catch (const std::runtime_error&) {
+        refused = true;
+    }
+    CHECK(refused && c.settled().empty() && !c.ended);  // the client of the first has not noticed
+    c.send(load_json());
+    c.until("loaded");
+    CHECK(c.settled().empty());
 }
 
 TEST(server_socket) {
@@ -1080,6 +1201,27 @@ TEST(program_stops_while_busy) {
     CHECK(c.ends() && bridge.wait() == 0);
 }
 
+// Tiles keep a picture that takes longer than the limit from counting as stalled.
+TEST(program_contact_and_watchdog_files) {
+    TempDir dir;
+    const std::string path = (dir.path / "s").string(), contact = (dir.path / "contact").string();
+    std::ofstream(dir.path / "watchdog") << "no_key\n";
+    Program serve({"serve", "--socket", path, "--fake", "--fake-tile-ms", "150", "--stall-seconds", "1",
+                   "--contact-file", contact, "--watchdog-file", (dir.path / "watchdog").string()});
+    Program bridge({"connect", "--socket", path}, true);
+    Client c(bridge.out, bridge.in);
+    CHECK(text(c.hello(), "watchdog") == "no_key");
+    c.send(load_json());
+    TestPicture(  // 16 tiles, 2.4 s
+        "p", 1024, 1024, 4)
+        .send(c);
+    Json st;
+    do st = c.until("state").header;
+    while (number(st, "tiles_done") < 11);
+    CHECK(text(st, "state") == "running" && noted(c, contact));
+    c.until("result");
+}
+
 TEST(program_arguments) {
     CHECK(Program({"--version"}, true).wait() == 0);
     for (const std::vector<std::string>& a :
@@ -1089,6 +1231,7 @@ TEST(program_arguments) {
                                                {"serve", "--socket"},
                                                {"serve", "--socket", "x", "--fake", "--max-pictures", "0"},
                                                {"serve", "--socket", "x", "--fake", "--fake-tile-ms", "5x"},
+                                               {"serve", "--socket", "x", "--fake", "--stall-seconds", "0"},
                                                {"connect", "--socket", "x", "--fake"},
                                                {"dance"}})
         CHECK(Program(a).wait() == 2);

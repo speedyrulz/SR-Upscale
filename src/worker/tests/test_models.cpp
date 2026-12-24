@@ -1,10 +1,19 @@
 // The model files and their download (models.h), with files instead of a server.
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <regex>
 #include <sstream>
+#include <thread>
 
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "lock_file.h"
 #include "models.h"
 #include "temp_dir.h"
 #include "test.h"
@@ -129,4 +138,88 @@ TEST(model_download_cancelled) {
     CHECK(std::system(("mkfifo " + (y.dir.path / "server/x.safetensors").string()).c_str()) == 0);
     const LoadProgress stop = [&](const char*, const std::string&, uint64_t, uint64_t) { y.cancel.request(); };
     CHECK(y.store().get(y.file, y.cancel, stop, &y.path).code == kCancelled);
+}
+
+// Room is made only from what other models of the table have not finished.
+TEST(model_download_disk_full) {
+    Fixture x;
+    fs::create_directories(x.models());
+    const std::string other = model_files()[0].name, third = model_files()[1].name;
+    for (const std::string& name :
+         {other + ".part", third, std::string("x.safetensors.part"), std::string("mine.part")})
+        write(x.models() / name, "abc");
+    x.file.bytes = uint64_t(1) << 60;
+    const Status s = x.store().get(x.file, x.cancel, kQuiet, &x.path);
+    CHECK(s.code == "download" && s.message.find("disk full") != std::string::npos);
+    CHECK(!fs::exists(x.models() / (other + ".part")));
+    CHECK(fs::exists(x.models() / third) && fs::exists(x.models() / "mine.part") &&
+          fs::exists(x.path + ".part"));  // its own: to go on with
+    // with room enough nothing goes
+    write(x.models() / (other + ".part"), "abc");
+    fs::remove(x.path + ".part");
+    x.file.bytes = x.content.size();
+    CHECK(x.store().get(x.file, x.cancel, kQuiet, &x.path).ok() && fs::exists(x.models() / (other + ".part")));
+}
+
+TEST(model_download_waits_for_another) {
+    Fixture x;
+    fs::create_directories(x.models());
+    fs::remove_all(x.dir.path / "server");
+    LockFile other((x.models() / ".lock").string());
+    CHECK(other.try_lock() == 0);
+    int waited = 0;
+    const LoadProgress stop = [&](const char*, const std::string&, uint64_t, uint64_t) {
+        if (++waited == 3) x.cancel.request();
+    };
+    CHECK(x.store().get(x.file, x.cancel, stop, &x.path).code == kCancelled && waited == 3);
+    // the other one finishes the file
+    Cancel cancel;
+    std::atomic<bool> waits{false};
+    const LoadProgress seen = [&](const char* stage, const std::string&, uint64_t, uint64_t) {
+        if (std::string(stage) == "download") waits = true;
+    };
+    Status s;
+    std::thread t([&] { s = x.store().get(x.file, cancel, seen, &x.path); });
+    while (!waits) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    write(x.models() / "whole", x.content);
+    fs::rename(x.models() / "whole", x.models() / x.file.name);
+    ::flock(other.fd(), LOCK_UN);
+    t.join();
+    CHECK(s.ok());
+}
+
+// The curl of a worker that was killed keeps the lock while it can still write.
+TEST(model_download_of_a_killed_worker) {
+    Fixture x;
+    const fs::path pipe = x.dir.path / "server/x.safetensors";
+    fs::remove(pipe);
+    CHECK(mkfifo(pipe.c_str(), 0600) == 0);
+    int ready[2];
+    CHECK(::pipe(ready) == 0);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        const LoadProgress tell = [&](const char*, const std::string&, uint64_t, uint64_t) {
+            if (::write(ready[1], "x", 1) != 1) _exit(2);
+        };
+        x.store().get(x.file, x.cancel, tell, &x.path);
+        _exit(1);
+    }
+    char c;
+    CHECK(read(ready[0], &c, 1) == 1);  // curl runs
+    kill(pid, SIGKILL);
+    waitpid(pid, nullptr, 0);
+    LockFile lock((x.models() / ".lock").string());
+    CHECK(lock.try_lock() == EWOULDBLOCK);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    const auto late = [&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return std::chrono::steady_clock::now() > until;
+    };
+    int fd = -1;  // the end of its input ends it
+    while ((fd = open(pipe.c_str(), O_WRONLY | O_NONBLOCK)) < 0 && !late()) {}
+    close(fd);
+    int err = EWOULDBLOCK;
+    while ((err = lock.try_lock()) != 0 && !late()) {}
+    CHECK(fd >= 0 && err == 0);
+    close(ready[0]), close(ready[1]);
 }

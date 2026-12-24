@@ -2,9 +2,11 @@
 # header or the build.
 #
 # - worker: the CPU-only build (fake engine), its unit tests, the same under the address and undefined-behaviour
-#   sanitizers, the protocol tests from outside, and the tests of the machine's watchdog and start script. No GPU.
-# - image (Run workflow only): builds the container image with the CUDA engine, and with "publish" pushes it to
-#   ghcr.io/speedyrulz/srup-worker, tagged with the commit and with the worker's version. No pull request can publish.
+#   sanitizers, the protocol tests from outside, the tests of the test client and of the machine's watchdog and start
+#   script, and a check that the image's build context holds what the build reads. No GPU.
+# - image (Run workflow only): builds the container image with the CUDA engine, and with "publish", on main only, pushes
+#   it to ghcr.io/speedyrulz/srup-worker, tagged with the commit and with the worker's version. A version tag that is
+#   there already is left as it is, and the run fails.
 name: Worker
 
 on:
@@ -18,6 +20,8 @@ on:
       - 'CMakeLists.txt'
       - 'CMakePresets.json'
       - '.gitmodules'
+      - 'src/app/Downloader.cpp'
+      - 'tests/unit/**'
       - '.gitattributes'
       - '.github/workflows/worker.yml'
   push:
@@ -31,12 +35,14 @@ on:
       - 'CMakeLists.txt'
       - 'CMakePresets.json'
       - '.gitmodules'
+      - 'src/app/Downloader.cpp'
+      - 'tests/unit/**'
       - '.gitattributes'
       - '.github/workflows/worker.yml'
   workflow_dispatch:
     inputs:
       publish:
-        description: Push the image to ghcr.io/speedyrulz/srup-worker
+        description: Push the image to ghcr.io/speedyrulz/srup-worker (from main only)
         type: boolean
         default: false
 
@@ -69,6 +75,13 @@ jobs:
 
       - name: Test the watchdog and the start script
         run: /usr/bin/python3 src/worker/container/test_watchdog.py
+
+      - name: Test the test client
+        run: /usr/bin/python3 src/worker/testclient/test_client.py
+
+      - name: Check the image's build context
+        # the stages without CUDA only: what Dockerfile.dockerignore lets in is enough for the worker's own build
+        run: docker build --file src/worker/container/Dockerfile --target context-check .
 
       - name: Build
         run: |
@@ -134,16 +147,26 @@ jobs:
           docker image ls srup-worker:ci
 
       - name: Push the image
-        if: ${{ inputs.publish }}
+        if: ${{ inputs.publish && github.ref == 'refs/heads/main' }}
         env:
           GHCR_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           image=ghcr.io/speedyrulz/srup-worker
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          for tag in "$GITHUB_SHA" "$VERSION"; do
-            docker tag srup-worker:ci "$image:$tag"
-            docker push "$image:$tag"
-          done
-          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$VERSION")"
-          echo "Published \`$digest\` (tags $GITHUB_SHA, $VERSION)" >> "$GITHUB_STEP_SUMMARY"
+          docker tag srup-worker:ci "$image:$GITHUB_SHA"
+          docker push "$image:$GITHUB_SHA"
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$GITHUB_SHA")"
+          echo "Published \`$digest\` (tag $GITHUB_SHA)" >> "$GITHUB_STEP_SUMMARY"
+          # A version names one image: it is pushed only when the registry says that it has none of that name.
+          if found="$(docker manifest inspect "$image:$VERSION" 2>&1)"; then
+            echo "::error::$image:$VERSION exists already and is not overwritten: raise the version in CMakeLists.txt"
+            exit 1
+          elif ! grep -qiE 'manifest unknown|no such manifest' <<<"$found"; then
+            printf '%s\n' "$found"
+            echo "::error::could not tell whether $image:$VERSION exists; not pushing it"
+            exit 1
+          fi
+          docker tag srup-worker:ci "$image:$VERSION"
+          docker push "$image:$VERSION"
+          echo "Tagged it $VERSION" >> "$GITHUB_STEP_SUMMARY"

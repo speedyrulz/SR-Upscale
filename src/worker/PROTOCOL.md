@@ -6,7 +6,8 @@ bytes between SSH and the worker process (`srup-worker serve`) over a Unix socke
 
 What it must guarantee:
 
-- A dropped connection never causes a finished picture to be computed or sent again in whole.
+- A dropped connection never causes a finished picture to be computed or sent again in whole. (Results are held in
+  memory: if the worker itself ends, what was not acknowledged is lost and computed again. `boot` in `welcome` shows it.)
 - A picture or result damaged or cut short on the way is never used.
 - Nothing the other side sends can make the worker allocate without limit, crash, or read and write files of its choosing.
 - The original file, its name and its metadata are never sent. Pictures are known by an id the client makes up.
@@ -74,7 +75,7 @@ An input part the worker already has is ignored. `get` before the result is ther
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |
-| `welcome` | `protocol`, `worker` (version), `api`, `gpu` (`name`, `memory`, `compute`, `driver`) or null, `limits` (`pictures`, `pixels_in`, `pixels_out`, `result_bytes`), `loaded` (as below) or null, `pictures` (list of `state`) | Answers `hello`. All that a reconnecting client needs |
+| `welcome` | `protocol`, `worker` (version), `api`, `boot` (random text, new each time the worker starts), `watchdog` (`ok`, `no_key`, `failing`, or null when unknown), `gpu` (`name`, `memory`, `compute`, `driver`) or null, `limits` (`pictures`, `pixels_in`, `pixels_out`, `result_bytes`), `loaded` (as below) or null, `pictures` (list of `state`) | Answers `hello`. All that a reconnecting client needs |
 | `loading` | `stage`: `download`, `verify` or `load`; `file`, `done`, `total` | At most 4 a second |
 | `loaded` | The `load` settings, and `binding` | The model is ready |
 | `state` | `id`, `state`: `receiving`, `queued`, `running`, `done`, `failed`; `missing` (input part indices, while `receiving`); `tiles_done`, `tiles`; when `done`: the fields of `result`; when `failed`: `code`, `message` | On every change of state and every finished tile |
@@ -109,7 +110,22 @@ missing), `not_loaded`, `download`, `out_of_memory`, `device_lost`, `engine`.
   `done` before the connection is sent only by `get`.
 - `device_lost`: every unfinished picture fails and the model is unloaded. The client decides whether to `load` again.
 
+## What the client must do so that no money is wasted
+
+- **Leftovers.** After `welcome`, before `load`, `cancel` every picture it does not know. They count towards the limits and would block
+  the queue. `limit` when it holds no picture of its own is a failure, not a reason to wait.
+- **No progress.** `pong` is not progress. If nothing advances (no new tile, state, part or `loading` figure) for 10 minutes while work is
+  waiting, give up and destroy the machine.
+- **A picture that ends the worker.** When `boot` changes while a picture was running, that picture may be the cause: at most two attempts.
+- **Refusals.** Send a picture's parts only after its `state` reply, so that no late error is taken for a new attempt's.
+- **`device_lost`, or giving up:** first fetch the results that are `done`; they are still there.
+- **`watchdog`** other than `ok`: the machine cannot be relied on to destroy itself. The client must destroy it and check that it is gone.
+
 ## Contact file
 
-`serve --contact-file <path>` creates that file, or sets its time, whenever a valid frame arrives, and never otherwise. The machine's watchdog destroys the machine when
-it gets too old. The watchdog is a separate program, so a hung worker cannot keep the machine alive.
+`serve --contact-file <path>` creates that file, or sets its time, whenever a valid frame arrives, and never otherwise. It does not while
+work is stalled: a model loading or a picture running with no progress for 10 minutes. The machine's watchdog destroys the machine when
+the file gets too old. The watchdog is a separate program, so a hung worker cannot keep the machine alive.
+
+`serve --watchdog-file <path>`: a file in which the watchdog keeps one word, its own state, passed on as `welcome.watchdog`. A file
+that is missing, older than a minute or holds anything else gives null.

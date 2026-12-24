@@ -1,13 +1,17 @@
 #!/bin/bash
 # srup-start: starts the watchdog, then srup-worker, each kept running. Safe to run again: what already runs is left.
+# Without a watchdog that runs, no worker is started.
 #
 #   srup-start                start both in the background and return (vast.ai onstart, SSH modes)
-#   srup-start --foreground   the same, and stay (as the container's command)
+#   srup-start --foreground   the same, and stay (as the container's command). FOR TESTS ONLY: it gives no SSH access.
+#                             An sshd is started when the host keys had to be made, but nothing installs a key that may
+#                             log in (vast.ai's args mode does not), so the application cannot reach the machine.
 #
 # /run/srup holds the socket, the contact file and the lock files; /var/log/srup the logs, at most about 10 MiB each.
 # The --run-watchdog and --run-worker forms are the two background loops this script starts itself.
 #
-# SRUP_RUN_DIR, SRUP_STATE_DIR, SRUP_LOG_DIR and SRUP_MODELS_DIR move the folders (the tests).
+# SRUP_RUN_DIR, SRUP_STATE_DIR, SRUP_LOG_DIR and SRUP_MODELS_DIR move the folders, and SRUP_SSH_KEY_DIR and SRUP_SSHD
+# the SSH server's (the tests).
 set -u
 
 self=$(readlink -f "$0")
@@ -37,9 +41,32 @@ logcap() {
     done
 }
 
-prepare() {
-    mkdir -p "$RUN_DIR" "$SRUP_STATE_DIR" "$LOG_DIR" "$MODELS"
-    chmod 700 "$RUN_DIR"
+# Whether the watchdog runs: its loop holds the lock and it has written its state word within the last minute.
+watchdog_runs() {
+    local written
+    held watchdog && written=$(stat -c %Y "$RUN_DIR/watchdog" 2>/dev/null) && ((EPOCHSECONDS - written < 60))
+}
+
+# running NAME: whether a process of that name exists.
+running() {
+    local file name
+    for file in /proc/[0-9]*/comm; do
+        { read -r name <"$file"; } 2>/dev/null && [[ $name == "$1" ]] && return 0
+    done
+    return 1
+}
+
+# The public image holds no SSH host keys. When nothing has made this machine's own yet, make them, and start sshd when
+# none runs (one that started without keys has ended).
+set_up_ssh() {
+    local keys=${SRUP_SSH_KEY_DIR:-/etc/ssh} sshd=${SRUP_SSHD:-/usr/sbin/sshd}
+    [[ $bin == /opt/srup/bin || -n ${SRUP_SSH_KEY_DIR:-} ]] || return 0
+    compgen -G "$keys/ssh_host_*_key" >/dev/null && return 0
+    command -v ssh-keygen >/dev/null || return 0
+    ssh-keygen -A
+    running "${sshd##*/}" && return 0
+    [[ -n ${SRUP_SSHD:-} ]] || mkdir -p /run/sshd
+    "$sshd" </dev/null >/dev/null 2>&1 || log "sshd did not start"
 }
 
 # held NAME: whether a loop holds that lock. It asks for a shared one, so that two srup-start asking at once do not take
@@ -82,7 +109,7 @@ run_worker() {
         started=$SECONDS
         # The worker has no use for the key.
         env -u CONTAINER_API_KEY "$bin/srup-worker" serve --socket "$RUN_DIR/worker.sock" --models "$MODELS" \
-            --contact-file "$RUN_DIR/contact" > >(logcap "$LOG_DIR/worker.log" "$foreground") 2>&1 &
+            --contact-file "$RUN_DIR/contact" --watchdog-file "$RUN_DIR/watchdog" > >(logcap "$LOG_DIR/worker.log" "$foreground") 2>&1 &
         pid=$!
         printf '%s\n' "$pid" >"$RUN_DIR/worker.pid"
         wait "$pid"
@@ -108,24 +135,26 @@ case ${1:-} in
     '' | --foreground)
         foreground=0
         [[ ${1:-} == --foreground ]] && foreground=1
-        prepare
+        mkdir -p "$RUN_DIR" "$SRUP_STATE_DIR" "$LOG_DIR"
+        chmod 700 "$RUN_DIR"
         rm -f "$RUN_DIR/stop"
-        # The public image holds no SSH host keys; make this machine's own if nothing has yet.
-        if [[ $bin == /opt/srup/bin ]] && command -v ssh-keygen >/dev/null &&
-            ! compgen -G '/etc/ssh/ssh_host_*_key' >/dev/null; then
-            ssh-keygen -A
-        fi
-        # The watchdog first: whatever goes wrong after this, the machine has its time limit.
+        # The watchdog before anything else: whatever goes wrong after this, the machine has its time limit.
+        held watchdog || rm -f "$RUN_DIR/watchdog" # a word left from before is not a running watchdog
         if ((foreground)); then
             setsid "$self" --run-watchdog 1 </dev/null &
         else
             setsid "$self" --run-watchdog 0 </dev/null >/dev/null 2>&1 &
         fi
-        for _ in {1..100}; do
-            held watchdog && break
+        for _ in {1..200}; do
+            watchdog_runs && break
             sleep 0.05
         done
-        held watchdog || log "THE WATCHDOG DID NOT START"
+        set_up_ssh # also when the watchdog failed, so that the machine can be looked at
+        if ! watchdog_runs; then
+            log "THE WATCHDOG DID NOT START: not starting the worker. DESTROY THIS MACHINE."
+            exit 1
+        fi
+        mkdir -p "$MODELS"
         "$bin/srup-watchdog" --print-config
         if ((foreground)); then
             exec "$self" --run-worker 1
