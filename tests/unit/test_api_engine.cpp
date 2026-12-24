@@ -669,3 +669,114 @@ TEST(partial_blend_of_a_complete_flash_job_equals_the_final_blend) {
     job.store(count - 1, flat_tile(job, 0.25f));
     CHECK(blend_f32(job, SRUP_BLEND_PARTIAL, all) == blend_f32(job, SRUP_BLEND_FINAL, all));
 }
+
+// ---- a model layer from another machine (srup_job_import_layer) ---------------------------------------------------
+
+#include "api_objects.h"
+
+namespace {
+
+std::string record_json_of(const srup_job* job) {
+    srup_record_extra x;
+    srup_record_extra_init(&x);
+    x.app_version = "1.2.3";
+    x.source_name = "C:\\pictures\\photo.png";
+    x.options_json = "{\"a\": 1}";
+    srup_record* rec = nullptr;
+    CHECK(srup_job_record(job, &x, &rec) == SRUP_OK);
+    const std::string json = srup_record_json(rec);
+    srup_record_destroy(rec);
+    return json;
+}
+
+// The job a local run of this model leaves: its binding as the engine sets it, and every tile.
+void finish_job(srup_job* job, const srup_layer_source& s, const char* transformer_name, const char* vae_name) {
+    srup::ModelBinding& b = job->job->binding;
+    b.bound = true;
+    b.transformer_fp = s.transformer->fingerprint, b.vae_fp = s.vae->fingerprint;
+    b.int8_path = s.int8_path;
+    b.transformer = *s.transformer, b.vae = *s.vae;
+    b.transformer_name = transformer_name, b.vae_name = vae_name;
+    b.timestep = s.timestep;
+    b.attention = s.attention;
+    b.vae_precision = s.vae_precision;
+    for (int i = 0; i < job->job->grid().count(); ++i) job->job->store(i, flat_tile(*job->job, 0.0f));
+}
+
+}  // namespace
+
+TEST(an_imported_layer_has_the_record_and_the_pixels_of_a_local_job) {
+    struct Model {
+        srup_variant variant;
+        srup_generation generation;
+        srup_precision precision;
+        int int8_path;
+        srup_vae_layout layout;
+        srup_vae_precision vae_precision;
+        const char* attention;
+    };
+    for (const Model& m : {Model{SRUP_VARIANT_4B, SRUP_GEN_A, SRUP_PRECISION_INT8_CONVROT, 1, SRUP_VAE_BFL, SRUP_VAE_FP16, "flash2"},
+                           Model{SRUP_VARIANT_FLASH, SRUP_GEN_B, SRUP_PRECISION_BF16, 0, SRUP_VAE_TAEF1, SRUP_VAE_BF16, "mea"},
+                           Model{SRUP_VARIANT_OTHER, SRUP_GEN_B, SRUP_PRECISION_INT8_CONVROT, 2, SRUP_VAE_DIFFUSERS, SRUP_VAE_BF16, "int8"}}) {
+        srup_layer_source s;
+        srup_layer_source_init(&s);
+        srup_file_info transformer, vae;
+        srup_file_info_init(&transformer), srup_file_info_init(&vae);
+        transformer.kind = SRUP_FILE_TRANSFORMER, vae.kind = SRUP_FILE_VAE;
+        s.transformer = &transformer, s.vae = &vae;
+        const std::string print = "sha256:" + std::string(60, '0') + "beef";
+        std::memcpy(transformer.fingerprint, print.c_str(), print.size() + 1);
+        std::memcpy(vae.fingerprint, print.c_str(), print.size() + 1);
+        transformer.variant = m.variant, transformer.generation = m.generation, transformer.precision = m.precision;
+        transformer.file_bytes = 8123456789ull, vae.file_bytes = 335304388ull;
+        vae.vae_layout = m.layout, s.vae_precision = m.vae_precision, s.int8_path = m.int8_path;
+        s.transformer_name = "/models/gro\xC3\x9F.safetensors", s.vae_name = "D:\\vae\\ae.safetensors";
+        s.timestep = 0.15f;  // creativity 4 at x2
+        s.attention = m.attention;
+
+        srup_job *local = make_grey_job(1100, 600, 0.25), *job = make_grey_job(1100, 600, 0.25);
+        finish_job(local, s, "gro\xC3\x9F.safetensors", "ae.safetensors");
+        const int W = 2200, H = 1200;
+        std::vector<uint16_t> px(static_cast<size_t>(3) * W * H);
+        for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint16_t>(i * 40503u);
+        srup_record* none = nullptr;
+        CHECK(srup_job_record(job, nullptr, &none) == SRUP_E_TILES_MISSING);
+        CHECK(srup_job_import_layer(job, &s, px.data(), static_cast<size_t>(W) * 6, 8, nullptr) == SRUP_OK);
+        CHECK(srup_job_tiles_done(job) == srup_job_tiles_done(local));
+        CHECK(record_json_of(job) == record_json_of(local));
+
+        std::vector<uint8_t> out(static_cast<size_t>(3) * W * H), high(out.size());
+        for (size_t i = 0; i < px.size(); ++i) high[i] = static_cast<uint8_t>(px[i] >> 8);
+        srup_blend_options o;
+        srup_blend_options_init(&o);
+        o.pixels = out.data(), o.stride = static_cast<size_t>(W) * 3;
+        CHECK(srup_job_blend(job, &o, nullptr) == SRUP_OK);
+        CHECK(out == high);
+        CHECK(srup_job_import_layer(job, &s, px.data(), static_cast<size_t>(W) * 6, 8, nullptr) == SRUP_E_EXISTS);
+        CHECK(srup_job_destroy(job) == SRUP_OK);
+
+        // computed by another version of the engine: only software.engine differs
+        job = make_grey_job(1100, 600, 0.25);
+        s.engine_version = "99.8.7";
+        CHECK(srup_job_import_layer(job, &s, px.data(), static_cast<size_t>(W) * 6, 8, nullptr) == SRUP_OK);
+        std::string expected = record_json_of(local);
+        const std::string ours = "\"engine\": \"" + std::string(srup_engine_version()) + "\"";
+        const size_t at = expected.find(ours);
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) expected.replace(at, ours.size(), "\"engine\": \"99.8.7\"");
+        CHECK(record_json_of(job) == expected);
+        CHECK(srup_job_destroy(job) == SRUP_OK);
+        CHECK(srup_job_destroy(local) == SRUP_OK);
+    }
+}
+
+TEST(an_imported_layer_is_checked_before_the_job_changes) {
+    srup_job* job = make_grey_job(100, 100, 0.25);
+    srup_layer_source s;
+    srup_layer_source_init(&s);
+    const std::vector<uint16_t> px(static_cast<size_t>(3) * 200 * 200);
+    CHECK(srup_job_import_layer(job, &s, px.data(), 1200, 0, nullptr) == SRUP_E_INVALID_ARGUMENT);  // names no model
+    CHECK(srup_job_import_layer(job, nullptr, px.data(), 1200, 0, nullptr) == SRUP_E_INVALID_ARGUMENT);
+    CHECK(srup_job_tiles_done(job) == 0 && !job->job->binding.bound);
+    CHECK(srup_job_destroy(job) == SRUP_OK);
+}

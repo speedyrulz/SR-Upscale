@@ -88,13 +88,6 @@ std::vector<uint8_t> record_chunks(const srup_record& r) {
     return out;
 }
 
-std::string file_name_only(const char* s) {
-    if (!s) return {};
-    std::string n = s;
-    const size_t k = n.find_last_of("/\\");
-    return k == std::string::npos ? n : n.substr(k + 1);
-}
-
 std::string num(double v) {
     char buf[32];
     auto r = std::to_chars(buf, buf + sizeof buf, v);
@@ -610,9 +603,9 @@ srup_status srup_job_record(const srup_job* job, const srup_record_extra* xin, s
         j += "  \"record\": " + q(kRecordTitle) + ",\n";
         j += "  \"version\": \"" + std::to_string(kMajor) + "." + std::to_string(kMinor) + "\",\n";
         j += "  \"software\": {\"name\": " + q(kSoftwareName) + ", \"version\": " + q(app) +
-             ", \"engine\": " + q(srup_engine_version()) + "},\n";
+             ", \"engine\": " + q(b.engine_version.empty() ? srup_engine_version() : b.engine_version) + "},\n";
         j += "  \"source\": {";
-        const std::string sname = file_name_only(x.source_name);
+        const std::string sname = file_name_only(x.source_name ? x.source_name : "");
         if (!sname.empty()) j += "\"name\": " + q(sname) + ", ";
         j += "\"width\": " + std::to_string(sw) + ", \"height\": " + std::to_string(sh);
         if (x.source_sha256 && *x.source_sha256) j += ", \"sha256\": " + q(x.source_sha256);

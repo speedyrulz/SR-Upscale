@@ -54,6 +54,8 @@ EXPORTS
     srup_engine_choose_tiling
     srup_run_options_init
     srup_engine_run
+    srup_layer_source_init
+    srup_job_import_layer
     srup_color_model_load
     srup_color_model_destroy
     srup_color_model_info_init

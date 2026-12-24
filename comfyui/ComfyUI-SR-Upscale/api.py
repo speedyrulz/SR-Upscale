@@ -1,4 +1,4 @@
-"""ctypes mirror of include/srup.h (API version 7): only what the nodes use.
+"""ctypes mirror of include/srup.h (API versions 7 and 8): only what the nodes use.
 
 srup_device_release is deliberately not bound: it calls cudaDeviceReset, which would destroy PyTorch's CUDA context.
 """
@@ -6,7 +6,7 @@ import ctypes as C
 import os
 import threading
 
-API_VERSION = 7
+API_VERSIONS = 7, 8  # 8 only adds functions, which the nodes do not use
 
 OK, CANCELLED, E_DEVICE_OUT_OF_MEMORY, E_DEVICE_LOST = 0, 1, 14, 16
 FILE_TRANSFORMER, FILE_VAE = 1, 2
@@ -171,9 +171,9 @@ class Api:
         # Checked first: an older library lacks some of the functions bound below.
         dll.srup_api_version.restype, dll.srup_api_version.argtypes = u32, []
         version = dll.srup_api_version()
-        if version != API_VERSION:
-            raise SRUpError(f"{path} has engine API version {version}; these nodes need version {API_VERSION}. "
-                            "Update SR Upscale or the nodes.")
+        if version not in API_VERSIONS:
+            raise SRUpError(f"{path} has engine API version {version}; these nodes need version "
+                            f"{' or '.join(map(str, API_VERSIONS))}. Update SR Upscale or the nodes.")
         for name, (restype, argtypes) in _FUNCTIONS.items():
             function = getattr(dll, name)
             function.restype, function.argtypes = restype, argtypes

@@ -1,6 +1,7 @@
 #include "job.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -107,6 +108,12 @@ uint8_t to_u8(float v) {
     return static_cast<uint8_t>(s);
 }
 
+float fixed_value(uint16_t v, int low_bits) {
+    // half a step in units of 1/256; the sum is exact, the division rounds once
+    const float half = low_bits == 8 ? 0.5f : low_bits == 4 ? 8.0f : 0.0f;
+    return std::min((static_cast<float>(v) + half) / (256.0f * 255.0f), 1.0f);
+}
+
 const float* window_table() {
     static const WindowTable t;
     return t.v;
@@ -153,7 +160,7 @@ Job::Job(const uint8_t* rgb, int W, int H, const srup_job_settings& s) : set_(s)
 
 bool Job::has(int i) const {
     std::shared_lock lk(m_);
-    return i >= 0 && i < static_cast<int>(tiles_.size()) && tiles_[i] != nullptr;
+    return i >= 0 && i < static_cast<int>(tiles_.size()) && (layer_ || tiles_[i]);
 }
 
 const uint16_t* Job::tile(int i) const {
@@ -163,9 +170,44 @@ const uint16_t* Job::tile(int i) const {
 
 void Job::store(int i, std::unique_ptr<uint16_t[]> t) {
     std::unique_lock lk(m_);
-    if (tiles_[i]) return;  // tiles are immutable once stored
+    if (layer_ || tiles_[i]) return;  // tiles are immutable once stored
     tiles_[i] = std::move(t);
     done_.fetch_add(1);
+}
+
+const Job::Layer* Job::layer() const {
+    std::shared_lock lk(m_);
+    return layer_.get();
+}
+
+void Job::import_layer(ModelBinding b, const uint16_t* pixels, size_t stride, int low_bits, CancelFlag cancel) {
+    const size_t row = static_cast<size_t>(3) * grid_.outW;  // elements
+    auto l = std::make_unique<Layer>();
+    l->low_bits = low_bits;
+    l->pixels.reset(new uint16_t[row * grid_.outH]);  // not cleared first
+    const unsigned rest = 0xFFu >> low_bits;
+    std::atomic<bool> clean{true};
+    parallel_for(grid_.outH, [&](int y) {
+        if (cancel_requested(cancel)) return;
+        uint16_t* d = l->pixels.get() + static_cast<size_t>(y) * row;
+        std::memcpy(d, reinterpret_cast<const uint8_t*>(pixels) + static_cast<size_t>(y) * stride, row * 2);
+        unsigned all = 0;
+        for (size_t i = 0; i < row; ++i) all |= d[i];
+        if (all & rest) clean.store(false);
+    });
+    check_cancel(cancel);
+    if (!clean.load())
+        throw ApiError(SRUP_E_INVALID_ARGUMENT,
+                       "the pixels have bits set below their " + std::to_string(low_bits) + " low bits");
+    // Nothing below fails. The model first, as for a tile: who sees the tiles done can write the record.
+    b.bound = true;
+    {
+        std::lock_guard lk(binding_mutex);
+        binding = std::move(b);
+    }
+    std::unique_lock lk(m_);
+    layer_ = std::move(l);
+    done_.store(grid_.count());
 }
 
 bool Job::tiles_f16() const {
@@ -178,6 +220,7 @@ void Job::tile_pixels(int i, srup_pixel_format fmt, void* dst, size_t stride) co
     const size_t px = format_bytes(fmt);
     const int tw = grid_.tile_w, th = grid_.tile_h;
     if (!dst || stride < px * tw) throw ApiError(SRUP_E_INVALID_ARGUMENT, "destination or stride too small");
+    if (layer()) throw ApiError(SRUP_E_TILES_MISSING, "the result was imported whole: there are no single tiles");
     const uint16_t* t = tile(i);
     if (!t) throw ApiError(SRUP_E_TILES_MISSING, "tile " + std::to_string(i) + " is not computed");
     const size_t n = grid_.tile_pixels();
@@ -207,8 +250,14 @@ void Job::blend(const srup_blend_options& o, CancelFlag cancel) const {
         throw ApiError(SRUP_E_INVALID_ARGUMENT, "unknown blend mode");
     if (o.layer != SRUP_LAYER_MODEL && o.layer != SRUP_LAYER_BICUBIC)
         throw ApiError(SRUP_E_INVALID_ARGUMENT, "unknown layer");
-    const bool partial = o.mode == SRUP_BLEND_PARTIAL;
     const bool bicubic = o.layer == SRUP_LAYER_BICUBIC;
+    // Looked up once: an import during this call then changes nothing for it (below, only stored tiles count).
+    const Layer* const imported = layer();
+    if (imported && !bicubic) {
+        blend_layer(*imported, o, r, cancel);
+        return;
+    }
+    const bool partial = o.mode == SRUP_BLEND_PARTIAL && !imported;  // with an imported layer every tile is there
     bool flash = false;
     {
         std::lock_guard lk(binding_mutex);
@@ -221,7 +270,7 @@ void Job::blend(const srup_blend_options& o, CancelFlag cancel) const {
         for (int i = 0; partial && i < g.count(); ++i) {
             const int x = g.lefts[i % g.cols()] * g.scale, y = g.tops[i / g.cols()] * g.scale;
             if (x < r.x + r.w + kWaveletReach && x + g.tile_w > r.x - kWaveletReach && y < r.y + r.h + kWaveletReach &&
-                y + g.tile_h > r.y - kWaveletReach && !has(i))
+                y + g.tile_h > r.y - kWaveletReach && !tile(i))
                 complete = false;
         }
         if (complete) {
@@ -241,6 +290,20 @@ void Job::blend(const srup_blend_options& o, CancelFlag cancel) const {
             if (cov) cov[j] = 1;
         }
     });
+}
+
+// An imported layer's pixels as they are: the blend and Flash's wavelet step were done where it was computed.
+void Job::blend_layer(const Layer& l, const srup_blend_options& o, const Rect& r, CancelFlag cancel) const {
+    parallel_for(r.h, [&](int y) {
+        if (cancel_requested(cancel)) return;
+        const uint16_t* s = l.pixels.get() + 3 * (static_cast<size_t>(r.y + y) * grid_.outW + r.x);
+        uint8_t* row = static_cast<uint8_t*>(o.pixels) + static_cast<size_t>(y) * o.stride;
+        for (int j = 0; j < r.w; ++j)
+            put_pixel(o.format, row, j, fixed_value(s[3 * j], l.low_bits), fixed_value(s[3 * j + 1], l.low_bits),
+                      fixed_value(s[3 * j + 2], l.low_bits));
+        if (o.coverage) std::memset(o.coverage + static_cast<size_t>(y) * o.coverage_stride, 1, r.w);
+    });
+    check_cancel(cancel);
 }
 
 // Flash's final blend, and a partial one with every tile present: in bands of output rows, the blend of the band grown
