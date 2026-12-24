@@ -693,9 +693,9 @@ std::string record_json_of(const srup_job* job) {
 void finish_job(srup_job* job, const srup_layer_source& s, const char* transformer_name, const char* vae_name) {
     srup::ModelBinding& b = job->job->binding;
     b.bound = true;
-    b.transformer_fp = s.transformer.fingerprint, b.vae_fp = s.vae.fingerprint;
+    b.transformer_fp = s.transformer->fingerprint, b.vae_fp = s.vae->fingerprint;
     b.int8_path = s.int8_path;
-    b.transformer = s.transformer, b.vae = s.vae;
+    b.transformer = *s.transformer, b.vae = *s.vae;
     b.transformer_name = transformer_name, b.vae_name = vae_name;
     b.timestep = s.timestep;
     b.attention = s.attention;
@@ -720,12 +720,16 @@ TEST(an_imported_layer_has_the_record_and_the_pixels_of_a_local_job) {
                            Model{SRUP_VARIANT_OTHER, SRUP_GEN_B, SRUP_PRECISION_INT8_CONVROT, 2, SRUP_VAE_DIFFUSERS, SRUP_VAE_BF16, "int8"}}) {
         srup_layer_source s;
         srup_layer_source_init(&s);
+        srup_file_info transformer, vae;
+        srup_file_info_init(&transformer), srup_file_info_init(&vae);
+        transformer.kind = SRUP_FILE_TRANSFORMER, vae.kind = SRUP_FILE_VAE;
+        s.transformer = &transformer, s.vae = &vae;
         const std::string print = "sha256:" + std::string(60, '0') + "beef";
-        std::memcpy(s.transformer.fingerprint, print.c_str(), print.size() + 1);
-        std::memcpy(s.vae.fingerprint, print.c_str(), print.size() + 1);
-        s.transformer.variant = m.variant, s.transformer.generation = m.generation, s.transformer.precision = m.precision;
-        s.transformer.file_bytes = 8123456789ull, s.vae.file_bytes = 335304388ull;
-        s.vae.vae_layout = m.layout, s.vae_precision = m.vae_precision, s.int8_path = m.int8_path;
+        std::memcpy(transformer.fingerprint, print.c_str(), print.size() + 1);
+        std::memcpy(vae.fingerprint, print.c_str(), print.size() + 1);
+        transformer.variant = m.variant, transformer.generation = m.generation, transformer.precision = m.precision;
+        transformer.file_bytes = 8123456789ull, vae.file_bytes = 335304388ull;
+        vae.vae_layout = m.layout, s.vae_precision = m.vae_precision, s.int8_path = m.int8_path;
         s.transformer_name = "/models/gro\xC3\x9F.safetensors", s.vae_name = "D:\\vae\\ae.safetensors";
         s.timestep = 0.15f;  // creativity 4 at x2
         s.attention = m.attention;

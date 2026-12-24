@@ -496,7 +496,7 @@ typedef struct srup_layer_source {
     uint32_t size;
     /* As srup_identify_file gave them on the other machine. Used: kind, generation, variant, precision, vae_layout,
        file_bytes and fingerprint. */
-    srup_file_info transformer, vae;
+    const srup_file_info *transformer, *vae;
     const char* transformer_name; /* file names; folders are cut off */
     const char* vae_name;
     srup_vae_precision vae_precision;
@@ -506,7 +506,7 @@ typedef struct srup_layer_source {
     const char* engine_version; /* srup_engine_version of the engine that computed it, recorded as software.engine;
                                    NULL or "" = this engine's */
 } srup_layer_source;
-SRUP_API void srup_layer_source_init(srup_layer_source* s); /* the two kinds and sizes set, everything else 0 */
+SRUP_API void srup_layer_source_init(srup_layer_source* s); /* everything 0 */
 /* Puts the finished model layer of a job with the same image and settings, computed by an engine on another machine,
    into this job. Then every tile counts as done, srup_job_blend returns these pixels for SRUP_LAYER_MODEL (nothing is
    blended or corrected again) and srup_job_record names their model; srup_engine_run with that model has nothing to do,

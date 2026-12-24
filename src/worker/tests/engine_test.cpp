@@ -14,6 +14,7 @@
 #include "api_objects.h"
 #include "backend.h"
 #include "common.h"
+#include "model_info.h"
 #include "temp_dir.h"
 #include "test.h"
 
@@ -122,8 +123,14 @@ void join(const uint8_t* hi, const uint8_t* lo, size_t samples, int low_bits, ui
 }
 
 struct Source : srup_layer_source {
+    srup_file_info transformer, vae;  // what the base's pointers of these names point to
+    Source(const Source&) = delete;
     explicit Source(srup_variant v = SRUP_VARIANT_4B) {
         srup_layer_source_init(this);
+        srup_file_info_init(&transformer);
+        srup_file_info_init(&vae);
+        srup_layer_source::transformer = &transformer, srup_layer_source::vae = &vae;
+        transformer.kind = SRUP_FILE_TRANSFORMER, vae.kind = SRUP_FILE_VAE;
         const std::string print = "sha256:" + std::string(64, 'a');
         std::memcpy(transformer.fingerprint, print.c_str(), print.size() + 1);
         std::memcpy(vae.fingerprint, print.c_str(), print.size() + 1);
@@ -216,7 +223,7 @@ TEST(engine_imported_layer) {
                           blended<float>(there, r, SRUP_FORMAT_RGB_F32, SRUP_LAYER_BICUBIC));
             }
             const std::vector<float> f = blended<float>(here, all, SRUP_FORMAT_RGB_F32);
-            float worst = 0;  // of the values in [0, 1]: the wavelet step leaves some beyond
+            float worst = 0;  // clamped, as the other machine sends them
             for (size_t i = 0; i < samples; ++i)
                 worst = std::max(worst, std::fabs(f[i] - std::min(std::max(exact[i], 0.0f), 1.0f)));
             CHECK(worst <= 1.0f / (255.0f * static_cast<float>(1 << l)));
@@ -257,6 +264,8 @@ TEST(engine_import_refuses) {
     CHECK(refuses([](Source& s) { s.size = 0; }));
     CHECK(refuses([](Source& s) { s.size = offsetof(srup_layer_source, transformer_name); }));
     CHECK(refuses([](Source& s) { s.transformer.size = 0; }));
+    CHECK(refuses([](Source& s) { s.srup_layer_source::transformer = nullptr; }));
+    CHECK(refuses([](Source& s) { s.srup_layer_source::vae = nullptr; }));
     CHECK(refuses([](Source& s) { std::swap(s.transformer, s.vae); }));
     CHECK(refuses([](Source& s) { s.transformer.generation = SRUP_GEN_NONE; }));
     CHECK(refuses([](Source& s) { s.transformer.variant = SRUP_VARIANT_NONE; }));
@@ -317,6 +326,17 @@ TEST(engine_import_refuses) {
     job = empty_job(img, 4, SRUP_TILING_WHOLE);
     CHECK(import(good) == SRUP_E_UNSUPPORTED_SETTING);
     CHECK(import(Source(SRUP_VARIANT_FLASH)) == SRUP_OK);
+    CHECK(srup_job_destroy(job) == SRUP_OK);
+    srup_image_destroy(img);
+
+    img = noise_image(2049, 16, r2);  // beyond Flash's limits for a whole picture
+    job = empty_job(img, 1, SRUP_TILING_WHOLE);
+    Source flash(SRUP_VARIANT_FLASH);
+    srup_job_settings set;
+    set.size = sizeof set;
+    CHECK(srup_job_get_settings(job, &set) == SRUP_OK);
+    flash.timestep = creativity_timesteps(1).at(set.creativity);
+    CHECK(srup_job_import_layer(job, &flash, px.data(), 6 * 2049, 4, nullptr) == SRUP_E_UNSUPPORTED_SETTING);
     CHECK(srup_job_destroy(job) == SRUP_OK);
     srup_image_destroy(img);
 }

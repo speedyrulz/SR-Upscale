@@ -769,9 +769,11 @@ ModelBinding read_layer_source(const srup_layer_source* in, const Job& J) {
         return p.size() == 71 && p.compare(0, 7, "sha256:") == 0 &&
                p.find_first_not_of("0123456789abcdef", 7) == std::string::npos;
     };
-    require(size_ok(&s.transformer) && size_ok(&s.vae), "a file info without its size");
+    require(size_ok(s.transformer) && size_ok(s.vae), "a file info is null or without its size");
+    srup_file_info info;
+    srup_file_info_init(&info);
     ModelBinding b;
-    b.transformer = read_struct(&s.transformer, d.transformer), b.vae = read_struct(&s.vae, d.vae);
+    b.transformer = read_struct(s.transformer, info), b.vae = read_struct(s.vae, info);
     const srup_file_info &t = b.transformer, &v = b.vae;
     require(t.kind == SRUP_FILE_TRANSFORMER, "the transformer is not one");
     require(t.generation == SRUP_GEN_A || t.generation == SRUP_GEN_B, "unknown generation");
@@ -802,8 +804,9 @@ ModelBinding read_layer_source(const srup_layer_source* in, const Job& J) {
     if (s.timestep != job_timestep(J.settings()))
         throw ApiError(SRUP_E_MISMATCH, "the layer was computed with timestep " + std::to_string(s.timestep) +
                                             ", not the job's " + std::to_string(job_timestep(J.settings())));
-    if (J.grid().tiling == Tiling::Whole && t.variant != SRUP_VARIANT_FLASH)
-        throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "whole-picture tiling is for the Flash model only");
+    const Grid& g = J.grid();
+    if (g.tiling == Tiling::Whole && (t.variant != SRUP_VARIANT_FLASH || !whole_within_limits(g.W, g.H, g.scale)))
+        throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "whole-picture tiling is for the Flash model within its limits only");
     return b;
 }
 
@@ -1186,10 +1189,6 @@ void srup_layer_source_init(srup_layer_source* s) {
     if (!s) return;
     std::memset(s, 0, sizeof *s);
     s->size = sizeof *s;
-    srup_file_info_init(&s->transformer);
-    srup_file_info_init(&s->vae);
-    s->transformer.kind = SRUP_FILE_TRANSFORMER;
-    s->vae.kind = SRUP_FILE_VAE;
 }
 
 srup_status srup_job_import_layer(srup_job* job, const srup_layer_source* source, const uint16_t* pixels,
