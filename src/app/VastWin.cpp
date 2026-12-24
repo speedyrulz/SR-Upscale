@@ -106,7 +106,7 @@ namespace srup_app
         Wipe(m_key);
     }
 
-    VastReply VastWinHttp::Call(char const* method, std::string const& path, std::string const& body, std::atomic<bool> const& cancel)
+    VastReply VastWinHttp::Call(char const* method, std::string const& path, std::string const& body, VastStop const& stop)
     {
         VastReply r;
         auto const shared = std::make_shared<Progress>();
@@ -129,7 +129,7 @@ namespace srup_app
             r.error = "no usable key";
             return r;
         }
-        if (cancel) return failed(ERROR_CANCELLED);
+        if (stop) return failed(ERROR_CANCELLED);
         if (!m_session || !progress.step || !progress.closed) return failed(ERROR_NOT_ENOUGH_MEMORY);
 
         bool const secure = m_test.port == 0;
@@ -141,7 +141,8 @@ namespace srup_app
         if (!request.h) return failed(GetLastError());
 
         // No redirects: the key goes to this host only. No kept connections: WinHTTP sends a request again by itself when
-        // such a connection turns out to be dead, and a rental must never be asked for twice.
+        // such a connection turns out to be dead, and a rental must never be asked for twice. So a proxy that wants an NTLM
+        // sign-in, which needs one connection for several requests, does not work: every call answers 407.
         DWORD off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_KEEP_ALIVE;
         DWORD_PTR context = reinterpret_cast<DWORD_PTR>(&progress);
         if (!WinHttpSetOption(request.h, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof(off)) ||
@@ -172,7 +173,7 @@ namespace srup_app
             if (!started) return GetLastError();
             while (WaitForSingleObject(progress.step, 50) != WAIT_OBJECT_0)
             {
-                if (cancel) return ERROR_CANCELLED;
+                if (stop) return ERROR_CANCELLED;
                 if (GetTickCount64() >= end) return ERROR_WINHTTP_TIMEOUT;
             }
             return progress.error;
@@ -200,7 +201,7 @@ namespace srup_app
         }
         if (known && r.body.size() != length) return failed(ERROR_WINHTTP_CONNECTION_ERROR); // cut short
         // A server that repeats the key in its answer must not bring it into an error text.
-        for (size_t at = 0; (at = r.body.find(m_key, at)) != std::string::npos;) r.body.replace(at, m_key.size(), "***");
+        for (size_t at = 0; (at = r.body.find(m_key, at)) != std::string::npos; at += 3) r.body.replace(at, m_key.size(), "***");
         r.state = VastReply::State::Answered;
         r.status = int(code);
         return r;
@@ -208,10 +209,10 @@ namespace srup_app
 
     // ---- the key -------------------------------------------------------------------------------------------------
 
-    bool SaveVastKey(std::string key, wchar_t const* target)
+    uint32_t SaveVastKey(std::string key, wchar_t const* target)
     {
-        bool ok = CleanVastKey(key);
-        if (ok)
+        DWORD error = ERROR_INVALID_PARAMETER;
+        if (CleanVastKey(key))
         {
             wchar_t user[] = L"API key";
             CREDENTIALW c{};
@@ -221,10 +222,10 @@ namespace srup_app
             c.CredentialBlob = reinterpret_cast<BYTE*>(key.data());
             c.Persist = CRED_PERSIST_LOCAL_MACHINE;
             c.UserName = user;
-            ok = CredWriteW(&c, 0) != FALSE;
+            error = CredWriteW(&c, 0) ? 0 : GetLastError();
         }
         Wipe(key);
-        return ok;
+        return error;
     }
 
     VastKeyState LoadVastKey(std::string& key, wchar_t const* target)

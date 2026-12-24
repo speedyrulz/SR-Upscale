@@ -5,9 +5,11 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Vast.h"
@@ -46,8 +48,8 @@ namespace
     // Keeps the entries in memory; it can refuse to write.
     struct MemoryJournal : VastJournal
     {
-        MemoryJournal() : VastJournal({}) { m_install = "0123456789abcdef"; }
-        bool Open() override { return true; }
+        explicit MemoryJournal(std::map<std::string, VastEntry>& stored) : VastJournal({}), entries(stored) { m_install = "0123456789abcdef"; }
+        VastError Open() override { return {}; }
         bool Entries(std::vector<VastEntry>& out) override
         {
             out.clear();
@@ -56,7 +58,7 @@ namespace
         }
         bool Save(VastEntry const& e) override
         {
-            if (full) return false;
+            if (full || e.unreadable) return false;
             entries[e.label] = e;
             return true;
         }
@@ -65,7 +67,7 @@ namespace
             entries.erase(label);
             return true;
         }
-        std::map<std::string, VastEntry> entries;
+        std::map<std::string, VastEntry>& entries; // outlives this object, as the disk does
         bool full = false;
     };
 
@@ -93,6 +95,7 @@ namespace
         int64_t goneAt = INT64_MAX; // DELETE was accepted: it goes away then
         std::string status{}, message{}; // instead of the ordinary ones
         bool ssh = false;
+        bool letGo = false; // DELETE was accepted before it showed up: the client may forget it
     };
 
     std::string Str(std::string const& s) { return "\"" + s + "\""; }
@@ -113,9 +116,12 @@ namespace
         std::string offers = kSample;
         int64_t nextId = 1000;
         int64_t showDelay = 0, runDelay = 60000, goneDelay = 0; // ms
+        bool lateRefused = false; // DELETE does not know a machine that does not show yet
+        bool lateIgnored = false; // or says yes, and it shows up all the same
         std::function<Fault(std::string const& method, std::string const& path)> fault;
         std::function<void(Machine&)> rented; // changes a machine just rented
         std::function<void(std::string const& method, std::string const& body)> before;
+        std::function<void(std::string const& method)> after; // once the server has acted
         std::atomic<bool>* cancel = nullptr;
         int cancelAt = -1; // the call during which the user cancels
 
@@ -178,12 +184,12 @@ namespace
             if (path.starts_with("/api/v1/instances/"))
             {
                 size_t const at = path.find("after_token=");
-                int64_t const after = at == std::string::npos ? 0 : std::stoll(path.substr(at + 12));
+                int64_t const from = at == std::string::npos ? 0 : std::stoll(path.substr(at + 12));
                 std::string list, next = "null";
                 int n = 0;
                 for (auto const& [id, m] : machines)
                 {
-                    if (id <= after || clock.ms < m.shownAt) continue;
+                    if (id <= from || clock.ms < m.shownAt) continue;
                     if (n == 25)
                     {
                         next = Str(std::to_string(id - 1));
@@ -199,8 +205,9 @@ namespace
             if (method == "DELETE")
             {
                 if (id == kForeignId || (m != machines.end() && m->second.label == "other")) ++foreignDeletes;
-                if (m == machines.end()) return Answer(404, R"({"success":false,"error":"no_such_instance"})");
-                m->second.goneAt = std::min(m->second.goneAt, clock.ms + goneDelay);
+                if (m == machines.end() || (!there && lateRefused)) return Answer(404, R"({"success":false,"error":"no_such_instance"})");
+                if (!there) m->second.letGo = true;
+                if (there || !lateIgnored) m->second.goneAt = std::min(m->second.goneAt, clock.ms + goneDelay);
                 return Answer(200, R"({"success":true})");
             }
             if (method == "POST")
@@ -212,7 +219,7 @@ namespace
             return Answer(200, "{\"instances\":" + (there ? Show(id, m->second) : "null") + "}");
         }
 
-        VastReply Call(char const* method, std::string const& path, std::string const& body, std::atomic<bool> const& stop) override
+        VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& stop) override
         {
             if (before) before(method, body);
             calls.push_back({method, path, body});
@@ -221,12 +228,13 @@ namespace
             bool const cancelled = cancel && static_cast<int>(calls.size()) - 1 == cancelAt;
             if (cancelled) *cancel = true;
             // A cancel cuts the call short, if it listens, and the server may have acted.
-            if (cancelled && &stop == cancel) f = calls.size() % 2 ? Fault::LostAfter : Fault::LostBefore;
+            if (cancelled && stop) f = calls.size() % 2 ? Fault::LostAfter : Fault::LostBefore;
             if (f == Fault::NotSent) return {State::NotSent, 0, {}, "no route"};
             if (f == Fault::LostBefore) return {State::Unknown, 0, {}, "timeout"};
             if (f == Fault::TooMany) return Answer(429, R"({"detail":"API requests too frequent endpoint threshold=4.5"})");
             if (f == Fault::ErrorBefore) return Answer(503, "<html>busy</html>");
             VastReply r = Act(method, path, body);
+            if (after) after(method);
             if (f == Fault::LostAfter)
             {
                 clock.ms += 30000;
@@ -242,7 +250,8 @@ namespace
     struct Bench
     {
         FakeClock clock;
-        MemoryJournal journal;
+        std::map<std::string, VastEntry> stored;
+        MemoryJournal journal{stored};
         FakeVast vast{clock};
         VastClient client{vast, clock, journal};
         std::atomic<bool> cancel{false};
@@ -344,6 +353,15 @@ TEST(vast_ignored_list_takes_any_text)
     }
     CHECK(Holds(Ids("1,140,914"), 1140914) && Holds(Ids("1,140,914"), 140914));
     CHECK(!Holds(Ids("140914,140915"), 140914140915));
+    // Every space and apostrophe that may stand in a number, and other groupings.
+    for (char const* gap : {"_", "\xE2\x80\x87", "\xE2\x80\x88", "\xE2\x80\x89", "\xE2\x80\x8A", "\xE2\x81\x9F", "\xE3\x80\x80", "\xE2\x80\x98", "\xE2\x80\x99", "\xCA\xBC",
+                            "\xD9\xAC", "\xC2\xB7", "\xEF\xBC\x8C", "\xEF\xBC\x87", "\xC2\xB4", "\x92", "\xE2\x80\x8B", "\xC2\xAD"})
+        CHECK(Holds(Ids(std::string("140") + gap + "914"), 140914));
+    std::vector<uint64_t> const unseen = Ids("135918\xE2\x80\x8B" "57253"); // between two numbers
+    CHECK(Holds(unseen, 135918) && Holds(unseen, 57253));
+    CHECK(Holds(Ids("1,40,914"), 140914) && Holds(Ids("14 09 14"), 140914) && Holds(Ids("140_914"), 140914));
+    CHECK(Holds(Ids("\xEF\xBC\x91\xEF\xBC\x94\xEF\xBC\x90\xEF\xBC\x99\xEF\xBC\x91\xEF\xBC\x94"), 140914)); // full width
+    CHECK(Holds(Ids("caf\xC3\xA9 135918 \xE9 38778\xF0\x9F\x98\x80" "57253"), 135918) && Holds(Ids("\xE9" "38778"), 38778) && Holds(Ids("\xF0\x9F" "57253"), 57253));
     CHECK(!Holds(Ids("140, 914"), 140914) && !Holds(Ids("140\n914"), 140914));
     CHECK(Ids("").empty() && Ids("none 0").empty() && Ids(std::string(40, '9')).empty());
     CHECK(Holds(Ids("\xEF\xBB\xBF" "135918"), 135918));
@@ -498,7 +516,7 @@ TEST(vast_key_test_accepts_a_restricted_key)
     {
         using FakeVast::FakeVast;
         bool all = false;
-        VastReply Call(char const* method, std::string const& path, std::string const& body, std::atomic<bool> const& c) override
+        VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& c) override
         {
             if (all || path.find("/users/") != std::string::npos) return {State::Answered, all ? 401 : 403, "{\"msg\":\"no\\u0007 per\\nmission\"}", {}};
             return FakeVast::Call(method, path, body, c);
@@ -522,47 +540,60 @@ TEST(vast_journal_survives_damage)
     std::string label;
     {
         VastJournal j(folder);
-        CHECK(j.Open());
+        CHECK(!j.Open() && !j.Open());
+        CHECK(VastJournal(folder).Open().kind == Kind::InUse); // one owner at a time
         label = j.NewLabel();
         CHECK(label.size() == 38 && j.OurPrefix(label) && label != j.NewLabel());
         CHECK(!j.OurPrefix("srup-0000000000000000-0000000000000000") && !j.OurPrefix(kForeign));
-        CHECK(j.Save({label, 1, 2, 0.123, 1800000000, 0, 0}) && j.Save({label, 1, 2, 0.123, 1800000000, 77, 5}));
+        CHECK(j.Save({label, 1, 2, 0.123, 1800000000, 0, 0}) && j.Save({label, 1, 2, 0.123, 1800000000, 77, 1800000009, false, true, 4, 5}));
         CHECK(!j.Save({"../x", 1, 2, 0.1, 1, 1, 0}));
     }
     std::vector<VastEntry> e;
-    VastJournal j(folder);
-    CHECK(j.Open() && j.OurPrefix(label));
-    CHECK(j.Entries(e) && e.size() == 1 && e[0].label == label && e[0].id == 77 && e[0].perHour == 0.123 && e[0].time == 1800000000 && e[0].missingSince == 5);
+    std::optional<VastJournal> held(std::in_place, folder);
+    VastJournal& j = *held;
+    CHECK(!j.Open() && j.OurPrefix(label));
+    CHECK(j.Entries(e) && e.size() == 1 && e[0].label == label && e[0].id == 77 && e[0].perHour == 0.123 && e[0].time == 1800000000 && e[0].idTime == 1800000009);
+    CHECK(!e[0].seen && e[0].deleted && e[0].looks == 4 && e[0].missingSince == 5 && !e[0].unreadable);
+    CHECK(j.Save({label, 1, 2, 0.123, 1800000000, 77, 1800000009, true}) && j.Entries(e) && e.size() == 1 && e[0].seen && !e[0].deleted);
     CHECK(j.Damaged().empty());
 
     // A damaged entry is still a machine to look for, and what it held is kept.
     std::ofstream(folder / (label + ".json"), std::ios::binary) << "{\"label\": \"sr";
     CHECK(j.Entries(e) && e.size() == 1 && e[0].label == label && e[0].id == 0 && j.Damaged().size() == 1);
     CHECK(fs::file_size(folder / (label + ".json.damaged")) == 13);
-    CHECK(j.Entries(e) && e.size() == 1 && j.Damaged().size() == 1);
+    CHECK(j.Entries(e) && e.size() == 1 && !e[0].unreadable && j.Damaged().size() == 1);
+
+    // One that cannot be read for the moment is not damaged, and nothing is written over it.
+    std::string const other = j.NewLabel();
+    fs::create_directories(folder / (other + ".json"));
+    CHECK(j.Entries(e) && e.size() == 2 && j.Damaged().size() == 1);
+    for (VastEntry const& x : e) CHECK(x.unreadable == (x.label == other) && j.Save(x) != x.unreadable);
+    fs::remove(folder / (other + ".json"));
+    for (VastEntry const& x : e) CHECK(j.Save(x) != x.unreadable); // nor when it can be written to again
+    held.reset();
 
     // Without the old install ID the entry still counts.
     std::ofstream(folder / "install-id", std::ios::binary) << "?";
     VastJournal k(folder);
-    CHECK(k.Open() && !k.OurPrefix(label) && k.Damaged().size() == 1 && k.Entries(e) && e.size() == 1);
+    CHECK(!k.Open() && !k.OurPrefix(label) && k.Damaged().size() == 1 && k.Entries(e) && e.size() == 1);
     CHECK(k.Close(label) && k.Close(label) && k.Entries(e) && e.empty());
 
     // A file where the folder should be.
     VastJournal none(t.Write("file", "x"));
-    CHECK(!none.Open());
+    CHECK(none.Open().kind == Kind::Journal);
 }
 
 TEST(vast_start_rents_one_machine)
 {
     TempFolder t;
     Bench b;
-    VastJournal journal(t.path);
-    VastClient client(b.vast, b.clock, journal);
+    std::optional<VastJournal> journal(std::in_place, t.path);
+    VastClient client(b.vast, b.clock, *journal);
     int noted = 0;
     b.vast.before = [&](std::string const& method, std::string const& body) {
         if (method != "PUT") return;
         std::vector<VastEntry> e;
-        VastJournal other(t.path); // what another process would read at this moment
+        VastJournal other(t.path); // what a start of the application would find after a crash at this moment
         if (other.Entries(e) && e.size() == 1 && e[0].id == 0 && body.find(e[0].label) != std::string::npos) ++noted;
     };
     VastStarted const s = client.Start(b.start, b.cancel);
@@ -582,13 +613,17 @@ TEST(vast_start_rents_one_machine)
     // A later start of the application finds it by the journal and the label, and destroys it.
     VastJournal again(t.path);
     VastClient later(b.vast, b.clock, again);
+    VastLeftovers const none = later.FindLeftovers(b.cancel); // the first one still has it
+    CHECK(none.error.kind == Kind::InUse && none.running.empty() && none.possible.empty() && none.elsewhere.empty());
+    CHECK(later.Start(b.start, b.cancel).error.kind == Kind::InUse && later.Destroy(*s.rental, 1000).last.kind == Kind::InUse && b.vast.Ours() == 1);
+    journal.reset();
     VastLeftovers const l = later.FindLeftovers(b.cancel);
     CHECK(!l.error && l.running.size() == 1 && l.possible.empty() && l.elsewhere.empty() && l.running[0].Label() == s.rental->Label());
     CHECK(later.Start(b.start, b.cancel).error.kind == Kind::OpenRental && b.vast.Count("PUT") == 1);
     CHECK(later.Destroy(l.running[0], 60000).outcome == Outcome::Destroyed && b.vast.Ours() == 0 && b.vast.foreignDeletes == 0);
     std::vector<VastEntry> e;
     CHECK(again.Entries(e) && e.empty());
-    for (auto const& f : fs::directory_iterator(t.path)) CHECK(f.path().filename() == "install-id");
+    for (auto const& f : fs::directory_iterator(t.path)) CHECK(f.path().filename() == "install-id" || f.path().filename() == "lock");
 }
 
 TEST(vast_start_refuses_bad_values)
@@ -689,7 +724,7 @@ TEST(vast_start_never_rents_again_after_an_unclear_answer)
     struct NoId : FakeVast
     {
         using FakeVast::FakeVast;
-        VastReply Call(char const* method, std::string const& path, std::string const& body, std::atomic<bool> const& c) override
+        VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& c) override
         {
             VastReply r = FakeVast::Call(method, path, body, c);
             if (std::string(method) == "PUT") r.body = R"({"success":true,"new_contract":null})";
@@ -710,7 +745,7 @@ TEST(vast_start_reports_refusals)
     {
         using FakeVast::FakeVast;
         VastReply refusal;
-        VastReply Call(char const* method, std::string const& path, std::string const& body, std::atomic<bool> const& c) override
+        VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& c) override
         {
             VastReply r = FakeVast::Call(method, path, std::string(method) == "PUT" ? "{\"label\":\"x\"}" : body, c);
             return std::string(method) == "PUT" ? refusal : r;
@@ -869,7 +904,7 @@ TEST(vast_ssh_addresses_are_checked)
     {
         using FakeVast::FakeVast;
         std::string from, to;
-        VastReply Call(char const* method, std::string const& path, std::string const& body, std::atomic<bool> const& c) override
+        VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& c) override
         {
             VastReply r = FakeVast::Call(method, path, body, c);
             if (size_t const at = r.body.find(from); at != std::string::npos) r.body.replace(at, from.size(), to);
@@ -980,7 +1015,7 @@ TEST(vast_leftovers_are_read_whole)
     {
         using FakeVast::FakeVast;
         int mode = 0, n = 0;
-        VastReply Call(char const*, std::string const&, std::string const&, std::atomic<bool> const&) override
+        VastReply Call(char const*, std::string const&, std::string const&, VastStop const&) override
         {
             clock.ms += 100;
             ++n;
@@ -1026,77 +1061,519 @@ TEST(vast_leftovers_close_what_is_gone)
     CHECK(b.vast.foreignDeletes == 0);
 }
 
-// Everything goes wrong at random, over and over. Whatever happens, no second machine is rented, no foreign one is
-// destroyed, no ignored one is rented, and every machine of ours is destroyed or named in the journal.
+// ---- a machine that shows up late -----------------------------------------------------------------------------------
+
+TEST(vast_late_machine_is_never_forgotten)
+{
+    // Each of these made the first "no such instance" count, and the machine ran on without anyone knowing.
+    std::function<void(Bench&)> const cases[] = {
+        [](Bench& b) { // four times "too many requests" before the machine is rented
+            b.vast.fault = [&, n = 0](std::string const& method, auto const&) mutable { return method == "PUT" && ++n < 5 ? Fault::TooMany : Fault::None; };
+        },
+        [](Bench& b) { // the answer to the request takes 61 s
+            b.vast.after = [&](std::string const& method) {
+                if (method == "PUT") b.clock.ms += 61000;
+            };
+        },
+        [](Bench& b) { // the PC's clock is put forward
+            b.vast.after = [&](std::string const& method) {
+                if (method == "PUT") b.clock.wall += 86400;
+            };
+        }};
+    for (auto const& change : cases)
+    {
+        Bench b;
+        change(b);
+        b.vast.showDelay = 30000;
+        b.vast.after = [&, inner = b.vast.after](std::string const& method) { // cancelled as soon as it is rented
+            if (inner) inner(method);
+            if (method == "PUT" && !b.vast.machines.empty() && b.vast.nextId > 1000) b.cancel = true;
+        };
+        VastStarted const s = b.Go();
+        CHECK(s.error.kind == Kind::Cancelled && b.vast.Count("DELETE") > 0 && b.vast.Ours() == 0 && b.Accounted());
+    }
+
+    // It shows up after 90 s: no second machine while it may still come.
+    Bench b;
+    b.vast.showDelay = 90000;
+    b.Go();
+    b.clock.ms += 600000;
+    CHECK(b.vast.Count("PUT") == 1 && b.vast.second == 0 && b.vast.maxOurs == 1 && b.Accounted());
+}
+
+TEST(vast_late_machine_survives_a_restart)
+{
+    Bench b;
+    std::string const label = b.journal.NewLabel();
+    // The application ended right after the answer, and starts again two minutes later.
+    b.vast.machines[1000] = {label, false, 100, 0.1, b.clock.ms + 180000, b.clock.ms + 200000};
+    b.journal.entries[label] = {label, 10, 100, 0.2, b.clock.UnixSeconds() - 120, 1000};
+    VastLeftovers const l = b.client.FindLeftovers(b.cancel);
+    CHECK(!l.error && l.running.empty() && l.possible.size() == 1 && b.Accounted());
+    CHECK(b.Go().error.kind == Kind::OpenRental);
+}
+
+TEST(vast_two_copies_rent_one_machine)
+{
+    // The second copy starts a run just when the first one has put its first machine away and takes another.
+    struct Hooked : VastJournal
+    {
+        using VastJournal::VastJournal;
+        std::function<void()> closed;
+        bool Close(std::string const& label) override
+        {
+            bool const ok = VastJournal::Close(label);
+            if (auto const run = std::exchange(closed, nullptr)) run();
+            return ok;
+        }
+    };
+    TempFolder t;
+    Bench b;
+    Hooked first(t.path);
+    VastJournal second(t.path);
+    VastClient one(b.vast, b.clock, first), two(b.vast, b.clock, second);
+    VastStarted other;
+    first.closed = [&] { other = two.Start(b.start, b.cancel); };
+    b.vast.asks[10].taken = true;
+    CHECK(!one.Start(b.start, b.cancel).error);
+    CHECK(other.error.kind == Kind::InUse && b.vast.second == 0 && b.vast.Ours() == 1);
+}
+
+TEST(vast_leftover_without_an_entry_is_noted)
+{
+    Bench b;
+    std::string const label = b.journal.NewLabel();
+    b.vast.machines[1000] = {label, false, 100, 0.1};
+    VastLeftovers const l = b.client.FindLeftovers(b.cancel);
+    CHECK(!l.error && l.running.size() == 1 && b.journal.entries.count(label) == 1);
+    CHECK(b.Go().error.kind == Kind::OpenRental && b.vast.second == 0);
+}
+
+TEST(vast_unseen_machine_is_gone_only_by_the_rules)
+{
+    // DELETE does not know it yet: ten minutes must pass, however often it is asked for, and the wall clock does not count.
+    Bench b;
+    b.vast.showDelay = 8 * 60000;
+    b.vast.lateRefused = true;
+    b.vast.after = [&](std::string const& method) {
+        if (method == "PUT") b.cancel = true;
+    };
+    VastStarted const s = b.Go();
+    CHECK(s.error.kind == Kind::Cancelled && s.rental && s.rental->Id() == 1000 && b.vast.Count("DELETE") >= 5 && b.Accounted());
+    if (!s.rental) return;
+    b.cancel = false;
+    b.clock.wall += 86400;
+    CHECK(b.client.Destroy(*s.rental, 30000).outcome == Outcome::NotConfirmed);
+    CHECK(b.client.FindLeftovers(b.cancel).possible.size() == 1 && b.Accounted());
+    VastDestroyed const d = b.client.Destroy(*s.rental, 10 * 60000); // by now it shows up
+    CHECK(d.outcome == Outcome::Destroyed && !d.byTime && b.vast.Ours() == 0 && b.stored.empty());
+
+    // One that never shows up: closed by time, and no other machine is tried for it.
+    Bench c;
+    c.vast.showDelay = INT64_MAX / 2;
+    c.vast.lateRefused = true;
+    c.vast.runDelay = 0;
+    c.vast.fault = [&](std::string const& method, auto const&) { return method == "PUT" ? Fault::None : c.clock.ms < 590000 ? Fault::LostBefore : Fault::None; };
+    VastStarted const n = c.Go();
+    CHECK(n.error && !n.rental && c.vast.Count("PUT") == 1 && c.stored.empty() && n.earlier.size() == 1);
+
+    // Accepted, but it turns up all the same: found by its label.
+    Bench e;
+    e.vast.showDelay = 90000;
+    e.start.machines = 1;
+    VastStarted const u = e.Go();
+    CHECK(u.error.kind == Kind::StartFailed && !u.rental && e.vast.Ours() == 0);
+    std::string const label = e.journal.NewLabel();
+    e.vast.machines[1000] = {label, false, 100, 0.1};
+    CHECK(e.client.FindLeftovers(e.cancel).running.size() == 1 && e.stored.count(label) == 1);
+
+    // After a restart the entry says that a DELETE was accepted: two complete looks without it are enough.
+    Bench f;
+    f.stored[label] = {label, 10, 100, 0.1, f.clock.UnixSeconds(), 1000, f.clock.UnixSeconds(), false, true};
+    CHECK(f.client.FindLeftovers(f.cancel).possible.size() == 1 && f.client.FindLeftovers(f.cancel).possible.empty() && f.stored.empty());
+    // Without that, ten minutes of this process.
+    f.stored[label] = {label, 10, 100, 0.1, f.clock.UnixSeconds() - 9000, 1000, f.clock.UnixSeconds() - 9000};
+    MemoryJournal journal(f.stored);
+    VastClient client(f.vast, f.clock, journal);
+    for (int i = 0; i < 4; ++i) CHECK(client.FindLeftovers(f.cancel).possible.size() == 1);
+    f.clock.ms += 600000;
+    CHECK(client.FindLeftovers(f.cancel).possible.empty() && f.stored.empty());
+}
+
+TEST(vast_only_a_clear_answer_counts_as_gone)
+{
+    // Answers some calls itself, the rest as usual.
+    struct Partly : VastTransport
+    {
+        FakeVast& vast;
+        std::function<std::optional<std::string>(std::string const& method, std::string const& path)> own;
+        explicit Partly(FakeVast& v) : vast(v) {}
+        VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& stop) override
+        {
+            if (auto const text = own(method, path))
+            {
+                vast.clock.ms += 100;
+                return {State::Answered, 200, *text, {}};
+            }
+            return vast.Call(method, path, body, stop);
+        }
+    };
+    Bench b;
+    Partly partly(b.vast);
+    VastClient client(partly, b.clock, b.journal);
+    std::string const label = b.journal.NewLabel();
+    int64_t const now = b.clock.UnixSeconds();
+    auto const put = [&](bool seen) {
+        b.journal.KnowFrom(label, b.clock.ms);
+        b.stored[label] = {label, 10, 100, 0.1, now, 1000, now, seen};
+        return client.FindLeftovers(b.cancel).possible.at(0);
+    };
+
+    // A DELETE answered with "success": false, for a machine that was never seen.
+    partly.own = [](std::string const& method, auto const&) { return method == "DELETE" ? std::optional<std::string>(R"({"success":false})") : std::nullopt; };
+    VastRental const unseen = put(false);
+    CHECK(client.Destroy(unseen, 60000).outcome == Outcome::NotConfirmed && !b.stored[label].deleted);
+    VastCheck const c = client.Check(unseen, b.cancel);
+    CHECK(c.state == VastCheck::State::Unknown && c.error.kind == Kind::NotFound); // not "gone": it may be on its way
+
+    // Looks from before the DELETE was accepted do not count, and that it was is in the journal.
+    partly.own = [](std::string const& method, auto const&) { return method == "DELETE" ? std::optional<std::string>(R"({"success":true})") : std::nullopt; };
+    b.stored[label].looks = 9;
+    CHECK(client.Destroy(unseen, 0).outcome == Outcome::NotConfirmed);
+    CHECK(b.stored[label].deleted && b.stored[label].looks == 0);
+
+    // The machine's own page says that it is gone, the list shows its ID, without a label.
+    b.vast.machines[1000] = {label, true, 555, 0.1};
+    partly.own = [](std::string const&, std::string const& path) { return path == "/api/v0/instances/1000/" ? std::optional<std::string>(R"({"instances":null})") : std::nullopt; };
+    CHECK(client.Destroy(put(true), 60000).outcome == Outcome::NotConfirmed && b.stored.count(label) == 1);
+    b.vast.machines.erase(1000);
+
+    // The journal has learned the ID since the caller got this rental.
+    partly.own = [](auto const&, auto const&) { return std::nullopt; };
+    b.stored[label] = {label, 10, 100, 0.1, now};
+    VastRental const old = client.FindLeftovers(b.cancel).possible.at(0);
+    b.vast.machines[1000] = {label, true, 100, 0.1};
+    b.stored[label] = {label, 10, 100, 0.1, now, 1000, now, true};
+    CHECK(old.Id() == 0 && client.Destroy(old, 60000).outcome == Outcome::Destroyed && b.vast.Ours() == 0 && b.stored.empty());
+
+    // The PC's clock is put back by a day: the entry does not stay for that long.
+    b.stored[label] = {label, 10, 100, 0.1, now + 86400, 1000, now + 86400};
+    CHECK(client.FindLeftovers(b.cancel).possible.size() == 1);
+    b.clock.ms += 600000;
+    CHECK(client.FindLeftovers(b.cancel).possible.empty() && b.stored.empty());
+}
+
+TEST(vast_clock_jump_does_not_close_a_possible_machine)
+{
+    Bench b;
+    std::string const label = b.journal.NewLabel();
+    b.stored[label] = {label, 10, 100, 0.1, b.clock.UnixSeconds()};
+    CHECK(b.client.FindLeftovers(b.cancel).possible.size() == 1);
+    b.clock.wall += 86400;
+    for (int i = 0; i < 5; ++i) CHECK(b.client.FindLeftovers(b.cancel).possible.size() == 1);
+    b.clock.ms += 600000;
+    CHECK(b.client.FindLeftovers(b.cancel).possible.empty() && b.stored.empty());
+
+    // An hour, but only two looks.
+    b.stored[label] = {label, 10, 100, 0.1, b.clock.UnixSeconds()};
+    CHECK(b.client.FindLeftovers(b.cancel).possible.size() == 1);
+    b.clock.ms += 3700000;
+    CHECK(b.client.FindLeftovers(b.cancel).possible.size() == 1 && b.client.FindLeftovers(b.cancel).possible.empty());
+}
+
+TEST(vast_unreadable_entry_is_kept)
+{
+    struct Locked : MemoryJournal
+    {
+        using MemoryJournal::MemoryJournal;
+        bool Entries(std::vector<VastEntry>& out) override
+        {
+            out.clear();
+            for (auto const& e : entries)
+            {
+                VastEntry x;
+                x.label = e.first;
+                x.unreadable = true;
+                out.push_back(x);
+            }
+            return true;
+        }
+    };
+    Bench b;
+    std::string const label = b.journal.NewLabel();
+    b.stored[label] = {label, 10, 100, 0.1, b.clock.UnixSeconds(), 1000, b.clock.UnixSeconds(), true};
+    Locked journal(b.stored);
+    VastClient client(b.vast, b.clock, journal);
+    for (int i = 0; i < 6; ++i)
+    {
+        VastLeftovers const l = client.FindLeftovers(b.cancel);
+        CHECK(l.running.empty() && l.possible.size() == 1 && l.possible[0].Label() == label && b.stored[label].id == 1000);
+        b.clock.ms += 3600000;
+    }
+    CHECK(client.Start(b.start, b.cancel).error.kind == Kind::OpenRental);
+    b.vast.machines[1000] = {label, false, 100, 0.1};
+    VastLeftovers const l = client.FindLeftovers(b.cancel);
+    CHECK(l.running.size() == 1 && l.running[0].Id() == 1000 && !l.error && b.stored[label].id == 1000);
+}
+
+TEST(vast_start_tells_what_it_does)
+{
+    using Event = VastEvent::Kind;
+    Bench b;
+    int n = 0;
+    b.vast.rented = [&](Machine& m) {
+        if (n++ == 0) m.status = "exited";
+        m.price += 0.01;
+    };
+    std::vector<Event> seen;
+    int64_t since = 0;
+    b.start.events = [&](VastEvent const& e) {
+        if (e.kind != Event::Waiting || seen.empty() || seen.back() != Event::Waiting) seen.push_back(e.kind);
+        if (e.kind == Event::Rented)
+        {
+            CHECK(e.rental && e.rental->Id() != 0 && e.offer.machine == e.rental->Machine() && e.time == e.rental->Since());
+            since = e.time;
+        }
+        if (e.kind == Event::Waiting) CHECK(!e.text.empty());
+        throw 1; // the caller's trouble, not ours
+    };
+    VastStarted const s = b.Go();
+    CHECK(!s.error && s.rental && s.rental->Since() == since);
+    CHECK((seen == std::vector<Event>{Event::Renting, Event::Rented, Event::Waiting, Event::Destroying, Event::TryingAnother, Event::Renting, Event::Rented,
+                                      Event::Waiting}));
+    CHECK(s.earlier.size() == 1);
+    if (s.earlier.empty()) return;
+    CHECK(s.earlier[0].offer.machine == 100 && s.earlier[0].seconds > 5 && s.earlier[0].seconds < 60);
+    CHECK(std::abs(s.earlier[0].offer.perHour - 0.11) < 1e-9 && std::abs(s.offer.perHour - 0.12) < 1e-9); // what the machine says
+}
+
+TEST(vast_abandon_returns_at_once)
+{
+    int with = 0;
+    for (bool lost : {false, true})
+        for (int at = 0; at < 40; ++at)
+        {
+            Bench b;
+            std::atomic<bool> abandon{false};
+            b.vast.runDelay = 3600000;
+            b.vast.fault = [&](std::string const& method, auto const&) {
+                return method == "PUT" ? (lost ? Fault::LostAfter : Fault::None) : method == "DELETE" ? Fault::ErrorBefore : Fault::None;
+            };
+            b.vast.cancel = &abandon;
+            b.vast.cancelAt = at;
+            int64_t set = 0;
+            b.vast.before = [&](auto const&, auto const&) {
+                if (static_cast<int>(b.vast.calls.size()) == at) set = b.clock.ms;
+            };
+            if (at % 2) b.vast.after = [&](std::string const& method) { // and in the middle of the cleaning up
+                if (method == "PUT") b.cancel = true;
+            };
+            VastStarted const s = b.client.Start(b.start, b.cancel, &abandon);
+            if (!abandon) continue;
+            CHECK(s.error && b.clock.ms - set <= 31000 && static_cast<int>(b.vast.calls.size()) == at + 1); // no further call; 30 s is the fake's
+            CHECK(b.Accounted() && (b.vast.Ours() == 0 || (s.rental && s.rental->Label() == b.stored.begin()->first)));
+            with += s.rental.has_value();
+        }
+    CHECK(with > 40);
+}
+
+TEST(vast_check_looks_once)
+{
+    using Is = VastCheck::State;
+    Bench b;
+    VastStarted const s = b.Go();
+    size_t const calls = b.vast.calls.size();
+    VastCheck c = b.client.Check(*s.rental, b.cancel);
+    CHECK(c.state == Is::Running && c.status == "running" && !c.error && b.vast.calls.size() == calls + 1);
+    Machine& m = b.vast.machines[1000];
+    m.status = "exited";
+    m.message = "out of\\nmoney";
+    c = b.client.Check(*s.rental, b.cancel);
+    CHECK(c.state == Is::NotRunning && c.status == "exited" && c.message == "out of money");
+    m.labelNull = true;
+    CHECK(b.client.Check(*s.rental, b.cancel).state == Is::NotRunning); // on the machine that was rented
+    m.machine = 555;
+    CHECK(b.client.Check(*s.rental, b.cancel).error.kind == Kind::WrongMachine);
+    m.labelNull = false;
+    m.label = "other";
+    c = b.client.Check(*s.rental, b.cancel);
+    CHECK(c.state == Is::Unknown && c.error.kind == Kind::WrongMachine);
+    b.vast.fault = [](auto const&, auto const&) { return Fault::ErrorBefore; };
+    CHECK(b.client.Check(*s.rental, b.cancel).state == Is::Unknown);
+    b.vast.fault = nullptr;
+    b.vast.machines.erase(1000);
+    CHECK(b.client.Check(*s.rental, b.cancel).state == Is::Gone);
+    CHECK(b.vast.Count("DELETE") == 0);
+}
+
+// Everything goes wrong at random, over and over: lost, slow and refused calls, storms of "too many requests", machines
+// that show up minutes late, jumps of the wall clock, cancels, and the application ending at any call and starting again.
+// Whatever happens, no second machine is rented while one of ours may run, no foreign one is destroyed, no ignored one
+// is rented, and every machine of ours is in the journal or found by the search for leftovers.
 TEST(vast_random_faults)
 {
+    struct Crash {};
     std::mt19937 random(20261224);
     auto const chance = [&](int percent) { return static_cast<int>(random() % 100) < percent; };
-    int started = 0, open = 0, left = 0, bad = 0;
+    int started = 0, open = 0, crashes = 0, late = 0, refused = 0, rentals = 0, bad = 0;
     for (int round = 0; round < 4000; ++round)
     {
         Bench b;
         FakeVast& v = b.vast;
+        std::atomic<bool> abandon{false};
         int const rate = std::vector<int>{0, 5, 20, 50, 80}[random() % 5];
-        v.showDelay = chance(30) ? static_cast<int64_t>(random() % 50000) : 0;
+        int const slow = std::vector<int>{0, 0, 5, 30}[random() % 4], jumps = chance(30) ? 5 : 0;
+        int64_t storm = 0; // until then every call is refused
+        int crashIn = -1, stopIn = -1; // calls until the application ends, or the user stops it
+        bool plain = false; // the call under way is answered: its machine's ID becomes known
+        std::string trouble;
+        auto const expect = [&](bool ok, char const* what) {
+            if (!ok && trouble.empty()) trouble = what;
+        };
         v.runDelay = chance(10) ? 3600000 : static_cast<int64_t>(random() % 90000);
         v.goneDelay = chance(30) ? static_cast<int64_t>(random() % 60000) : 0;
-        v.fault = [&](auto const&, auto const&) { return chance(rate) ? static_cast<Fault>(1 + random() % 8) : Fault::None; };
+        v.lateRefused = chance(50);
+        v.lateIgnored = chance(20);
+        v.fault = [&](auto const&, auto const&) {
+            if (stopIn >= 0 && stopIn-- == 0)
+            {
+                b.cancel = true;
+                if (chance(50)) abandon = true;
+            }
+            if (chance(slow)) b.clock.ms += static_cast<int64_t>(random() % 70000);
+            if (chance(jumps)) b.clock.wall += static_cast<int64_t>(random() % 400000) - 100000;
+            if (chance(rate / 10)) storm = b.clock.ms + static_cast<int64_t>(random() % 120000);
+            Fault const f = b.clock.ms < storm ? Fault::TooMany : chance(rate) ? static_cast<Fault>(1 + random() % 8) : Fault::None;
+            if (crashIn == 0 && chance(50)) throw Crash{};
+            plain = f == Fault::None && crashIn != 0;
+            return f;
+        };
+        v.after = [&](auto const&) {
+            if (chance(slow)) b.clock.ms += static_cast<int64_t>(random() % 70000);
+            if (crashIn >= 0 && crashIn-- == 0) throw Crash{};
+        };
         v.rented = [&](Machine& m) {
+            ++rentals;
+            m.shownAt = chance(40) ? b.clock.ms + static_cast<int64_t>(random() % 420000) : 0;
+            late += m.shownAt > b.clock.ms + 60000;
             if (chance(5)) m.price = 0.4;
             if (chance(5)) m.machine = 4242;
-            if (chance(3)) m.labelNull = true;
+            // Without a label and with the ID lost, nothing can find it: only the watchdog in it helps.
+            if (plain && chance(3)) m.labelNull = true;
             if (chance(5)) m.status = "exited";
+            for (auto const& [id, other] : v.machines)
+                expect(id == kForeignId || other.letGo, "a second machine was rented");
         };
-        for (auto& a : v.asks) a.second.taken = chance(30);
+        // Those that the client must know of.
+        auto const running = [&] {
+            v.Clean();
+            return std::count_if(v.machines.begin(), v.machines.end(), [&](auto const& m) {
+                return m.first != kForeignId && !m.second.letGo;
+            });
+        };
+        auto const isGone = [&](VastRental const& rental) {
+            v.Clean();
+            return std::none_of(v.machines.begin(), v.machines.end(), [&](auto const& m) { return m.second.label == rental.Label() && !m.second.letGo; });
+        };
         b.start.limits.ignoredByHand = {100 + random() % 6};
         VastOffer dear = b.start.candidates[0];
         dear.id = 50;
         dear.machine = 150;
         dear.perHour = 0.3;
-        v.asks[50] = {150, 0.3};
         b.start.candidates.insert(b.start.candidates.begin() + static_cast<int>(random() % 6), dear);
-        if (chance(40))
-        {
-            v.cancel = &b.cancel;
-            v.cancelAt = static_cast<int>(random() % 40);
-        }
 
-        VastStarted s = b.Go();
-        bool ok = b.Accounted();
-        if (!s.error)
+        std::optional<MemoryJournal> journal(std::in_place, b.stored);
+        std::optional<VastClient> client(std::in_place, v, b.clock, *journal);
+        std::optional<VastRental> rental;
+        auto const restart = [&] {
+            client.reset();
+            journal.emplace(b.stored);
+            client.emplace(v, b.clock, *journal);
+            rental.reset();
+        };
+        for (int step = 0; step < 6; ++step)
         {
-            ++started;
-            ok = ok && s.rental && v.Ours() == 1 && v.machines[s.rental->Id()].price <= 0.201 && v.machines[s.rental->Id()].machine == s.offer.machine;
+            b.cancel = abandon = false;
+            stopIn = chance(30) ? static_cast<int>(random() % 40) : -1;
+            crashIn = chance(25) ? static_cast<int>(random() % 30) : -1;
+            try
+            {
+                switch (step == 0 ? 0 : random() % 5)
+                {
+                case 0:
+                case 1:
+                {
+                    for (auto& a : v.asks) a.second.taken = chance(30);
+                    v.asks[50] = {150, 0.3};
+                    VastStarted const s = client->Start(b.start, b.cancel, &abandon);
+                    if (s.error.kind == Kind::OpenRental)
+                    {
+                        ++refused;
+                        break;
+                    }
+                    rental = s.rental;
+                    if (!s.error)
+                    {
+                        ++started;
+                        Machine const& m = v.machines[s.rental->Id()];
+                        expect(running() == 1 && m.price <= 0.201 && m.machine == s.offer.machine, "started, but not what was asked for");
+                    }
+                    else if (!s.rental) expect(running() == 0, "Start says that nothing runs");
+                    break;
+                }
+                case 2:
+                case 3:
+                {
+                    VastLeftovers const l = client->FindLeftovers(b.cancel);
+                    if (!l.error && l.running.empty() && l.possible.empty()) expect(running() == 0, "the search says that nothing is left");
+                    if (chance(50)) break;
+                    for (auto const* list : {&l.running, &l.possible})
+                        for (VastRental const& r : *list)
+                            if (client->Destroy(r, static_cast<int64_t>(random() % 900000), &abandon).outcome == Outcome::Destroyed)
+                                expect(isGone(r), "a leftover is said to be destroyed");
+                    break;
+                }
+                default:
+                    if (rental)
+                    {
+                        if (client->Destroy(*rental, static_cast<int64_t>(random() % 900000), &abandon).outcome == Outcome::Destroyed)
+                            expect(isGone(*rental), "it is said to be destroyed");
+                        else ++open;
+                    }
+                }
+            }
+            catch (Crash const&)
+            {
+                ++crashes;
+                restart();
+            }
+            if (chance(10)) restart();
+            if (chance(20)) b.clock.ms += static_cast<int64_t>(random() % 1200000);
+            v.Clean();
+            for (auto const& [id, m] : v.machines) expect(id == kForeignId || m.letGo || b.stored.count(m.label), "a machine that is not in the journal");
         }
-        else if (!s.rental) ok = ok && v.Ours() == 0; // "nothing runs" must be true
-        b.cancel = false;
-        v.cancel = nullptr;
-        if (s.rental)
-        {
-            VastDestroyed const d = b.client.Destroy(*s.rental, static_cast<int64_t>(random() % 600000));
-            if (d.outcome == Outcome::Destroyed) ok = ok && v.Ours() == 0;
-            else ++open;
-            ok = ok && b.Accounted();
-        }
-        // The next start of the application, on a better day.
-        VastLeftovers l = b.client.FindLeftovers(b.cancel);
-        ok = ok && b.Accounted();
-        if (!l.error && l.running.empty() && l.possible.empty()) ok = ok && v.Ours() == 0;
+        // A better day: everything is found, and goes.
         v.fault = nullptr;
-        b.clock.ms += 120000;
-        l = b.client.FindLeftovers(b.cancel);
-        for (VastRental const& r : l.running) ok = b.client.Destroy(r, 600000).outcome == Outcome::Destroyed && ok;
-        // Those without a label: only one whose ID is not known, or on another machine than was rented, may stay.
-        for (VastRental const& r : l.possible)
-            if (r.Id() != 0) b.client.Destroy(r, 600000);
-        left += v.Ours();
-        for (auto const& [id, m] : v.machines)
-            ok = ok && (id == kForeignId || (m.labelNull && b.journal.entries.count(m.label) && (b.journal.entries[m.label].id == 0 || m.machine == 4242)));
-        ok = ok && b.Accounted() && v.second == 0 && v.maxOurs <= 1 && v.foreignDeletes == 0;
-        for (int64_t m : v.rentedMachines) ok = ok && m != 150 && static_cast<uint64_t>(m) != b.start.limits.ignoredByHand[0];
-        if (!ok && ++bad <= 5) std::printf("  round %d, fault rate %d %%\n", round, rate);
+        v.after = nullptr;
+        b.cancel = false;
+        restart();
+        b.clock.ms += 420000;
+        for (int i = 0; i < 2; ++i)
+        {
+            VastLeftovers const l = client->FindLeftovers(b.cancel);
+            for (auto const& [id, m] : v.machines)
+                expect(id == kForeignId || m.goneAt <= b.clock.ms || b.stored.count(m.label) || (m.letGo && m.labelNull), "a machine that the search did not find");
+            for (auto const* list : {&l.running, &l.possible})
+                for (VastRental const& r : *list)
+                    if (r.Id() != 0) client->Destroy(r, 900000);
+        }
+        v.Clean();
+        for (auto const& [id, m] : v.machines) expect(id == kForeignId || (m.labelNull && (m.machine == 4242 || m.letGo)), "a machine that cannot be destroyed");
+        expect(v.foreignDeletes == 0 && v.machines.count(kForeignId) == 1, "a foreign machine was destroyed");
+        for (int64_t m : v.rentedMachines) expect(m != 150 && static_cast<uint64_t>(m) != b.start.limits.ignoredByHand[0], "a machine that must not be rented");
+        if (!trouble.empty() && ++bad <= 5) std::printf("  round %d, fault rate %d %%: %s\n", round, rate, trouble.c_str());
     }
-    std::printf("  %d started, %d not confirmed at first, %d without a label left to the journal\n", started, open, left);
-    CHECK(bad == 0 && started > 500 && open > 100);
+    std::printf("  %d rentals (%d over a minute late), %d started, %d crashes, %d not confirmed at first, %d refused for an open entry\n", rentals, late, started,
+                crashes, open, refused);
+    CHECK(bad == 0 && started > 500 && late > 200 && crashes > 1000 && open > 100 && refused > 500);
 }

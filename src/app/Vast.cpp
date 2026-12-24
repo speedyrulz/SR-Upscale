@@ -2,8 +2,15 @@
 
 #include <cstdio>
 #ifdef _WIN32
+#include <fcntl.h>
 #include <io.h>
+#include <share.h>
+#include <stdlib.h>
+#include <sys/stat.h>
 #else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -35,13 +42,14 @@ namespace srup_app
         constexpr int64_t kPollMs = 5000;       // vast.ai refuses calls less than about 4.5 s apart
         constexpr int64_t kStartMs = 10 * 60000;
         constexpr int64_t kCleanUpMs = 5 * 60000;
-        constexpr int64_t kSettleS = 60;        // a new machine may not show up at once: "gone" does not count before
+        constexpr int64_t kShowMs = 60000;      // until then a new machine is expected to show up
+        constexpr int64_t kSettleS = 600;       // but it may be this late: only then does "no such machine" count for it
         constexpr int64_t kPossibleS = 3600;    // of complete lists without its label, and a possible machine never was
+        constexpr int64_t kPossibleLooks = 3;   // at least so many of them
+        constexpr int64_t kDeletedLooks = 2;    // without a machine that was not seen, after its DELETE was accepted
         constexpr int kRentTries = 3;
         constexpr int kInARow = 3;              // bad readings that count
         constexpr char kProduct[] = "srup-";    // every machine of the application
-
-        std::atomic<bool> const kNever{false};
 
         VastError Failed(Kind kind, std::string text = {}, int status = 0) { return {kind, status, std::move(text)}; }
 
@@ -218,32 +226,52 @@ namespace srup_app
             return std::fclose(f) == 0 && ok;
         }
 
+        enum class FileRead { Ok, Missing, TooLarge, Failed };
+
         // A plain file of at most `limit` bytes.
-        bool ReadAll(fs::path const& path, size_t limit, std::string& out, char const*& why)
+        FileRead ReadAll(fs::path const& path, size_t limit, std::string& out)
         {
             std::error_code ec;
             out.clear();
-            why = "it cannot be read";
-            if (!fs::is_regular_file(path, ec) || ec)
-            {
-                why = "there is no such file";
-                return false;
-            }
+            if (!fs::is_regular_file(path, ec) || ec) return FileRead::Missing;
             std::ifstream in(path, std::ios::binary);
-            if (!in) return false;
+            if (!in) return FileRead::Failed;
             char buffer[65536];
             while (in.read(buffer, sizeof(buffer)) || in.gcount() > 0)
             {
                 out.append(buffer, static_cast<size_t>(in.gcount()));
-                if (out.size() > limit)
-                {
-                    why = "it is too large";
-                    return false;
-                }
+                if (out.size() > limit) return FileRead::TooLarge;
             }
-            if (!in.eof() || in.bad()) return false;
+            if (!in.eof() || in.bad()) return FileRead::Failed;
             auto const size = fs::file_size(path, ec);
-            return !ec && size == out.size();
+            return !ec && size == out.size() ? FileRead::Ok : FileRead::Failed;
+        }
+
+        // Opens a file that no other process can have open meanwhile, also not one started from here. The system lets go
+        // of it when this process ends, however it ends.
+        int LockFile(fs::path const& path, bool& inUse)
+        {
+            int file = -1;
+#ifdef _WIN32
+            inUse = false;
+            if (_wsopen_s(&file, path.c_str(), _O_RDWR | _O_CREAT | _O_NOINHERIT, _SH_DENYRW, _S_IREAD | _S_IWRITE) != 0)
+            {
+                unsigned long error = 0;
+                _get_doserrno(&error);
+                inUse = error == 32; // ERROR_SHARING_VIOLATION
+                return -1;
+            }
+#else
+            file = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+            inUse = file >= 0 && flock(file, LOCK_EX | LOCK_NB) != 0;
+            if (inUse)
+            {
+                inUse = errno == EWOULDBLOCK;
+                close(file);
+                return -1;
+            }
+#endif
+            return file;
         }
 
         bool IsHex(std::string_view text)
@@ -306,42 +334,50 @@ namespace srup_app
     bool ReadVastIgnored(std::string_view bytes, std::vector<uint64_t>& ids)
     {
         ids.clear();
-        // The text with only what matters left: digits, ' ' for what may separate thousands, 'x' for the rest.
+        // The text with only what matters left: digits, ' ' for what may stand between groups of them, '~' for what cannot be
+        // seen, 'x' for the rest.
         std::string text;
-        auto const isDigit = [](unsigned c) { return c >= '0' && c <= '9'; };
-        auto const separates = [](unsigned c) {
-            return c == ',' || c == '.' || c == ' ' || c == '\'' || c == 0xA0 || c == 0x2009 || c == 0x2019 || c == 0x202F;
+        auto const add = [&](uint32_t c) {
+            if (c >= '0' && c <= '9') text += static_cast<char>(c);
+            else if (c >= 0xFF10 && c <= 0xFF19) text += static_cast<char>(c - 0xFF10 + '0'); // full width
+            else if (c == 0xAD || (c >= 0x200B && c <= 0x200F) || c == 0x2060 || c == 0xFEFF) text += '~';
+            else if (c == ',' || c == '.' || c == ' ' || c == '_' || c == '\'' || c == '`' || c == 0x91 || c == 0x92 || c == 0xA0 || c == 0xB4 ||
+                     c == 0xB7 || c == 0x2BC || c == 0x66C || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2018 || c == 0x2019 ||
+                     c == 0x202F || c == 0x2032 || c == 0x205F || c == 0x3000 || c == 0xFF07 || c == 0xFF0C || c == 0xFF0E || c == 0xFF3F)
+                text += ' ';
+            else text += 'x';
         };
-        auto const add = [&](unsigned c) { text += isDigit(c) ? static_cast<char>(c) : separates(c) ? ' ' : 'x'; };
-        auto const at = [&](size_t i) { return i < bytes.size() ? static_cast<unsigned>(static_cast<unsigned char>(bytes[i])) : 0u; };
+        auto const at = [&](size_t i) { return i < bytes.size() ? static_cast<uint32_t>(static_cast<unsigned char>(bytes[i])) : 0u; };
         bool const little = at(0) == 0xFF && at(1) == 0xFE, big = at(0) == 0xFE && at(1) == 0xFF;
         if (little || big)
         {
             if (bytes.size() % 2 != 0) return false;
             for (size_t i = 2; i < bytes.size(); i += 2)
             {
-                unsigned const c = little ? at(i) | at(i + 1) << 8 : at(i) << 8 | at(i + 1);
+                uint32_t const c = little ? at(i) | at(i + 1) << 8 : at(i) << 8 | at(i + 1);
                 if (c == 0) return false; // UTF-32, or not text
                 add(c);
             }
         }
         else
         {
-            for (size_t i = 0; i < bytes.size(); ++i)
+            for (size_t i = 0; i < bytes.size();)
             {
-                unsigned const c = at(i);
+                uint32_t c = at(i);
                 if (c == 0) return false; // UTF-16 without its mark, or not text
-                if (c == 0xC2 && at(i + 1) == 0xA0) continue; // the next byte is the separator
-                if (c == 0xE2 && at(i + 1) == 0x80 && (at(i + 2) == 0x89 || at(i + 2) == 0x99 || at(i + 2) == 0xAF))
-                {
-                    text += ' ';
-                    i += 2;
-                    continue;
-                }
+                // A byte that does not begin a UTF-8 character is one of another code page.
+                size_t const more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC2 ? 1 : 0;
+                uint32_t whole = c & (0x3Fu >> more);
+                size_t k = 1;
+                for (; k <= more && (at(i + k) & 0xC0) == 0x80; ++k) whole = whole << 6 | (at(i + k) & 0x3F);
+                if (more != 0 && k > more) c = whole;
+                else k = 1;
                 add(c);
+                i += k;
             }
         }
 
+        auto const isDigit = [](char c) { return c >= '0' && c <= '9'; };
         auto const keep = [&](std::string_view digits) {
             uint64_t v = 0;
             auto const r = std::from_chars(digits.data(), digits.data() + digits.size(), v);
@@ -351,30 +387,42 @@ namespace srup_app
         {
             size_t begin, size;
         };
-        std::vector<Run> chain; // runs of digits, each one separator from the next
-        for (size_t i = 0; i < text.size();)
-        {
-            if (!isDigit(static_cast<unsigned char>(text[i])))
+        auto const scan = [&] {
+            std::vector<Run> chain; // runs of digits, each one separator from the next
+            for (size_t i = 0; i < text.size();)
             {
-                ++i;
-                continue;
-            }
-            size_t end = i;
-            while (end < text.size() && isDigit(static_cast<unsigned char>(text[end]))) ++end;
-            keep(std::string_view(text).substr(i, end - i));
-            if (!chain.empty() && !(chain.back().begin + chain.back().size + 1 == i && text[i - 1] == ' ')) chain.clear();
-            chain.push_back({i, end - i});
-            if (end - i == 3)
-            {
-                std::string joined = text.substr(i, 3);
-                for (size_t k = chain.size() - 1; k-- > 0 && chain[k].size <= 3 && joined.size() < 18;)
+                if (!isDigit(text[i]))
                 {
-                    joined.insert(0, text, chain[k].begin, chain[k].size);
-                    keep(joined);
-                    if (chain[k].size != 3) break;
+                    ++i;
+                    continue;
                 }
+                size_t end = i;
+                while (end < text.size() && isDigit(text[end])) ++end;
+                keep(std::string_view(text).substr(i, end - i));
+                if (!chain.empty() && !(chain.back().begin + chain.back().size + 1 == i && text[i - 1] == ' ')) chain.clear();
+                chain.push_back({i, end - i});
+                if (end - i == 2 || end - i == 3)
+                {
+                    std::string joined = text.substr(i, end - i);
+                    for (size_t k = chain.size() - 1; k-- > 0 && chain[k].size <= 3 && joined.size() < 18;)
+                    {
+                        joined.insert(0, text, chain[k].begin, chain[k].size);
+                        keep(joined);
+                        if (chain[k].size == 1) break;
+                    }
+                }
+                i = end;
             }
-            i = end;
+        };
+        // What cannot be seen may be inside a number or stand between two.
+        std::string const all = text;
+        std::erase(text, '~');
+        scan();
+        if (text.size() != all.size())
+        {
+            text = all;
+            std::replace(text.begin(), text.end(), '~', ' ');
+            scan();
         }
         std::sort(ids.begin(), ids.end());
         ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
@@ -387,8 +435,11 @@ namespace srup_app
         if (!limits.ignoredFile.empty())
         {
             std::string text;
-            char const* why = nullptr;
-            if (!ReadAll(limits.ignoredFile, kIgnoredFileLimit, text, why)) return Failed(Kind::IgnoredList, why);
+            FileRead const read = ReadAll(limits.ignoredFile, kIgnoredFileLimit, text);
+            if (read != FileRead::Ok)
+                return Failed(Kind::IgnoredList, read == FileRead::Missing    ? "there is no such file"
+                                                 : read == FileRead::TooLarge ? "it is too large"
+                                                                              : "it cannot be read");
             if (!ReadVastIgnored(text, ids))
             {
                 ids.clear();
@@ -529,31 +580,40 @@ namespace srup_app
         fs::copy_file(file, copy, fs::copy_options::overwrite_existing, ec);
     }
 
-    bool VastJournal::Open()
+    VastJournal::~VastJournal()
     {
-        if (!m_install.empty()) return true;
+        if (m_lock < 0) return;
+#ifdef _WIN32
+        _close(m_lock);
+#else
+        close(m_lock);
+#endif
+    }
+
+    VastError VastJournal::Open()
+    {
+        if (!m_install.empty()) return {};
         std::error_code ec;
         fs::create_directories(m_folder, ec);
+        if (bool inUse = false; m_lock < 0 && (m_lock = LockFile(m_folder / "lock", inUse)) < 0) return Failed(inUse ? Kind::InUse : Kind::Journal);
         fs::path const file = m_folder / "install-id";
-        auto const status = fs::status(file, ec);
-        if (status.type() != fs::file_type::not_found)
+        if (fs::status(file, ec).type() != fs::file_type::not_found)
         {
             std::string text;
-            char const* why = nullptr;
-            if (!ReadAll(file, 4096, text, why)) return false; // there, but perhaps only in use: no new ID over it
+            if (ReadAll(file, 4096, text) != FileRead::Ok) return Failed(Kind::Journal); // it may only be in use: no new ID over it
             std::string_view const id = Trimmed(text);
             if (id.size() == 16 && IsHex(id))
             {
                 m_install = std::string(id);
-                return true;
+                return {};
             }
             // Machines with the old ID are still found by their entries here, or listed as from elsewhere.
             SetAside(file);
         }
         std::string const id = RandomHex16();
-        if (!WriteDurably(file, id + "\n")) return false;
+        if (!WriteDurably(file, id + "\n")) return Failed(Kind::Journal);
         m_install = id;
-        return true;
+        return {};
     }
 
     std::string VastJournal::NewLabel() const { return kProduct + m_install + "-" + RandomHex16(); }
@@ -577,15 +637,25 @@ namespace srup_app
             for (auto const c : stem.native()) e.label += c > 0x20 && c < 0x7F ? static_cast<char>(c) : '?';
             if (!IsLabel(e.label)) continue;
             std::string text, label;
-            char const* why = nullptr;
-            std::optional<Json> json;
-            if (ReadAll(file, 65536, text, why)) json = Parse(text);
-            VastEntry read = e;
-            if (json && Get(*json, "label", label) && label == e.label && Get(*json, "offer", read.offer) && Get(*json, "machine", read.machine) &&
-                Get(*json, "price", read.perHour) && Get(*json, "time", read.time) && Get(*json, "instance", read.id) &&
-                Get(*json, "missing_since", read.missingSince))
-                e = read;
-            else SetAside(file); // the name is enough to look for the machine
+            FileRead const done = ReadAll(file, 65536, text);
+            // In use or out of reach for the moment: what it says is still worth keeping.
+            e.unreadable = done == FileRead::Failed || done == FileRead::Missing;
+            if (!e.unreadable)
+            {
+                auto const json = done == FileRead::Ok ? Parse(text) : std::nullopt;
+                VastEntry read = e;
+                int64_t seen = 0, deleted = 0;
+                if (json && Get(*json, "label", label) && label == e.label && Get(*json, "offer", read.offer) && Get(*json, "machine", read.machine) &&
+                    Get(*json, "price", read.perHour) && Get(*json, "time", read.time) && Get(*json, "instance", read.id) &&
+                    Get(*json, "instance_time", read.idTime) && Get(*json, "seen", seen) && Get(*json, "deleted", deleted) &&
+                    Get(*json, "looks", read.looks) && Get(*json, "missing_since", read.missingSince))
+                {
+                    e = read;
+                    e.seen = seen != 0;
+                    e.deleted = deleted != 0;
+                }
+                else SetAside(file); // the name is enough to look for the machine
+            }
             entries.push_back(std::move(e));
         }
         if (ec) entries.clear();
@@ -595,11 +665,12 @@ namespace srup_app
 
     bool VastJournal::Save(VastEntry const& e)
     {
-        if (!IsLabel(e.label)) return false;
+        if (!IsLabel(e.label) || e.unreadable) return false;
+        auto const number = [](char const* name, int64_t v) { return std::string(", \"") + name + "\": " + std::to_string(v); };
         return WriteDurably(m_folder / (e.label + ".json"),
-                            "{\"label\": " + Quoted(e.label) + ", \"offer\": " + std::to_string(e.offer) + ", \"machine\": " + std::to_string(e.machine) +
-                                ", \"price\": " + Number(e.perHour) + ", \"time\": " + std::to_string(e.time) + ", \"instance\": " + std::to_string(e.id) +
-                                ", \"missing_since\": " + std::to_string(e.missingSince) + "}\n");
+                            "{\"label\": " + Quoted(e.label) + number("offer", e.offer) + number("machine", e.machine) + ", \"price\": " + Number(e.perHour) +
+                                number("time", e.time) + number("instance", e.id) + number("instance_time", e.idTime) + number("seen", e.seen) +
+                                number("deleted", e.deleted) + number("looks", e.looks) + number("missing_since", e.missingSince) + "}\n");
     }
 
     bool VastJournal::Close(std::string const& label)
@@ -656,7 +727,7 @@ namespace srup_app
         return true;
     }
 
-    bool VastClient::Wait(int64_t ms, std::atomic<bool> const& cancel)
+    bool VastClient::Wait(int64_t ms, VastStop const& cancel)
     {
         for (int64_t const end = m_clock.NowMs() + ms;;)
         {
@@ -668,16 +739,17 @@ namespace srup_app
     }
 
     // A call that is sent again when vast.ai says that it was too early: such a call was not carried out.
-    VastReply VastClient::CallPaced(char const* method, std::string const& path, std::string const& body, std::atomic<bool> const& cancel)
+    VastReply VastClient::CallPaced(char const* method, std::string const& path, std::string const& body, VastStop const& cancel)
     {
         for (int64_t pause = kPollMs;; pause *= 2)
         {
+            if (cancel) return {}; // not sent
             VastReply r = m_transport.Call(method, path, body, cancel);
             if (r.state != VastReply::State::Answered || r.status != 429 || pause > 8 * kPollMs || !Wait(pause, cancel)) return r;
         }
     }
 
-    VastClient::Look VastClient::LookAt(int64_t id, Instance& instance, VastError& error, std::atomic<bool> const& cancel)
+    VastClient::Look VastClient::LookAt(int64_t id, Instance& instance, VastError& error, VastStop const& cancel)
     {
         VastReply const r = CallPaced("GET", InstancePath(id), {}, cancel);
         auto const json = Parse(r.body);
@@ -697,7 +769,7 @@ namespace srup_app
     }
 
     // Every instance of the account, or an error: a part of the list is never returned as the whole.
-    VastError VastClient::List(std::vector<Instance>& all, std::atomic<bool> const& cancel)
+    VastError VastClient::List(std::vector<Instance>& all, VastStop const& cancel)
     {
         all.clear();
         std::vector<std::string> tokens;
@@ -726,7 +798,7 @@ namespace srup_app
         return Failed(Kind::BadReply, "the list does not end");
     }
 
-    VastError VastClient::TestKey(VastAccount& account, std::atomic<bool> const& cancel)
+    VastError VastClient::TestKey(VastAccount& account, VastStop const& cancel)
     {
         account = {};
         VastReply r = CallPaced("GET", "/api/v0/users/current/", {}, cancel);
@@ -746,7 +818,7 @@ namespace srup_app
         return cancel ? Failed(Kind::Cancelled) : error;
     }
 
-    VastError VastClient::Search(VastNeeds const& needs, VastLimits const& limits, std::vector<VastOffer>& offers, std::atomic<bool> const& cancel)
+    VastError VastClient::Search(VastNeeds const& needs, VastLimits const& limits, std::vector<VastOffer>& offers, VastStop const& cancel)
     {
         offers.clear();
         if (needs.gpuRamMiB <= 0 || needs.diskGb <= 0 || needs.maxMinutes <= 0) return Failed(Kind::BadRequest, "needs");
@@ -775,12 +847,55 @@ namespace srup_app
         return ReadVastOffers(r.body, needs, limits, ignored, offers) ? VastError{} : Failed(Kind::BadReply, {}, r.status);
     }
 
+    VastClient::Owner VastClient::OwnerOf(Instance const& i, VastEntry const& e)
+    {
+        if (i.label) return *i.label == e.label ? Owner::Ours : Owner::Foreign;
+        // No label at all does not say that it is someone else's: the ID was ours, and on the machine rented it is ours.
+        return i.machine != 0 && i.machine == e.machine ? Owner::Ours : Owner::NotSaid;
+    }
+
+    void VastClient::SetId(VastEntry& e, int64_t id)
+    {
+        if (e.id == id) return;
+        ForgetId(e);
+        e.id = id;
+        e.idTime = m_clock.UnixSeconds();
+        m_journal.KnowFrom(e.label, m_clock.NowMs());
+    }
+
+    void VastClient::ForgetId(VastEntry& e)
+    {
+        e.id = e.idTime = e.looks = e.missingSince = 0;
+        e.seen = e.deleted = false;
+    }
+
+    // Whether a machine that the server has never shown would have shown up by now. The wall clock may have been put
+    // forward, so the time since this process knows of it must be long enough too.
+    bool VastClient::Settled(VastEntry const& e)
+    {
+        int64_t const now = m_clock.NowMs();
+        return m_clock.UnixSeconds() - e.idTime >= kSettleS && now - m_journal.KnownSince(e.label, now) >= kSettleS * 1000;
+    }
+
     // ---- the client: renting -------------------------------------------------------------------------------------
+
+    // The caller's code: whatever it throws must not leave a machine behind.
+    static void Tell(VastStart const& request, VastEvent const& event)
+    {
+        if (!request.events) return;
+        try
+        {
+            request.events(event);
+        }
+        catch (...)
+        {
+        }
+    }
 
     // Rents the first candidate that can be had, from `next` on, but not on the machine `avoid`. Without an error `rental`
     // is a machine of ours. With one, it is a machine that runs (it has an ID) or may exist (it has none), or it is empty.
     VastError VastClient::Rent(VastStart const& request, size_t& next, int64_t avoid, std::optional<VastRental>& rental, VastOffer& offer,
-                               std::atomic<bool> const& cancel)
+                               VastStop const& cancel, VastStop const& abandon)
     {
         rental.reset();
         VastError last = Failed(Kind::NoOffer);
@@ -798,6 +913,7 @@ namespace srup_app
             std::string const body = "{\"image\":" + Quoted(request.image) + ",\"disk\":" + std::to_string(offer.diskGb) +
                                      ",\"runtype\":\"ssh_direct\",\"onstart\":" + Quoted(script) + ",\"label\":" + Quoted(asked.Label()) +
                                      ",\"target_state\":\"running\",\"cancel_unavail\":true}";
+            Tell(request, {VastEvent::Kind::Renting, offer});
             VastReply r;
             bool sent = false;
             for (int64_t pause = kPollMs;; pause *= 2)
@@ -806,7 +922,9 @@ namespace srup_app
                 std::vector<uint64_t> ignored;
                 VastError stop = LoadVastIgnored(request.limits, ignored);
                 bool const skip = !stop && IsIgnored(ignored, offer.machine);
-                if (!stop && !skip && !sent && !m_journal.Save(asked.m_entry)) stop = Failed(Kind::Journal);
+                asked.m_entry.time = m_clock.UnixSeconds();
+                asked.m_askedMs = m_clock.NowMs();
+                if (!stop && !skip && !m_journal.Save(asked.m_entry)) stop = Failed(Kind::Journal);
                 if (!stop && cancel) stop = Failed(Kind::Cancelled);
                 if (stop || skip)
                 {
@@ -829,7 +947,7 @@ namespace srup_app
             int64_t id = 0;
             if (!error && Is(*json, "success", true) && Get(*json, "new_contract", id) && id > 0)
             {
-                asked.m_entry.id = id;
+                SetId(asked.m_entry, id);
                 asked.m_ownReply = true;
                 m_journal.Save(asked.m_entry); // if this fails, the label alone still finds it
                 rental = asked;
@@ -855,7 +973,8 @@ namespace srup_app
             }
 
             // Anything else may have rented it. Never ask for another one now: look for the label.
-            VastError const found = FindUnclear(asked);
+            m_journal.KnowFrom(asked.Label(), m_clock.NowMs());
+            VastError const found = FindUnclear(asked, abandon);
             rental = asked;
             if (cancel) return Failed(Kind::Cancelled);
             return found ? Failed(Kind::Unclear, error ? error.text : std::string(), error.status) : VastError{};
@@ -863,31 +982,32 @@ namespace srup_app
         return last;
     }
 
-    // Looks for a rental whose request got no clear answer. Without an error it is there, and has its ID. Not to be
-    // cancelled: what may have been rented must be found to be destroyed.
-    VastError VastClient::FindUnclear(VastRental& rental)
+    // Looks for a rental whose request got no clear answer. Without an error it is there, and has its ID. A cancel does
+    // not end it: what may have been rented must be found to be destroyed.
+    VastError VastClient::FindUnclear(VastRental& rental, VastStop const& abandon)
     {
         for (int64_t pause : {5, 5, 10, 20, 30, 30})
         {
-            Wait(pause * 1000, kNever);
+            if (!Wait(pause * 1000, abandon)) break;
             std::vector<Instance> all;
-            if (List(all, kNever)) continue;
+            if (List(all, abandon)) continue;
             int found = 0;
             for (Instance const& i : all)
                 if (i.label == rental.Label())
                 {
-                    rental.m_entry.id = i.id;
+                    SetId(rental.m_entry, i.id);
                     ++found;
                 }
             if (found == 0) continue;
-            rental.m_seen = true;
+            rental.m_entry.seen = true;
             m_journal.Save(rental.m_entry);
             return found == 1 ? VastError{} : Failed(Kind::Unclear); // with two of them, all are destroyed by their label
         }
         return Failed(Kind::Unclear);
     }
 
-    VastError VastClient::WaitUntilReady(VastStart const& request, VastRental& rental, std::vector<VastSsh>& ssh, std::atomic<bool> const& cancel)
+    VastError VastClient::WaitUntilReady(VastStart const& request, VastRental& rental, VastOffer& offer, std::vector<VastSsh>& ssh,
+                                         VastStop const& cancel)
     {
         int64_t const start = m_clock.NowMs();
         std::string const keyBody = "{\"ssh_key\":" + Quoted(Trimmed(request.sshPublicKey)) + "}";
@@ -914,13 +1034,19 @@ namespace srup_app
             keyless = 0;
             if (look == Look::Gone)
             {
-                if (rental.m_seen || elapsed >= kSettleS * 1000) return Failed(Kind::StartFailed, "the machine is gone");
+                if (rental.m_entry.seen || elapsed >= kShowMs) return Failed(Kind::StartFailed, "the machine is gone");
                 continue;
             }
             // A field that is not there yet is waited for; one that is wrong ends it.
+            if (i.label && *i.label != rental.Label()) return Failed(Kind::WrongMachine, "label");
+            if (!rental.m_entry.seen)
+            {
+                rental.m_entry.seen = true;
+                m_journal.Save(rental.m_entry);
+            }
+            Tell(request, {VastEvent::Kind::Waiting, offer, &rental, m_clock.UnixSeconds(), i.message.empty() ? i.status : i.message});
             if (!i.label) continue;
-            if (*i.label != rental.Label()) return Failed(Kind::WrongMachine, "label");
-            rental.m_seen = true;
+            if (i.perHour) offer.perHour = *i.perHour; // what it really costs
             if (i.machine != 0 && i.machine != rental.Machine()) return Failed(Kind::WrongMachine, "machine");
             if (i.perHour && !(*i.perHour <= highest)) return Failed(Kind::PriceChanged, Number(*i.perHour));
             bool const runs = i.status == "running";
@@ -950,8 +1076,9 @@ namespace srup_app
         }
     }
 
-    VastStarted VastClient::Start(VastStart const& request, std::atomic<bool> const& cancel)
+    VastStarted VastClient::Start(VastStart const& request, std::atomic<bool> const& cancelled, std::atomic<bool> const* abandoned)
     {
+        VastStop const cancel(&cancelled, abandoned), abandon(abandoned, nullptr);
         VastStarted result;
         auto const fail = [&](VastError error) {
             result.error = std::move(error);
@@ -968,7 +1095,8 @@ namespace srup_app
         if (!(request.confirmedTotal > 0) || !(request.confirmedTotal <= request.limits.maxPerRun)) return fail(Failed(Kind::BadRequest, "total"));
 
         std::vector<VastEntry> open;
-        if (!m_journal.Open() || !m_journal.Entries(open)) return fail(Failed(Kind::Journal));
+        if (VastError const e = m_journal.Open()) return fail(e);
+        if (!m_journal.Entries(open)) return fail(Failed(Kind::Journal));
         if (!open.empty() && !request.despiteOpenRental) return fail(Failed(Kind::OpenRental));
 
         size_t next = 0;
@@ -976,9 +1104,11 @@ namespace srup_app
         VastError last;
         for (int machine = 0; machine < std::max(request.machines, 1); ++machine)
         {
+            if (last) Tell(request, {VastEvent::Kind::TryingAnother, result.offer});
             std::optional<VastRental> rental;
-            VastError error = Rent(request, next, avoid, rental, result.offer, cancel);
-            if (!error) error = WaitUntilReady(request, *rental, result.ssh, cancel);
+            VastError error = Rent(request, next, avoid, rental, result.offer, cancel, abandon);
+            if (rental && rental->Id() != 0) Tell(request, {VastEvent::Kind::Rented, result.offer, &*rental, rental->Since()});
+            if (!error) error = WaitUntilReady(request, *rental, result.offer, result.ssh, cancel);
             if (!error)
             {
                 result.rental = rental;
@@ -986,16 +1116,23 @@ namespace srup_app
             }
             if (!rental) return fail(error.kind == Kind::NoOffer && last ? last : error);
             // With no ID there is nothing to destroy: the journal keeps the label, and the next search looks again.
-            auto const outcome = rental->Id() == 0 ? VastDestroyed::Outcome::NotConfirmed : Destroy(*rental, kCleanUpMs).outcome;
-            if (outcome != VastDestroyed::Outcome::Destroyed)
+            VastDestroyed destroyed;
+            if (rental->Id() != 0)
             {
-                if (outcome == VastDestroyed::Outcome::NotOurs) rental->m_entry.id = 0;
+                Tell(request, {VastEvent::Kind::Destroying, result.offer, &*rental});
+                destroyed = Remove(*rental, kCleanUpMs, abandon);
+            }
+            if (destroyed.outcome != VastDestroyed::Outcome::Destroyed)
+            {
                 result.rental = rental;
                 return fail(error);
             }
+            result.earlier.push_back({result.offer, static_cast<double>(m_clock.NowMs() - rental->m_askedMs) / 1000});
             last = error;
             avoid = rental->Machine();
-            if (error.kind != Kind::StartTimeout && error.kind != Kind::StartFailed) break;
+            // Another one only when this one was there and is gone. One that was never shown may still turn up, even when the
+            // server has accepted to destroy it.
+            if (!rental->m_entry.seen || (error.kind != Kind::StartTimeout && error.kind != Kind::StartFailed)) break;
         }
         return fail(last);
     }
@@ -1004,20 +1141,50 @@ namespace srup_app
 
     VastDestroyed VastClient::Destroy(VastRental const& given, int64_t forMs, std::atomic<bool> const* abandon)
     {
-        VastDestroyed result;
-        std::atomic<bool> const& stop = abandon ? *abandon : kNever;
         VastRental rental = given;
-        int64_t const start = m_clock.NowMs();
-        bool labelRead = false; // the server has shown our label on this ID
-        bool foreign = false;   // the ID we had is a machine with another label
-        m_journal.Save(rental.m_entry); // a leftover that was found only by its label is not in there yet
+        std::vector<VastEntry> entries;
+        if (VastError const e = m_journal.Open()) return {VastDestroyed::Outcome::NotConfirmed, e};
+        // The journal may know more by now than the caller's copy.
+        if (m_journal.Entries(entries))
+        {
+            for (VastEntry const& e : entries)
+                if (e.label == rental.Label())
+                {
+                    if (e.id != 0) rental.m_entry = e;
+                    rental.m_entry.unreadable = e.unreadable;
+                }
+            m_journal.Save(rental.m_entry);
+        }
+        return Remove(rental, forMs, {abandon, nullptr});
+    }
 
-        // The only place that destroys: the label read last on this ID was ours, or it has none and is the machine that was
-        // rented, or the ID is from our own request and the server cannot be read.
+    VastDestroyed VastClient::Remove(VastRental& rental, int64_t forMs, VastStop const& stop)
+    {
+        VastDestroyed result;
+        VastEntry& entry = rental.m_entry;
+        int64_t const start = m_clock.NowMs();
+        bool ownerRead = false; // the server has shown that the machine with this ID is ours
+        bool foreign = false;   // the ID we had is a machine with another label
+
+        // The only place that destroys. The server has said that the machine with this ID is ours, or cannot be read and
+        // the ID is from our own request, or it has never shown the machine: then the ID can be from nowhere else.
         auto const destroy = [&] {
-            VastReply const r = CallPaced("DELETE", InstancePath(rental.Id()), "{}", stop);
+            VastReply const r = CallPaced("DELETE", InstancePath(entry.id), "{}", stop);
             auto const json = Parse(r.body);
-            if (VastError const e = ErrorOf(r, json ? &*json : nullptr); e && e.kind != Kind::NotFound) result.last = e;
+            VastError const e = ErrorOf(r, json ? &*json : nullptr);
+            if (e && e.kind != Kind::NotFound) result.last = e;
+            if (!e && !entry.deleted && !Is(*json, "success", false))
+            {
+                entry.deleted = true;
+                entry.looks = 0;
+                m_journal.Save(entry);
+            }
+        };
+        auto const gone = [&](bool byTime) {
+            m_journal.Close(entry.label);
+            result.outcome = VastDestroyed::Outcome::Destroyed;
+            result.byTime = byTime;
+            return result;
         };
 
         static constexpr int64_t pauses[] = {5, 5, 5, 10, 10, 20, 30};
@@ -1026,39 +1193,38 @@ namespace srup_app
             if (round > 0 && (m_clock.NowMs() - start >= forMs || !Wait(pauses[std::min(round, std::size(pauses)) - 1] * 1000, stop))) return result;
             if (stop) return result;
 
-            if (rental.Id() != 0)
+            if (entry.id != 0)
             {
                 Instance i;
                 VastError error;
-                Look const look = LookAt(rental.Id(), i, error, stop);
+                Look const look = LookAt(entry.id, i, error, stop);
                 if (look == Look::Unreadable)
                 {
                     result.last = error;
-                    if (labelRead || rental.m_ownReply) destroy();
+                    if (ownerRead || rental.m_ownReply || !entry.seen) destroy();
                     continue;
                 }
                 if (look == Look::Present)
                 {
-                    rental.m_seen = true;
+                    Owner const owner = OwnerOf(i, entry);
                     rental.m_ownReply = false; // from here on the label decides
-                    labelRead = i.label == rental.Label();
-                    // No label at all does not say that it is someone else's: the ID was ours, and so is the machine then.
-                    if (labelRead || (!i.label && i.machine != 0 && i.machine == rental.Machine()))
+                    ownerRead = owner == Owner::Ours;
+                    if (owner != Owner::Foreign)
                     {
-                        destroy();
-                        continue;
-                    }
-                    if (!i.label)
-                    {
-                        result.last = Failed(Kind::WrongMachine, "no label");
+                        if (!entry.seen)
+                        {
+                            entry.seen = true;
+                            m_journal.Save(entry);
+                        }
+                        if (ownerRead) destroy();
+                        else result.last = Failed(Kind::WrongMachine, "no label");
                         continue;
                     }
                     // Someone else's machine. Ours, if there is one, has our label.
                     result.last = Failed(Kind::WrongMachine, "label");
                     foreign = true;
-                    rental.m_entry.id = 0;
-                    rental.m_entry.missingSince = 0;
-                    m_journal.Save(rental.m_entry);
+                    ForgetId(entry);
+                    m_journal.Save(entry);
                 }
             }
 
@@ -1069,40 +1235,70 @@ namespace srup_app
                 result.last = e;
                 continue;
             }
-            auto const ours = std::find_if(all.begin(), all.end(), [&](Instance const& i) { return i.label == rental.Label(); });
+            auto const ours = std::find_if(all.begin(), all.end(), [&](Instance const& i) { return i.label == entry.label; });
             if (ours != all.end())
             {
-                rental.m_entry.id = ours->id;
-                rental.m_seen = labelRead = true;
-                m_journal.Save(rental.m_entry);
+                SetId(entry, ours->id);
+                entry.seen = ownerRead = true;
+                m_journal.Save(entry);
                 destroy();
                 continue;
             }
-            if (rental.Id() == 0)
+            if (entry.id == 0)
             {
                 if (!foreign) continue;
                 result.outcome = VastDestroyed::Outcome::NotOurs;
                 return result;
             }
-            if (std::any_of(all.begin(), all.end(), [&](Instance const& i) { return i.id == rental.Id(); })) continue;
-            // A machine that was never seen may only be late to show up.
-            if (!rental.m_seen && m_clock.NowMs() - start < kSettleS * 1000 && m_clock.UnixSeconds() - rental.Since() < kSettleS) continue;
-            m_journal.Close(rental.Label());
-            result.outcome = VastDestroyed::Outcome::Destroyed;
-            return result;
+            if (std::any_of(all.begin(), all.end(), [&](Instance const& i) { return i.id == entry.id; })) continue;
+            if (entry.seen) return gone(false);
+            // A machine that was never seen may only be late to show up: it is destroyed by its ID all the same, and
+            // again, until the server has accepted that and still does not show it, or enough time has passed.
+            if (entry.deleted && ++entry.looks >= kDeletedLooks) return gone(false);
+            if (Settled(entry)) return gone(true);
+            destroy();
         }
     }
 
-    VastLeftovers VastClient::FindLeftovers(std::atomic<bool> const& cancel)
+    VastCheck VastClient::Check(VastRental const& rental, VastStop const& cancel)
+    {
+        VastCheck result;
+        Instance i;
+        if (rental.Id() == 0) result.error = Failed(Kind::Unclear);
+        else if (Look const look = LookAt(rental.Id(), i, result.error, cancel); look == Look::Gone)
+        {
+            if (rental.m_entry.seen) result.state = VastCheck::State::Gone;
+            else result.error = Failed(Kind::NotFound); // perhaps not yet there
+        }
+        else if (look == Look::Present)
+        {
+            if (Owner const owner = OwnerOf(i, rental.m_entry); owner != Owner::Ours)
+                result.error = Failed(Kind::WrongMachine, owner == Owner::Foreign ? "label" : "no label");
+            else result.state = i.status == "running" ? VastCheck::State::Running : VastCheck::State::NotRunning;
+            result.status = CleanText(i.status);
+            result.message = i.message;
+        }
+        else if (cancel) result.error = Failed(Kind::Cancelled);
+        return result;
+    }
+
+    VastLeftovers VastClient::FindLeftovers(VastStop const& cancel)
     {
         VastLeftovers result;
         std::vector<VastEntry> entries;
-        bool const journal = m_journal.Open() && m_journal.Entries(entries);
+        VastError journal = m_journal.Open();
+        if (journal.kind == Kind::InUse) // the machines are the other copy's business
+        {
+            result.error = journal;
+            return result;
+        }
+        if (!journal && !m_journal.Entries(entries)) journal = Failed(Kind::Journal);
         std::vector<Instance> all;
         result.error = List(all, cancel);
         if (cancel) result.error = Failed(Kind::Cancelled);
         bool const complete = !result.error;
-        if (complete && !journal) result.error = Failed(Kind::Journal);
+        if (complete) result.error = journal;
+        int64_t const now = m_clock.UnixSeconds();
 
         // What the list shows, also when it broke off.
         for (Instance const& i : all)
@@ -1114,52 +1310,56 @@ namespace srup_app
                 if (i.label->starts_with(kProduct)) result.elsewhere.push_back({i.id, CleanText(*i.label)});
                 continue;
             }
-            VastRental r(entry != entries.end() ? *entry : VastEntry{*i.label, 0, i.machine, i.perHour.value_or(0), 0});
-            r.m_entry.id = i.id;
-            r.m_entry.missingSince = 0;
-            r.m_seen = true;
-            if (entry != entries.end()) m_journal.Save(r.m_entry);
+            VastRental r(entry != entries.end() ? *entry : VastEntry{*i.label, 0, i.machine, i.perHour.value_or(0), now});
+            SetId(r.m_entry, i.id);
+            r.m_entry.seen = true;
+            r.m_entry.looks = r.m_entry.missingSince = 0;
+            // Without an entry too: the next Start must know of it.
+            if (!m_journal.Save(r.m_entry) && !r.m_entry.unreadable && !result.error) result.error = Failed(Kind::Journal);
             result.running.push_back(std::move(r));
         }
 
         // What the journal knows and the list does not show.
-        int64_t const now = m_clock.UnixSeconds();
         for (VastEntry& e : entries)
         {
+            int64_t const known = m_clock.NowMs() - m_journal.KnownSince(e.label, m_clock.NowMs());
             if (std::any_of(all.begin(), all.end(), [&](Instance const& i) { return i.label == e.label; })) continue;
-            VastRental const r(e);
-            if (!complete)
-            {
-                result.possible.push_back(r);
-                continue;
-            }
-            if (e.id != 0)
+            bool close = false;
+            if (complete && !e.unreadable)
             {
                 Instance i;
                 VastError error;
-                Look const look = LookAt(e.id, i, error, cancel);
-                if (look == Look::Gone && now - e.time >= kSettleS)
+                if (e.id != 0)
                 {
-                    m_journal.Close(e.label);
-                    continue;
+                    Look const look = LookAt(e.id, i, error, cancel);
+                    if (look == Look::Unreadable)
+                    {
+                        if (!result.error) result.error = cancel ? Failed(Kind::Cancelled) : error;
+                        result.possible.push_back(VastRental(e));
+                        continue;
+                    }
+                    if (Owner const owner = look == Look::Present ? OwnerOf(i, e) : Owner::NotSaid; owner == Owner::Foreign) ForgetId(e); // only the label counts now
+                    else if (look == Look::Present)
+                    {
+                        e.seen = true;
+                        e.looks = 0;
+                        m_journal.Save(e);
+                        (owner == Owner::Ours ? result.running : result.possible).push_back(VastRental(e));
+                        continue;
+                    }
                 }
-                if (look == Look::Unreadable && !result.error) result.error = cancel ? Failed(Kind::Cancelled) : error;
-                if (look == Look::Gone && now < e.time) e.time = now; // the PC's clock was put back: settled next time
-                else if (look != Look::Present || !i.label || *i.label == e.label)
-                {
-                    result.possible.push_back(r);
-                    continue;
-                }
-                else e.id = 0; // the ID is someone else's machine: only the label counts
+                ++e.looks;
+                if (e.idTime > now) e.idTime = now; // the PC's clock was put back
+                if (e.missingSince == 0 || e.missingSince > now) e.missingSince = now;
+                if (e.id != 0)
+                    close = (e.seen && std::none_of(all.begin(), all.end(), [&](Instance const& x) { return x.id == e.id; })) ||
+                            (!e.seen && ((e.deleted && e.looks >= kDeletedLooks) || Settled(e)));
+                // Unclear whether there ever was one. The clock may have been put forward, so an hour by it is not enough.
+                else close = now - e.missingSince >= kPossibleS && e.looks >= kPossibleLooks && known >= kSettleS * 1000;
+                if (close) m_journal.Close(e.label);
+                else m_journal.Save(e);
             }
-            else if (e.missingSince != 0 && now - e.missingSince >= kPossibleS)
-            {
-                m_journal.Close(e.label);
-                continue;
-            }
-            else if (e.missingSince == 0 || now < e.missingSince) e.missingSince = now;
-            m_journal.Save(e);
-            result.possible.push_back(VastRental(e));
+            if (!close) result.possible.push_back(VastRental(e));
         }
         return result;
     }

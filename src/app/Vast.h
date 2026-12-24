@@ -12,6 +12,8 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -36,13 +38,27 @@ namespace srup_app
         std::string error; // the system's text when not answered (UTF-8), never with the key
     };
 
+    // When to stop waiting: as soon as one of its flags is set. Without flags: never.
+    class VastStop
+    {
+    public:
+        VastStop() = default;
+        VastStop(std::atomic<bool> const& flag) : m_first(&flag) {}
+        VastStop(std::atomic<bool> const* first, std::atomic<bool> const* second) : m_first(first), m_second(second) {}
+        explicit operator bool() const { return (m_first && *m_first) || (m_second && *m_second); }
+
+    private:
+        std::atomic<bool> const* m_first = nullptr;
+        std::atomic<bool> const* m_second = nullptr;
+    };
+
     // Sends one request to https://console.vast.ai with the account's key, which only the transport knows. It must not
-    // follow redirects or send a request twice, and it returns soon after `cancel` is set.
+    // follow redirects or send a request twice, and it returns soon after `stop` says so.
     class VastTransport
     {
     public:
         virtual ~VastTransport() = default;
-        virtual VastReply Call(char const* method, std::string const& path, std::string const& body, std::atomic<bool> const& cancel) = 0;
+        virtual VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& stop) = 0;
     };
 
     class VastClock
@@ -81,6 +97,7 @@ namespace srup_app
             BadReply,     // an answer that cannot be understood
             IgnoredList,  // the list of ignored machines cannot be read: nothing is searched or rented without it
             Journal,      // the rental could not be noted down: nothing was rented
+            InUse,        // another copy of the application has the journal: nothing is rented, searched for or destroyed
             OpenRental,   // the journal names a machine that may still be running: look for leftovers first
             NoOffer,      // no candidate is within what was confirmed, or left
             Taken,        // the offers tried were gone
@@ -112,8 +129,9 @@ namespace srup_app
         std::vector<uint64_t> ignoredByHand;
     };
 
-    // Every whole number in the text, whatever is around it, and numbers with separated thousands ("140,914") joined as
-    // well as in parts: a number too many only blocks one more machine. Sorted, without duplicates.
+    // Every whole number in the text, whatever is around it, and numbers whose digits are separated in groups of two or
+    // three ("140,914", "140_914", "1 40 914") joined as well as in parts: a number too many only blocks one more machine.
+    // Sorted, without duplicates.
     // False for a text that is not UTF-8 (or another code page) or UTF-16 with its mark.
     bool ReadVastIgnored(std::string_view bytes, std::vector<uint64_t>& ids);
     // The file's numbers and those by hand. With an error `ids` is empty and must not be used.
@@ -186,27 +204,39 @@ namespace srup_app
         double perHour = 0; // as confirmed
         int64_t time = 0;   // when it was asked for, unix seconds
         int64_t id = 0;     // the instance; 0: not known, so there may or may not be a machine
-        int64_t missingSince = 0; // id 0: the first complete list without the label
+        int64_t idTime = 0; // when the ID became known, unix seconds
+        bool seen = false;    // the server has shown the machine; before that, "no such instance" may only mean "not yet"
+        bool deleted = false; // not seen, but the server has accepted to destroy it
+        int64_t looks = 0;    // complete looks in a row that did not show it (not seen: since it was deleted)
+        int64_t missingSince = 0; // id 0: the first of them, unix seconds
+        bool unreadable = false;  // not stored: the file is there but cannot be read now, so only the label is known
     };
 
-    // One small file per rental, named by its label, so that a damaged file still says which machine to look for, and two
-    // copies of the application cannot overwrite each other's notes. A file goes away when its machine is surely gone.
-    // The install ID, which marks this copy's machines, has a file of its own.
+    // One small file per rental, named by its label, so that a damaged file still says which machine to look for. A file
+    // goes away when its machine is surely gone. The install ID, which marks this copy's machines, has a file of its own.
+    // One process at a time has the journal, from Open until the object or the process ends: two copies of the application
+    // would each rent a machine, or take the other's for a leftover.
     class VastJournal
     {
     public:
         explicit VastJournal(std::filesystem::path folder) : m_folder(std::move(folder)) {}
-        virtual ~VastJournal() = default;
+        virtual ~VastJournal();
+        VastJournal(VastJournal const&) = delete;
+        VastJournal& operator=(VastJournal const&) = delete;
 
         // Virtual for the tests.
-        virtual bool Open(); // makes the folder and the install ID when they are missing
+        virtual VastError Open(); // makes the folder and the install ID when they are missing. InUse or Journal
         virtual bool Entries(std::vector<VastEntry>& entries); // false when the folder cannot be read
-        virtual bool Save(VastEntry const& entry);             // on the disk when it returns true
+        virtual bool Save(VastEntry const& entry);             // on the disk when it returns true; never over an unreadable file
         virtual bool Close(std::string const& label);
         std::string NewLabel() const;
         bool OurPrefix(std::string_view label) const; // of this install
         // Damaged files met so far; their contents were copied to "<name>.damaged".
         std::vector<std::filesystem::path> const& Damaged() const { return m_damaged; }
+
+        // Since when this process knows of a rental, by the clock that nobody can put forward: `nowMs` the first time.
+        int64_t KnownSince(std::string const& label, int64_t nowMs) { return m_known.try_emplace(label, nowMs).first->second; }
+        void KnowFrom(std::string const& label, int64_t nowMs) { m_known[label] = nowMs; }
 
     protected:
         std::string m_install;
@@ -216,6 +246,8 @@ namespace srup_app
 
         std::filesystem::path m_folder;
         std::vector<std::filesystem::path> m_damaged;
+        std::map<std::string, int64_t> m_known;
+        int m_lock = -1; // the lock file, open
     };
 
     // ---- the client ----------------------------------------------------------------------------------------------
@@ -228,14 +260,32 @@ namespace srup_app
         int64_t Id() const { return m_entry.id; } // 0: not known
         int64_t Machine() const { return m_entry.machine; }
         double PerHour() const { return m_entry.perHour; }
-        int64_t Since() const { return m_entry.time; }
+        int64_t Since() const { return m_entry.time; } // when it was asked for: it may cost money from then on
 
     private:
         friend class VastClient;
         explicit VastRental(VastEntry entry) : m_entry(std::move(entry)) {}
         VastEntry m_entry;
         bool m_ownReply = false; // the ID is from the answer to our own request
-        bool m_seen = false;     // the server has shown it
+        int64_t m_askedMs = 0;   // the same moment as Since, by the clock that nobody can put forward
+    };
+
+    // What Start is doing, told on its thread.
+    struct VastEvent
+    {
+        enum class Kind
+        {
+            Renting,      // asks for `offer`
+            Rented,       // `rental` costs money, since `time`
+            Waiting,      // `text`: vast.ai's status of the machine
+            Destroying,   // `rental`
+            TryingAnother // the machine is gone, and another one is next
+        };
+        Kind kind;
+        VastOffer const& offer;
+        VastRental const* rental = nullptr;
+        int64_t time = 0; // unix seconds
+        std::string text{};
     };
 
     struct VastSsh
@@ -262,6 +312,7 @@ namespace srup_app
         int firstContactMinutes = 30;  // the same without any contact
         int machines = 2;              // a machine that does not start is destroyed and another one tried
         bool despiteOpenRental = false; // the user knows that an earlier machine may still be running
+        std::function<void(VastEvent const&)> events; // may be empty
     };
 
     struct VastStarted
@@ -271,6 +322,13 @@ namespace srup_app
         std::optional<VastRental> rental;
         VastOffer offer;
         std::vector<VastSsh> ssh; // how to reach it, the direct way first
+        // The machines of this call that are gone again, and how long each cost money: they count for the run's limit.
+        struct Earlier
+        {
+            VastOffer offer;
+            double seconds = 0;
+        };
+        std::vector<Earlier> earlier;
     };
 
     struct VastDestroyed
@@ -283,6 +341,21 @@ namespace srup_app
         };
         Outcome outcome = Outcome::NotConfirmed;
         VastError last; // the latest trouble on the way
+        bool byTime = false; // Destroyed: the server never showed the machine, nor accepted to destroy it, for ten minutes
+    };
+
+    struct VastCheck
+    {
+        enum class State
+        {
+            Running,
+            NotRunning, // yet, or any more: `status`
+            Gone,       // no such machine
+            Unknown     // `error` says why
+        };
+        State state = State::Unknown;
+        std::string status, message; // vast.ai's words
+        VastError error;
     };
 
     struct VastLeftovers
@@ -304,31 +377,42 @@ namespace srup_app
     public:
         VastClient(VastTransport& transport, VastClock& clock, VastJournal& journal) : m_transport(transport), m_clock(clock), m_journal(journal) {}
 
-        VastError TestKey(VastAccount& account, std::atomic<bool> const& cancel);
-        VastError Search(VastNeeds const& needs, VastLimits const& limits, std::vector<VastOffer>& offers, std::atomic<bool> const& cancel);
+        VastError TestKey(VastAccount& account, VastStop const& cancel);
+        VastError Search(VastNeeds const& needs, VastLimits const& limits, std::vector<VastOffer>& offers, VastStop const& cancel);
 
         // Rents a machine and waits until it runs. Whatever goes wrong, and when cancelled, it is destroyed before this
-        // returns: after a cancel that can take a few minutes when vast.ai does not answer.
-        VastStarted Start(VastStart const& request, std::atomic<bool> const& cancel);
+        // returns: that can take a few minutes when vast.ai does not answer. `abandon` cancels too, and also ends the
+        // cleaning up, within seconds: the machine is returned with the error and stays in the journal.
+        VastStarted Start(VastStart const& request, std::atomic<bool> const& cancel, std::atomic<bool> const* abandon = nullptr);
 
         // Tries for `forMs` and at least once. Only `abandon` ends it earlier.
         VastDestroyed Destroy(VastRental const& rental, int64_t forMs, std::atomic<bool> const* abandon = nullptr);
 
+        // One look at a machine. "Gone" is one answer of the server, not a confirmation: that is Destroy's.
+        VastCheck Check(VastRental const& rental, VastStop const& cancel);
+
         // For the application's start, and when a rental is open. It also returns the machine of a run under way.
-        VastLeftovers FindLeftovers(std::atomic<bool> const& cancel);
+        // What it finds is noted in the journal, and what is surely gone is taken out.
+        VastLeftovers FindLeftovers(VastStop const& cancel);
 
     private:
         struct Instance;
         enum class Look { Gone, Present, Unreadable };
+        enum class Owner { Ours, NotSaid, Foreign };
 
-        bool Wait(int64_t ms, std::atomic<bool> const& cancel); // false when cancelled
-        VastReply CallPaced(char const* method, std::string const& path, std::string const& body, std::atomic<bool> const& cancel);
-        Look LookAt(int64_t id, Instance& instance, VastError& error, std::atomic<bool> const& cancel);
-        VastError List(std::vector<Instance>& all, std::atomic<bool> const& cancel);
+        bool Wait(int64_t ms, VastStop const& stop); // false when stopped
+        VastReply CallPaced(char const* method, std::string const& path, std::string const& body, VastStop const& stop);
+        Look LookAt(int64_t id, Instance& instance, VastError& error, VastStop const& stop);
+        VastError List(std::vector<Instance>& all, VastStop const& stop);
         VastError Rent(VastStart const& request, size_t& next, int64_t avoid, std::optional<VastRental>& rental, VastOffer& offer,
-                       std::atomic<bool> const& cancel);
-        VastError FindUnclear(VastRental& rental);
-        VastError WaitUntilReady(VastStart const& request, VastRental& rental, std::vector<VastSsh>& ssh, std::atomic<bool> const& cancel);
+                       VastStop const& cancel, VastStop const& abandon);
+        VastError FindUnclear(VastRental& rental, VastStop const& abandon);
+        VastError WaitUntilReady(VastStart const& request, VastRental& rental, VastOffer& offer, std::vector<VastSsh>& ssh, VastStop const& cancel);
+        VastDestroyed Remove(VastRental& rental, int64_t forMs, VastStop const& abandon);
+        static Owner OwnerOf(Instance const& instance, VastEntry const& entry);
+        void SetId(VastEntry& entry, int64_t id);
+        static void ForgetId(VastEntry& entry);
+        bool Settled(VastEntry const& entry);
 
         VastTransport& m_transport;
         VastClock& m_clock;

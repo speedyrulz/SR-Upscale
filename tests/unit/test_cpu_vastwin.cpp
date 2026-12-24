@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <thread>
@@ -135,6 +136,10 @@ TEST(vastwin_returns_errors_and_follows_no_redirect)
     body = std::string("{\"msg\":\"no such key: ") + kKey + "\"}";
     VastReply const r = http.Call("DELETE", "/", "{}", never);
     CHECK(r.state == State::Answered && r.status == 401 && r.body == "{\"msg\":\"no such key: ***\"}");
+    // A key that is in its own replacement.
+    body = "a*b****";
+    CHECK(VastWinHttp("*", {server.port}).Call("GET", "/", {}, never).body == "a***b************");
+    CHECK(VastWinHttp("***", {server.port}).Call("GET", "/", {}, never).body == "a*b****");
 }
 
 TEST(vastwin_tells_not_sent_from_perhaps_received)
@@ -170,41 +175,85 @@ TEST(vastwin_limits_the_reply)
 
 TEST(vastwin_stops_waiting)
 {
-    std::atomic<bool> done{false};
+    std::atomic<bool> got{false}, done{false};
     Server server([&](std::string const&) {
+        got = true;
         for (int i = 0; i < 200 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
         return std::string();
     });
     std::atomic<bool> cancel{false};
-    std::thread user([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    std::thread user([&] { // cancels once the server has the request, which it leaves unanswered for 10 s
+        while (!got) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         cancel = true;
     });
-    auto const start = std::chrono::steady_clock::now();
     VastReply const r = VastWinHttp(kKey, {server.port}).Call("PUT", "/", "{}", cancel);
-    CHECK(r.state == State::Unknown && std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
-    user.join();
+    CHECK(r.state == State::Unknown && server.count == 0); // it came back before the server had answered
     done = true;
+    user.join();
+    while (server.count == 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     CHECK(VastWinHttp(kKey, {server.port}).Call("PUT", "/", "{}", cancel).state == State::NotSent);
 
-    done = false;
-    VastReply const late = VastWinHttp(kKey, {server.port, 0, 400}).Call("PUT", "/", "{}", never);
-    CHECK(late.state == State::Unknown && std::chrono::steady_clock::now() - start < std::chrono::seconds(6));
+    // The second flag of a stop ends the wait too, and so does the time limit.
+    got = done = cancel = false;
+    std::atomic<bool> abandon{false};
+    std::thread second([&] {
+        while (!got) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        abandon = true;
+    });
+    CHECK(VastWinHttp(kKey, {server.port}).Call("PUT", "/", "{}", {&cancel, &abandon}).state == State::Unknown);
     done = true;
+    second.join();
+    Server silent([&](std::string const&) {
+        for (int i = 0; i < 200 && !cancel; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        return std::string();
+    });
+    VastReply const late = VastWinHttp(kKey, {silent.port, 0, 2000}).Call("PUT", "/", "{}", never);
+    CHECK(late.state == State::Unknown && silent.count == 0);
+    cancel = true;
+}
+
+TEST(vastwin_journal_has_one_owner)
+{
+    wchar_t temp[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp);
+    std::filesystem::path const folder = std::filesystem::path(temp) / (L"srup_vastwin_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::string label;
+    {
+        VastJournal journal(folder);
+        CHECK(!journal.Open());
+        CHECK(VastJournal(folder).Open().kind == VastError::Kind::InUse);
+        label = journal.NewLabel();
+        VastEntry e{label, 1, 2, 0.1, 3, 77, 3, true};
+        CHECK(journal.Save(e));
+
+        // Another program has the entry open: it is reported, and what it says survives.
+        HANDLE const file = CreateFileW((folder / (label + ".json")).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(file != INVALID_HANDLE_VALUE);
+        std::vector<VastEntry> entries;
+        CHECK(journal.Entries(entries) && entries.size() == 1 && entries[0].unreadable && entries[0].label == label && journal.Damaged().empty());
+        CloseHandle(file);
+        CHECK(entries.empty() || !journal.Save(entries[0]));
+        CHECK(journal.Entries(entries) && entries.size() == 1 && !entries[0].unreadable && entries[0].id == 77 && entries[0].seen);
+    }
+    CHECK(!VastJournal(folder).Open()); // released with its owner
+    std::error_code ec;
+    std::filesystem::remove_all(folder, ec);
 }
 
 TEST(vastwin_key_round_trip)
 {
     wchar_t const target[] = L"SRUpscale/vast.ai unit test";
     std::string key = "old";
-    if (!SaveVastKey(std::string("  ") + kKey + "\n", target))
+    uint32_t const error = SaveVastKey(std::string("  ") + kKey + "\n", target);
+    if (error == ERROR_NO_SUCH_LOGON_SESSION)
     {
         std::printf("  skipped: this machine has no credential store\n");
         return;
     }
+    CHECK(error == 0);
     CHECK(LoadVastKey(key, target) == VastKeyState::Found && key == kKey);
-    CHECK(!SaveVastKey("a b", target) && LoadVastKey(key, target) == VastKeyState::Found && key == kKey);
-    CHECK(SaveVastKey("other", target) && LoadVastKey(key, target) == VastKeyState::Found && key == "other");
+    CHECK(SaveVastKey("a b", target) == ERROR_INVALID_PARAMETER && LoadVastKey(key, target) == VastKeyState::Found && key == kKey);
+    CHECK(SaveVastKey("other", target) == 0 && LoadVastKey(key, target) == VastKeyState::Found && key == "other");
     CHECK(DeleteVastKey(target) && DeleteVastKey(target));
     CHECK(LoadVastKey(key, target) == VastKeyState::None && key.empty());
 }

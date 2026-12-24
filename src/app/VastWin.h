@@ -15,7 +15,7 @@ namespace srup_app
         VastWinHttp(VastWinHttp const&) = delete;
         VastWinHttp& operator=(VastWinHttp const&) = delete;
 
-        VastReply Call(char const* method, std::string const& path, std::string const& body, std::atomic<bool> const& cancel) override;
+        VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& stop) override;
 
         // For the tests only: plain HTTP to 127.0.0.1.
         struct Loopback
@@ -35,8 +35,9 @@ namespace srup_app
     enum class VastKeyState { Found, None, Failed };
 
     inline constexpr wchar_t kVastKeyTarget[] = L"SRUpscale/vast.ai"; // the credential's name; the tests use another one
-    // The key as pasted: trimmed, and refused when it cannot be a key. False also when Windows refuses to store it.
-    bool SaveVastKey(std::string key, wchar_t const* target = kVastKeyTarget);
+    // The key as pasted, trimmed. Returns 0, or Windows' error (WinHttpErrorText has the text): ERROR_INVALID_PARAMETER when
+    // it cannot be a key.
+    uint32_t SaveVastKey(std::string key, wchar_t const* target = kVastKeyTarget);
     VastKeyState LoadVastKey(std::string& key, wchar_t const* target = kVastKeyTarget);
     bool DeleteVastKey(wchar_t const* target = kVastKeyTarget); // also true when there was none
 }

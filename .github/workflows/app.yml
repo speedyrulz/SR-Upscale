@@ -10,6 +10,8 @@ on:
       - 'src/app/**'
       - 'src/launcher/**'
       - 'include/**'
+      - 'src/engine/json.cpp' # compiled into the application
+      - 'src/engine/json.h'
       - 'assets/**'
       - '.github/workflows/app.yml'
   push:
@@ -18,6 +20,8 @@ on:
       - 'src/app/**'
       - 'src/launcher/**'
       - 'include/**'
+      - 'src/engine/json.cpp' # compiled into the application
+      - 'src/engine/json.h'
       - 'assets/**'
       - '.github/workflows/app.yml'
   workflow_dispatch:
