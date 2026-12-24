@@ -9,15 +9,7 @@
 #include <cstring>
 #include <string>
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <dxgi1_4.h>
-#pragma comment(lib, "dxgi.lib")
+#include "platform.h"
 
 namespace srup {
 
@@ -190,7 +182,7 @@ FreeReadings read_free_settled() {
     for (int k = 0; k < 5; ++k) {
         if (k) {
             check_cancel(current_cancel());  // inside a call with a token: a cancel ends the readings
-            Sleep(10);
+            sleep_ms(10);
         }
         const size_t f = dedicated_free_bytes();
         r.highest = std::max(r.highest, f);
@@ -205,46 +197,11 @@ FreeReadings read_free_settled() {
 // would spill). Read from the process environment block at every check, so a test can switch it between calls.
 bool memory_checks_enabled() {
 #ifdef SRUP_TEST_SWITCHES  // dev builds only: tests measure ground truth with the checks off
-    wchar_t v[8];
-    return GetEnvironmentVariableW(L"SRUP_TEST_NO_MEMORY_CHECK", v, 8) == 0;
+    return !env_present(L"SRUP_TEST_NO_MEMORY_CHECK");
 #else
     return true;
 #endif
 }
-
-namespace {
-// The current device's DXGI local-segment budget minus usage, signed (cudaMemGetInfo stops at 0); false if unknown.
-bool dxgi_slack(long long* slack) {
-    int dev = 0;
-    cudaDeviceProp p{};
-    if (cudaGetDevice(&dev) != cudaSuccess || cudaGetDeviceProperties(&p, dev) != cudaSuccess) {
-        cudaGetLastError();
-        return false;
-    }
-    IDXGIFactory1* f = nullptr;
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&f)))) return false;
-    bool ok = false;
-    IDXGIAdapter1* a = nullptr;
-    for (UINT i = 0; !ok && f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; ++i) {
-        DXGI_ADAPTER_DESC1 d{};
-        a->GetDesc1(&d);
-        if (std::memcmp(&d.AdapterLuid, p.luid, sizeof d.AdapterLuid) == 0) {
-            IDXGIAdapter3* a3 = nullptr;
-            if (SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&a3)))) {
-                DXGI_QUERY_VIDEO_MEMORY_INFO m{};
-                if (SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &m))) {
-                    *slack = static_cast<long long>(m.Budget) - static_cast<long long>(m.CurrentUsage);
-                    ok = true;
-                }
-                a3->Release();
-            }
-        }
-        a->Release();
-    }
-    f->Release();
-    return ok;
-}
-}  // namespace
 
 namespace {
 // Over-budget test while the probe is held: DXGI's signed budget minus usage (cudaMemGetInfo's free figure is the
@@ -259,10 +216,10 @@ SlackReadings read_slack_settled() {
     for (int k = 0; k < 5; ++k) {
         if (k) {
             check_cancel(current_cancel());  // inside a call with a token: a cancel ends the readings
-            Sleep(10);
+            sleep_ms(10);
         }
         long long v = 0;
-        if (dxgi_slack(&v)) {
+        if (memory_budget_slack(&v)) {
             r.known = true;
         } else {
             v = static_cast<long long>(dedicated_free_bytes());  // 0 when over the budget
@@ -344,7 +301,7 @@ void require_dedicated(size_t bytes, size_t margin) {
     if (over) refuse(slack == LLONG_MIN || slack >= 0 ? 0 : static_cast<size_t>(std::max(0ll, static_cast<long long>(held) + slack)));
 }
 
-bool dedicated_slack(long long* slack) { return dxgi_slack(slack); }
+bool dedicated_slack(long long* slack) { return memory_budget_slack(slack); }
 
 SpillGuard::SpillGuard() : prev_(t_spill_guard) { t_spill_guard = memory_checks_enabled(); }
 SpillGuard::~SpillGuard() { t_spill_guard = prev_; }

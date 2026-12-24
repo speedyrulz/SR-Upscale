@@ -35,6 +35,7 @@
 #include "kernels.h"
 #include "parallel.h"
 #include "api_memory.h"
+#include "platform.h"
 #include "safetensors.h"
 
 namespace srup {
@@ -51,14 +52,6 @@ constexpr float kBnEps = 1e-5f;
 
 // Test switches: SRUP_COLORIZE_NO_GRAPH=1 runs every prediction eagerly (no CUDA graph); SRUP_COLORIZE_LOCAL_BATCH=1 or
 // 3 runs the local pass's tiles in batches of that many instead of all 9 at once.
-std::string env_value(const char* name) {
-    char* v = nullptr;
-    size_t n = 0;
-    if (_dupenv_s(&v, &n, name) != 0 || !v) return {};
-    std::string r(v);
-    std::free(v);
-    return r;
-}
 bool getenv_flag(const char* name) {
     const std::string v = env_value(name);
     return !v.empty() && v != "0";

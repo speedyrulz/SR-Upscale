@@ -3,15 +3,15 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
 
-#include <windows.h>
-
 #include "common.h"
 #include "json.h"
+#include "platform.h"
 
 namespace srup {
 
@@ -70,34 +70,11 @@ std::string TensorInfo::shape_str() const {
 void SafeTensors::open(const std::filesystem::path& path) {
     close();
     path_ = path;
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (f == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open " + utf8_from_wide(path.wstring()));
-    file_ = f;
-    LARGE_INTEGER size;
-    if (!GetFileSizeEx(f, &size)) {
-        close();
-        throw std::runtime_error("cannot get the size of " + utf8_from_wide(path.wstring()));
-    }
-    file_size_ = static_cast<uint64_t>(size.QuadPart);
-    if (file_size_ < 16) {
-        close();
-        throw std::runtime_error(utf8_from_wide(path.wstring()) + " is too small to be a safetensors file");
-    }
-    // Mapping fails for memory when the system's commit limit is reached: say so, not that the file is bad.
-    auto map_failed = [&](const char* what) {
-        const DWORD code = GetLastError();
-        close();
-        const std::string msg = std::string(what) + utf8_from_wide(path.wstring());
-        if (code == ERROR_NOT_ENOUGH_MEMORY || code == ERROR_OUTOFMEMORY || code == ERROR_COMMITMENT_LIMIT || code == ERROR_NO_SYSTEM_RESOURCES)
-            throw HostOutOfMemory(msg + ": out of memory (the system's memory commit limit is probably reached)");
-        throw std::runtime_error(msg + " (Windows error " + std::to_string(code) + ")");
-    };
-    HANDLE m = CreateFileMappingW(f, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    if (!m) map_failed("cannot map ");
-    mapping_ = m;
-    base_ = static_cast<const uint8_t*>(MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0));
-    if (!base_) map_failed("cannot map a view of ");
+    const FileMapping m = map_file(path);
+    file_ = m.file;
+    mapping_ = m.mapping;
+    base_ = m.base;
+    file_size_ = m.size;
 
     uint64_t header_len = 0;
     std::memcpy(&header_len, base_, 8);
@@ -171,52 +148,8 @@ void SafeTensors::open(const std::filesystem::path& path) {
     }
 }
 
-namespace {
-
-struct Unmap {
-    const void* view;
-    HANDLE mapping, file;
-    HMODULE module;  // keeps this module loaded while the thread runs
-};
-
-DWORD WINAPI unmap_thread(void* p) {
-    Unmap* u = static_cast<Unmap*>(p);
-    if (u->view) UnmapViewOfFile(u->view);
-    if (u->mapping) CloseHandle(u->mapping);
-    if (u->file) CloseHandle(u->file);
-    HMODULE m = u->module;
-    delete u;
-    if (m) FreeLibraryAndExitThread(m, 0);
-    return 0;
-}
-
-// Unmapping a view of which gigabytes were read takes a few hundred milliseconds (the 4 GiB INT8 transformer: about
-// 390 ms), in one call that cannot be interrupted; it would hold up the return of a load and of a cancelled load.
-// Large views are therefore released on a short-lived thread of their own. The file stays open until then.
-bool unmap_in_background(const void* view, HANDLE mapping, HANDLE file) {
-    HMODULE self = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&unmap_thread), &self))
-        return false;
-    auto* u = new Unmap{view, mapping, file, self};
-    HANDLE t = CreateThread(nullptr, 64 * 1024, unmap_thread, u, 0, nullptr);
-    if (!t) {
-        delete u;
-        FreeLibrary(self);
-        return false;
-    }
-    CloseHandle(t);
-    return true;
-}
-
-}  // namespace
-
 void SafeTensors::close() {
-    if (!(base_ && file_size_ >= (256ull << 20) &&
-          unmap_in_background(base_, static_cast<HANDLE>(mapping_), static_cast<HANDLE>(file_)))) {
-        if (base_) UnmapViewOfFile(base_);
-        if (mapping_) CloseHandle(static_cast<HANDLE>(mapping_));
-        if (file_) CloseHandle(static_cast<HANDLE>(file_));
-    }
+    unmap_file({file_, mapping_, base_, file_size_});
     base_ = nullptr;
     mapping_ = nullptr;
     file_ = nullptr;

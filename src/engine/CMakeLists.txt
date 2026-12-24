@@ -1,3 +1,13 @@
+# Flags for the host compiler nvcc runs on .cu files
+if(MSVC)
+    set(SRUP_CUDA_HOST_PREPROC -Xcompiler=/Zc:preprocessor)
+    set(SRUP_CUDA_HOST_FLAGS ${SRUP_CUDA_HOST_PREPROC} -Xcompiler=/utf-8)
+else()
+    # no fused multiply-add in host code, as the MSVC build (job.cpp)
+    set(SRUP_CUDA_HOST_PREPROC -Xcompiler=-ffp-contract=off)
+    set(SRUP_CUDA_HOST_FLAGS ${SRUP_CUDA_HOST_PREPROC})
+endif()
+
 set(SRUP_CUDA_FLAGS
     --expt-relaxed-constexpr
     --expt-extended-lambda
@@ -7,8 +17,7 @@ set(SRUP_CUDA_FLAGS
     -U__CUDA_NO_BFLOAT16_CONVERSIONS__
     -U__CUDA_NO_BFLOAT162_OPERATORS__
     -U__CUDA_NO_BFLOAT162_CONVERSIONS__
-    -Xcompiler=/Zc:preprocessor
-    -Xcompiler=/utf-8
+    ${SRUP_CUDA_HOST_FLAGS}
     --diag-suppress=177,186,550
 )
 
@@ -32,14 +41,11 @@ add_library(srup_engine STATIC
     flash_kernels.cu
     flash_pipeline.cpp
     flash_pipeline_kernels.cu
-    image_io.cpp
-    image_write.cpp
     upscaler.cpp
     upscale_kernels.cu
     w8a8.cpp
     linear_backend.cpp
     int8_attention.cpp
-    hash.cpp
     tiling.cpp
     wavelet.cpp
     api_memory.cpp
@@ -53,11 +59,25 @@ add_library(srup_engine STATIC
     colorize.cpp
     colorize_kernels.cu
     job.cpp
-    metadata.cpp
-    record.cpp
-    record_xmp.cpp
-    record_json.cpp
 )
+# Platform code, and what only the Windows build has (image files, metadata, records)
+if(WIN32)
+    target_sources(srup_engine PRIVATE
+        platform_win.cpp
+        hash.cpp
+        image_load_win.cpp
+        image_io.cpp
+        image_write.cpp
+        metadata.cpp
+        record.cpp
+        record_xmp.cpp
+        record_json.cpp)
+else()
+    target_sources(srup_engine PRIVATE
+        platform_linux.cpp
+        hash_linux.cpp
+        image_load_linux.cpp)
+endif()
 
 if(SRUP_FLASH_ATTENTION)
     # FlashAttention-2 forward, built from the pinned flash-attention sources with comfy-kitchen's
@@ -91,7 +111,7 @@ if(SRUP_INT8)
         -U__CUDA_NO_BFLOAT16_OPERATORS__ -U__CUDA_NO_BFLOAT16_CONVERSIONS__
         -U__CUDA_NO_BFLOAT162_OPERATORS__ -U__CUDA_NO_BFLOAT162_CONVERSIONS__
         --expt-relaxed-constexpr --expt-extended-lambda --use_fast_math
-        -Xcompiler=/Zc:preprocessor --diag-suppress=177 -O3)
+        ${SRUP_CUDA_HOST_PREPROC} --diag-suppress=177 -O3)
     target_compile_options(srup_ck_int8 PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:${CK_NVCC_FLAGS}>)
     if(SRUP_CONVROT_FAST)
         # comfy-kitchen's fast ConvRot quantizer for rows of 3072 to 16384 columns, built as its own CMakeLists.txt
@@ -141,10 +161,16 @@ srup_link_kernel_objects(srup_mea srup_engine)
 
 target_include_directories(srup_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
 target_include_directories(srup_engine PRIVATE ${CUTLASS_DIR}/include ${CUTLASS_DIR}/tools/util/include)
-target_link_libraries(srup_engine PUBLIC CUDA::cudart_static windowscodecs ole32 mscms bcrypt)
-# libwebp: its headers for image_write.cpp only (a static library passes the link on to the DLL and the CLI)
-target_link_libraries(srup_engine PRIVATE webp)
-target_compile_definitions(srup_engine PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN SRUP_STATIC)
+if(WIN32)
+    target_link_libraries(srup_engine PUBLIC CUDA::cudart_static windowscodecs ole32 mscms bcrypt)
+    # libwebp: its headers for image_write.cpp only (a static library passes the link on to the DLL and the CLI)
+    target_link_libraries(srup_engine PRIVATE webp)
+    target_compile_definitions(srup_engine PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN SRUP_STATIC)
+else()
+    find_package(Threads REQUIRED)
+    target_link_libraries(srup_engine PUBLIC CUDA::cudart_static Threads::Threads ${CMAKE_DL_LIBS})
+    target_compile_definitions(srup_engine PUBLIC SRUP_STATIC)
+endif()
 # Test-only switches (the environment variable SRUP_TEST_NO_MEMORY_CHECK): on in the dev preset, never in a release.
 option(SRUP_TEST_SWITCHES "Compile the test-only environment switches into the engine" OFF)
 if(SRUP_TEST_SWITCHES)
@@ -152,6 +178,7 @@ if(SRUP_TEST_SWITCHES)
 endif()
 target_compile_definitions(srup_engine PRIVATE SRUP_VERSION_STRING="${PROJECT_VERSION}")
 target_compile_options(srup_engine PRIVATE
-    $<$<COMPILE_LANGUAGE:CXX>:/W4 /utf-8 /permissive- /Zc:__cplusplus>
+    $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/W4 /utf-8 /permissive- /Zc:__cplusplus>
+    $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wall -Wextra -ffp-contract=off>
     $<$<COMPILE_LANGUAGE:CUDA>:${SRUP_CUDA_FLAGS} -O3>)
 set_target_properties(srup_engine PROPERTIES CUDA_SEPARABLE_COMPILATION OFF)
