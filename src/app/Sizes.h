@@ -31,6 +31,10 @@ namespace srup_app
     // is scaled to cover that size and the middle is kept.
     SourceRect SourceRegion(PixelSize source, ResizeSettings const& r);
 
+    // "Resize back to original size": the size a result is saved at, that of the part of the source it shows (so a source
+    // cropped before the upscale keeps its shape). Empty in Auto (training buckets), whose results are exactly their bucket.
+    PixelSize OriginalSize(PixelSize source, ResizeSettings const& r);
+
     inline PixelSize Upscaled(PixelSize in, int32_t scale)
     {
         return {in.w * static_cast<uint32_t>(scale), in.h * static_cast<uint32_t>(scale)};

@@ -540,6 +540,15 @@
                                     </StackPanel>
                                 </Expander>
 
+                                <Grid x:Uid="ResizeBackRow" ColumnSpacing="8" Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="ResizeBackLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ToggleSwitch x:Name="ResizeBackSwitch" x:Uid="ResizeBackSwitch" Grid.Column="1" MinWidth="0" Toggled="OnResizeBackToggled" />
+                                </Grid>
+
                                 <Grid x:Uid="ParallelRow" ColumnSpacing="8" Margin="0,6,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />

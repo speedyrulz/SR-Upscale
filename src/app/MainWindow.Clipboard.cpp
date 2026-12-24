@@ -69,6 +69,11 @@ namespace winrt::SRUpscale::implementation
         {
             auto job = it->second.job;
             PostOptions post = PostFor(m_current, true);
+            // As it would be saved: at the original's size with Resize back to original size.
+            PixelSize back{};
+            if (EngineImage const& source = it->second.source; source && Ctx().settings.options.resizeBack)
+                back = OriginalSize({uint32_t(Ctx().engine.srup_image_width(source.get())), uint32_t(Ctx().engine.srup_image_height(source.get()))},
+                                    it->second.options.resize);
             RunStatusText().Text(Str(L"CopyStatus"));
             auto dispatcher = DispatcherQueue();
             co_await resume_background();
@@ -82,7 +87,13 @@ namespace winrt::SRUpscale::implementation
                 error = ComposeResult(*job, post, rgb);
                 if (error.Ok())
                 {
-                    uint32_t const w = uint32_t(job->Grid().output_width), h = uint32_t(job->Grid().output_height);
+                    uint32_t w = uint32_t(job->Grid().output_width), h = uint32_t(job->Grid().output_height);
+                    if (back.w > 0 && (w != back.w || h != back.h))
+                    {
+                        rgb = ResizeRgb8(rgb.data(), int32_t(w), int32_t(h), {0, 0, double(w), double(h)}, int32_t(back.w), int32_t(back.h));
+                        w = back.w;
+                        h = back.h;
+                    }
                     std::vector<uint8_t> bgra(size_t(w) * h * 4);
                     for (size_t i = 0, n = size_t(w) * h; i < n; ++i)
                     {

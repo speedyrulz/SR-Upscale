@@ -88,14 +88,17 @@ namespace winrt::SRUpscale::implementation
 
         // The application's options in the record (engine API section 5: its own JSON object, stored as given).
         std::string OptionsJson(UpscaleOptions const& o, PixelSize input, InputPlan const* plan, std::string const& toneJson,
-                                std::string const& colorJson, std::string const& colorizeJson)
+                                std::string const& colorJson, std::string const& colorizeJson, PixelSize back)
         {
             bool const automatic = o.resize.mode == ResizeMode::Auto && plan && plan->automatic;
             std::string j = "{\"fidelity\": " + Number(o.fidelity) + ", \"sharpen\": {\"amount\": " +
                             Number(automatic ? 0.0 : o.sharpen) + ", \"method\": \"" + SharpenKey(o.sharpenMethod) + "\"}, \"color_fix\": \"" +
                             (o.colorFix == ColorFix::Wavelet ? "wavelet" : o.colorFix == ColorFix::AdaIN ? "adain" : "none") + "\"" +
                             (toneJson.empty() ? std::string() : ", \"tone\": " + toneJson) + ", \"color_restore\": " +
-                            colorJson + (colorizeJson.empty() ? std::string() : ", \"colorize\": " + colorizeJson) + ", \"resize\": {\"mode\": \"" +
+                            colorJson + (colorizeJson.empty() ? std::string() : ", \"colorize\": " + colorizeJson) +
+                            (back.w == 0 ? std::string()
+                                         : ", \"resize_back\": {\"width\": " + std::to_string(back.w) + ", \"height\": " + std::to_string(back.h) + "}") +
+                            ", \"resize\": {\"mode\": \"" +
                             ResizeKey(o.resize.mode) + "\"";
             if (automatic) return j.substr(0, j.rfind("\"mode\"")) + AutoRecordFields(o.buckets, *plan) + "}}";
             if (o.resize.mode != ResizeMode::None && o.resize.mode != ResizeMode::Auto)
@@ -1496,6 +1499,8 @@ namespace winrt::SRUpscale::implementation
         // with it; the black-and-white measurement was made when the picture was prepared.
         bool const automatic = w.automatic && o.resize.mode == ResizeMode::Auto;
         PixelSize const bucket = automatic ? w.plan.result : PixelSize{};
+        // Resize back to original size: the last step, after Sharpen.
+        PixelSize const back = o.resizeBack ? OriginalSize(sourceSize, o.resize) : PixelSize{};
         int8_t const knownBw = automatic ? int8_t(w.bw.blackAndWhite ? 1 : 0) : int8_t(-1);
         // The colour model's id, the first one's for an empty setting; a colorizer's or an adapter's, and one that is not
         // installed, as set.
@@ -1513,7 +1518,7 @@ namespace winrt::SRUpscale::implementation
                                                                   *post.color.chroma, w.toned != nullptr)
                                              : std::string();
         std::string const toneJson = w.toned ? ToneRecordJson(*w.toned, w.options.toneHighlights, w.options.toneShadows) : std::string(); // the job's
-        std::string const options = OptionsJson(o, inputSize, automatic ? &w.plan : nullptr, toneJson, colorJson, colorizeJson);
+        std::string const options = OptionsJson(o, inputSize, automatic ? &w.plan : nullptr, toneJson, colorJson, colorizeJson, back);
         std::string const name = ToUtf8(FileNameOf(item->path));
         int32_t const jpegQuality = Ctx().settings.jpegQuality;
         bool const greyAsGrey = Ctx().settings.saveGreyAsGreyscale && !(colorized && o.keepTint < 1); // colours asked for are kept
@@ -1529,7 +1534,7 @@ namespace winrt::SRUpscale::implementation
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, uint64_t pendingId, std::wstring path,
            std::shared_ptr<EngineJob> job, EngineImage source, PostOptions post, std::string options, std::string name, PixelSize sourceSize,
            std::wstring key, OutputFormat format, int32_t jpegQuality, bool greyAsGrey, std::vector<std::wstring> sidecars, bool saveAs,
-           PixelSize bucket, int8_t knownBw) -> fire_and_forget {
+           PixelSize bucket, PixelSize back, int8_t knownBw) -> fire_and_forget {
             co_await resume_background();
             EngineApi const& api = Ctx().engine;
             // Out of memory here (a large result while other files are prepared) fails this file only: the window
@@ -1557,6 +1562,12 @@ namespace winrt::SRUpscale::implementation
                         e.status = SRUP_E_INTERNAL;
                         e.message = "the result is not the size of its bucket";
                     }
+                }
+                if (e.Ok() && back.w > 0 && (uint32_t(width) != back.w || uint32_t(height) != back.h))
+                {
+                    rgb = ResizeRgb8(rgb.data(), width, height, {0, 0, double(width), double(height)}, int32_t(back.w), int32_t(back.h));
+                    width = int32_t(back.w);
+                    height = int32_t(back.h);
                 }
                 // A black-and-white source (toned prints included) gives a one-channel result: Rec. 601 luma of the composed
                 // RGB. The model's output on such a picture is not exactly neutral, and a tone is dropped on purpose. Not when a
@@ -1634,7 +1645,7 @@ namespace winrt::SRUpscale::implementation
                 if (auto self = weak.get()) self->OnResultWritten(id, pendingId, path, key, e, saveAs, copied);
             });
         }(get_weak(), DispatcherQueue(), id, pendingId, path, w.job, w.source, post, options, name, sourceSize, w.key, format, jpegQuality,
-          greyAsGrey, std::move(sidecars), saveAs, bucket, knownBw);
+          greyAsGrey, std::move(sidecars), saveAs, bucket, back, knownBw);
     }
 
     void MainWindow::OnResultWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, EngineError const& e, bool saveAs,
@@ -2187,8 +2198,9 @@ namespace winrt::SRUpscale::implementation
     {
         uint64_t const generation = m_afterGeneration->load();
         uint32_t const w = uint32_t(m_view.imageW), h = uint32_t(m_view.imageH);
+        bool const reduced = m_shownReduction < 1;
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, std::wstring path, uint64_t id, uint64_t generation,
-           std::shared_ptr<std::atomic<uint64_t>> current, uint32_t w, uint32_t h) -> fire_and_forget {
+           std::shared_ptr<std::atomic<uint64_t>> current, uint32_t w, uint32_t h, bool reduced) -> fire_and_forget {
             co_await resume_background();
             auto cancelled = [current, generation] { return current->load() != generation; };
             auto pyramid = std::make_shared<ImagePyramid>();
@@ -2197,7 +2209,8 @@ namespace winrt::SRUpscale::implementation
             // Shown reduced: the level that matches the displayed size; otherwise it must be the displayed size.
             // Auto (training buckets): the result is the bucket, which the display matches within a few per cent; it
             // is brought to the displayed size exactly (a larger result is still reduced by levels below).
-            if (HostImage& l0 = pyramid->levels[0]; (l0.w != w || l0.h != h) && w > 0 && h > 0 && l0.w * 10 <= w * 11 && w * 10 <= l0.w * 11)
+            // A result resized back to the original's size is brought to the displayed size, that of the upscale, too.
+            if (HostImage& l0 = pyramid->levels[0]; (l0.w != w || l0.h != h) && w > 0 && h > 0 && (!reduced || l0.w * 10 <= w * 11))
             {
                 auto px = ResampleBox8(l0.px.get(), int32_t(l0.w), int32_t(l0.h), l0.stride, 4, {0, 0, int32_t(l0.w), int32_t(l0.h)}, int32_t(w), int32_t(h));
                 HostImage fitted;
@@ -2215,7 +2228,7 @@ namespace winrt::SRUpscale::implementation
                 self->m_renderer->SetAfter(pyramid);
                 self->RequestRender();
             });
-        }(get_weak(), DispatcherQueue(), path, id, generation, m_afterGeneration, w, h);
+        }(get_weak(), DispatcherQueue(), path, id, generation, m_afterGeneration, w, h, reduced);
     }
 
     // Composes the part of the "after" side that `changed` (output pixels) affects, on the compositor thread.

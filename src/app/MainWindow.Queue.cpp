@@ -679,6 +679,11 @@ namespace winrt::SRUpscale::implementation
         // Auto: a picture too small for the minimum tier has no result size.
         hstring sizes = plan.skipped ? StrF(L"ViewerSizeSkipped", {name, std::to_wstring(src.w), std::to_wstring(src.h)})
                                      : StrF(L"ViewerSizes", {name, std::to_wstring(src.w), std::to_wstring(src.h), std::to_wstring(out.w), std::to_wstring(out.h)});
+        if (item->kind == ItemKind::Picture && o.resizeBack && !plan.automatic)
+        {
+            PixelSize const back = OriginalSize(src, o.resize);
+            sizes = StrF(L"ViewerSizesBack", {std::wstring(sizes), std::to_wstring(back.w), std::to_wstring(back.h)});
+        }
         if (m_shownReduction < 1 && !videoOutput) sizes = StrF(L"ViewerReduced", {sizes, std::to_wstring(std::lround(m_shownReduction * 100))});
         // A video whose size cannot be made: no output size to name.
         if (item->kind == ItemKind::Video && !videoOutput && item->video.probed)

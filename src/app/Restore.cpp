@@ -352,6 +352,9 @@ namespace srup_app
                 r.automatic = true;
             }
         }
+        // Resize back to original size: the record has the size when it was on.
+        JsonValue const* const back = root.Path({"options", "resize_back"});
+        o.resizeBack = back && back->type == JsonValue::Type::Object;
         r.sourceName = StringOr(root.Path({"source", "name"}));
         r.sourceSha256 = StringOr(root.Path({"source", "sha256"}));
         r.modelName = StringOr(root.Path({"model", "name"}));
