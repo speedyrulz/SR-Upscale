@@ -1,6 +1,6 @@
 # Plan: upscale the queue on a rented vast.ai GPU
 
-Status: phases 0 and 1 done except SSH from Windows (see their results), the rest is a proposal. Written 2026-12-24 against 0.4.0.
+Status: phases 0, 1 and 2 done except SSH from Windows (see their results), the rest is a proposal. Written 2026-12-24 against 0.4.0.
 
 ## Goal
 
@@ -190,6 +190,18 @@ the watchdog, and the image `ghcr.io/speedyrulz/srup-worker:0.4.0` (216 MB, publ
 - A 4096 x 4096 result is 13.8 MB at 8 bits and 38.9 MB at 12 (a generated pattern; photos will differ).
 
 Still open: SSH from Windows with a key per rental, a comparison with a Windows result, photos, and cards other than this one.
+
+### Phase 2 results, 2026-12-24
+
+`srup_job_import_layer` is in the engine (API version 8), merged in PR 31. The app does not use it yet.
+
+- Without extra steps the saved pixels are exactly the 8-bit values the rented machine computed. The record matches a local
+  job's, except `software.engine` when the machine ran another engine version.
+- Colour fix, fidelity and sharpen work in float, so with them a value can differ by 1 of 255. Phase 4: ask for 16-bit results
+  whenever such a step is on.
+- Phase 4: take the model from the `result` message, not from `loaded`, which has no timestep or attention.
+- ComfyUI nodes already installed refuse API version 8. The updated ones take 7 and 8: release them with the app.
+- Still open: a run on an imported job, on a GPU.
 
 ## What it might cost
 
