@@ -124,7 +124,8 @@ class SRUpscaleModelLoader:
         return {"required": {
             "model": (models, model_opts),
             "vae": (vaes, {"tooltip": "auto picks the official VAE. TAEF1 is the app's Fast VAE."}),
-            "gpus": ("STRING", {"default": "0", "tooltip": "GPU numbers: 0, or 0,1 or all to share the tiles."}),
+            "gpus": ("STRING", {"default": "0", "tooltip": "GPU numbers: 0, or 0,1 or all to share the tiles. "
+                                "More than one needs ComfyUI started with --cuda-device all."}),
             "attention": (["flash2", "mea", "int8"], {"default": "flash2",
                           "tooltip": "flash2 is the default. int8 is faster and slightly less exact."}),
             "vae_precision": (["fp16", "bf16"], {"default": "fp16", "tooltip": "fp16 is faster."}),
