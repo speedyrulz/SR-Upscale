@@ -118,17 +118,18 @@ void* start_module_thread(void (*fn)(void*), void* arg, size_t) {
 }
 
 bool wait_thread(void* thread, uint32_t ms) {
-    Done& d = *static_cast<Thread*>(thread)->done;
-    std::unique_lock<std::mutex> lk(d.m);
-    if (ms == kWaitForever) {
-        d.cv.wait(lk, [&] { return d.done; });
-        return true;
+    Thread& h = *static_cast<Thread*>(thread);
+    if (ms != kWaitForever) {
+        std::unique_lock<std::mutex> lk(h.done->m);
+        if (!h.done->cv.wait_for(lk, std::chrono::milliseconds(ms), [&] { return h.done->done; })) return false;
     }
-    return d.cv.wait_for(lk, std::chrono::milliseconds(ms), [&] { return d.done; });
+    if (h.t.joinable()) h.t.join();  // until the thread has ended, its thread-local cleanup (CUDA's too) included
+    return true;
 }
 
 void close_thread(void* thread) {
     std::unique_ptr<Thread> h(static_cast<Thread*>(thread));
+    if (!h->t.joinable()) return;  // waited for already
     bool finished;
     {
         std::lock_guard<std::mutex> lk(h->done->m);

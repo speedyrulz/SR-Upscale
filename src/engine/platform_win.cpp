@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <stdexcept>
 
 #include <windows.h>
@@ -113,8 +114,8 @@ void* start_module_thread(void (*fn)(void*), void* arg, size_t stack_bytes) {
     HMODULE self = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&module_thread), &self))
         return nullptr;
-    auto* s = new ThreadStart{fn, arg, self};
-    HANDLE t = CreateThread(nullptr, stack_bytes, module_thread, s, 0, nullptr);
+    auto* s = new (std::nothrow) ThreadStart{fn, arg, self};
+    HANDLE t = s ? CreateThread(nullptr, stack_bytes, module_thread, s, 0, nullptr) : nullptr;
     if (!t) {
         delete s;
         FreeLibrary(self);
