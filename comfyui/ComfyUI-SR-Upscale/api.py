@@ -1,0 +1,210 @@
+"""ctypes mirror of include/srup.h (API version 7): only what the nodes use.
+
+srup_device_release is deliberately not bound: it calls cudaDeviceReset, which would destroy PyTorch's CUDA context.
+"""
+import ctypes as C
+import os
+import threading
+
+API_VERSION = 7
+
+OK, CANCELLED, E_DEVICE_OUT_OF_MEMORY, E_DEVICE_LOST = 0, 1, 14, 16
+FILE_TRANSFORMER, FILE_VAE = 1, 2
+VAE_TAEF1 = 3
+VARIANT_4B = 1
+ADAPTER_COLORIZE, ADAPTER_TONE, ADAPTER_RESTORE = 0, 1, 2
+FORMAT_RGB8, FORMAT_RGB_F32 = 1, 3
+ATTENTION = {"flash2": 1, "mea": 2, "int8": 3}
+VAE_PRECISION = {"fp16": 0, "bf16": 1}
+TILING_FITTED = 0
+BLEND_FINAL = 0
+LAYER_MODEL, LAYER_BICUBIC = 0, 1
+
+
+class SRUpError(RuntimeError):
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+class Cancelled(SRUpError):
+    def __init__(self, message="cancelled", status=CANCELLED):
+        super().__init__(message, status)
+
+
+i32, u32, u64, i64 = C.c_int32, C.c_uint32, C.c_uint64, C.c_int64
+f32, f64, ptr, size_t = C.c_float, C.c_double, C.c_void_p, C.c_size_t
+char_p, wchar_p, FP = C.c_char_p, C.c_wchar_p, C.POINTER(C.c_float)
+P = C.POINTER
+
+PROGRESS_FN = C.CFUNCTYPE(None, ptr, f64)
+TILE_FN = C.CFUNCTYPE(None, ptr, ptr, ptr)  # user, job, tile result
+STEP_FN = C.CFUNCTYPE(None, ptr, i32, i32)
+
+
+def _struct(name, *fields):
+    """A struct named as in the header; `name:type` pairs in the header's order."""
+    return type(name, (C.Structure,), {"_fields_": list(fields)})
+
+
+srup_rect = _struct("srup_rect", ("x", i32), ("y", i32), ("width", i32), ("height", i32))
+srup_file_info = _struct(
+    "srup_file_info", ("size", u32), ("kind", i32), ("generation", i32), ("precision", i32), ("vae_layout", i32),
+    ("scales", u32), ("file_bytes", u64), ("device_bytes", u64), ("device_bytes_dequant", u64),
+    ("fingerprint", C.c_char * 72), ("reason", C.c_char * 256), ("variant", i32))
+srup_grid = _struct(
+    "srup_grid", ("size", u32), ("width", i32), ("height", i32), ("scale", i32), ("overlap", f64), ("tile", i32),
+    ("input_tile", i32), ("stride", i32), ("padded_width", i32), ("padded_height", i32), ("output_width", i32),
+    ("output_height", i32), ("rows", i32), ("cols", i32), ("tile_count", i32), ("tile_width", i32),
+    ("tile_height", i32), ("tiling", i32))
+srup_device_info = _struct(
+    "srup_device_info", ("size", u32), ("index", i32), ("name", C.c_char * 256), ("cc_major", i32),
+    ("cc_minor", i32), ("total_bytes", u64), ("luid", C.c_uint8 * 8), ("supported", i32), ("uuid", C.c_uint8 * 16))
+srup_job_settings = _struct(
+    "srup_job_settings", ("size", u32), ("scale", i32), ("creativity", i32), ("timestep", f32), ("overlap", f64),
+    ("attention", i32), ("exact_input", i32), ("seed", i64), ("tiling", i32))
+srup_blend_options = _struct(
+    "srup_blend_options", ("size", u32), ("region", srup_rect), ("mode", i32), ("layer", i32), ("format", i32),
+    ("pixels", ptr), ("stride", size_t), ("coverage", ptr), ("coverage_stride", size_t))
+srup_engine_options = _struct(
+    "srup_engine_options", ("size", u32), ("transformer_path", wchar_p), ("vae_path", wchar_p), ("device", i32),
+    ("int8", i32), ("progress", PROGRESS_FN), ("progress_user", ptr), ("devices", P(i32)), ("device_count", i32),
+    ("vae_precision", i32))
+srup_run_options = _struct(
+    "srup_run_options", ("size", u32), ("tiles", P(i32)), ("tile_count", i32), ("next_tile", ptr),
+    ("on_tile", TILE_FN), ("user", ptr), ("tile_pipeline", i32))
+srup_color_transform = _struct(
+    "srup_color_transform", ("size", u32), ("curve", (f32 * 40) * 3), ("dmax", f32), ("matrix", f32 * 9),
+    ("offset", f32 * 3), ("change", f32), ("residual", f32), ("auto_weight", f32), ("chroma_out", f32),
+    ("white", f32), ("tone_shift", f32), ("auto_score", f32))
+srup_color_apply_options = _struct("srup_color_apply_options", ("size", u32), ("weight", f32), ("keep_tint", f32))
+srup_colorize_options = _struct(
+    "srup_colorize_options", ("size", u32), ("input_size", i32), ("tone", f32), ("local", i32), ("local_batch", i32))
+srup_colorize_apply_options = _struct(
+    "srup_colorize_apply_options", ("size", u32), ("strength", f32), ("x", i32), ("y", i32), ("full_width", i32),
+    ("full_height", i32))
+srup_adapter_info = _struct(
+    "srup_adapter_info", ("size", u32), ("recipe_version", i32), ("id", C.c_char * 64), ("name", C.c_char * 128),
+    ("description", C.c_char * 512), ("recipe", C.c_char * 64), ("base_model", C.c_char * 128),
+    ("weight_bytes", u64), ("first_long_side", i32), ("tile_side", i32), ("tile_overlap", i32),
+    ("min_long_side", i32), ("kind", i32), ("numbers", f32 * 8))
+srup_adapter_run_options = _struct(
+    "srup_adapter_run_options", ("size", u32), ("tiling", i32), ("on_step", STEP_FN), ("user", ptr),
+    ("focus_x", i32), ("focus_y", i32), ("on_colors", ptr), ("progress", ptr))
+srup_restore_curve = _struct("srup_restore_curve", ("size", u32), ("points", i32), ("x", f32 * 131), ("y", f32 * 131))
+srup_tone_tint = _struct("srup_tone_tint", ("size", u32), ("points", i32), ("x", f32 * 33), ("a", f32 * 33),
+                         ("b", f32 * 33))
+srup_tone_apply_options = _struct(
+    "srup_tone_apply_options", ("size", u32), ("highlights", f32), ("shadows", f32), ("tint", P(srup_tone_tint)),
+    ("x", i32), ("y", i32), ("full_width", i32), ("full_height", i32), ("color_from", f32), ("color_to", f32))
+srup_restore_apply_options = _struct(
+    "srup_restore_apply_options", ("size", u32), ("weight", f32), ("keep_tint", f32), ("x", i32), ("y", i32),
+    ("full_width", i32), ("full_height", i32))
+
+STRUCTS = [v for k, v in list(globals().items()) if k.startswith("srup_")]
+
+_OUT = P(ptr)  # an opaque handle returned through a pointer
+
+# name: (restype, argtypes); status and enum results are int
+_FUNCTIONS = {
+    "srup_last_error_message": (char_p, []),
+    "srup_last_error_memory": (None, [P(u64), P(u64)]),
+    "srup_cancel_create": (i32, [_OUT]),
+    "srup_cancel_request": (None, [ptr]),
+    "srup_cancel_requested": (i32, [ptr]),
+    "srup_cancel_destroy": (None, [ptr]),
+    "srup_file_info_init": (None, [P(srup_file_info)]),
+    "srup_identify_file": (i32, [wchar_p, P(srup_file_info)]),
+    "srup_get_timesteps": (i32, [wchar_p, i32, FP, i32, P(i32)]),
+    "srup_grid_compute": (i32, [i32, i32, i32, f64, P(srup_grid)]),
+    "srup_device_count": (i32, [P(i32)]),
+    "srup_device_get_info": (i32, [i32, P(srup_device_info)]),
+    "srup_image_from_pixels": (i32, [i32, i32, i32, ptr, size_t, _OUT]),
+    "srup_image_destroy": (None, [ptr]),
+    "srup_job_settings_init": (None, [P(srup_job_settings)]),
+    "srup_job_create": (i32, [ptr, P(srup_job_settings), _OUT]),
+    "srup_job_destroy": (i32, [ptr]),
+    "srup_blend_options_init": (None, [P(srup_blend_options)]),
+    "srup_job_blend": (i32, [ptr, P(srup_blend_options), ptr]),
+    "srup_engine_options_init": (None, [P(srup_engine_options)]),
+    "srup_engine_load": (i32, [P(srup_engine_options), ptr, _OUT]),
+    "srup_engine_destroy": (i32, [ptr]),
+    "srup_engine_get_file_info": (i32, [ptr, P(srup_file_info), P(srup_file_info)]),
+    "srup_run_options_init": (None, [P(srup_run_options)]),
+    "srup_engine_run": (i32, [ptr, ptr, P(srup_run_options), ptr]),
+    "srup_color_model_load": (i32, [wchar_p, i32, _OUT]),
+    "srup_color_model_destroy": (None, [ptr]),
+    "srup_color_transform_init": (None, [P(srup_color_transform)]),
+    "srup_color_predict": (i32, [ptr, ptr, P(srup_color_transform)]),
+    "srup_color_apply_options_init": (None, [P(srup_color_apply_options)]),
+    "srup_color_apply": (i32, [P(srup_color_transform), P(srup_color_apply_options), FP, size_t]),
+    "srup_colorize_model_load": (i32, [wchar_p, i32, _OUT]),
+    "srup_colorize_model_destroy": (None, [ptr]),
+    "srup_colorize_options_init": (None, [P(srup_colorize_options)]),
+    "srup_colorize_chroma_size": (i32, [ptr, ptr, P(srup_colorize_options), P(i32), P(i32)]),
+    "srup_colorize_predict": (i32, [ptr, ptr, P(srup_colorize_options), FP, size_t]),
+    "srup_colorize_apply_options_init": (None, [P(srup_colorize_apply_options)]),
+    "srup_colorize_apply": (i32, [FP, i32, i32, P(srup_colorize_apply_options), FP, i32, i32]),
+    "srup_adapter_info_init": (None, [P(srup_adapter_info)]),
+    "srup_adapter_identify": (i32, [wchar_p, P(srup_adapter_info)]),
+    "srup_adapter_step_count": (i32, [P(srup_adapter_info), i32, i32, i32, P(i32)]),
+    "srup_adapter_first_size": (i32, [P(srup_adapter_info), i32, i32, P(i32), P(i32)]),
+    "srup_engine_set_adapter": (i32, [ptr, wchar_p, wchar_p, ptr]),
+    "srup_adapter_run_options_init": (None, [P(srup_adapter_run_options)]),
+    "srup_engine_colorize": (i32, [ptr, FP, i32, i32, P(srup_adapter_run_options), FP, size_t, ptr]),
+    "srup_engine_adapter_pass": (i32, [ptr, FP, i32, i32, i32, FP, FP, size_t, ptr]),
+    "srup_restore_curve_init": (None, [P(srup_restore_curve)]),
+    "srup_adapter_fields_size": (i32, [P(srup_adapter_info), i32, i32, P(i32), P(i32), P(i32)]),
+    "srup_adapter_make_fields": (i32, [P(srup_adapter_info), FP, FP, i32, i32, FP, size_t, P(srup_restore_curve)]),
+    "srup_tone_tint_init": (None, [P(srup_tone_tint)]),
+    "srup_tone_measure_tint": (i32, [P(srup_adapter_info), FP, i32, i32, P(srup_tone_tint)]),
+    "srup_tone_apply_options_init": (None, [P(srup_tone_apply_options)]),
+    "srup_tone_apply": (i32, [FP, i32, i32, P(srup_tone_apply_options), FP, i32, i32]),
+    "srup_restore_apply_options_init": (None, [P(srup_restore_apply_options)]),
+    "srup_restore_apply": (i32, [FP, i32, i32, P(srup_restore_curve), P(srup_restore_apply_options), FP, i32, i32]),
+}
+
+
+class Api:
+    def __init__(self, dll, path):
+        self.dll = dll
+        # Checked first: an older library lacks some of the functions bound below.
+        dll.srup_api_version.restype, dll.srup_api_version.argtypes = u32, []
+        version = dll.srup_api_version()
+        if version != API_VERSION:
+            raise SRUpError(f"{path} has engine API version {version}; these nodes need version {API_VERSION}. "
+                            "Update SR Upscale or the nodes.")
+        for name, (restype, argtypes) in _FUNCTIONS.items():
+            function = getattr(dll, name)
+            function.restype, function.argtypes = restype, argtypes
+            setattr(self, name, function)
+
+    def check(self, status, what):
+        """Call directly after the engine call, on its thread: the message is per thread and short-lived."""
+        if status == OK:
+            return
+        if status == CANCELLED:
+            raise Cancelled()
+        message = (self.srup_last_error_message() or b"").decode("utf-8", "replace") or f"status {status}"
+        if status == E_DEVICE_OUT_OF_MEMORY:
+            needed, free = u64(), u64()
+            self.srup_last_error_memory(C.byref(needed), C.byref(free))
+            message += f" (needs {needed.value / 2**30:.2f} GiB, {free.value / 2**30:.2f} GiB free)"
+        raise SRUpError(f"{what}: {message}", status)
+
+
+_loaded = {}
+_load_lock = threading.Lock()
+
+
+def load(dll_path):
+    path = os.path.abspath(os.fspath(dll_path))
+    with _load_lock:
+        if path not in _loaded:
+            try:
+                # Its own folder and the system's only, so another program's DLLs on PATH are not picked up.
+                dll = C.CDLL(path, winmode=0x100 | 0x1000)
+            except OSError as e:
+                raise SRUpError(f"cannot load {path}: {e}") from e
+            _loaded[path] = Api(dll, path)
+        return _loaded[path]

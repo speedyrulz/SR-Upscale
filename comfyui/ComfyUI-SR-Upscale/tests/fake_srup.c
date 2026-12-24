@@ -1,0 +1,310 @@
+/* A stand-in for srupengine.dll so that engine.py runs on Linux without a GPU: deterministic arithmetic instead of
+   models, and counters of the objects alive. Compiled against the real header, so signatures are checked. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "srup.h"
+
+enum { LIVE_ENGINE, LIVE_CANCEL, LIVE_IMAGE, LIVE_JOB, LIVE_COLOR, LIVE_COLORIZE, KINDS };
+static int live[KINDS], created[KINDS];
+static int delay_ms, lost, seen_grey = -1;
+static float seen_values[4];
+static __thread char message[256];
+static __thread uint64_t need_bytes, free_bytes;
+
+int fake_live(int kind) { return live[kind]; }
+int fake_created(int kind) { return created[kind]; }
+void fake_set_delay(int ms) { delay_ms = ms; }
+void fake_set_lost(int on) { lost = on; }
+int fake_seen_grey(void) { return seen_grey; }
+/* what was shown to: 0 the adapter pass, 1 the colour adapter, 2 the small colour model, 3 the colouriser */
+float fake_value(int which) { return seen_values[which]; }
+
+static void born(int k) { __sync_add_and_fetch(&live[k], 1); created[k]++; }
+static void died(int k) { __sync_add_and_fetch(&live[k], -1); }
+static srup_status fail(srup_status s, const char* text) { snprintf(message, sizeof message, "%s", text); return s; }
+
+struct srup_cancel { volatile int requested; };
+struct srup_engine { srup_variant variant; char adapter[512]; };
+struct srup_image { int w, h; uint8_t* px; };
+struct srup_job { int w, h, scale; uint8_t* px; };
+struct srup_color_model { int unused; };
+struct srup_colorize_model { int unused; };
+
+uint32_t srup_api_version(void) { return SRUP_API_VERSION; }
+const char* srup_last_error_message(void) { return message; }
+void srup_last_error_memory(uint64_t* n, uint64_t* f) { *n = need_bytes, *f = free_bytes; }
+
+srup_status srup_cancel_create(srup_cancel** out) { *out = calloc(1, sizeof **out); born(LIVE_CANCEL); return SRUP_OK; }
+void srup_cancel_request(srup_cancel* c) { c->requested = 1; }
+int32_t srup_cancel_requested(const srup_cancel* c) { return c->requested; }
+void srup_cancel_destroy(srup_cancel* c) { free(c); died(LIVE_CANCEL); }
+
+static void narrow(const wchar_t* w, char* out, size_t n) {
+    size_t i = 0;
+    for (; w[i] && i + 1 < n; ++i) out[i] = (char)w[i];
+    out[i] = 0;
+}
+static const char* base_name(const char* p) { const char* s = strrchr(p, '/'); return s ? s + 1 : p; }
+
+void srup_file_info_init(srup_file_info* i) { memset(i, 0, sizeof *i); i->size = sizeof *i; }
+/* The file's name says what it is. */
+srup_status srup_identify_file(const wchar_t* path, srup_file_info* out) {
+    char p[512];
+    narrow(path, p, sizeof p);
+    const char* n = base_name(p);
+    if (strstr(n, "vae") || strstr(n, "taef")) {
+        out->kind = SRUP_FILE_VAE;
+        out->vae_layout = strstr(n, "taef") ? SRUP_VAE_TAEF1 : SRUP_VAE_BFL;
+    } else if (strstr(n, "model")) {
+        out->kind = SRUP_FILE_TRANSFORMER;
+        out->variant = strstr(n, "flash") ? SRUP_VARIANT_FLASH : SRUP_VARIANT_4B;
+    }
+    return SRUP_OK;
+}
+srup_status srup_get_timesteps(const wchar_t* path, int32_t list, float* out, int32_t capacity, int32_t* count) {
+    if (list == 0 && !path) return fail(SRUP_E_INVALID_ARGUMENT, "no path");
+    *count = list == 0 ? 3 : 9;
+    if (out && capacity >= *count)
+        for (int i = 0; i < *count; ++i) out[i] = (float)(100 * list + i);
+    return SRUP_OK;
+}
+
+srup_status srup_grid_compute(int32_t w, int32_t h, int32_t scale, double overlap, srup_grid* g) {
+    (void)overlap;
+    g->width = w, g->height = h, g->scale = scale;
+    g->output_width = w * scale, g->output_height = h * scale;
+    g->cols = (w + 3) / 4, g->rows = (h + 3) / 4, g->tile_count = g->cols * g->rows;
+    return SRUP_OK;
+}
+/* three cards, the second too old */
+srup_status srup_device_count(int32_t* c) { *c = 3; return SRUP_OK; }
+srup_status srup_device_get_info(int32_t i, srup_device_info* d) { d->index = i, d->supported = i != 1; return SRUP_OK; }
+
+srup_status srup_image_from_pixels(int32_t w, int32_t h, srup_pixel_format f, const void* px, size_t stride,
+                                   srup_image** out) {
+    if (f != SRUP_FORMAT_RGB8 || stride != (size_t)w * 3) return fail(SRUP_E_INVALID_ARGUMENT, "format");
+    srup_image* i = calloc(1, sizeof *i);
+    i->w = w, i->h = h, i->px = malloc((size_t)w * h * 3);
+    memcpy(i->px, px, (size_t)w * h * 3);
+    *out = i, born(LIVE_IMAGE);
+    return SRUP_OK;
+}
+void srup_image_destroy(srup_image* i) { free(i->px), free(i), died(LIVE_IMAGE); }
+
+void srup_job_settings_init(srup_job_settings* s) { memset(s, 0, sizeof *s); s->size = sizeof *s; s->scale = 2; }
+srup_status srup_job_create(const srup_image* i, const srup_job_settings* s, srup_job** out) {
+    if (s->scale != 1 && s->scale != 2 && s->scale != 4) return fail(SRUP_E_INVALID_ARGUMENT, "scale is 1, 2 or 4");
+    if (s->timestep < 0) return fail(SRUP_E_INVALID_ARGUMENT, "timestep");
+    srup_job* j = calloc(1, sizeof *j);
+    j->w = i->w, j->h = i->h, j->scale = s->scale, j->px = malloc((size_t)i->w * i->h * 3);
+    memcpy(j->px, i->px, (size_t)i->w * i->h * 3);
+    *out = j, born(LIVE_JOB);
+    return SRUP_OK;
+}
+srup_status srup_job_destroy(srup_job* j) { free(j->px), free(j), died(LIVE_JOB); return SRUP_OK; }
+void srup_blend_options_init(srup_blend_options* o) { memset(o, 0, sizeof *o); o->size = sizeof *o; }
+/* model layer: the input enlarged by repeating pixels; bicubic layer: half of it */
+srup_status srup_job_blend(const srup_job* j, const srup_blend_options* o, srup_cancel* c) {
+    (void)c;
+    for (int y = 0; y < j->h * j->scale; ++y) {
+        float* row = (float*)((char*)o->pixels + o->stride * y);
+        for (int x = 0; x < j->w * j->scale; ++x)
+            for (int k = 0; k < 3; ++k)
+                row[x * 3 + k] = j->px[((y / j->scale) * j->w + x / j->scale) * 3 + k] / 255.0f *
+                                 (o->layer == SRUP_LAYER_BICUBIC ? 0.5f : 1.0f);
+    }
+    return SRUP_OK;
+}
+
+void srup_engine_options_init(srup_engine_options* o) { memset(o, 0, sizeof *o); o->size = sizeof *o; }
+srup_status srup_engine_load(const srup_engine_options* o, srup_cancel* c, srup_engine** out) {
+    char t[512];
+    narrow(o->transformer_path, t, sizeof t);
+    if (live[LIVE_ENGINE]) return fail(SRUP_E_BUSY, "an engine exists");
+    if (strstr(t, "broken")) return fail(SRUP_E_IO, "cannot read the file");
+    if (strstr(t, "huge")) {
+        need_bytes = (uint64_t)12 << 30, free_bytes = (uint64_t)3 << 29;
+        return fail(SRUP_E_DEVICE_OUT_OF_MEMORY, "not enough video memory");
+    }
+    if (o->progress) o->progress(o->progress_user, 0.5);
+    if (delay_ms) usleep(1000 * delay_ms);
+    if (c && c->requested) return SRUP_CANCELLED;
+    if (o->progress) o->progress(o->progress_user, 1.0);
+    srup_engine* e = calloc(1, sizeof *e);
+    e->variant = strstr(t, "flash") ? SRUP_VARIANT_FLASH : SRUP_VARIANT_4B;
+    *out = e, born(LIVE_ENGINE);
+    return SRUP_OK;
+}
+srup_status srup_engine_destroy(srup_engine* e) { free(e), died(LIVE_ENGINE); return SRUP_OK; }
+srup_status srup_engine_get_file_info(const srup_engine* e, srup_file_info* t, srup_file_info* v) {
+    (void)v;
+    if (t) t->variant = e->variant;
+    return SRUP_OK;
+}
+void srup_run_options_init(srup_run_options* o) { memset(o, 0, sizeof *o); o->size = sizeof *o; o->tile_pipeline = 1; }
+srup_status srup_engine_run(srup_engine* e, srup_job* j, const srup_run_options* o, srup_cancel* c) {
+    (void)e;
+    if (lost) return fail(SRUP_E_DEVICE_LOST, "the GPU is gone");
+    const int tiles = ((j->w + 3) / 4) * ((j->h + 3) / 4);
+    for (int i = 0; i < tiles; ++i) {
+        if (delay_ms) usleep(1000 * delay_ms);
+        if (c && c->requested) return SRUP_CANCELLED;
+        srup_tile_result r = {0};
+        r.index = i;
+        if (o->on_tile) o->on_tile(o->user, j, &r);
+    }
+    return SRUP_OK;
+}
+
+srup_status srup_color_model_load(const wchar_t* path, int32_t device, srup_color_model** out) {
+    (void)path;
+    if (device != -1) return fail(SRUP_E_INVALID_ARGUMENT, "the CPU is expected");
+    *out = calloc(1, sizeof **out), born(LIVE_COLOR);
+    return SRUP_OK;
+}
+void srup_color_model_destroy(srup_color_model* m) { free(m), died(LIVE_COLOR); }
+void srup_color_transform_init(srup_color_transform* t) { memset(t, 0, sizeof *t); t->size = sizeof *t; }
+/* auto_weight = the first red value; a picture whose first pixel is grey counts as monochrome */
+srup_status srup_color_predict(srup_color_model* m, const srup_image* i, srup_color_transform* t) {
+    (void)m;
+    seen_values[2] = i->px[0] / 255.0f;
+    t->auto_weight = seen_values[2];
+    t->residual = i->px[0] == i->px[1] && i->px[1] == i->px[2] ? 0.0f : 10.0f;
+    return SRUP_OK;
+}
+void srup_color_apply_options_init(srup_color_apply_options* o) { o->size = sizeof *o, o->weight = 1, o->keep_tint = 0; }
+srup_status srup_color_apply(const srup_color_transform* t, const srup_color_apply_options* o, float* rgb, size_t n) {
+    (void)t;
+    for (size_t i = 0; i < n; ++i) rgb[i * 3 + 1] += 0.1f * o->weight + 0.02f * o->keep_tint;
+    return SRUP_OK;
+}
+
+srup_status srup_colorize_model_load(const wchar_t* path, int32_t device, srup_colorize_model** out) {
+    (void)path;
+    if (device < 0) return fail(SRUP_E_UNSUPPORTED_SETTING, "no CPU");
+    *out = calloc(1, sizeof **out), born(LIVE_COLORIZE);
+    return SRUP_OK;
+}
+void srup_colorize_model_destroy(srup_colorize_model* m) { free(m), died(LIVE_COLORIZE); }
+void srup_colorize_options_init(srup_colorize_options* o) { memset(o, 0, sizeof *o); o->size = sizeof *o; }
+srup_status srup_colorize_chroma_size(const srup_colorize_model* m, const srup_image* i, const srup_colorize_options* o,
+                                      int32_t* w, int32_t* h) {
+    (void)m, (void)i, (void)o;
+    *w = 5, *h = 3;
+    return SRUP_OK;
+}
+srup_status srup_colorize_predict(srup_colorize_model* m, const srup_image* i, const srup_colorize_options* o, float* ab,
+                                  size_t n) {
+    (void)m, (void)o;
+    seen_values[3] = i->px[0] / 255.0f;
+    for (size_t k = 0; k < n; ++k) ab[k] = 0.2f;
+    return SRUP_OK;
+}
+void srup_colorize_apply_options_init(srup_colorize_apply_options* o) {
+    memset(o, 0, sizeof *o);
+    o->size = sizeof *o, o->strength = 1;
+}
+/* red gets the first chroma value */
+srup_status srup_colorize_apply(const float* ab, int32_t aw, int32_t ah, const srup_colorize_apply_options* o, float* rgb,
+                                int32_t w, int32_t h) {
+    (void)aw, (void)ah;
+    for (int i = 0; i < w * h; ++i) rgb[i * 3] += ab[0] * o->strength;
+    return SRUP_OK;
+}
+
+void srup_adapter_info_init(srup_adapter_info* i) { memset(i, 0, sizeof *i); i->size = sizeof *i; }
+srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out) {
+    char p[512];
+    narrow(path, p, sizeof p);
+    const char* n = base_name(p);
+    if (strstr(n, "bad")) return fail(SRUP_E_UNSUPPORTED_FILE, "not an adapter");
+    out->kind = strstr(n, "tone") ? SRUP_ADAPTER_TONE : strstr(n, "restore") ? SRUP_ADAPTER_RESTORE : SRUP_ADAPTER_COLORIZE;
+    snprintf(out->id, sizeof out->id, "%.*s", (int)strcspn(n, "."), n);
+    out->first_long_side = 8, out->numbers[4] = 4, out->numbers[5] = 12;
+    return SRUP_OK;
+}
+srup_status srup_adapter_step_count(const srup_adapter_info* i, int32_t w, int32_t h, srup_tiling t, int32_t* count) {
+    (void)i, (void)w, (void)h, (void)t;
+    *count = 3;
+    return SRUP_OK;
+}
+srup_status srup_adapter_first_size(const srup_adapter_info* i, int32_t w, int32_t h, int32_t* fw, int32_t* fh) {
+    (void)w, (void)h;
+    *fw = i->first_long_side, *fh = 6;
+    return SRUP_OK;
+}
+srup_status srup_engine_set_adapter(srup_engine* e, const wchar_t* path, const wchar_t* vae, srup_cancel* c) {
+    (void)vae, (void)c;
+    if (e->variant != SRUP_VARIANT_4B) return fail(SRUP_E_MISMATCH, "not the 4B model");
+    narrow(path, e->adapter, sizeof e->adapter);
+    return SRUP_OK;
+}
+void srup_adapter_run_options_init(srup_adapter_run_options* o) {
+    memset(o, 0, sizeof *o);
+    o->size = sizeof *o, o->focus_x = o->focus_y = -1;
+}
+srup_status srup_engine_colorize(srup_engine* e, const float* rgb, int32_t w, int32_t h, const srup_adapter_run_options* o,
+                                 float* ab, size_t n, srup_cancel* c) {
+    if (!e->adapter[0]) return fail(SRUP_E_NOT_FOUND, "no adapter");
+    if (n < (size_t)2 * w * h) return fail(SRUP_E_INVALID_ARGUMENT, "small buffer");
+    seen_values[1] = rgb[0];
+    for (int i = 1; i <= 3; ++i) {
+        if (c && c->requested) return SRUP_CANCELLED;
+        if (o->on_step) o->on_step(o->user, i, 3);
+    }
+    for (size_t k = 0; k < n; ++k) ab[k] = 0.3f;
+    return SRUP_OK;
+}
+srup_status srup_engine_adapter_pass(srup_engine* e, const float* rgb, int32_t w, int32_t h, int32_t grey, float* seen,
+                                     float* made, size_t n, srup_cancel* c) {
+    (void)w, (void)h, (void)c;
+    if (!e->adapter[0]) return fail(SRUP_E_NOT_FOUND, "no adapter");
+    seen_values[0] = rgb[0], seen_grey = grey;
+    for (size_t k = 0; k < n; ++k) seen[k] = made[k] = 0.5f;
+    return SRUP_OK;
+}
+void srup_restore_curve_init(srup_restore_curve* c) { memset(c, 0, sizeof *c); c->size = sizeof *c; }
+srup_status srup_adapter_fields_size(const srup_adapter_info* i, int32_t w, int32_t h, int32_t* fw, int32_t* fh,
+                                     int32_t* planes) {
+    (void)i;
+    *fw = w, *fh = h, *planes = 2;
+    return SRUP_OK;
+}
+srup_status srup_adapter_make_fields(const srup_adapter_info* i, const float* seen, const float* made, int32_t w, int32_t h,
+                                     float* fields, size_t n, srup_restore_curve* curve) {
+    (void)seen, (void)made, (void)w, (void)h;
+    if ((i->kind == SRUP_ADAPTER_RESTORE) != (curve != NULL)) return fail(SRUP_E_INVALID_ARGUMENT, "curve");
+    for (size_t k = 0; k < n; ++k) fields[k] = 0;
+    return SRUP_OK;
+}
+void srup_tone_tint_init(srup_tone_tint* t) { memset(t, 0, sizeof *t); t->size = sizeof *t; }
+srup_status srup_tone_measure_tint(const srup_adapter_info* i, const float* rgb, int32_t w, int32_t h, srup_tone_tint* t) {
+    (void)i, (void)rgb, (void)w, (void)h;
+    t->points = 1;
+    return SRUP_OK;
+}
+void srup_tone_apply_options_init(srup_tone_apply_options* o) {
+    memset(o, 0, sizeof *o);
+    o->size = sizeof *o, o->highlights = o->shadows = 1;
+}
+srup_status srup_tone_apply(const float* f, int32_t fw, int32_t fh, const srup_tone_apply_options* o, float* rgb, int32_t w,
+                            int32_t h) {
+    (void)f, (void)fw, (void)fh;
+    if (o->color_from != 4 || o->color_to != 12) return fail(SRUP_E_INVALID_ARGUMENT, "recipe numbers");
+    for (int i = 0; i < w * h * 3; ++i) rgb[i] += 0.1f * o->highlights + 0.05f * o->shadows;
+    return SRUP_OK;
+}
+void srup_restore_apply_options_init(srup_restore_apply_options* o) {
+    memset(o, 0, sizeof *o);
+    o->size = sizeof *o, o->weight = 1;
+}
+srup_status srup_restore_apply(const float* f, int32_t fw, int32_t fh, const srup_restore_curve* curve,
+                               const srup_restore_apply_options* o, float* rgb, int32_t w, int32_t h) {
+    (void)f, (void)curve;
+    if (fw != 8 || fh != 6) return fail(SRUP_E_INVALID_ARGUMENT, "field size");
+    for (int i = 0; i < w * h; ++i) rgb[i * 3 + 2] += 0.2f * o->weight + 0.02f * o->keep_tint;
+    return SRUP_OK;
+}

@@ -1,0 +1,465 @@
+"""Tests for nodes.py with stand-ins for ComfyUI and for the sibling modules (no GPU, no DLL)."""
+import dataclasses
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+import torch
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = "sr_upscale_nodes"
+
+
+class Interrupted(BaseException):
+    pass
+
+
+class SRUpError(RuntimeError):
+    pass
+
+
+class Cancelled(SRUpError):
+    pass
+
+
+@dataclasses.dataclass(frozen=True)
+class ModelConfig:
+    app: str
+    transformer: str
+    vae: str
+    official_vae: object
+    devices: tuple
+    attention: str
+    vae_precision: str
+    keep_loaded: bool
+
+
+@dataclasses.dataclass
+class Tones:
+    adapter: str
+    highlights: float
+    shadows: float
+
+
+@dataclasses.dataclass
+class ColorEntry:
+    id: str
+    name: str
+    kind: str
+    path: Path
+
+
+@dataclasses.dataclass
+class Colors:
+    mode: str
+    entry: ColorEntry
+    keep_tone: float
+
+
+@dataclasses.dataclass
+class Post:
+    fidelity: float
+    sharpen: float
+    sharpen_method: str
+    color_fix: str
+
+
+class Session:
+    def __init__(self):
+        self.calls, self.log, self.cancel = [], [], False
+
+    def ensure(self, config, progress=None, interrupted=None):
+        self.log.append("ensure")
+
+    def timesteps(self):
+        return {"x1": [0.1] * 9, "x2": [0.2] * 9, "x4": [0.4] * 9, "baked": [0.1, 0.2]}
+
+    def upscale(self, rgb8, scale, creativity, timestep, post, tones, colors, step=None, interrupted=None):
+        if self.cancel:
+            raise Cancelled("cancelled")
+        self.log.append("upscale")
+        self.calls.append(dict(rgb8=rgb8, scale=scale, creativity=creativity, timestep=timestep, post=post,
+                               tones=tones, colors=colors))
+        step(1, 2)
+        step(2, 2)
+        return np.repeat(np.repeat(rgb8, scale, 0), scale, 1).astype(np.float32) / 255.0
+
+    def eject(self):
+        self.log.append("eject")
+
+
+ENTRIES = [
+    ColorEntry("ra", "Deep restore", "restore-adapter", Path("ra")),
+    ColorEntry("faded-prints-1", "Faded prints", "restore-fast", Path("fp")),
+    ColorEntry("vintage", "Vintage film", "colorize-adapter", Path("v")),
+    ColorEntry("dd", "Natural", "colorize-fast", Path("dd")),
+    ColorEntry("tone-1", "Tones", "tone-adapter", Path("t1")),
+]
+
+
+def module(name, **attrs):
+    m = types.ModuleType(name)
+    m.__dict__.update(attrs)
+    return m
+
+
+class NodeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.events, self.progress, self.interrupted, self.metadata_off = [], [], False, False
+        self.app = self.tmp / "app"
+        self.session = Session()
+        self.ini = {"model": "models/b.safetensors"}  # relative, as the app stores its own
+        self.pre_calls, self.timestep_args = [], None
+
+        api = module(f"{PACKAGE}.api", SRUpError=SRUpError, Cancelled=Cancelled, load=lambda path: ("api", path))
+        catalog = module(
+            f"{PACKAGE}.catalog",
+            find_app_folder=lambda: self.app,
+            settings=lambda app: self.ini,
+            list_models=lambda app, extra: {} if app is None else
+                {n: app / "models" / n for n in ("a.safetensors", "b.safetensors")},
+            list_vaes=lambda app, extra: {"vae.safetensors": app / "models" / "vae.safetensors"},
+            auto_vae=lambda app, extra: app / "models" / "vae.safetensors",
+            list_colors=lambda app: [] if app is None else ENTRIES,
+            latest_tone=lambda entries: next((e for e in entries if e.kind == "tone-adapter"), None))
+        engine = module(
+            f"{PACKAGE}.engine", ModelConfig=ModelConfig, Tones=Tones, Colors=Colors, Post=Post,
+            SESSION=self.session,
+            parse_devices=lambda dll, text: tuple(int(t) for t in text.split(",")))
+
+        def pre_resize(rgb8, mode, width, height, fit, condition):
+            self.pre_calls.append((mode, width, height, fit, condition))
+            return rgb8[:height, :width]
+
+        def video_timestep(*args):
+            self.timestep_args = args
+            return 0.123
+
+        ops = module(
+            f"{PACKAGE}.ops", pre_resize=pre_resize, video_timestep=video_timestep,
+            video_plan=lambda w, h, mode: (2, w, h, 2.0) if mode == "hd" else (1, w * 3, h * 3, 3.0),
+            resample_bicubic=lambda rgb8, w, h: np.zeros((h, w, 3), np.uint8))
+
+        test = self
+
+        class Bar:
+            def __init__(self, total):
+                self.total = total
+
+            def update_absolute(self, value):
+                test.progress.append((value, self.total))
+
+        def throw():
+            if test.interrupted:
+                raise Interrupted()
+
+        management = module(
+            "comfy.model_management",
+            processing_interrupted=lambda: test.interrupted,
+            throw_exception_if_processing_interrupted=throw,
+            unload_all_models=lambda: test.session.log.append("unload"),
+            soft_empty_cache=lambda: test.session.log.append("empty_cache"))
+        utils = module("comfy.utils", ProgressBar=Bar)
+
+        class Args:
+            @property
+            def disable_metadata(self):
+                return test.metadata_off
+
+        cli_args = module("comfy.cli_args", args=Args())
+        comfy = module("comfy", model_management=management, utils=utils, cli_args=cli_args)
+
+        def save_path(prefix, out, width=0, height=0):
+            sub, name = os.path.split(prefix)
+            folder = os.path.join(out, sub)
+            os.makedirs(folder, exist_ok=True)
+            return folder, name, 1, sub, prefix
+
+        folders = module(
+            "folder_paths", get_folder_paths=lambda kind: [str(self.tmp / kind)], get_save_image_path=save_path,
+            get_output_directory=lambda: str(self.tmp / "output"),
+            get_temp_directory=lambda: str(self.tmp / "temp"))
+
+        # patch.dict puts sys.modules back afterwards, so other test files see none of this.
+        patcher = mock.patch.dict(sys.modules, {
+            "comfy": comfy, "comfy.model_management": management, "comfy.utils": utils,
+            "comfy.cli_args": cli_args, "folder_paths": folders,
+            api.__name__: api, catalog.__name__: catalog, engine.__name__: engine, ops.__name__: ops})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        spec = importlib.util.spec_from_file_location(PACKAGE, ROOT / "__init__.py",
+                                                      submodule_search_locations=[str(ROOT)])
+        package = importlib.util.module_from_spec(spec)
+        sys.modules[PACKAGE] = package
+        spec.loader.exec_module(package)
+        self.package = package
+        self.nodes = sys.modules[f"{PACKAGE}.nodes"]
+        self.catalog = catalog
+
+    # helpers
+
+    def model(self, **changes):
+        args = dict(model="a.safetensors", vae="auto", gpus="0", attention="flash2", vae_precision="fp16",
+                    keep_loaded=True, free_comfy_vram=True)
+        args.update(changes)
+        return self.nodes.SRUpscaleModelLoader().load(**args)[0]
+
+    def upscale(self, image, model=None, **changes):
+        args = dict(scale="2x", creativity=4, fidelity=0.0, sharpen=0.2, sharpen_method="Edge-aware (bilateral)",
+                    color_fix="None")
+        args.update(changes)
+        return self.nodes.SRUpscale().upscale(model or self.model(), image, **args)[0]
+
+    def save(self, images, **changes):
+        args = dict(filename_prefix="SR_Upscale", save_automatically=True, format="PNG", jpeg_quality=95,
+                    files_in_parallel=2, prompt={"1": {}}, extra_pnginfo={"workflow": {"a": 1}})
+        args.update(changes)
+        return self.nodes.SRUpscaleSave().save(images, **args)
+
+    # registration
+
+    def test_mappings(self):
+        classes = self.package.NODE_CLASS_MAPPINGS
+        self.assertEqual(set(classes), set(self.package.NODE_DISPLAY_NAME_MAPPINGS))
+        self.assertEqual(len(classes), 6)
+        for cls in classes.values():
+            self.assertEqual(cls.CATEGORY, "SR Upscale")
+            self.assertTrue(callable(getattr(cls, cls.FUNCTION)))
+            inputs = cls.INPUT_TYPES()
+            for group in ("required", "optional"):
+                for name, spec in inputs.get(group, {}).items():
+                    self.assertTrue(spec[1].get("tooltip"), f"{cls.__name__}.{name}")
+
+    # model
+
+    def test_loader(self):
+        types_ = self.nodes.SRUpscaleModelLoader.INPUT_TYPES()["required"]
+        self.assertEqual(types_["model"][1]["default"], "b.safetensors")
+        self.assertEqual(types_["vae"][0], ["auto", "vae.safetensors"])
+        model = self.model(gpus="0,1", keep_loaded=False)
+        self.assertEqual(model.config.devices, (0, 1))
+        self.assertEqual(model.config.transformer, str(self.app / "models" / "a.safetensors"))
+        self.assertFalse(model.config.keep_loaded)
+        self.assertEqual(self.session.log, [])  # nothing loaded yet
+
+    def test_missing_app_folder(self):
+        self.catalog.find_app_folder = lambda: None
+        loader = self.nodes.SRUpscaleModelLoader
+        types_ = loader.INPUT_TYPES()["required"]
+        self.assertEqual(types_["model"][0], [self.nodes.NOT_FOUND])
+        self.assertIn("sr_upscale_path.txt", self.nodes.NOT_FOUND)
+        self.assertEqual(loader.VALIDATE_INPUTS("x", "auto"), self.nodes.NOT_FOUND)
+        with self.assertRaisesRegex(RuntimeError, "SR_UPSCALE_DIR"):
+            self.model()
+        colors = self.nodes.SRUpscaleRestoreColors
+        self.assertEqual(colors.INPUT_TYPES()["required"]["color_model"][0], [self.nodes.NOT_FOUND])
+        self.assertEqual(colors.VALIDATE_INPUTS("Auto", "x"), self.nodes.NOT_FOUND)
+        with self.assertRaisesRegex(RuntimeError, "SR_UPSCALE_DIR"):
+            colors().make("Auto", self.nodes.NOT_FOUND, 0.0)
+        with self.assertRaisesRegex(RuntimeError, "SR_UPSCALE_DIR"):
+            self.nodes.SRUpscaleRecoverTones().make(True, 1.0, 1.0, "latest")
+
+    def test_validate(self):
+        loader = self.nodes.SRUpscaleModelLoader
+        self.assertIs(loader.VALIDATE_INPUTS("a.safetensors", "auto"), True)
+        self.assertIn("not found", loader.VALIDATE_INPUTS("gone", "auto"))
+        self.assertIn("not found", loader.VALIDATE_INPUTS("a.safetensors", "gone"))
+        self.assertIs(self.nodes.SRUpscaleRestoreColors.VALIDATE_INPUTS("Never", "gone"), True)
+        self.assertIs(self.nodes.SRUpscaleRecoverTones.VALIDATE_INPUTS(False, "gone"), True)
+        self.assertIn("not installed", self.nodes.SRUpscaleRecoverTones.VALIDATE_INPUTS(True, "gone"))
+
+    # tones, colors, resize
+
+    def test_tones(self):
+        node = self.nodes.SRUpscaleRecoverTones
+        self.assertEqual(node.INPUT_TYPES()["required"]["adapter"][0], ["latest", "Tones"])
+        self.assertEqual(node().make(True, 0.5, 0.0, "latest")[0], Tones("t1", 0.5, 0.0))
+        self.assertEqual(node().make(True, 1.0, 1.0, "Tones")[0].adapter, "t1")
+        self.assertIsNone(node().make(False, 1.0, 1.0, "latest")[0])
+        self.assertIsNone(node().make(True, 0.0, 0.0, "latest")[0])
+        self.assertEqual(node.IS_CHANGED(True, 1.0, 1.0, "latest"), "t1")  # a newer adapter runs the node again
+        self.assertEqual(node.IS_CHANGED(True, 1.0, 1.0, "Tones"), "")
+        self.assertEqual(node.IS_CHANGED(False, 1.0, 1.0, "latest"), "")
+
+    def test_colors(self):
+        node = self.nodes.SRUpscaleRestoreColors
+        spec = node.INPUT_TYPES()["required"]["color_model"]
+        self.assertEqual(spec[0], ["Restore (Kandinsky): Deep restore (ra)",
+                                   "Restore (fast): Faded prints (faded-prints-1)",
+                                   "Colorize (Kandinsky): Vintage film (vintage)", "Colorize (fast): Natural (dd)"])
+        self.assertEqual(spec[1]["default"], spec[0][1])
+        colors = node().make("Always", spec[0][3], 0.3)[0]
+        self.assertEqual((colors.mode, colors.entry.id, colors.keep_tone), ("always", "dd", 0.3))
+        self.assertIsNone(node().make("Never", spec[0][0], 0.0)[0])
+
+    def test_resize(self):
+        node = self.nodes.SRUpscaleResizeBefore()
+        self.assertIsNone(node.make("None", 1024, 1024, "Proportional", "Only if larger")[0])
+        resize = node.make("Longest side", 3, 2, "Crop", "Only if smaller")[0]
+        self.assertEqual((resize.mode, resize.fit, resize.condition), ("longest", "crop", "only_if_smaller"))
+        out = self.upscale(torch.zeros(1, 4, 5, 3), resize=resize)
+        self.assertEqual(self.pre_calls, [("longest", 3, 2, "crop", "only_if_smaller")])
+        self.assertEqual(tuple(out.shape), (1, 4, 6, 3))
+
+    # upscale
+
+    def test_batch(self):
+        image = torch.zeros(3, 4, 5, 4)
+        image[..., 0] = 0.5 / 255 + 1e-6  # rounds up to 1
+        image[1, ..., 1] = 1.0
+        out = self.upscale(image, sharpen_method="Wavelet / multiscale", color_fix="AdaIN", fidelity=0.5)
+        self.assertEqual(tuple(out.shape), (3, 8, 10, 3))
+        self.assertEqual(out.dtype, torch.float32)
+        self.assertEqual(out[1, 0, 0, 1].item(), 1.0)
+        call = self.session.calls[0]
+        self.assertEqual(call["rgb8"].shape, (4, 5, 3))
+        self.assertEqual(call["rgb8"][0, 0, 0], 1)
+        self.assertEqual(call["post"], Post(0.5, 0.2, "wavelet", "adain"))
+        self.assertEqual((call["scale"], call["timestep"], call["tones"], call["colors"]), (2, None, None, None))
+        self.assertEqual(self.pre_calls, [])
+        self.assertEqual(self.progress[-1], (3000, 3000))
+        self.assertEqual(self.progress, sorted(self.progress))
+        self.assertEqual(self.session.log[:3], ["unload", "empty_cache", "ensure"])
+        self.assertNotIn("eject", self.session.log)
+
+    def test_scales(self):
+        for label, factor in (("1x", 1), ("4x", 4)):
+            out = self.upscale(torch.zeros(1, 2, 3, 3), scale=label)
+            self.assertEqual(tuple(out.shape), (1, 2 * factor, 3 * factor, 3))
+
+    def test_keep_loaded_off_and_no_freeing(self):
+        self.upscale(torch.zeros(2, 2, 2, 3), model=self.model(keep_loaded=False, free_comfy_vram=False))
+        self.assertEqual(self.session.log, ["ensure", "upscale", "ensure", "upscale", "eject"])
+
+    def test_video_resampled(self):
+        out = self.upscale(torch.zeros(2, 4, 6, 3), scale="Full HD (1920x1080)", creativity=7)
+        self.assertEqual(tuple(out.shape), (2, 12, 18, 3))
+        call = self.session.calls[0]
+        self.assertEqual((call["scale"], call["timestep"]), (1, 0.123))
+        self.assertEqual(self.timestep_args, (3.0, 7, [0.1] * 9, [0.2] * 9, [0.4] * 9, [0.1, 0.2]))
+        self.assertLess(self.session.log.index("ensure"), self.session.log.index("upscale"))
+
+    def test_video_exact_scale(self):
+        out = self.upscale(torch.zeros(1, 4, 6, 3), scale="HD (1280x720)")
+        self.assertEqual(tuple(out.shape), (1, 8, 12, 3))
+        self.assertIsNone(self.session.calls[0]["timestep"])
+
+    def test_cancel_by_user(self):
+        def upscale(*args, **kwargs):
+            self.interrupted = True
+            raise Cancelled("cancelled")
+
+        self.session.upscale = upscale
+        with self.assertRaises(Interrupted):
+            self.upscale(torch.zeros(1, 2, 2, 3), model=self.model(keep_loaded=False))
+        self.assertEqual(self.session.log[-1], "eject")
+
+    def test_cancel_not_by_user(self):
+        self.session.cancel = True
+        with self.assertRaises(Cancelled):
+            self.upscale(torch.zeros(1, 2, 2, 3))
+
+    def test_interrupt_between_frames(self):
+        self.interrupted = True
+        with self.assertRaises(Interrupted):
+            self.upscale(torch.zeros(1, 2, 2, 3))
+        self.assertEqual(self.session.calls, [])
+
+    # save
+
+    def test_save_formats(self):
+        images = torch.full((3, 4, 5, 3), 0.999)
+        for label, ext, kind in (("PNG", "png", "PNG"), ("JPEG", "jpg", "JPEG"), ("WebP (lossless)", "webp", "WEBP")):
+            result = self.save(images, format=label, filename_prefix=f"sub/{ext}")
+            self.assertIs(result["result"][0], images)
+            files = result["ui"]["images"]
+            self.assertEqual([f["filename"] for f in files], [f"{ext}_{n:05}_.{ext}" for n in (1, 2, 3)])
+            self.assertEqual({(f["type"], f["subfolder"]) for f in files}, {("output", "sub")})
+            with Image.open(self.tmp / "output" / "sub" / files[0]["filename"]) as picture:
+                self.assertEqual((picture.format, picture.size), (kind, (5, 4)))
+                if ext != "jpg":
+                    self.assertEqual(picture.getpixel((0, 0)), (254, 254, 254))  # truncated, not rounded
+                if ext == "png":
+                    self.assertEqual(json.loads(picture.text["workflow"]), {"a": 1})
+                    self.assertEqual(json.loads(picture.text["prompt"]), {"1": {}})
+
+    def test_save_without_metadata(self):
+        self.metadata_off = True
+        name = self.save(torch.zeros(1, 2, 2, 3))["ui"]["images"][0]["filename"]
+        with Image.open(self.tmp / "output" / name) as picture:
+            self.assertEqual(picture.text, {})
+
+    def test_save_off(self):
+        files = self.save(torch.zeros(2, 2, 2, 3), save_automatically=False, format="JPEG")["ui"]["images"]
+        self.assertEqual({f["type"] for f in files}, {"temp"})
+        self.assertTrue(all(f["filename"].endswith(".png") for f in files))
+        self.assertEqual(len(list((self.tmp / "temp").iterdir())), 2)
+        self.assertFalse((self.tmp / "output").exists())
+
+    def test_webp_too_large(self):
+        with self.assertRaisesRegex(ValueError, "16383"):
+            self.save(torch.zeros(1, 1, 16384, 3), format="WebP (lossless)")
+        self.assertFalse((self.tmp / "output").exists())
+
+    def test_writer_error_is_raised(self):
+        with mock.patch.object(Image.Image, "save", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.save(torch.zeros(2, 2, 2, 3))
+
+    # example workflow
+
+    def test_workflow(self):
+        workflow = json.loads((ROOT / "workflows" / "sr_upscale_example.json").read_text(encoding="utf-8"))
+        classes = self.package.NODE_CLASS_MAPPINGS
+        by_id = {n["id"]: n for n in workflow["nodes"]}
+        self.assertEqual({n["type"] for n in by_id.values()}, set(classes) | {"LoadImage"})
+        self.assertEqual(workflow["last_node_id"], max(by_id))
+        self.assertEqual(workflow["last_link_id"], max(link[0] for link in workflow["links"]))
+        for link_id, source, source_slot, target, target_slot, kind in workflow["links"]:
+            output = by_id[source]["outputs"][source_slot]
+            socket = by_id[target]["inputs"][target_slot]
+            self.assertIn(link_id, output["links"])
+            self.assertEqual((socket["link"], socket["type"], output["type"]), (link_id, kind, kind))
+
+        values = {}
+        for node in by_id.values():
+            if node["type"] not in classes:
+                continue
+            cls = classes[node["type"]]
+            inputs = cls.INPUT_TYPES()
+            specs = {**inputs["required"], **inputs.get("optional", {})}
+            widgets = [(n, s) for n, s in specs.items()
+                       if isinstance(s[0], list) or s[0] in ("INT", "FLOAT", "STRING", "BOOLEAN")]
+            sockets = [n for n, s in specs.items() if (n, s) not in widgets]
+            self.assertEqual([i["name"] for i in node["inputs"]], sockets, node["type"])
+            self.assertEqual([o["type"] for o in node["outputs"]], list(cls.RETURN_TYPES))
+            self.assertEqual(len(node["widgets_values"]), len(widgets), node["type"])
+            for (name, spec), value in zip(widgets, node["widgets_values"]):
+                values[name if node["type"] != "SRUpscaleResizeBefore" else f"resize_{name}"] = value
+                if isinstance(spec[0], list):
+                    if name != "model":  # the fake catalog has other model names
+                        self.assertIn(value, spec[0], f"{node['type']}.{name}")
+                else:
+                    wanted = {"INT": int, "FLOAT": (int, float), "STRING": str, "BOOLEAN": bool}[spec[0]]
+                    self.assertIsInstance(value, wanted, f"{node['type']}.{name}")
+                    if "min" in spec[1]:
+                        self.assertTrue(spec[1]["min"] <= value <= spec[1]["max"], name)
+        expected = dict(scale="4x", creativity=8, fidelity=0.5, sharpen=0.05,
+                        sharpen_method="Edge-aware (bilateral)", color_fix="Wavelet", mode="Always",
+                        keep_tone=0.0, resize_mode="None", files_in_parallel=1, save_automatically=True)
+        self.assertEqual({k: values[k] for k in expected}, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()
