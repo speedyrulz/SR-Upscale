@@ -1,5 +1,6 @@
 // C interface: images, jobs, the engine (load, run, unload) and its memory figures.
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -364,6 +365,11 @@ void validate_settings(const srup_job_settings& s) {
     if (!(s.timestep >= 0.0f)) throw ApiError(SRUP_E_INVALID_ARGUMENT, "timestep must be 0 or positive");
     if (s.tiling != SRUP_TILING_FITTED && s.tiling != SRUP_TILING_GRID1024 && s.tiling != SRUP_TILING_WHOLE)
         throw ApiError(SRUP_E_INVALID_ARGUMENT, "unknown tiling");
+}
+
+// The timestep a job is computed with.
+float job_timestep(const srup_job_settings& s) {
+    return s.timestep > 0.0f ? s.timestep : creativity_timesteps(s.scale).at(s.creativity);
 }
 
 // The device memory a run of this job's plan works in beyond the weights (see srup_engine_run's checks); pipeline:
@@ -745,6 +751,62 @@ void bind_job(Job& J, const srup_engine& e, float t, const std::string& att_name
     }
 }
 
+// The model of an imported layer, checked: only what an engine could have computed this job with.
+ModelBinding read_layer_source(const srup_layer_source* in, const Job& J) {
+    srup_layer_source d;
+    srup_layer_source_init(&d);
+    const srup_layer_source s = read_struct(in, d);
+    auto require = [](bool ok, const char* what) {
+        if (!ok) throw ApiError(SRUP_E_INVALID_ARGUMENT, std::string("the layer's source: ") + what);
+    };
+    auto text = [&](const char* p, const char* what) {
+        const std::string t = p ? p : "";
+        require(utf8_from_wide(wide_from_utf8(t)) == t, what);  // anything malformed comes back as U+FFFD
+        return t;
+    };
+    auto fingerprint = [](const srup_file_info& f) {
+        const std::string p(f.fingerprint, strnlen(f.fingerprint, sizeof f.fingerprint));
+        return p.size() == 71 && p.compare(0, 7, "sha256:") == 0 &&
+               p.find_first_not_of("0123456789abcdef", 7) == std::string::npos;
+    };
+    require(size_ok(&s.transformer) && size_ok(&s.vae), "a file info without its size");
+    ModelBinding b;
+    b.transformer = read_struct(&s.transformer, d.transformer), b.vae = read_struct(&s.vae, d.vae);
+    const srup_file_info &t = b.transformer, &v = b.vae;
+    require(t.kind == SRUP_FILE_TRANSFORMER, "the transformer is not one");
+    require(t.generation == SRUP_GEN_A || t.generation == SRUP_GEN_B, "unknown generation");
+    require(t.variant == SRUP_VARIANT_4B || t.variant == SRUP_VARIANT_FLASH || t.variant == SRUP_VARIANT_OTHER,
+            "unknown variant");
+    require(t.precision == SRUP_PRECISION_BF16 || t.precision == SRUP_PRECISION_INT8_CONVROT, "unknown precision");
+    require(t.precision == SRUP_PRECISION_BF16 ? s.int8_path == 0 : s.int8_path == 1 || s.int8_path == 2,
+            "the INT8 path does not go with the transformer's precision");
+    require(v.kind == SRUP_FILE_VAE, "the VAE is not one");
+    require(v.vae_layout == SRUP_VAE_BFL || v.vae_layout == SRUP_VAE_DIFFUSERS || v.vae_layout == SRUP_VAE_TAEF1,
+            "unknown VAE layout");
+    require(s.vae_precision == SRUP_VAE_BF16 || (s.vae_precision == SRUP_VAE_FP16 && v.vae_layout != SRUP_VAE_TAEF1),
+            "a VAE precision this VAE does not run in");
+    require(t.file_bytes > 0 && v.file_bytes > 0, "a file without a size");
+    require(fingerprint(t) && fingerprint(v), "a fingerprint is not \"sha256:\" and 64 hex digits");
+    b.transformer_fp = t.fingerprint, b.vae_fp = v.fingerprint;
+    b.transformer_name = file_name_only(text(s.transformer_name, "the transformer's name is not UTF-8"));
+    b.vae_name = file_name_only(text(s.vae_name, "the VAE's name is not UTF-8"));
+    require(!b.transformer_name.empty() && !b.vae_name.empty(), "a file without a name");
+    b.attention = text(s.attention, "the attention kernel's name is not UTF-8");
+    require(b.attention == "flash2" || b.attention == "mea" || b.attention == "int8" || b.attention == "naive",
+            "unknown attention kernel");
+    b.engine_version = text(s.engine_version, "the engine version is not UTF-8");
+    b.int8_path = s.int8_path;
+    b.vae_precision = s.vae_precision;
+    b.timestep = s.timestep;
+    require(std::isfinite(s.timestep) && s.timestep > 0.0f, "the timestep must be positive");
+    if (s.timestep != job_timestep(J.settings()))
+        throw ApiError(SRUP_E_MISMATCH, "the layer was computed with timestep " + std::to_string(s.timestep) +
+                                            ", not the job's " + std::to_string(job_timestep(J.settings())));
+    if (J.grid().tiling == Tiling::Whole && t.variant != SRUP_VARIANT_FLASH)
+        throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "whole-picture tiling is for the Flash model only");
+    return b;
+}
+
 struct MonitorScope {
     LoadMonitor* prev;
     explicit MonitorScope(LoadMonitor* m) : prev(current_load_monitor()) { current_load_monitor() = m; }
@@ -1120,6 +1182,33 @@ srup_status srup_job_blend(const srup_job* job, const srup_blend_options* o, sru
     });
 }
 
+void srup_layer_source_init(srup_layer_source* s) {
+    if (!s) return;
+    std::memset(s, 0, sizeof *s);
+    s->size = sizeof *s;
+    srup_file_info_init(&s->transformer);
+    srup_file_info_init(&s->vae);
+    s->transformer.kind = SRUP_FILE_TRANSFORMER;
+    s->vae.kind = SRUP_FILE_VAE;
+}
+
+srup_status srup_job_import_layer(srup_job* job, const srup_layer_source* source, const uint16_t* pixels,
+                                  size_t stride_bytes, int32_t low_bits, srup_cancel* cancel) {
+    return api_guard([&] {
+        if (!job || !size_ok(source) || !pixels)
+            throw ApiError(SRUP_E_INVALID_ARGUMENT, "job, source or pixels is null");
+        if (low_bits != 0 && low_bits != 4 && low_bits != 8)
+            throw ApiError(SRUP_E_INVALID_ARGUMENT, "low_bits must be 0, 4 or 8");
+        Job& J = *job->job;
+        if (stride_bytes < static_cast<size_t>(6) * J.grid().outW)
+            throw ApiError(SRUP_E_INVALID_ARGUMENT, "stride too small");
+        BusyFlag jb(J.running, "the job");
+        if (J.done() > 0) throw ApiError(SRUP_E_EXISTS, "the job has computed tiles or an imported layer already");
+        J.import_layer(read_layer_source(source, J), pixels, stride_bytes, low_bits, cancel ? &cancel->flag : nullptr);
+        return SRUP_OK;
+    });
+}
+
 /* ---- engine ---- */
 
 void srup_engine_options_init(srup_engine_options* o) {
@@ -1445,7 +1534,7 @@ srup_status srup_engine_run(srup_engine* e, srup_job* job, const srup_run_option
                                "whole-picture tiling: the picture is beyond Flash's published limits (input sides up "
                                "to 2048, result sides up to 8192)");
         }
-        const float t = s.timestep > 0.0f ? s.timestep : creativity_timesteps(s.scale).at(s.creativity);
+        const float t = job_timestep(s);
         try {
             e->slots[0]->up->transformer()->timestep_index(t);
         } catch (const std::exception& ex) {

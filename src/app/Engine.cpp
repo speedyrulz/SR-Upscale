@@ -108,6 +108,12 @@ namespace srup_app
         return CaptureError(m_api, m_api.srup_job_blend(m_job, &options, cancel));
     }
 
+    EngineError EngineJob::Import(srup_layer_source const& source, uint16_t const* pixels, size_t strideBytes, int32_t lowBits,
+                                  srup_cancel* cancel)
+    {
+        return CaptureError(m_api, m_api.srup_job_import_layer(m_job, &source, pixels, strideBytes, lowBits, cancel));
+    }
+
     // ---- tile order -------------------------------------------------------------------------------------------------
 
     bool TileOrder::Set(std::vector<int32_t> indices)

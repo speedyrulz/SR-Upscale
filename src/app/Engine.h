@@ -57,6 +57,9 @@ namespace srup_app
         bool TileDone(int32_t index) const;
         int32_t TilesDone() const;
         EngineError Blend(srup_blend_options const& options, srup_cancel* cancel = nullptr) const;
+        // The finished result from another machine (srup_job_import_layer), for a job without tiles; every tile is then done.
+        EngineError Import(srup_layer_source const& source, uint16_t const* pixels, size_t strideBytes, int32_t lowBits,
+                           srup_cancel* cancel = nullptr);
 
     private:
         EngineJob(EngineApi const& api) : m_api(api) {}

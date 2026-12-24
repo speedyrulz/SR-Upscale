@@ -64,6 +64,8 @@
     X(srup_engine_reset_peak)                                                                                          \
     X(srup_run_options_init)                                                                                           \
     X(srup_engine_run)                                                                                                 \
+    X(srup_layer_source_init)                                                                                          \
+    X(srup_job_import_layer)                                                                                           \
     X(srup_record_extra_init)                                                                                          \
     X(srup_job_record)                                                                                                 \
     X(srup_record_json)                                                                                                \

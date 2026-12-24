@@ -1,4 +1,4 @@
-/* srup.h - SR Upscale engine, C interface (API version 2).
+/* srup.h - SR Upscale engine, C interface (its version: SRUP_API_VERSION).
 
    Conventions: every function returns srup_status unless it is a plain getter; nothing throws. Paths are UTF-16
    (wchar_t), every other string is UTF-8. Structs passed in or out start with `uint32_t size` (sizeof the struct;
@@ -30,12 +30,13 @@ extern "C" {
 #define SRUP_API __declspec(dllimport)
 #endif
 
-#define SRUP_API_VERSION 7 /* 2: engines on several devices, colour restoration, image writing (PNG, JPEG, WebP);
+#define SRUP_API_VERSION 8 /* 2: engines on several devices, colour restoration, image writing (PNG, JPEG, WebP);
                               3: whole pictures through Flash (SRUP_TILING_WHOLE, srup_engine_choose_tiling);
                               4: the tile pipeline (srup_run_options.tile_pipeline);
                               5: colour adapters (srup_adapter_identify, srup_engine_colorize);
                               6: tone and restoration adapters (srup_engine_adapter_pass);
-                              7: a colour run that goes on (srup_adapter_progress) */
+                              7: a colour run that goes on (srup_adapter_progress);
+                              8: a model layer computed on another machine (srup_job_import_layer) */
 
 /* Most devices one engine can use (srup_engine_options.devices). */
 #define SRUP_MAX_DEVICES 8
@@ -320,7 +321,8 @@ SRUP_API srup_status srup_job_get_settings(const srup_job* job, srup_job_setting
 SRUP_API int32_t srup_job_tile_done(const srup_job* job, int32_t index);
 SRUP_API int32_t srup_job_tiles_done(const srup_job* job);
 /* One computed tile's pixels: the full tile (tile_width x tile_height of the grid), row 0 = tile top. SRUP_E_TILES_MISSING if the
-   tile is not computed. Any thread, also inside the tile callback. */
+   tile is not computed, or came with an imported layer (srup_job_import_layer), which has no single tiles. Any
+   thread, also inside the tile callback. */
 SRUP_API srup_status srup_job_tile_pixels(const srup_job* job, int32_t index, srup_pixel_format format,
                                           void* pixels, size_t stride);
 
@@ -486,6 +488,38 @@ SRUP_API void srup_run_options_init(srup_run_options* o);
    A cancel, an Eject or an error on one device stops all of them (the first error is returned). Tiles computed on
    different devices can differ slightly in their pixels (other kernels per GPU architecture). */
 SRUP_API srup_status srup_engine_run(srup_engine* e, srup_job* job, const srup_run_options* o, srup_cancel* cancel);
+
+/* ---- a model layer from another machine (API version 8) ---------------------------------------------------------- */
+
+/* The model that computed an imported layer: what srup_job_record writes. Texts are UTF-8 and copied. */
+typedef struct srup_layer_source {
+    uint32_t size;
+    /* As srup_identify_file gave them on the other machine. Used: kind, generation, variant, precision, vae_layout,
+       file_bytes and fingerprint. */
+    srup_file_info transformer, vae;
+    const char* transformer_name; /* file names; folders are cut off */
+    const char* vae_name;
+    srup_vae_precision vae_precision;
+    int32_t int8_path;     /* as it ran: 0 none (a BF16 file), 1 fused, 2 dequantized */
+    float timestep;        /* the one used: the job's explicit timestep, or its creativity's at its scale */
+    const char* attention; /* the kernel that ran, by its name in the record: "flash2", "mea", "int8" or "naive" */
+    const char* engine_version; /* srup_engine_version of the engine that computed it, recorded as software.engine;
+                                   NULL or "" = this engine's */
+} srup_layer_source;
+SRUP_API void srup_layer_source_init(srup_layer_source* s); /* the two kinds and sizes set, everything else 0 */
+/* Puts the finished model layer of a job with the same image and settings, computed by an engine on another machine,
+   into this job. Then every tile counts as done, srup_job_blend returns these pixels for SRUP_LAYER_MODEL (nothing is
+   blended or corrected again) and srup_job_record names their model; srup_engine_run with that model has nothing to do,
+   with another it returns SRUP_E_MISMATCH. Only srup_job_tile_pixels has nothing to give: SRUP_E_TILES_MISSING.
+   pixels: the whole result (output_width x output_height of the grid), interleaved RGB, a uint16 each. The high byte is
+   floor(v * 255), the value of the 8-bit formats; the next low_bits (0, 4 or 8) bits of v * 255 are at the top of the
+   low byte, the rest of which is 0 (else SRUP_E_INVALID_ARGUMENT). The 8-bit formats give the other machine's bytes
+   again; SRUP_FORMAT_RGB_F32 gives the middle of each step (without low bits: the high byte / 255).
+   The pixels are copied (6 bytes of host memory each; SRUP_E_HOST_OUT_OF_MEMORY). SRUP_E_EXISTS when the job has a tile
+   or a layer already, SRUP_E_BUSY while a run uses it, SRUP_E_MISMATCH for a timestep that is not the job's. After a
+   failure or a cancel the job is as it was. Other threads may read the job meanwhile. */
+SRUP_API srup_status srup_job_import_layer(srup_job* job, const srup_layer_source* source, const uint16_t* pixels,
+                                           size_t stride_bytes, int32_t low_bits, srup_cancel* cancel);
 
 /* ---- colour restoration ---------------------------------------------------------------------------------------- */
 /* For faded colour prints: a small model judges the whole picture once and returns one colour transform (three
