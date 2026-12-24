@@ -251,6 +251,7 @@ namespace srup_app
         ki("resize_height", s.options.resize.height);
         kv("resize_fit", FitName(s.options.resize.fit));
         kv("resize_condition", ConditionName(s.options.resize.condition));
+        kb("resize_back", s.options.resizeBack);
         kb("resize_expanded", s.resizeExpanded);
         kb("stills_open", s.stillsOpen);
         kb("videos_open", s.videosOpen);
@@ -352,6 +353,7 @@ namespace srup_app
             else if (key == "resize_height" && ParseInt(v, i)) s.options.resize.height = static_cast<int32_t>(std::clamp<int64_t>(i, 0, 1 << 20));
             else if (key == "resize_fit") ParseEnum(v, s.options.resize.fit, kFit);
             else if (key == "resize_condition") ParseEnum(v, s.options.resize.condition, kCondition);
+            else if (key == "resize_back") b(s.options.resizeBack);
             else if (key == "resize_expanded") b(s.resizeExpanded);
             else if (key == "stills_open") b(s.stillsOpen);
             else if (key == "videos_open") b(s.videosOpen);

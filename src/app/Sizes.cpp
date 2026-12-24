@@ -61,4 +61,11 @@ namespace srup_app
         double const w = std::min(double(s.w), t.w / k), h = std::min(double(s.h), t.h / k);
         return {(s.w - w) / 2, (s.h - h) / 2, w, h};
     }
+
+    PixelSize OriginalSize(PixelSize s, ResizeSettings const& r)
+    {
+        if (r.mode == ResizeMode::Auto || s.w == 0 || s.h == 0) return {};
+        SourceRect const region = SourceRegion(s, r);
+        return {Round(region.w), Round(region.h)};
+    }
 }

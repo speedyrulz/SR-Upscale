@@ -7,6 +7,7 @@
 
 #include <windows.h>
 
+#include "ImageOps.h"
 #include "Queue.h"
 #include "Restore.h"
 #include "test.h"
@@ -96,6 +97,45 @@ TEST(restore_scale_and_creativity_outside_the_list_are_clamped)
     CHECK(r.options.scale == 2);
     CHECK(r.options.creativity == 8);
     CHECK(r.options.seed == -1);
+}
+
+TEST(resize_back_is_read_from_the_record_and_the_settings_file)
+{
+    RecordSettings r;
+    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{"resize_back":{"width":640,"height":480}}})", r));
+    CHECK(r.options.resizeBack);
+    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{}})", r));
+    CHECK(!r.options.resizeBack);
+
+    Settings s;
+    CHECK(!ParseSettings(SerializeSettings(s)).options.resizeBack);
+    s.options.resizeBack = true;
+    CHECK(ParseSettings(SerializeSettings(s)).options.resizeBack);
+}
+
+TEST(resize_back_gives_the_size_of_the_part_shown)
+{
+    PixelSize const source{3000, 2000};
+    ResizeSettings r;
+    CHECK((OriginalSize(source, r) == source));
+    r.mode = ResizeMode::LongestSide; // shrunk before the upscale: still the original's size
+    r.width = 1000;
+    CHECK((OriginalSize(source, r) == source));
+    r.mode = ResizeMode::WidthAndHeight;
+    r.width = r.height = 1000;
+    r.fit = FitMode::Stretch;
+    CHECK((OriginalSize(source, r) == source));
+    r.fit = FitMode::Crop; // the middle square
+    CHECK((OriginalSize(source, r) == PixelSize{2000, 2000}));
+    r.mode = ResizeMode::Auto;
+    CHECK((OriginalSize(source, r) == PixelSize{}));
+}
+
+TEST(resize_back_keeps_a_flat_picture)
+{
+    std::vector<uint8_t> const large(size_t(64) * 48 * 3, 200);
+    std::vector<uint8_t> const back = ResizeRgb8(large.data(), 64, 48, {0, 0, 64, 48}, 32, 24);
+    CHECK((back == std::vector<uint8_t>(size_t(32) * 24 * 3, 200)));
 }
 
 TEST(queue_append_drops_paths_differing_only_in_case)

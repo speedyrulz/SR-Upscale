@@ -227,6 +227,7 @@ namespace winrt::SRUpscale::implementation
         StillsGroup().IsExpanded(s.stillsOpen);
         VideoQualityCombo().SelectedIndex(static_cast<int32_t>(s.video.quality));
         ParallelBox().Value(s.filesInParallel);
+        ResizeBackSwitch().IsOn(o.resizeBack);
         SaveAutoSwitch().IsOn(s.saveAutomatically);
         m_loading = false;
         UpdateScaleButtons();
@@ -826,6 +827,7 @@ namespace winrt::SRUpscale::implementation
         ResizeWidthBox().Header(box_value(side ? Str(L"ResizeSideHeader") : Str(L"ResizeWidthHeader")));
         ResizeHeightBox().Visibility(r.mode == ResizeMode::Height || r.mode == ResizeMode::WidthAndHeight ? Visibility::Visible : Visibility::Collapsed);
         ResizeFitCombo().Visibility(r.mode == ResizeMode::WidthAndHeight ? Visibility::Visible : Visibility::Collapsed);
+        ResizeBackSwitch().IsEnabled(!automatic); // Auto: the result is exactly its bucket
         ResizeConditionCombo().Visibility(none ? Visibility::Collapsed : Visibility::Visible);
 
         std::wstring state;
@@ -867,6 +869,15 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         Ctx().settings.filesInParallel = std::clamp(static_cast<int32_t>(std::lround(v)), 1, 8);
+    }
+
+    // Only what is saved or copied changes: the viewer goes on showing the upscale at its full size.
+    void MainWindow::OnResizeBackToggled(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (m_loading) return;
+        Ctx().settings.options.resizeBack = ResizeBackSwitch().IsOn();
+        UpdateSizesText();
+        NoteStep();
     }
 
     void MainWindow::OnSaveAutoToggled(IInspectable const&, RoutedEventArgs const&)

@@ -82,6 +82,7 @@ namespace srup_app
         std::string toneModel;   // the tone adapter a result was made with, from its record; not a setting: the latest version here is used
         double toneHighlights = 1.0, toneShadows = 1.0; // 0..1.5, step 0.05
         ResizeSettings resize;
+        bool resizeBack = false; // the finished result reduced to the original's size before it is saved; not in Auto (Sizes.h)
         BucketSettings buckets; // with resize.mode Auto
         bool operator==(UpscaleOptions const&) const = default;
     };
