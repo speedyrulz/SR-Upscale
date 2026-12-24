@@ -35,11 +35,23 @@
         "SRUP_RELEASE_DIR": "",
         "SRUP_TESTS": "ON"
       }
+    },
+    {
+      "name": "linux",
+      "displayName": "Linux: static engine and smoke test (Ninja, g++, nvcc)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CUDA_ARCHITECTURES": "86;89;120"
+      }
     }
   ],
   "buildPresets": [
     { "name": "release", "configurePreset": "release" },
     { "name": "dev", "configurePreset": "dev" },
-    { "name": "ci", "configurePreset": "ci" }
+    { "name": "ci", "configurePreset": "ci" },
+    { "name": "linux", "configurePreset": "linux", "jobs": 3 }
   ]
 }

@@ -1,6 +1,4 @@
 // C interface: images, jobs, the engine (load, run, unload) and its memory figures.
-#include <windows.h>
-
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -24,10 +22,10 @@
 #include "dit_kernels.h"
 #include "flash_pipeline.h"
 #include "hash.h"
-#include "image_io.h"
 #include "int8_attention.h"
 #include "job.h"
 #include "model_info.h"
+#include "platform.h"
 #include "upscaler.h"
 #include "vae.h"
 #include "tile_dispatch.h"
@@ -122,7 +120,7 @@ srup_engine* g_engine = nullptr;  // at most one engine per process
 // Releasing a partly loaded model frees hundreds of device buffers (up to about 55 ms for the INT8 transformer),
 // which would hold up the return of a cancelled or failed load. It is done on a thread of its own instead; the next
 // srup_engine_load and srup_device_release wait for that thread first (guarded by g_engine_mutex).
-HANDLE g_release_thread = nullptr;
+void* g_release_thread = nullptr;
 
 // Models to release, each with its device.
 using Releases = std::vector<std::pair<std::unique_ptr<Upscaler>, int>>;
@@ -138,24 +136,20 @@ void release_now(Releases& ups) {
 
 struct ReleaseJob {
     Releases ups;
-    HMODULE module;  // keeps this module loaded while the thread runs
 };
 
-DWORD WINAPI release_thread(void* p) {
+void release_thread(void* p) {
     ReleaseJob* r = static_cast<ReleaseJob*>(p);
     release_now(r->ups);
-    HMODULE m = r->module;
     delete r;
-    if (m) FreeLibraryAndExitThread(m, 0);
-    return 0;
 }
 
 // With a cancel flag the wait is in 10 ms slices and a cancel returns at once (SRUP_CANCELLED); the release thread
 // keeps running and the next wait picks it up.
 void wait_for_release(CancelFlag cancel = nullptr) {
     if (!g_release_thread) return;
-    while (WaitForSingleObject(g_release_thread, cancel ? 10 : INFINITE) == WAIT_TIMEOUT) check_cancel(cancel);
-    CloseHandle(g_release_thread);
+    while (!wait_thread(g_release_thread, cancel ? 10 : kWaitForever)) check_cancel(cancel);
+    close_thread(g_release_thread);
     g_release_thread = nullptr;
 }
 
@@ -165,7 +159,7 @@ void wait_for_release(CancelFlag cancel = nullptr) {
 // In the DLL it runs at its unload, which cannot come while the thread runs (the thread holds a reference to the
 // module), and at process exit the thread has already been stopped.
 void wait_for_release_at_exit() {
-    if (g_release_thread) WaitForSingleObject(g_release_thread, INFINITE);
+    if (g_release_thread) wait_thread(g_release_thread, kWaitForever);
 }
 
 void release_in_background(Releases ups) {
@@ -174,16 +168,11 @@ void release_in_background(Releases ups) {
     wait_for_release();
     static std::once_flag at_exit;
     std::call_once(at_exit, [] { std::atexit(wait_for_release_at_exit); });
-    HMODULE self = nullptr;
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&release_thread),
-                           &self)) {
-        auto* r = new ReleaseJob{std::move(ups), self};
-        g_release_thread = CreateThread(nullptr, 256 * 1024, release_thread, r, 0, nullptr);
-        if (g_release_thread) return;
-        ups = std::move(r->ups);
-        delete r;
-        FreeLibrary(self);
-    }
+    auto* r = new ReleaseJob{std::move(ups)};
+    g_release_thread = start_module_thread(release_thread, r, 256 * 1024);
+    if (g_release_thread) return;
+    ups = std::move(r->ups);
+    delete r;
     release_now(ups);  // no thread: release here
 }
 
@@ -305,13 +294,12 @@ srup_job_settings default_settings() {
 // of commit left); the engine refuses before calling CUDA.
 void require_system_commit() {
     constexpr uint64_t kMinCommit = uint64_t{1} << 30;
-    MEMORYSTATUSEX ms{};
-    ms.dwLength = sizeof ms;
-    if (GlobalMemoryStatusEx(&ms) && ms.ullAvailPageFile < kMinCommit)
+    uint64_t available = 0, total = 0;
+    if (commit_memory(&available, &total) && available < kMinCommit)
         throw ApiError(SRUP_E_HOST_OUT_OF_MEMORY,
                        "the system's memory commit limit is nearly reached: " +
-                           std::to_string(ms.ullAvailPageFile >> 20) + " MiB of commit left of " +
-                           std::to_string(ms.ullTotalPageFile >> 20) + " MiB (at least 1024 MiB are needed)");
+                           std::to_string(available >> 20) + " MiB of commit left of " +
+                           std::to_string(total >> 20) + " MiB (at least 1024 MiB are needed)");
 }
 
 void select_device(int dev) {
@@ -528,7 +516,7 @@ void put_adapter(srup_engine& e, EngineSlot& sl, const std::filesystem::path& pa
     }
 
     SafeTensors st;
-    next.info = open_adapter(path.c_str(), st);
+    next.info = open_adapter(path.wstring().c_str(), st);
     try {
         tr.timestep_index(next.info.recipe.first_t);
         if (next.info.recipe.two_passes()) tr.timestep_index(next.info.recipe.tile_t);
@@ -888,7 +876,7 @@ void load_slots_parallel(std::vector<std::unique_ptr<EngineSlot>>& slots, const 
     }
     body(0);
     while (finished.load() < threads.size()) {  // the progress callback stays on this thread
-        Sleep(10);
+        sleep_ms(10);
         progress.report();
     }
     for (auto& t : threads) t.join();
@@ -1015,38 +1003,6 @@ using namespace srup;
 extern "C" {
 
 /* ---- images ---- */
-
-srup_status srup_image_load(const wchar_t* path, srup_image** out) {
-    return api_guard([&] {
-        if (!path || !out) throw ApiError(SRUP_E_INVALID_ARGUMENT, "path or out is null");
-        *out = nullptr;
-        std::vector<uint8_t> bytes;
-        try {
-            bytes = read_file_bytes(path, kMaxImageFileBytes);  // a larger file is refused before it is read and hashed
-        } catch (const FileTooLarge& ft) {
-            throw ApiError(SRUP_E_IMAGE_DECODE, ft.what());
-        } catch (const FileError& fe) {
-            const bool nf = fe.code() == ERROR_FILE_NOT_FOUND || fe.code() == ERROR_PATH_NOT_FOUND;
-            throw ApiError(nf ? SRUP_E_NOT_FOUND : SRUP_E_IO, fe.what());
-        }
-        auto img = std::make_unique<srup_image>();
-        {
-            Sha256 h;
-            h.update(bytes.data(), bytes.size());
-            img->sha256 = h.hex();
-        }
-        img->meta = extract_metadata(bytes.data(), bytes.size());
-        try {
-            img->img = load_image_srgb_memory(bytes.data(), bytes.size(), file_name_utf8(path));
-        } catch (const std::bad_alloc&) {
-            throw;
-        } catch (const std::exception& ex) {
-            throw ApiError(SRUP_E_IMAGE_DECODE, ex.what());
-        }
-        *out = img.release();
-        return SRUP_OK;
-    });
-}
 
 srup_status srup_image_from_pixels(int32_t width, int32_t height, srup_pixel_format format, const void* pixels,
                                    size_t stride, srup_image** out) {
@@ -1295,10 +1251,10 @@ srup_status srup_engine_destroy(srup_engine* e) {
         if (!e) return SRUP_OK;
         // Eject: a call running on the engine on another thread is cancelled first, and destroy waits until it
         // has returned (SRUP_CANCELLED to its caller, finished tiles kept in the job); then everything is freed.
-        if (e->busy.load() && e->busy_thread.load() == GetCurrentThreadId())
+        if (e->busy.load() && e->busy_thread.load() == current_thread_id())
             throw ApiError(SRUP_E_BUSY, "the engine cannot be destroyed from inside its own call (a callback)");
         e->abort.store(1);
-        while (e->busy.load()) Sleep(1);
+        while (e->busy.load()) sleep_ms(1);
         std::unique_lock lk(g_engine_mutex);
         // Each device's memory under that device, a lost one included (its frees then fail harmlessly): a failed
         // cudaSetDevice is ignored and its error cleared, so it neither frees on another device nor is left behind.
@@ -1342,7 +1298,7 @@ srup_status srup_engine_trim(srup_engine* e) {
     return api_guard([&] {
         if (!e) throw ApiError(SRUP_E_INVALID_ARGUMENT, "engine is null");
         BusyFlag b(e->busy, "the engine");
-        e->busy_thread.store(GetCurrentThreadId());
+        e->busy_thread.store(current_thread_id());
         if (e->lost) throw ApiError(SRUP_E_DEVICE_LOST, "the device was lost; destroy the engine and release the device");
         for (auto& sp : e->slots) {
             select_device(sp->device);
@@ -1463,7 +1419,7 @@ srup_status srup_engine_run(srup_engine* e, srup_job* job, const srup_run_option
         srup_run_options_init(&d);
         const srup_run_options o = read_struct(opt, d);
         BusyFlag eb(e->busy, "the engine");
-        e->busy_thread.store(GetCurrentThreadId());
+        e->busy_thread.store(current_thread_id());
         if (e->abort.load()) throw Cancelled();  // the engine is being destroyed
         Job& J = *job->job;
         BusyFlag jb(J.running, "the job");
@@ -1582,7 +1538,7 @@ srup_status srup_engine_set_adapter(srup_engine* e, const wchar_t* path, const w
     return api_guard([&] {
         if (!e) throw ApiError(SRUP_E_INVALID_ARGUMENT, "engine is null");
         BusyFlag eb(e->busy, "the engine");
-        e->busy_thread.store(GetCurrentThreadId());
+        e->busy_thread.store(current_thread_id());
         if (e->abort.load()) throw Cancelled();
         if (e->lost) throw ApiError(SRUP_E_DEVICE_LOST, "the device was lost; destroy the engine and release the device");
         EngineSlot& sl = *e->slots[0];
@@ -1621,7 +1577,7 @@ namespace {
 extern "C++" template <typename Size, typename F>
 void adapter_run(srup_engine* e, bool colorizing, srup_cancel* cancel, Size&& size, F&& fn) {
     BusyFlag eb(e->busy, "the engine");
-    e->busy_thread.store(GetCurrentThreadId());
+    e->busy_thread.store(current_thread_id());
     if (e->abort.load()) throw Cancelled();
     if (e->lost) throw ApiError(SRUP_E_DEVICE_LOST, "the device was lost; destroy the engine and release the device");
     if (!e->adapter) throw ApiError(SRUP_E_NOT_FOUND, "the engine has no adapter (srup_engine_set_adapter)");

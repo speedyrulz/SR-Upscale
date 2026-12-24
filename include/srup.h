@@ -22,7 +22,7 @@
 extern "C" {
 #endif
 
-#if defined(SRUP_STATIC)
+#if defined(SRUP_STATIC) || !defined(_WIN32)
 #define SRUP_API
 #elif defined(SRUP_BUILDING_DLL)
 #define SRUP_API __declspec(dllexport)

@@ -31,16 +31,22 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # Optional cache of the prebuilt CUDA kernel objects (SRUP_KERNEL_CACHE_DIR); off when the variable is empty
 include(cmake/KernelCache.cmake)
 
-# libwebp for lossless WebP output
-include(cmake/libwebp.cmake)
+if(WIN32)
+    # libwebp for lossless WebP output
+    include(cmake/libwebp.cmake)
 
-# FFmpeg (LGPL, shared, delay-loaded) for the video module
-include(cmake/ffmpeg.cmake)
+    # FFmpeg (LGPL, shared, delay-loaded) for the video module
+    include(cmake/ffmpeg.cmake)
+endif()
 
 add_subdirectory(src/engine)
-add_subdirectory(src/dll)
-add_subdirectory(src/video)
-add_subdirectory(src/cli)
+if(WIN32)
+    add_subdirectory(src/dll)
+    add_subdirectory(src/video)
+    add_subdirectory(src/cli)
+else()
+    add_subdirectory(src/worker)  # Linux: the static engine and its smoke test only
+endif()
 
 # The deliverable folder, filled by the release preset: the command-line program and the licence texts at the top, the engine DLL in res\ beside the desktop application (src\app\build-app.cmd puts
 # the application there and its launcher at the top). Whatever else is there (the application's files, settings, models) is left alone; package_release makes the archive from it, leaving out settings, logs
@@ -76,10 +82,10 @@ if(SRUP_RELEASE_DIR)
         DEPENDS release_folder
         VERBATIM)
 endif()
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/apihost/CMakeLists.txt)
+if(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/apihost/CMakeLists.txt)
     add_subdirectory(tests/apihost)
 endif()
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/video/CMakeLists.txt)
+if(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/video/CMakeLists.txt)
     add_subdirectory(tests/video)
 endif()
 # Unit tests that need no GPU (tests/unit); run them with ctest from the build folder
