@@ -1,6 +1,7 @@
 // Smoke test of the Linux engine build.
 //   srup_smoke                       CPU checks; needs no GPU
-//   srup_smoke <transformer> <vae>   upscales a generated 512 x 512 picture at x2 on the first GPU
+//   srup_smoke <transformer> <vae> [<folder>]   upscales a generated 1024 x 1024 picture at x4 on the first GPU, twice;
+//                                    writes in.ppm and out.ppm into the folder
 // Exits with 1 if anything fails.
 #include <cstdio>
 #include <filesystem>
@@ -128,17 +129,26 @@ void cpu_checks() {
     std::filesystem::remove_all(dir);
 }
 
-void upscale(const char* transformer, const char* vae) {
+void write_ppm(const std::filesystem::path& path, const std::vector<uint8_t>& rgb, int w, int h) {
+    std::ofstream f(path, std::ios::binary);
+    f << "P6\n" << w << " " << h << "\n255\n";
+    f.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+    check(f.good(), "picture written", path.string());
+}
+
+// Twice: the second pass is timed with everything warm, and must give the same bytes.
+void upscale(const char* transformer, const char* vae, const char* out_dir) {
     const std::wstring t = std::filesystem::path(transformer).wstring(), v = std::filesystem::path(vae).wstring();
-    const int w = 512, h = 512;
+    const int w = 1024, h = 1024, scale = 4;
     const std::vector<uint8_t> px = picture(w, h);
     srup_image* img = nullptr;
     srup_job* job = nullptr;
     srup_engine* engine = nullptr;
-    std::vector<uint8_t> out(static_cast<size_t>(3) * 4 * w * h);
+    std::vector<uint8_t> out(static_cast<size_t>(3) * scale * scale * w * h);
 
     srup_job_settings set;
     srup_job_settings_init(&set);
+    set.scale = scale;
     srup_engine_options o;
     srup_engine_options_init(&o);
     o.transformer_path = t.c_str();
@@ -149,20 +159,37 @@ void upscale(const char* transformer, const char* vae) {
         call(srup_job_create(img, &set, &job), "job create") &&
         call(srup_engine_load(&o, nullptr, &engine), "engine load")) {
         std::printf("      load %.2f s\n", total.seconds());
-        srup::Stopwatch run;
-        if (call(srup_engine_run(engine, job, nullptr, nullptr), "run")) {
-            std::printf("      run %.2f s\n", run.seconds());
+        std::string first;
+        for (int pass = 0; pass < 2; ++pass) {
+            if (pass) {
+                call(srup_job_destroy(job), "job destroy");
+                job = nullptr;
+                if (!call(srup_job_create(img, &set, &job), "job create again")) break;
+            }
+            srup::Stopwatch run;
+            if (!call(srup_engine_run(engine, job, nullptr, nullptr), "run")) break;
+            const int tiles = srup_job_tiles_done(job);
+            std::printf("      run %.2f s, %d tiles, %.3f s per tile\n", run.seconds(), tiles, run.seconds() / tiles);
             srup_blend_options b;
             srup_blend_options_init(&b);
             b.format = SRUP_FORMAT_RGB8;
             b.pixels = out.data();
-            b.stride = static_cast<size_t>(3) * 2 * w;
+            b.stride = static_cast<size_t>(3) * scale * w;
             srup::Stopwatch blend;
-            if (call(srup_job_blend(job, &b, nullptr), "blend")) {
-                std::printf("      blend %.2f s\n", blend.seconds());
-                std::printf("      output %d x %d RGB8, SHA-256 %s\n", 2 * w, 2 * h,
-                            sha256(out.data(), out.size()).c_str());
-            }
+            if (!call(srup_job_blend(job, &b, nullptr), "blend")) break;
+            std::printf("      blend %.2f s\n", blend.seconds());
+            const std::string sum = sha256(out.data(), out.size());
+            std::printf("      output %d x %d RGB8, SHA-256 %s\n", scale * w, scale * h, sum.c_str());
+            if (pass) check(sum == first, "both passes give the same bytes");
+            first = sum;
+        }
+        srup_engine_memory mem{};
+        mem.size = sizeof mem;
+        if (call(srup_engine_get_memory(engine, &mem), "memory"))
+            std::printf("      engine peak %.2f GiB\n", static_cast<double>(mem.peak) / (1 << 30));
+        if (out_dir) {
+            write_ppm(std::filesystem::path(out_dir) / "in.ppm", px, w, h);
+            write_ppm(std::filesystem::path(out_dir) / "out.ppm", out, scale * w, scale * h);
         }
     }
     if (engine) call(srup_engine_destroy(engine), "engine destroy");
@@ -176,10 +203,10 @@ int main(int argc, char** argv) {
     try {
         if (argc == 1) {
             cpu_checks();
-        } else if (argc == 3) {
-            upscale(argv[1], argv[2]);
+        } else if (argc == 3 || argc == 4) {
+            upscale(argv[1], argv[2], argc == 4 ? argv[3] : nullptr);
         } else {
-            std::fprintf(stderr, "usage: %s [<transformer.safetensors> <vae.safetensors>]\n", argv[0]);
+            std::fprintf(stderr, "usage: %s [<transformer.safetensors> <vae.safetensors> [<folder>]]\n", argv[0]);
             return 2;
         }
     } catch (const std::exception& e) {
