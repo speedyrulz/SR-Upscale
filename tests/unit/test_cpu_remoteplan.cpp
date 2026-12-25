@@ -1,0 +1,619 @@
+// Tests of the decisions of upscaling on a rented GPU (RemotePlan.cpp). Nothing is connected to and no time passes.
+#include <atomic>
+#include <cmath>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "../../src/app/RemotePlan.h"
+#include "test.h"
+#include "vast_fake.h"
+
+using namespace srup_app;
+
+namespace
+{
+    constexpr int kLastError = static_cast<int>(RunError::PictureRefused);
+
+    bool Near(double a, double b) { return std::abs(a - b) < 1e-9; }
+
+    VastOffer Offer(int64_t id, double perHour, double cost)
+    {
+        VastOffer o;
+        o.id = id;
+        o.perHour = perHour;
+        o.estimate.cost = cost;
+        return o;
+    }
+
+    std::vector<int64_t> Ids(std::vector<VastOffer> const& offers)
+    {
+        std::vector<int64_t> ids;
+        for (VastOffer const& o : offers) ids.push_back(o.id);
+        return ids;
+    }
+
+    PlannedPicture Planned(int width, int height, int scale, int64_t tiles, double tileArea)
+    {
+        PlannedPicture p;
+        p.width = width;
+        p.height = height;
+        p.scale = scale;
+        p.tiles = tiles;
+        p.tileArea = tileArea;
+        return p;
+    }
+
+    RunState Phase(RunPhase phase, std::string detail = {})
+    {
+        RunState s;
+        s.phase = phase;
+        s.detail = std::move(detail);
+        return s;
+    }
+
+    // ---- the states of a run, as the window's close sees them ----------------------------------------------------
+
+    RunState Running()
+    {
+        RunState s = Phase(RunPhase::Working);
+        s.running = s.rented = true;
+        return s;
+    }
+
+    // The run is over and its machine is being destroyed.
+    RunState Going()
+    {
+        RunState s = Phase(RunPhase::Destroying);
+        s.rented = true;
+        return s;
+    }
+
+    // The same, after that has failed: `rented` stays.
+    RunState Unconfirmed(RunPhase phase = RunPhase::Idle)
+    {
+        RunState s = Phase(phase);
+        s.rented = true;
+        s.unsettled.resize(1);
+        return s;
+    }
+
+    CloseFacts Facts(RunState const& s, bool writing = false, bool unsaved = false, bool late = false)
+    {
+        return FactsOf(s, writing, unsaved, late);
+    }
+
+    CloseFacts Gone(bool unsaved = false) { return Facts(RunState{}, false, unsaved); }
+
+    // A RemoteClose in each state but Open.
+    RemoteClose Stopping()
+    {
+        RemoteClose c;
+        CHECK(c.Requested(Facts(Running())) == CloseStep::AskStop);
+        c.Agreed();
+        return c;
+    }
+    RemoteClose Trying()
+    {
+        RemoteClose c;
+        CHECK(c.Requested(Facts(Unconfirmed())) == CloseStep::AskGiveUp);
+        return c;
+    }
+    RemoteClose Leaving()
+    {
+        RemoteClose c;
+        CHECK(c.Requested(Gone(true)) == CloseStep::AskUnsaved);
+        return c;
+    }
+    RemoteClose ShuttingDown()
+    {
+        RemoteClose c = Stopping();
+        CHECK(c.Changed(Gone()) == CloseStep::Shutdown);
+        return c;
+    }
+
+    // A machine of ours that runs, as the client finds it.
+    VastLeftovers ARunningMachine()
+    {
+        vast_fake::FakeClock clock;
+        std::map<std::string, VastEntry> stored;
+        vast_fake::MemoryJournal journal{stored};
+        vast_fake::FakeVast vast{clock};
+        VastClient client{vast, clock, journal};
+        std::atomic<bool> const cancel{false};
+        VastOffer offer = Offer(10, 0.1, 0.2);
+        offer.machine = 100;
+        offer.diskGb = 30;
+        vast.asks[offer.id] = {offer.machine, offer.perHour};
+        VastStart start;
+        start.candidates = {offer};
+        start.confirmedPerHour = 0.2;
+        start.confirmedTotal = 0.5;
+        start.image = vast_fake::kImage;
+        start.sshPublicKey = vast_fake::kSshKey;
+        CHECK(client.Start(start, cancel).rental.has_value());
+        return client.FindLeftovers(cancel);
+    }
+
+    std::string Resources()
+    {
+        std::ifstream f(SRUP_RESOURCES_RESW, std::ios::binary);
+        std::ostringstream text;
+        text << f.rdbuf();
+        return text.str();
+    }
+}
+
+TEST(plan_worker_image_is_named_by_digest)
+{
+    std::string_view const image = kWorkerImage;
+    size_t const at = image.find("@sha256:");
+    CHECK(image.starts_with("ghcr.io/speedyrulz/srup-worker@") && at != std::string_view::npos);
+    std::string_view const digest = image.substr(at + 8);
+    CHECK(digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string_view::npos);
+}
+
+TEST(plan_gpu_steps_follow_the_settings)
+{
+    for (RemoteColor kind : {RemoteColor::None, RemoteColor::Model, RemoteColor::Colorizer, RemoteColor::Adapter, RemoteColor::Restorer,
+                             RemoteColor::Missing})
+        for (ColorRestoreMode mode : {ColorRestoreMode::Never, ColorRestoreMode::Auto, ColorRestoreMode::Always})
+        {
+            UpscaleOptions o;
+            o.colorRestore = mode;
+            GpuSteps const steps = GpuStepsOf(o, kind);
+            bool const heavy = kind == RemoteColor::Colorizer || kind == RemoteColor::Adapter || kind == RemoteColor::Restorer;
+            CHECK(steps.color == (heavy && mode != ColorRestoreMode::Never) && !steps.tone);
+            CHECK(static_cast<bool>(steps) == steps.color);
+        }
+    UpscaleOptions o;
+    o.tone = true;
+    CHECK(GpuStepsOf(o, RemoteColor::None).tone);
+    o.toneHighlights = 0;
+    CHECK(GpuStepsOf(o, RemoteColor::None).tone);
+    o.toneShadows = 0;
+    CHECK(!GpuStepsOf(o, RemoteColor::None));
+    o.toneHighlights = 0.5;
+    CHECK(GpuStepsOf(o, RemoteColor::None).tone);
+    o.tone = false;
+    CHECK(!GpuStepsOf(o, RemoteColor::None));
+}
+
+TEST(plan_without_gpu_steps_leaves_the_rest)
+{
+    UpscaleOptions o;
+    o.tone = true;
+    o.colorRestore = ColorRestoreMode::Always;
+    o.colorModel = "chroma-1";
+    o.sharpen = 0.5;
+    CHECK(WithoutGpuSteps(o, {}) == o);
+    UpscaleOptions expected = o;
+    expected.tone = false;
+    CHECK(WithoutGpuSteps(o, {true, false}) == expected);
+    expected = o;
+    expected.colorRestore = ColorRestoreMode::Never;
+    CHECK(WithoutGpuSteps(o, {false, true}) == expected);
+}
+
+TEST(plan_model_is_one_of_the_published_files)
+{
+    CHECK(RemoteModelOf(SRUP_VARIANT_4B, SRUP_PRECISION_INT8_CONVROT, 4002479920) == RemoteModel::Int8);
+    CHECK(RemoteModelOf(SRUP_VARIANT_FLASH, SRUP_PRECISION_INT8_CONVROT, 2077009336) == RemoteModel::Flash);
+    CHECK(RemoteModelOf(SRUP_VARIANT_4B, SRUP_PRECISION_BF16, 7929931224) == RemoteModel::Bf16);
+    CHECK(!RemoteModelOf(SRUP_VARIANT_4B, SRUP_PRECISION_INT8_CONVROT, 4002479921));
+    CHECK(!RemoteModelOf(SRUP_VARIANT_FLASH, SRUP_PRECISION_INT8_CONVROT, 2077009337));
+    CHECK(!RemoteModelOf(SRUP_VARIANT_4B, SRUP_PRECISION_BF16, 7929931225));
+    CHECK(!RemoteModelOf(SRUP_VARIANT_OTHER, SRUP_PRECISION_INT8_CONVROT, 4002479920));
+    CHECK(!RemoteModelOf(SRUP_VARIANT_FLASH, SRUP_PRECISION_BF16, 2077009336));
+    CHECK(!RemoteModelOf(SRUP_VARIANT_4B, SRUP_PRECISION_BF16, 4002479920));
+}
+
+TEST(plan_load_for_every_choice)
+{
+    for (RemoteModel model : {RemoteModel::Int8, RemoteModel::Flash, RemoteModel::Bf16})
+        for (bool taef1 : {false, true})
+            for (VaePrecision precision : {VaePrecision::Fp16, VaePrecision::Bf16})
+                for (bool fused : {false, true})
+                {
+                    RemoteLoad const load = LoadFor(model, taef1, precision, fused);
+                    std::string const name = model == RemoteModel::Int8 ? "int8" : model == RemoteModel::Flash ? "flash-int8" : "bf16";
+                    double const bytes = model == RemoteModel::Int8 ? 4002479920.0 : model == RemoteModel::Flash ? 2077009336.0 : 7929931224.0;
+                    CHECK(load.model == name);
+                    CHECK(load.vae == (taef1 ? "taef1" : "vae"));
+                    CHECK(load.vaePrecision == (taef1 || precision == VaePrecision::Bf16 ? "bf16" : "fp16"));
+                    CHECK(load.int8Path == (model == RemoteModel::Bf16 || fused ? "auto" : "dequant"));
+                    CHECK(ModelBytes(load) == bytes + (taef1 ? 9848636.0 : 167666902.0));
+                }
+    CHECK(GpuRamMiB(RemoteModel::Int8) == 8000 && GpuRamMiB(RemoteModel::Flash) == 5800 && GpuRamMiB(RemoteModel::Bf16) == 11500);
+    CHECK(ModelFactor(RemoteModel::Int8) == 1.0 && ModelFactor(RemoteModel::Flash) == 0.7 && ModelFactor(RemoteModel::Bf16) == 1.55);
+}
+
+TEST(plan_picture_sizes)
+{
+    CHECK(CheckSize(8192, 8192, 1) == PictureRefusal::None);
+    CHECK(CheckSize(8192, 8192, 2) == PictureRefusal::None);
+    CHECK(CheckSize(8193, 8192, 1) == PictureRefusal::TooLarge);
+    CHECK(CheckSize(4096, 4096, 4) == PictureRefusal::None);
+    CHECK(CheckSize(4097, 4096, 4) == PictureRefusal::ResultTooLarge);
+    CHECK(CheckSize(8192, 8192, 4) == PictureRefusal::ResultTooLarge);
+    CHECK(CheckSize(65536, 1024, 2) == PictureRefusal::None);
+    CHECK(CheckSize(65537, 1, 1) == PictureRefusal::TooLarge);
+    CHECK(CheckSize(1, 65537, 1) == PictureRefusal::TooLarge);
+    CHECK(CheckSize(0, 100, 2) == PictureRefusal::Unreadable);
+    CHECK(CheckSize(100, 0, 2) == PictureRefusal::Unreadable);
+    CHECK(CheckSize(2000000000, 2000000000, 4) == PictureRefusal::TooLarge);
+}
+
+TEST(plan_low_bits_when_something_is_done_to_the_result)
+{
+    CHECK(LowBitsFor(UpscaleOptions{}) == 8); // Sharpen 0.20
+    UpscaleOptions plain;
+    plain.sharpen = 0;
+    CHECK(LowBitsFor(plain) == 0);
+    UpscaleOptions o = plain;
+    o.tone = true; // before the upscale
+    CHECK(LowBitsFor(o) == 0);
+    o = plain, o.fidelity = 0.05;
+    CHECK(LowBitsFor(o) == 8);
+    o = plain, o.colorFix = ColorFix::Wavelet;
+    CHECK(LowBitsFor(o) == 8);
+    o = plain, o.colorRestore = ColorRestoreMode::Auto;
+    CHECK(LowBitsFor(o) == 8);
+    o = plain, o.resizeBack = true;
+    CHECK(LowBitsFor(o) == 8);
+    o = plain, o.resize.mode = ResizeMode::Auto;
+    CHECK(LowBitsFor(o) == 8);
+    o = plain, o.resize.mode = ResizeMode::Width;
+    CHECK(LowBitsFor(o) == 0);
+}
+
+TEST(plan_picture_takes_the_plan_and_the_choices)
+{
+    PictureChoices const choices{0.3, SRUP_ATTENTION_FLASH2, Tiling::Fitted, false, 1234};
+    UpscaleOptions o;
+    o.creativity = 6;
+    o.buckets.creativity = 2;
+    RemotePicture p = PictureFor(Planned(640, 480, 4, 12, 1.0), choices, o);
+    CHECK(p.width == 640 && p.height == 480 && p.scale == 4 && p.creativity == 6);
+    CHECK(p.overlap == 0.3 && p.attention == "flash2" && p.tiling == "fitted" && !p.tilePipeline && p.seed == 1234);
+    CHECK(p.lowBits == 8 && p.timestep == 0 && !p.exactInput && !p.pixels);
+
+    o.sharpen = 0;
+    PictureChoices other{0.25, SRUP_ATTENTION_MEA, Tiling::Grid1024, true, 0};
+    p = PictureFor(Planned(10, 10, 2, 1, 1.0), other, o);
+    CHECK(p.attention == "mea" && p.tiling == "grid1024" && p.tilePipeline && p.lowBits == 0);
+    other.attention = SRUP_ATTENTION_INT8;
+    CHECK(PictureFor(Planned(10, 10, 2, 1, 1.0), other, o).attention == "int8");
+    o.resize.mode = ResizeMode::Auto;
+    CHECK(PictureFor(Planned(10, 10, 2, 1, 1.0), other, o).creativity == 2);
+}
+
+TEST(plan_limits_and_needs_of_a_run)
+{
+    RemoteSettings s;
+    s.maxPerHour = 0.8;
+    s.maxPerRun = 3;
+    s.ignoredFile = L"ignored.txt";
+    VastLimits const limits = LimitsOf(s);
+    CHECK(limits.maxPerHour == 0.8 && limits.maxPerRun == 3 && limits.ignoredFile == "ignored.txt");
+    CHECK(limits.minReliability == 0.98 && limits.idleMinutes == 15 && !limits.datacenterOnly && limits.ignoredByHand.empty());
+    CHECK(LimitsOf(RemoteSettings{}).ignoredFile.empty());
+
+    std::vector<PlannedPicture> pictures{Planned(100, 200, 2, 3, 0.4), Planned(300, 100, 4, 2, 1.0), Planned(9000, 9000, 2, 99, 1.0)};
+    pictures.back().refusal = PictureRefusal::TooLarge;
+    RemoteLoad const load = LoadFor(RemoteModel::Flash, false, VaePrecision::Fp16, true);
+    VastNeeds const needs = NeedsFor(RemoteModel::Flash, load, pictures);
+    CHECK(needs.job.pictures == 2 && needs.job.tiles == 4); // 3 * 0.4 + 2, rounded up
+    CHECK(needs.job.bytesUp == 3 * (20000 + 30000));
+    CHECK(needs.job.bytesDown == 4 * (20000 * 4 + 30000 * 16));
+    CHECK(needs.job.modelBytes == ModelBytes(load) && needs.job.modelFactor == 0.7);
+    CHECK(needs.job.userUpMbit == 0 && needs.job.userDownMbit == 0);
+    CHECK(needs.gpuRamMiB == 5800 && needs.diskGb == 30 && needs.maxMinutes == kRunMinutes && kRunMinutes == 240);
+    CHECK(NeedsFor(RemoteModel::Int8, load, {}).job.pictures == 0);
+}
+
+TEST(plan_agreed_stays_within_the_limits)
+{
+    VastLimits limits; // 0.50 an hour, 2.00 a run
+    Agreed a = AgreedFor(Offer(1, 0.2, 0.4), limits);
+    CHECK(Near(a.perHour, 0.25) && a.total == 2.0 && Near(a.estimate, 0.6));
+    a = AgreedFor(Offer(1, 0.45, 0.02), limits);
+    CHECK(a.perHour == 0.5 && Near(a.estimate, 0.07)); // 5 cents more
+    a = AgreedFor(Offer(1, 0.5, 1.9), limits);
+    CHECK(a.perHour == 0.5 && a.estimate == 2.0);
+    for (double price : {0.01, 0.2, 0.4, 0.5})
+        for (double cost : {0.0, 0.01, 0.5, 1.5, 2.0})
+        {
+            a = AgreedFor(Offer(1, price, cost), limits);
+            CHECK(a.perHour >= price && a.perHour <= limits.maxPerHour);
+            CHECK(a.estimate >= cost && a.estimate <= limits.maxPerRun && a.total == limits.maxPerRun);
+        }
+}
+
+TEST(plan_stand_ins_are_only_what_was_agreed_to)
+{
+    std::vector<VastOffer> offers{Offer(1, 0.2, 0.3), Offer(2, 0.2, 0.3), Offer(3, 0.2, 0.3), Offer(4, 0.2, 0.3),
+                                  Offer(5, 0.26, 0.3), Offer(6, 0.2, 0.46), Offer(7, 0.25, 0.45)};
+    offers[2].overRunLimit = true;
+    offers[3].overTimeLimit = true;
+    CHECK(Selectable(offers[0]) && !Selectable(offers[2]) && !Selectable(offers[3]));
+    Agreed const agreed{0.25, 2.0, 0.45};
+    CHECK((Ids(ChosenFirst(offers, 0, agreed)) == std::vector<int64_t>{1, 2, 7}));
+    CHECK((Ids(ChosenFirst(offers, 1, agreed)) == std::vector<int64_t>{2, 1, 7}));
+    CHECK((Ids(ChosenFirst(offers, 6, agreed)) == std::vector<int64_t>{7, 1, 2}));
+    for (size_t chosen : {size_t{2}, size_t{3}, size_t{4}, size_t{5}}) // never what was not agreed to
+        CHECK((Ids(ChosenFirst(offers, chosen, agreed)) == std::vector<int64_t>{1, 2, 7}));
+    CHECK(ChosenFirst(offers, offers.size(), agreed).empty());
+    CHECK(ChosenFirst({}, 0, agreed).empty());
+}
+
+TEST(plan_every_error_has_its_text)
+{
+    std::string const resources = Resources();
+    CHECK(!resources.empty());
+    CHECK(ErrorTextId(RunError::None).empty());
+    std::set<std::wstring> ids;
+    for (int i = 1; i <= kLastError; ++i)
+    {
+        std::wstring_view const id = ErrorTextId(static_cast<RunError>(i));
+        CHECK(id.starts_with(L"RemoteErr") && id.size() > 9);
+        ids.insert(std::wstring(id));
+        std::string name;
+        for (wchar_t c : id) name += static_cast<char>(c);
+        CHECK(resources.find("<data name=\"" + name + "\"") != std::string::npos);
+    }
+    CHECK(ids.size() == static_cast<size_t>(kLastError));
+    CHECK(ErrorTextId(RunError::Network) == L"RemoteErrNetwork" && ErrorTextId(RunError::Busy) == L"RemoteErrBusy");
+    CHECK(ErrorTextId(RunError::NoCredit) == L"RemoteErrNoCredit" && ErrorTextId(RunError::MachineGone) == L"RemoteErrMachineGone");
+}
+
+TEST(plan_money_is_rounded_up_to_the_cent)
+{
+    CHECK(Money(0) == L"$0.00");
+    CHECK(Money(0.001) == L"$0.01");
+    CHECK(Money(0.07) == L"$0.07");
+    CHECK(Money(0.1 + 0.2) == L"$0.30");
+    CHECK(Money(2) == L"$2.00");
+    CHECK(Money(12.345) == L"$12.35");
+    CHECK(Money(100.5) == L"$100.50");
+    CHECK(Money(-3) == L"$0.00");
+    CHECK(Money(std::numeric_limits<double>::quiet_NaN()) == L"$0.00");
+}
+
+TEST(plan_status_line_and_progress_for_each_phase)
+{
+    CHECK(LineOf(Phase(RunPhase::Idle)) == RemoteLine::Preparing);
+    CHECK(LineOf(Phase(RunPhase::Looking)) == RemoteLine::Preparing);
+    CHECK(LineOf(Phase(RunPhase::Preparing)) == RemoteLine::Preparing);
+    CHECK(LineOf(Phase(RunPhase::Renting)) == RemoteLine::Renting);
+    CHECK(LineOf(Phase(RunPhase::Starting, "loading")) == RemoteLine::Starting);
+    CHECK(LineOf(Phase(RunPhase::Connecting)) == RemoteLine::Connecting);
+    CHECK(LineOf(Phase(RunPhase::Loading, "download model.safetensors")) == RemoteLine::Downloading);
+    CHECK(LineOf(Phase(RunPhase::Loading, "verify model.safetensors")) == RemoteLine::Loading);
+    CHECK(LineOf(Phase(RunPhase::Loading, "load ")) == RemoteLine::Loading);
+    CHECK(LineOf(Phase(RunPhase::Loading)) == RemoteLine::Loading);
+    CHECK(LineOf(Phase(RunPhase::Working)) == RemoteLine::Working);
+    CHECK(LineOf(Phase(RunPhase::Fetching)) == RemoteLine::Fetching);
+    CHECK(LineOf(Phase(RunPhase::Destroying)) == RemoteLine::Destroying);
+
+    for (RunPhase phase : {RunPhase::Idle, RunPhase::Looking, RunPhase::Preparing, RunPhase::Renting, RunPhase::Starting,
+                           RunPhase::Connecting, RunPhase::Loading})
+        CHECK(ProgressOf(Phase(phase), 1, 4) < 0);
+    for (RunPhase phase : {RunPhase::Working, RunPhase::Fetching, RunPhase::Destroying})
+    {
+        CHECK(ProgressOf(Phase(phase), 1, 4) == 0.25);
+        CHECK(ProgressOf(Phase(phase), 0, 4) == 0);
+        CHECK(ProgressOf(Phase(phase), 5, 4) == 1);
+        CHECK(ProgressOf(Phase(phase), 0, 0) < 0);
+    }
+}
+
+TEST(plan_warns_of_a_machine_that_cannot_destroy_itself)
+{
+    using Watchdog = RemoteMachine::Watchdog;
+    for (Watchdog watchdog : {Watchdog::Unknown, Watchdog::Ok, Watchdog::NoKey, Watchdog::Failing})
+        for (bool rented : {false, true})
+        {
+            RunState s;
+            s.watchdog = watchdog;
+            s.rented = rented;
+            CHECK(CannotDestroyItself(s) == (rented && (watchdog == Watchdog::NoKey || watchdog == Watchdog::Failing)));
+        }
+}
+
+TEST(plan_looks_again_unless_only_another_key_helps)
+{
+    VastLeftovers const none;
+    VastLeftovers elsewhere;
+    elsewhere.elsewhere.push_back({5, "srup-x"});
+    VastLeftovers const running = ARunningMachine();
+    CHECK(running.running.size() == 1);
+    VastLeftovers possible;
+    possible.possible = running.running;
+
+    for (int i = 0; i <= kLastError; ++i)
+    {
+        RunError const problem = static_cast<RunError>(i);
+        bool const failed = i != 0 && problem != RunError::NoKey && problem != RunError::KeyRejected;
+        CHECK(LookAgain(problem, none) == failed);
+        CHECK(LookAgain(problem, elsewhere) == failed);
+        bool const otherKey = problem == RunError::NoKey || problem == RunError::KeyRejected;
+        CHECK(LookAgain(problem, running) == !otherKey);
+        CHECK(LookAgain(problem, possible) == !otherKey);
+    }
+}
+
+TEST(plan_keeps_the_pc_awake_while_a_machine_is_destroyed)
+{
+    CHECK(!KeepAwake(RunState{}));
+    CHECK(!KeepAwake(Running()));
+    CHECK(KeepAwake(Going()));
+    CHECK(KeepAwake(Unconfirmed(RunPhase::Destroying)));
+    for (int i = 0; i <= kLastError; ++i)
+    {
+        RunState s = Unconfirmed();
+        s.unsettled[0].last.kind = static_cast<RunError>(i);
+        CHECK(KeepAwake(s) == (s.unsettled[0].last.kind != RunError::NoKey && s.unsettled[0].last.kind != RunError::KeyRejected));
+    }
+    RunState s = Unconfirmed(); // one of them is enough
+    s.unsettled[0].last.kind = RunError::NoKey;
+    s.unsettled.push_back(RunMachine{});
+    CHECK(KeepAwake(s));
+}
+
+TEST(plan_close_facts)
+{
+    CloseFacts f = Facts(RunState{});
+    CHECK(!f.run && !f.writing && !f.unsettled && !f.destroying && !f.unsaved && !f.late);
+    f = Facts(Running(), true, true, true);
+    CHECK(f.run && f.writing && !f.unsettled && !f.destroying && f.unsaved && f.late);
+    f = Facts(Going());
+    CHECK(!f.run && !f.unsettled && f.destroying);
+    f = Facts(Phase(RunPhase::Destroying));
+    CHECK(f.destroying);
+    for (RunPhase phase : {RunPhase::Idle, RunPhase::Destroying})
+    {
+        f = Facts(Unconfirmed(phase));
+        CHECK(!f.run && f.unsettled && !f.destroying);
+    }
+}
+
+TEST(plan_close_asked_for_the_first_time)
+{
+    RemoteClose c;
+    CHECK(!c.Closing());
+    CHECK(c.Requested(Gone()) == CloseStep::Close);
+    CHECK(c.Requested(Gone()) == CloseStep::Close && !c.Closing()); // twice
+    CHECK(c.Changed(Facts(Running())) == CloseStep::Wait && !c.Closing());
+    CHECK(c.Requested(Facts(Running(), true, true)) == CloseStep::AskStop && !c.Closing());
+    CHECK(c.Requested(Facts(Running())) == CloseStep::AskStop);
+    CHECK(c.Requested(Facts(Running(), false, true)) == CloseStep::AskStop);
+    RunState before = Phase(RunPhase::Preparing); // nothing is rented yet
+    before.running = true;
+    CHECK(c.Requested(Facts(before)) == CloseStep::AskStop);
+    before.unsettled.resize(1);
+    CHECK(c.Requested(Facts(before)) == CloseStep::AskStop);
+    c.Stay();
+    CHECK(c.Requested(Gone()) == CloseStep::Close);
+
+    RemoteClose unsettled;
+    CHECK(unsettled.Requested(Facts(Unconfirmed(), true, true)) == CloseStep::AskGiveUp && unsettled.Closing());
+    for (CloseFacts const& f : {Facts(Going()), Facts(RunState{}, true), Facts(Going(), false, true)})
+    {
+        RemoteClose waits;
+        CHECK(waits.Requested(f) == CloseStep::Wait && waits.Closing());
+    }
+    RemoteClose unsaved;
+    CHECK(unsaved.Requested(Gone(true)) == CloseStep::AskUnsaved && unsaved.Closing());
+
+    RemoteClose agreed = Stopping();
+    CHECK(agreed.Closing());
+}
+
+TEST(plan_close_while_stopping)
+{
+    for (CloseFacts const& f : {Facts(Running()), Facts(Going()), Facts(RunState{}, true), Facts(Unconfirmed(), true)})
+    {
+        RemoteClose c = Stopping();
+        CHECK(c.Changed(f) == CloseStep::Wait && c.Closing());
+    }
+    RemoteClose c = Stopping();
+    CHECK(c.Changed(Gone(true)) == CloseStep::AskUnsaved);
+    c = Stopping(); // unsaved results are asked for last
+    CHECK(c.Changed(Facts(Unconfirmed(), false, true)) == CloseStep::AskGiveUp);
+    c = Stopping();
+    CHECK(c.Changed(Gone()) == CloseStep::Shutdown && c.Closing());
+
+    // The end of a run whose machine is not confirmed gone: the question comes by itself.
+    for (RunPhase phase : {RunPhase::Idle, RunPhase::Destroying})
+    {
+        c = Stopping();
+        CHECK(c.Changed(Facts(Running())) == CloseStep::Wait);
+        CHECK(c.Changed(Facts(Going())) == CloseStep::Wait);
+        CHECK(c.Changed(Facts(Unconfirmed(phase))) == CloseStep::AskGiveUp);
+    }
+
+    // A second X: at once it waits, after 30 s it asks.
+    for (CloseFacts const& f : {Facts(Running()), Facts(Going()), Facts(RunState{}, true), Facts(RunState{}, true, false, true)})
+    {
+        RemoteClose second = Stopping();
+        CHECK(second.Requested(f) == CloseStep::Wait && second.Closing());
+    }
+    for (CloseFacts const& f : {Facts(Running(), false, false, true), Facts(Going(), false, false, true), Facts(Unconfirmed()),
+                                Facts(Unconfirmed(), true)})
+    {
+        RemoteClose second = Stopping();
+        CHECK(second.Requested(f) == CloseStep::AskGiveUp);
+    }
+}
+
+TEST(plan_close_while_a_question_is_open)
+{
+    for (CloseFacts const& f : {Facts(Running()), Facts(Going()), Facts(RunState{}, true), Facts(Unconfirmed()),
+                                Facts(Unconfirmed(RunPhase::Destroying), false, true)})
+    {
+        RemoteClose c = Trying();
+        CHECK(c.Changed(f) == CloseStep::Wait);
+        CHECK(c.Requested(f) == CloseStep::Wait && c.Closing());
+    }
+    RemoteClose c = Trying();
+    CHECK(c.Changed(Gone()) == CloseStep::Shutdown); // the machine went while the question was open
+    CHECK(c.GiveUp() == CloseStep::Wait);             // the answer comes too late
+    CHECK(c.LoseUnsaved() == CloseStep::Wait);
+    c.Stay();
+    c.Agreed();
+    CHECK(c.Changed(Gone()) == CloseStep::Wait && c.Closing()); // no second Shutdown
+
+    c = Trying();
+    CHECK(c.Changed(Gone(true)) == CloseStep::AskUnsaved);
+    CHECK(c.GiveUp() == CloseStep::Wait && c.Closing());
+
+    c = Trying();
+    CHECK(c.LoseUnsaved() == CloseStep::Wait);
+    CHECK(c.GiveUp() == CloseStep::Shutdown);
+
+    c = Trying();
+    c.Stay();
+    CHECK(!c.Closing());
+    CHECK(c.GiveUp() == CloseStep::Wait);
+    CHECK(c.Changed(Gone()) == CloseStep::Wait); // the app stays open
+    CHECK(c.Requested(Facts(Unconfirmed())) == CloseStep::AskGiveUp);
+
+    c = Leaving();
+    CHECK(c.Changed(Gone(true)) == CloseStep::Wait);
+    CHECK(c.Changed(Gone()) == CloseStep::Wait);
+    CHECK(c.Requested(Gone(true)) == CloseStep::Wait);
+    CHECK(c.GiveUp() == CloseStep::Wait);
+    CHECK(c.LoseUnsaved() == CloseStep::Shutdown);
+    c = Leaving();
+    c.Stay();
+    CHECK(!c.Closing());
+    CHECK(c.LoseUnsaved() == CloseStep::Wait);
+}
+
+TEST(plan_close_after_the_shutdown)
+{
+    RemoteClose c = ShuttingDown();
+    CHECK(c.Changed(Gone()) == CloseStep::Wait && c.Closing()); // Shutdown has not returned
+    CHECK(c.Requested(Facts(Unconfirmed(), false, false, true)) == CloseStep::Wait);
+    c.Stay();
+    CHECK(c.GiveUp() == CloseStep::Wait && c.Closing());
+    c.ShutDown();
+    CHECK(c.Changed(Facts(RunState{}, true)) == CloseStep::Wait && c.Closing()); // results that arrived are written
+    CHECK(c.Changed(Facts(Unconfirmed(), true)) == CloseStep::Wait);
+    CHECK(c.Changed(Facts(Unconfirmed(), false, true)) == CloseStep::Close); // nothing is asked any more
+    CHECK(!c.Closing());
+    CHECK(c.Changed(Gone()) == CloseStep::Wait);
+
+    RemoteClose early;
+    early.ShutDown(); // not yet shutting down: nothing
+    CHECK(early.Requested(Facts(Running())) == CloseStep::AskStop);
+    early.Agreed();
+    CHECK(early.Changed(Gone()) == CloseStep::Shutdown);
+    CHECK(early.Changed(Gone()) == CloseStep::Wait);
+}

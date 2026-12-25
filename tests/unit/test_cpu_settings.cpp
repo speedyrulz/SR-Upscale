@@ -1,5 +1,6 @@
 // Tests of the settings file (Settings.cpp).
 #include <filesystem>
+#include <limits>
 #include <string>
 
 #include <windows.h>
@@ -41,4 +42,44 @@ TEST(settings_failed_write_keeps_the_old_file)
     CHECK(LoadSettings(path).suffix == L"second");
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+TEST(settings_remote_there_and_back)
+{
+    Settings s;
+    CHECK(s.remote.upscaleOn == UpscaleOn::ThisPc && s.remote.maxPerHour == 0.5 && s.remote.maxPerRun == 2.0 && s.remote.ignoredFile.empty());
+    Settings const defaults = ParseSettings(SerializeSettings(s));
+    CHECK(defaults.remote == s.remote);
+    CHECK(SerializeSettings(s).find("upscale_on = this_pc\n") != std::string::npos);
+
+    s.remote.upscaleOn = UpscaleOn::RentedGpu;
+    s.remote.maxPerHour = 0.75;
+    s.remote.maxPerRun = 12.5;
+    s.remote.ignoredFile = L"C:\\lists\\b\u00f6se machines.txt";
+    std::string const text = SerializeSettings(s);
+    for (char const* key : {"upscale_on = rented_gpu\n", "remote_max_per_hour = 0.75\n", "remote_max_per_run = 12.5\n", "remote_ignored_file = "})
+        CHECK(text.find(key) != std::string::npos);
+    CHECK(ParseSettings(text).remote == s.remote);
+}
+
+TEST(settings_remote_of_an_old_file_and_out_of_range)
+{
+    RemoteSettings const defaults;
+    CHECK(ParseSettings("theme = dark\nscale = 4\n").remote == defaults);
+    CHECK(ParseSettings("upscale_on = cloud\n").remote.upscaleOn == UpscaleOn::ThisPc);
+    CHECK(ParseSettings("upscale_on = rented_gpu\nupscale_on = \n").remote.upscaleOn == UpscaleOn::ThisPc);
+    Settings s = ParseSettings("remote_max_per_hour = 0.01\nremote_max_per_run = 0\n");
+    CHECK(s.remote.maxPerHour == 0.05 && s.remote.maxPerRun == 0.10);
+    s = ParseSettings("remote_max_per_hour = 25\nremote_max_per_run = 1000\n");
+    CHECK(s.remote.maxPerHour == 10 && s.remote.maxPerRun == 100);
+    for (char const* bad : {"nan", "inf", "-inf", "a lot", ""})
+    {
+        s = ParseSettings(std::string("remote_max_per_hour = ") + bad + "\nremote_max_per_run = " + bad + "\n");
+        CHECK(s.remote == defaults);
+    }
+    s.remote.upscaleOn = static_cast<UpscaleOn>(7);
+    s.remote.maxPerHour = std::numeric_limits<double>::quiet_NaN();
+    s.remote.maxPerRun = -std::numeric_limits<double>::infinity();
+    s.Normalize();
+    CHECK(s.remote == defaults);
 }

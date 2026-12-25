@@ -1,0 +1,384 @@
+#include "RemotePlan.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace srup_app
+{
+    namespace
+    {
+        // The published files (Downloader.cpp).
+        constexpr uint64_t kInt8Bytes = 4002479920, kFlashBytes = 2077009336, kBf16Bytes = 7929931224;
+        constexpr uint64_t kVaeBytes = 167666902, kTaef1Bytes = 9848636;
+        // The worker's limits (src/worker/worker.h).
+        constexpr int kSide = 65536;
+        constexpr int64_t kPixelsIn = int64_t{1} << 26, kPixelsOut = int64_t{1} << 28;
+    }
+
+    // ---- which steps need the graphics card here -----------------------------------------------------------------
+
+    GpuSteps GpuStepsOf(UpscaleOptions const& o, RemoteColor kind)
+    {
+        GpuSteps steps;
+        steps.tone = o.tone && (o.toneHighlights > 0 || o.toneShadows > 0);
+        steps.color = o.colorRestore != ColorRestoreMode::Never &&
+                      (kind == RemoteColor::Colorizer || kind == RemoteColor::Adapter || kind == RemoteColor::Restorer);
+        return steps;
+    }
+
+    UpscaleOptions WithoutGpuSteps(UpscaleOptions o, GpuSteps steps)
+    {
+        if (steps.tone) o.tone = false;
+        if (steps.color) o.colorRestore = ColorRestoreMode::Never;
+        return o;
+    }
+
+    // ---- the model on the machine --------------------------------------------------------------------------------
+
+    std::optional<RemoteModel> RemoteModelOf(srup_variant variant, srup_precision precision, uint64_t fileBytes)
+    {
+        bool const int8 = precision == SRUP_PRECISION_INT8_CONVROT;
+        if (variant == SRUP_VARIANT_4B && int8 && fileBytes == kInt8Bytes) return RemoteModel::Int8;
+        if (variant == SRUP_VARIANT_FLASH && int8 && fileBytes == kFlashBytes) return RemoteModel::Flash;
+        if (variant == SRUP_VARIANT_4B && precision == SRUP_PRECISION_BF16 && fileBytes == kBf16Bytes) return RemoteModel::Bf16;
+        return std::nullopt;
+    }
+
+    RemoteLoad LoadFor(RemoteModel model, bool taef1, VaePrecision precision, bool int8Fused)
+    {
+        RemoteLoad load;
+        load.model = model == RemoteModel::Flash ? "flash-int8" : model == RemoteModel::Bf16 ? "bf16" : "int8";
+        load.vae = taef1 ? "taef1" : "vae";
+        load.vaePrecision = taef1 || precision == VaePrecision::Bf16 ? "bf16" : "fp16"; // TAEF1 runs in nothing else
+        load.int8Path = model == RemoteModel::Bf16 || int8Fused ? "auto" : "dequant";
+        return load;
+    }
+
+    double ModelBytes(RemoteLoad const& load)
+    {
+        uint64_t const model = load.model == "flash-int8" ? kFlashBytes : load.model == "bf16" ? kBf16Bytes : kInt8Bytes;
+        return static_cast<double>(model + (load.vae == "taef1" ? kTaef1Bytes : kVaeBytes));
+    }
+
+    int GpuRamMiB(RemoteModel model) { return model == RemoteModel::Flash ? 5800 : model == RemoteModel::Bf16 ? 11500 : 8000; }
+
+    double ModelFactor(RemoteModel model) { return model == RemoteModel::Flash ? 0.7 : model == RemoteModel::Bf16 ? 1.55 : 1.0; }
+
+    // ---- the pictures --------------------------------------------------------------------------------------------
+
+    PictureRefusal CheckSize(int width, int height, int scale)
+    {
+        if (width <= 0 || height <= 0) return PictureRefusal::Unreadable;
+        int64_t const area = int64_t{width} * height;
+        if (width > kSide || height > kSide || area > kPixelsIn) return PictureRefusal::TooLarge;
+        if (area * scale * scale > kPixelsOut) return PictureRefusal::ResultTooLarge;
+        return PictureRefusal::None;
+    }
+
+    int LowBitsFor(UpscaleOptions const& o)
+    {
+        bool const after = o.fidelity > 0 || o.sharpen > 0 || o.colorFix != ColorFix::None ||
+                           o.colorRestore != ColorRestoreMode::Never || o.resizeBack || o.resize.mode == ResizeMode::Auto;
+        return after ? 8 : 0;
+    }
+
+    RemotePicture PictureFor(PlannedPicture const& p, PictureChoices const& c, UpscaleOptions const& o)
+    {
+        RemotePicture picture;
+        picture.width = p.width;
+        picture.height = p.height;
+        picture.scale = p.scale;
+        picture.creativity = o.resize.mode == ResizeMode::Auto ? o.buckets.creativity : o.creativity;
+        picture.overlap = c.overlap;
+        picture.attention = c.attention == SRUP_ATTENTION_FLASH2 ? "flash2"
+                            : c.attention == SRUP_ATTENTION_MEA  ? "mea"
+                            : c.attention == SRUP_ATTENTION_INT8 ? "int8"
+                                                                 : "default";
+        picture.seed = c.seed;
+        picture.tiling = c.tiling == Tiling::Grid1024 ? "grid1024" : "fitted";
+        picture.tilePipeline = c.tilePipeline;
+        picture.lowBits = LowBitsFor(o);
+        return picture;
+    }
+
+    // ---- the offer -----------------------------------------------------------------------------------------------
+
+    VastLimits LimitsOf(RemoteSettings const& s)
+    {
+        VastLimits limits; // the reliability, the idle time and the kinds of hosts stay as they are
+        limits.maxPerHour = s.maxPerHour;
+        limits.maxPerRun = s.maxPerRun;
+        limits.ignoredFile = s.ignoredFile;
+        return limits;
+    }
+
+    VastNeeds NeedsFor(RemoteModel model, RemoteLoad const& load, std::vector<PlannedPicture> const& pictures)
+    {
+        VastNeeds needs;
+        needs.gpuRamMiB = GpuRamMiB(model);
+        needs.diskGb = 30;
+        needs.maxMinutes = kRunMinutes;
+        needs.job.pictures = 0;
+        needs.job.modelBytes = ModelBytes(load);
+        needs.job.modelFactor = ModelFactor(model);
+        double tiles = 0;
+        for (PlannedPicture const& p : pictures)
+        {
+            if (p.refusal != PictureRefusal::None) continue;
+            double const in = static_cast<double>(p.width) * p.height;
+            ++needs.job.pictures;
+            tiles += static_cast<double>(p.tiles) * p.tileArea;
+            needs.job.bytesUp += 3 * in;
+            needs.job.bytesDown += 4 * in * p.scale * p.scale;
+        }
+        needs.job.tiles = static_cast<int64_t>(std::ceil(tiles));
+        return needs;
+    }
+
+    bool Selectable(VastOffer const& o) { return !o.overRunLimit && !o.overTimeLimit; }
+
+    Agreed AgreedFor(VastOffer const& chosen, VastLimits const& limits)
+    {
+        Agreed agreed;
+        agreed.perHour = std::min(limits.maxPerHour, 1.25 * chosen.perHour);
+        agreed.total = limits.maxPerRun;
+        agreed.estimate = std::min(limits.maxPerRun, std::max(1.5 * chosen.estimate.cost, chosen.estimate.cost + 0.05));
+        return agreed;
+    }
+
+    std::vector<VastOffer> ChosenFirst(std::vector<VastOffer> offers, size_t chosen, Agreed const& agreed)
+    {
+        if (chosen >= offers.size()) return {};
+        auto const at = offers.begin() + static_cast<std::ptrdiff_t>(chosen);
+        std::rotate(offers.begin(), at, at + 1);
+        std::erase_if(offers, [&](VastOffer const& o) {
+            return !Selectable(o) || o.perHour > agreed.perHour || o.estimate.cost > agreed.estimate;
+        });
+        return offers;
+    }
+
+    // ---- texts ---------------------------------------------------------------------------------------------------
+
+// A new RunError must not compile without its text.
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(error : 4062)
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch"
+#endif
+    std::wstring_view ErrorTextId(RunError e)
+    {
+        switch (e)
+        {
+        case RunError::None: return {};
+        case RunError::Cancelled: return L"RemoteErrCancelled";
+        case RunError::Stopped: return L"RemoteErrStopped";
+        case RunError::CostLimit: return L"RemoteErrCostLimit";
+        case RunError::TimeLimit: return L"RemoteErrTimeLimit";
+        case RunError::NotSaved: return L"RemoteErrNotSaved";
+        case RunError::NoKey: return L"RemoteErrNoKey";
+        case RunError::SshKeys: return L"RemoteErrSshKeys";
+        case RunError::MachineGone: return L"RemoteErrMachineGone";
+        case RunError::MachineStopped: return L"RemoteErrMachineStopped";
+        case RunError::Internal: return L"RemoteErrInternal";
+        case RunError::BadRequest: return L"RemoteErrBadRequest";
+        case RunError::Network: return L"RemoteErrNetwork";
+        case RunError::Busy: return L"RemoteErrBusy";
+        case RunError::KeyRejected: return L"RemoteErrKeyRejected";
+        case RunError::NoCredit: return L"RemoteErrNoCredit";
+        case RunError::NotFound: return L"RemoteErrNotFound";
+        case RunError::VastRejected: return L"RemoteErrVastRejected";
+        case RunError::VastServer: return L"RemoteErrVastServer";
+        case RunError::VastBadReply: return L"RemoteErrVastBadReply";
+        case RunError::IgnoredList: return L"RemoteErrIgnoredList";
+        case RunError::Journal: return L"RemoteErrJournal";
+        case RunError::JournalInUse: return L"RemoteErrJournalInUse";
+        case RunError::OpenRental: return L"RemoteErrOpenRental";
+        case RunError::NoOffer: return L"RemoteErrNoOffer";
+        case RunError::OffersTaken: return L"RemoteErrOffersTaken";
+        case RunError::RentUnclear: return L"RemoteErrRentUnclear";
+        case RunError::StartTimeout: return L"RemoteErrStartTimeout";
+        case RunError::StartFailed: return L"RemoteErrStartFailed";
+        case RunError::WrongMachine: return L"RemoteErrWrongMachine";
+        case RunError::PriceChanged: return L"RemoteErrPriceChanged";
+        case RunError::HostKey: return L"RemoteErrHostKey";
+        case RunError::NoSshProgram: return L"RemoteErrNoSshProgram";
+        case RunError::SshRejected: return L"RemoteErrSshRejected";
+        case RunError::NoConnection: return L"RemoteErrNoConnection";
+        case RunError::WorkerVersion: return L"RemoteErrWorkerVersion";
+        case RunError::WorkerProtocol: return L"RemoteErrWorkerProtocol";
+        case RunError::ModelDownload: return L"RemoteErrModelDownload";
+        case RunError::ModelLoad: return L"RemoteErrModelLoad";
+        case RunError::DeviceLost: return L"RemoteErrDeviceLost";
+        case RunError::MachineOutOfMemory: return L"RemoteErrMachineOutOfMemory";
+        case RunError::EngineFailing: return L"RemoteErrEngineFailing";
+        case RunError::NoProgress: return L"RemoteErrNoProgress";
+        case RunError::WorkerRestarts: return L"RemoteErrWorkerRestarts";
+        case RunError::WorkerRefused: return L"RemoteErrWorkerRefused";
+        case RunError::NoPixels: return L"RemoteErrNoPixels";
+        case RunError::PictureSettings: return L"RemoteErrPictureSettings";
+        case RunError::PictureTooLarge: return L"RemoteErrPictureTooLarge";
+        case RunError::PictureOutOfMemory: return L"RemoteErrPictureOutOfMemory";
+        case RunError::PictureEngine: return L"RemoteErrPictureEngine";
+        case RunError::PictureDamaged: return L"RemoteErrPictureDamaged";
+        case RunError::PictureEndsWorker: return L"RemoteErrPictureEndsWorker";
+        case RunError::NoMemoryHere: return L"RemoteErrNoMemoryHere";
+        case RunError::PictureRefused: return L"RemoteErrPictureRefused";
+        }
+        return {};
+    }
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#else
+#pragma GCC diagnostic pop
+#endif
+
+    bool CannotDestroyItself(RunState const& s)
+    {
+        return s.rented && (s.watchdog == RemoteMachine::Watchdog::NoKey || s.watchdog == RemoteMachine::Watchdog::Failing);
+    }
+
+    RemoteLine LineOf(RunState const& s)
+    {
+        switch (s.phase)
+        {
+        case RunPhase::Idle:
+        case RunPhase::Looking:
+        case RunPhase::Preparing: break;
+        case RunPhase::Renting: return RemoteLine::Renting;
+        case RunPhase::Starting: return RemoteLine::Starting;
+        case RunPhase::Connecting: return RemoteLine::Connecting;
+        case RunPhase::Loading: return s.detail.starts_with("download") ? RemoteLine::Downloading : RemoteLine::Loading;
+        case RunPhase::Working: return RemoteLine::Working;
+        case RunPhase::Fetching: return RemoteLine::Fetching;
+        case RunPhase::Destroying: return RemoteLine::Destroying;
+        }
+        return RemoteLine::Preparing;
+    }
+
+    double ProgressOf(RunState const& s, int64_t tilesDone, int64_t tilesAll)
+    {
+        bool const computing = s.phase == RunPhase::Working || s.phase == RunPhase::Fetching || s.phase == RunPhase::Destroying;
+        if (!computing || tilesAll <= 0) return -1;
+        return std::clamp(static_cast<double>(tilesDone) / static_cast<double>(tilesAll), 0.0, 1.0);
+    }
+
+    std::wstring Money(double dollars)
+    {
+        if (!(dollars > 0)) dollars = 0;
+        // Not up for what the binary form of an amount adds: 0.07 is 7.000000000000001 cents.
+        auto const cents = static_cast<int64_t>(std::ceil(std::min(dollars, 1e12) * 100 - 1e-6));
+        int64_t const rest = cents % 100;
+        return L"$" + std::to_wstring(cents / 100) + (rest < 10 ? L".0" : L".") + std::to_wstring(rest);
+    }
+
+    // ---- machines left -------------------------------------------------------------------------------------------
+
+    bool LookAgain(RunError problem, VastLeftovers const& last)
+    {
+        if (problem == RunError::NoKey || problem == RunError::KeyRejected) return false; // only another key helps
+        return problem != RunError::None || !last.running.empty() || !last.possible.empty();
+    }
+
+    bool KeepAwake(RunState const& s)
+    {
+        return s.phase == RunPhase::Destroying || std::any_of(s.unsettled.begin(), s.unsettled.end(), [](RunMachine const& m) {
+                   return m.last.kind != RunError::NoKey && m.last.kind != RunError::KeyRejected;
+               });
+    }
+
+    // ---- closing the window --------------------------------------------------------------------------------------
+
+    CloseFacts FactsOf(RunState const& s, bool writing, bool unsaved, bool late)
+    {
+        CloseFacts f;
+        f.run = s.running;
+        f.writing = writing;
+        f.unsettled = !s.unsettled.empty();
+        // A machine that could not be destroyed stays `rented`: it is unsettled, or the window would wait for ever.
+        f.destroying = !s.running && s.unsettled.empty() && (s.rented || s.phase == RunPhase::Destroying);
+        f.unsaved = unsaved;
+        f.late = late;
+        return f;
+    }
+
+    CloseStep RemoteClose::GiveUpMachine()
+    {
+        m_state = State::Trying;
+        return CloseStep::AskGiveUp;
+    }
+
+    CloseStep RemoteClose::AskForUnsaved()
+    {
+        m_state = State::Leaving;
+        return CloseStep::AskUnsaved;
+    }
+
+    CloseStep RemoteClose::Shut()
+    {
+        m_state = State::ShuttingDown;
+        return CloseStep::Shutdown;
+    }
+
+    CloseStep RemoteClose::Requested(CloseFacts const& f)
+    {
+        if (m_state == State::Open)
+        {
+            if (f.run) return CloseStep::AskStop;
+            if (f.unsettled) return GiveUpMachine();
+            if (f.destroying || f.writing)
+            {
+                m_state = State::Stopping;
+                return CloseStep::Wait;
+            }
+            return f.unsaved ? AskForUnsaved() : CloseStep::Close;
+        }
+        if (m_state == State::Stopping && (f.unsettled || ((f.run || f.destroying) && f.late))) return GiveUpMachine();
+        return CloseStep::Wait;
+    }
+
+    void RemoteClose::Agreed()
+    {
+        if (m_state == State::Open) m_state = State::Stopping;
+    }
+
+    CloseStep RemoteClose::GiveUp() { return m_state == State::Trying ? Shut() : CloseStep::Wait; }
+
+    CloseStep RemoteClose::LoseUnsaved() { return m_state == State::Leaving ? Shut() : CloseStep::Wait; }
+
+    void RemoteClose::Stay()
+    {
+        if (m_state == State::Trying || m_state == State::Leaving) m_state = State::Open;
+    }
+
+    CloseStep RemoteClose::Changed(CloseFacts const& f)
+    {
+        bool const busy = f.run || f.writing || f.destroying;
+        switch (m_state)
+        {
+        case State::Stopping:
+            if (busy) break;
+            if (f.unsettled) return GiveUpMachine();
+            return f.unsaved ? AskForUnsaved() : Shut();
+        case State::Trying:
+            if (busy || f.unsettled) break;
+            return f.unsaved ? AskForUnsaved() : Shut(); // it is gone after all
+        case State::ShuttingDown:
+            if (!m_shutDown || f.writing) break;
+            m_state = State::Done;
+            return CloseStep::Close;
+        case State::Open:
+        case State::Leaving:
+        case State::Done: break;
+        }
+        return CloseStep::Wait;
+    }
+
+    void RemoteClose::ShutDown()
+    {
+        if (m_state == State::ShuttingDown) m_shutDown = true;
+    }
+
+    bool RemoteClose::Closing() const { return m_state != State::Open && m_state != State::Done; }
+}
