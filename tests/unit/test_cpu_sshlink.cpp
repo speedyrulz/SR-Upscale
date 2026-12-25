@@ -671,7 +671,7 @@ TEST(SshLinkLeaksNothing)
     DWORD const before = rounds(5), after = rounds(25);
     CHECK(after <= before + 3);
     if (after > before + 3) std::printf("  %lu handles, then %lu\n", before, after);
-    CHECK(folder.Count() == 0);
+    CHECK(fs::is_empty(test.local) && folder.Count() == 1);
 }
 
 // ---- Windows' own OpenSSH -------------------------------------------------------------------------------------------
