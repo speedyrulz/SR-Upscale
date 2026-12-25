@@ -242,7 +242,7 @@ TEST(record_keeps_the_latest)
     std::vector<std::string> const others = {"run-20000101-000000-aaaaaa.txt.bak", "run-20000101-000000-AAAAAA.txt", "run-20000101-000000-aaaaag.txt", "run-2000010-0000000-aaaaaa.txt",
                                              "Run-20000101-000000-aaaaaa.tx", "notes.txt", "run-20000101-000000-aaaaaa.log"};
     for (std::string const& name : others) folder.Put(name.c_str());
-    fs::create_directory(folder.path / "run-20000101-000000-aaaaaa.txt"); // a folder
+    fs::create_directory(folder.path / "run-20000101-000000-bbbbbb.txt"); // a folder; Windows takes AAAAAA and aaaaaa for one
     for (int i = 0; i < 9; ++i) folder.Put(("run-2001010" + std::to_string(i + 1) + "-000000-aaaaaa.txt").c_str());
     folder.Put("run-29990101-000000-aaaaaa.txt"); // the clock was wrong once
     {
@@ -255,7 +255,7 @@ TEST(record_keeps_the_latest)
     }
     std::vector<std::string> names = folder.Names();
     for (std::string const& name : others) CHECK(std::erase(names, name) == 1);
-    CHECK(std::erase(names, "run-20000101-000000-aaaaaa.txt") == 1);
+    CHECK(std::erase(names, "run-20000101-000000-bbbbbb.txt") == 1);
     CHECK(names.size() == RunRecord::kFiles && names[0] == "run-20010106-000000-aaaaaa.txt" && names.back() == "run-29990101-000000-aaaaaa.txt");
     // A new one is never taken for an old one, whatever the clock says.
     {
