@@ -148,12 +148,17 @@ namespace winrt::SRUpscale::implementation
     // here talks to vast.ai.
     void MainWindow::SetupRemote()
     {
-        if (RemoteRealRentalNoted()) // this window looks for no real one: that is said, and vast.ai is not asked
+        if (RemoteBackend() != RemoteMode::Real) // this window looks for no real one: the bar says when one is noted
         {
-            ShowMessage(Str(L"RemoteRealNoted"), InfoBarSeverity::Warning);
-            HyperlinkButton const link = PageLink(Str(L"RentBarOpen"), kInstancesPage);
-            link.Margin(ThicknessHelper::FromLengths(0, 0, 0, 8));
-            MessageBar().Content(link);
+            LookForRealRental();
+            UpdateRemoteUi();
+            // Another window may have rented or destroyed it meanwhile. At a change to this window or away from it.
+            Activated([weak = get_weak()](auto const&, auto const&) {
+                auto self = weak.get();
+                if (!self || self->m_closing) return;
+                self->LookForRealRental();
+                self->UpdateRemoteUi();
+            });
         }
         if (RemoteBackend() == RemoteMode::Refused) return;
         if (RemoteKey() != VastKeyState::Found && !RemoteJournalHasRentals()) return;
@@ -169,6 +174,13 @@ namespace winrt::SRUpscale::implementation
             {
             }
         }();
+    }
+
+    // Reads only the disk, and in a window that rents for real not even that.
+    void MainWindow::LookForRealRental()
+    {
+        m_remoteRealNoted = RemoteRealRentalNoted();
+        m_remoteRealLookedAt = std::chrono::steady_clock::now();
     }
 
     void MainWindow::EnsureRemote()
@@ -229,6 +241,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::OnRemoteTick()
     {
         if (m_closing || !m_remote) return;
+        if (std::chrono::steady_clock::now() - m_remoteRealLookedAt >= std::chrono::seconds(10)) LookForRealRental();
         UpdateRemoteUi();
         RemoteCloseChanged();
         // The controller tries again only what it was told to destroy. A rental that was never confirmed settles through
@@ -325,7 +338,7 @@ namespace winrt::SRUpscale::implementation
             if (!m_remoteItems.erase(e.picture)) break;
             if (QueueItem* item = m_queue.Find(e.picture))
             {
-                ++m_remoteUndone;
+                m_remoteGivenBack.insert(e.picture);
                 item->state = ItemState::Waiting;
                 item->tileDone = 0;
             }
@@ -824,7 +837,8 @@ namespace winrt::SRUpscale::implementation
         m_remoteBad = 0;
         m_remoteItems = std::move(items);
         m_remoteAll = m_remoteItems.size();
-        m_remoteGood = m_remoteSkipped = m_remoteUndone = 0;
+        m_remoteGood = m_remoteSkipped = 0;
+        m_remoteGivenBack.clear();
         m_remoteFirstTold = false;
         m_remoteTiles = m_remoteTilesDone = 0;
         m_remoteWithout = setup.steps;
@@ -1317,7 +1331,13 @@ namespace winrt::SRUpscale::implementation
         if (why != RunError::None) reason = Str(ErrorTextId(why));
         if (machines.last) AddTo(reason, std::wstring(StrF(L"RemoteEndMachine", {Wide(state.offer.gpuName), std::to_wstring(state.offer.machine)})), L" ");
         std::wstring const first = machines.first ? FirstGpuText(L"RemoteEndFirst", state) : std::wstring();
-        std::wstring const waiting = m_remoteUndone && !m_remoteNotWritten ? std::wstring(Str(L"RemoteEndWaiting")) : std::wstring();
+        // Said only when it is so: a picture given back is still in the list, and a click would not be refused for a machine left.
+        bool const again = !m_remoteNotWritten && !m_remoteNoted && state.unsettled.empty() &&
+                           std::any_of(m_remoteGivenBack.begin(), m_remoteGivenBack.end(), [this](uint64_t id) {
+                               QueueItem const* const item = m_queue.Find(id);
+                               return item && item->state == ItemState::Waiting;
+                           });
+        std::wstring const waiting = again ? std::wstring(Str(L"RemoteEndWaiting")) : std::wstring();
 
         std::wstring text;
         auto const say = [&text](std::wstring const& sentence) { AddTo(text, sentence, L" "); };
@@ -1396,7 +1416,12 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::UpdateRemoteUi()
     {
-        if (m_closing || !m_remote) return;
+        if (m_closing) return;
+        if (!m_remote) // Refused, or nothing was asked for yet: the bar may still have a line
+        {
+            UpdateRentBar({});
+            return;
+        }
         RunState const state = m_remote->State();
         UpdateRentBar(state);
         UpdateRemoteStatus(state);
@@ -1528,7 +1553,8 @@ namespace winrt::SRUpscale::implementation
         UpdateRunEstimate();
     }
 
-    // Everything that may still cost money, in one bar above the picture, as long as it may.
+    // Everything that may still cost money, in one bar above the picture, as long as it may. Without a controller `state` is
+    // an empty one.
     void MainWindow::UpdateRentBar(RunState const& state)
     {
         struct Line
@@ -1545,6 +1571,11 @@ namespace winrt::SRUpscale::implementation
         RunError const problem = m_remoteLeftProblem.kind;
         auto const machine = [](int64_t id) { return std::to_wstring(id); };
 
+        if (m_remoteRealNoted) // of another window, or an earlier start: the stand-in knows nothing of it
+        {
+            machines = true;
+            lines.push_back({std::wstring(Str(L"RemoteRealNoted")), {}, {}, {}});
+        }
         if (watch) lines.push_back({std::wstring(Str(L"RemoteWatchdog")), {}, {}, {}});
         for (RunMachine const& m : state.unsettled)
         {

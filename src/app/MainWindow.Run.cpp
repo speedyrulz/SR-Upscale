@@ -2051,10 +2051,16 @@ namespace winrt::SRUpscale::implementation
         if (!CanSaveCurrent()) return;
         QueueItem* item = m_queue.Find(m_current);
         if (!item) return;
-        std::set<std::wstring> none;
-        std::wstring const automatic = ResultPathFor(*item, none);
-        std::wstring suggested = FileNameOf(automatic);
         auto& s = Ctx().settings;
+        std::set<std::wstring> none;
+        std::wstring automatic;
+        if (m_work.at(m_current).rented) // a result of the stand-in for vast.ai says so in its name, as when it is saved by itself
+        {
+            WithOptions const its(s, s.options, RemoteBackend() == RemoteMode::Test);
+            automatic = ResultPathFor(*item, none);
+        }
+        else automatic = ResultPathFor(*item, none);
+        std::wstring suggested = FileNameOf(automatic);
         // The last folder chosen; before that, where the result would be saved automatically. A pasted picture has
         // only a temporary folder of its own, so it starts in Pictures unless an output folder is set.
         std::wstring folder = s.lastSaveFolder;

@@ -518,6 +518,7 @@ namespace winrt::SRUpscale::implementation
         struct RemoteDialog; // the confirmation while it is open
         static std::string ColorChoice(srup_app::UpscaleOptions const& o);
         void SetupRemote();
+        void LookForRealRental();
         void EnsureRemote();
         void LookForLeftovers();
         void OnRemoteTick();
@@ -1040,7 +1041,7 @@ namespace winrt::SRUpscale::implementation
         bool m_remoteEndConfirmed = false;
         std::map<uint64_t, RemoteItem> m_remoteItems;
         size_t m_remoteAll = 0, m_remoteGood = 0, m_remoteSkipped = 0; // pictures: taken and not cancelled, done, too small
-        size_t m_remoteUndone = 0;      // pictures that the run gave back: they are Waiting again
+        std::set<uint64_t> m_remoteGivenBack; // pictures of the run that it did not do: they were set to Waiting again
         bool m_remoteFirstTold = false; // that its first machine did not work
         int64_t m_remoteTiles = 0, m_remoteTilesDone = 0; // of m_remoteAll; done: of those that are over
         std::deque<RemoteDone> m_remoteDone;
@@ -1058,6 +1059,8 @@ namespace winrt::SRUpscale::implementation
         srup_app::VastLeftovers m_remoteLeft; // the last answer to a search for machines left, and its problem
         srup_app::RunProblem m_remoteLeftProblem;
         bool m_remoteNoted = false;     // a rental was noted on the disk then
+        bool m_remoteRealNoted = false; // this window does not rent for real, and a real rental is noted on the disk
+        std::chrono::steady_clock::time_point m_remoteRealLookedAt{};
         uint64_t m_remoteLook = 0;      // the number of the last search
         std::chrono::steady_clock::time_point m_remoteLookedAt{};
         std::wstring m_rentBarKey;      // what the bar shows, to leave it alone when nothing changed

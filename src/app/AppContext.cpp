@@ -2,6 +2,8 @@
 #include "AppContext.h"
 
 #include "Layout.h"
+#include "RemoteHost.h"
+#include "RemotePlan.h"
 
 #include <winrt/Microsoft.Windows.ApplicationModel.Resources.h>
 
@@ -39,12 +41,13 @@ namespace srup_app
         }
         settingsPath = homeDir + kSettingsFileName;
         settings = LoadSettings(settingsPath);
+        remoteOfFile = settings.remote;
         videoEncoders = ProbeVideoEncoders();
     }
 
     bool AppContext::Save()
     {
-        settingsWritable = SaveSettings(settingsPath, settings);
+        settingsWritable = SaveSettings(settingsPath, SettingsToSave(settings, remoteOfFile, RemoteBackend() == RemoteMode::Test));
         return settingsWritable;
     }
 

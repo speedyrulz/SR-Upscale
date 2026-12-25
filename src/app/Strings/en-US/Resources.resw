@@ -875,7 +875,7 @@
   <data name="RentBarNoId" xml:space="preserve"><value>A rental ({0}) was asked for and never confirmed. SR Upscale keeps looking for it. Until that is clear, which takes at least an hour if it never shows up, nothing new is rented.</value></data>
   <data name="RentBarNoCheck" xml:space="preserve"><value>SR Upscale could not check whether an earlier rented GPU is still running. {0}</value></data>
   <data name="RentBarLeft" xml:space="preserve"><value>From an earlier start: vast.ai instance {0} ({1}), {2} an hour.</value></data>
-  <data name="RentBarElsewhere" xml:space="preserve"><value>Also in your account, from SR Upscale on another PC or Windows account, or from before its notes on this PC were lost: vast.ai instance {0}. If it is not in use, destroy it at vast.ai.</value></data>
+  <data name="RentBarElsewhere" xml:space="preserve"><value>vast.ai instances that are also in your account, from SR Upscale on another PC or Windows account, or from before its notes on this PC were lost: {0}. Destroy any that are not in use at vast.ai.</value></data>
   <data name="RemoteLeftNoKey" xml:space="preserve"><value>A GPU was rented earlier and may still be running. Enter a key of the same vast.ai account in Settings &gt; Remote so that it can be destroyed, or destroy it at vast.ai.</value></data>
   <data name="RentBarTry" xml:space="preserve"><value>Try again</value></data>
   <data name="RentBarDestroy" xml:space="preserve"><value>Destroy</value></data>

@@ -361,6 +361,14 @@ namespace srup_app
         return L"$" + std::to_wstring(cents / 100) + (rest < 10 ? L".0" : L".") + std::to_wstring(rest);
     }
 
+    // ---- the settings --------------------------------------------------------------------------------------------
+
+    Settings SettingsToSave(Settings now, RemoteSettings const& ofFile, bool test)
+    {
+        if (test) now.remote = ofFile;
+        return now;
+    }
+
     // ---- machines left -------------------------------------------------------------------------------------------
 
     bool LookAgain(RunError problem, VastLeftovers const& last)

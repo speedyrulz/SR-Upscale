@@ -118,6 +118,12 @@ namespace srup_app
     bool CreditMayHelp(RunError e); // the way to vast.ai's billing page is offered
     std::wstring Money(double dollars); // "$0.07"; rounded up to the cent; never negative
 
+    // ---- the settings --------------------------------------------------------------------------------------------
+
+    // What goes into the settings file. In the test mode what is chosen about renting counts only until the window closes:
+    // the file keeps what it had at the start, or a limit tried there would hold for real money later.
+    Settings SettingsToSave(Settings now, RemoteSettings const& ofFile, bool test);
+
     // ---- machines left -------------------------------------------------------------------------------------------
 
     // Search for leftovers again without being asked, after a while.

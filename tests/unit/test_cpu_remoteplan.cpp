@@ -480,6 +480,28 @@ TEST(plan_warns_of_a_machine_that_cannot_destroy_itself)
         }
 }
 
+TEST(plan_test_mode_saves_no_choice_about_renting)
+{
+    RemoteSettings ofFile;
+    ofFile.maxPerHour = 0.4;
+    ofFile.maxPerRun = 1.5;
+    ofFile.ignoredFile = L"C:\\never.txt";
+    Settings now;
+    now.suffix = L"mine";
+    now.saveAutomatically = false;
+    now.remote.upscaleOn = UpscaleOn::RentedGpu;
+    now.remote.maxPerHour = 10;
+    now.remote.maxPerRun = 100;
+    RemoteSettings const tried = now.remote;
+
+    Settings const test = SettingsToSave(now, ofFile, true);
+    CHECK(test.remote == ofFile);
+    CHECK(test.suffix == L"mine" && !test.saveAutomatically); // the rest is saved as ever
+    CHECK(now.remote == tried);                               // and the window goes on with what was chosen
+    Settings const real = SettingsToSave(now, ofFile, false);
+    CHECK(real.remote == tried && real.suffix == L"mine" && !real.saveAutomatically);
+}
+
 TEST(plan_looks_again_unless_only_another_key_helps)
 {
     VastLeftovers const none;
