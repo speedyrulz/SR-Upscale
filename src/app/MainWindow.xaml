@@ -332,9 +332,10 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBlock x:Uid="ScaleLabel" VerticalAlignment="Center" />
                                     <StackPanel x:Name="ScaleSwitch" Grid.Column="1" Orientation="Horizontal">
-                                        <ToggleButton x:Name="Scale1Button" x:Uid="Scale1Button" Content="1x" Tag="1" Click="OnScaleClick" MinWidth="56" CornerRadius="4,0,0,4" />
-                                        <ToggleButton x:Name="Scale2Button" x:Uid="Scale2Button" Content="2x" Tag="2" Click="OnScaleClick" MinWidth="56" CornerRadius="0" />
-                                        <ToggleButton x:Name="Scale4Button" x:Uid="Scale4Button" Content="4x" Tag="4" Click="OnScaleClick" MinWidth="56" CornerRadius="0,4,4,0" />
+                                        <ToggleButton x:Name="Scale1Button" x:Uid="Scale1Button" Content="1x" Tag="1" Click="OnScaleClick" MinWidth="42" Padding="8,5,8,6" CornerRadius="4,0,0,4" />
+                                        <ToggleButton x:Name="Scale2Button" x:Uid="Scale2Button" Content="2x" Tag="2" Click="OnScaleClick" MinWidth="42" Padding="8,5,8,6" CornerRadius="0" />
+                                        <ToggleButton x:Name="Scale4Button" x:Uid="Scale4Button" Content="4x" Tag="4" Click="OnScaleClick" MinWidth="42" Padding="8,5,8,6" CornerRadius="0,4,4,0" />
+                                        <ToggleButton x:Name="Scale16Button" x:Uid="Scale16Button" Content="16x" Tag="16" Click="OnScaleClick" MinWidth="44" Padding="8,5,8,6" Margin="8,0,0,0" />
                                     </StackPanel>
                                 </Grid>
                                 <TextBlock x:Name="ScaleAutoNote" x:Uid="ScaleAutoNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
@@ -357,7 +358,7 @@
                                 <TextBlock x:Name="SeedUsedText" Style="{StaticResource CaptionTextBlockStyle}" Visibility="Collapsed"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,0,0,0" />
 
-                                <Grid x:Uid="FidelityRow" ColumnSpacing="8">
+                                <Grid x:Name="FidelityRow" x:Uid="FidelityRow" ColumnSpacing="8" Visibility="Collapsed">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="108" />
                                         <ColumnDefinition Width="*" />
@@ -444,6 +445,19 @@
                                     <Slider x:Name="KeepTintSlider" x:Uid="KeepTintSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
                                             SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
                                     <NumberBox x:Name="KeepTintValueBox" x:Uid="KeepTintValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
+                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                               ValueChanged="OnValueBoxChanged" />
+                                </Grid>
+                                <Grid x:Name="ContrastRow" x:Uid="ContrastRow" ColumnSpacing="8" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="64" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="ContrastLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <Slider x:Name="ContrastSlider" x:Uid="ContrastSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
+                                            SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
+                                    <NumberBox x:Name="ContrastValueBox" x:Uid="ContrastValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
                                                SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
                                                ValueChanged="OnValueBoxChanged" />
                                 </Grid>

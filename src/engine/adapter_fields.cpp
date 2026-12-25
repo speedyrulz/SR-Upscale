@@ -228,6 +228,13 @@ void along(const float* x, int n, float v, int& i, float& t) {
     t = std::clamp((v - x[i - 1]) / std::max(x[i] - x[i - 1], 1e-6f), 0.0f, 1.0f);
 }
 
+float on_curve(const RestoreCurve& c, float l) {
+    int i;
+    float t;
+    along(c.x, c.points, l, i, t);
+    return c.y[i - 1] + t * (c.y[i] - c.y[i - 1]);
+}
+
 // ---- laying fields on a picture ----
 
 // The pixels i0 and i1 of the fields between which pixel i of the full picture lies, pixel centres aligned.
@@ -454,6 +461,17 @@ RestoreCurve rising_curve(const Plane& in, const Plane& out, int steps) {
 
 }  // namespace
 
+float curve_fy(const RestoreCurve& curve, float fy) { return (on_curve(curve, 116.0f * fy - 16.0f) + 16.0f) / 116.0f; }
+
+void guided_fields(int curve_steps, const float* seen, const float* made, int w, int h, float* fields, RestoreCurve& curve) {
+    std::vector<float> grey(static_cast<size_t>(3) * w * h);
+    each(w, h, [&](size_t i) { grey[i * 3] = grey[i * 3 + 1] = grey[i * 3 + 2] = (seen[i * 3] + seen[i * 3 + 1] + seen[i * 3 + 2]) / 3.0f; });
+    const Lab s = lab_of(grey.data(), w, h), m = lab_of(made, w, h);
+    curve = rising_curve(s.l, m.l, curve_steps);
+    const size_t n = m.a.v.size();
+    for (size_t i = 0; i < n; ++i) fields[i] = static_cast<float>(m.a.v[i]), fields[n + i] = static_cast<float>(m.b.v[i]);
+}
+
 void restore_fields(const RestoreNumbers& n, const float* seen, const float* made, int w, int h, float* fields,
                     RestoreCurve& curve, std::vector<float>* full) {
     const Lab s = lab_of(seen, w, h), m = lab_of(made, w, h);
@@ -523,11 +541,7 @@ void restore_apply(const float* fields, int fw, int fh, const RestoreCurve& curv
     lay<kRestoreFields>(fields, fw, fh, rgb, r, [&](float* p, const float* f) {
         float fy, a, b;
         lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, a, b);
-        const float l = 116.0f * fy - 16.0f;
-        int i;
-        float t;
-        along(curve.x, curve.points, l, i, t);
-        const float l2 = curve.y[i - 1] + t * (curve.y[i] - curve.y[i - 1]);
+        const float l = 116.0f * fy - 16.0f, l2 = on_curve(curve, l);
         const float a2 = f[0] * l + f[1] * a + f[2] * b + f[3], b2 = f[4] * l + f[5] * a + f[6] * b + f[7];
         srgb_from_lab((l + weight * (l2 - l) + 16.0f) / 116.0f, a + tint * (a2 - a), b + tint * (b2 - b), p);
     });

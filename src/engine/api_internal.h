@@ -75,6 +75,10 @@ class SafeTensors;
 struct AdapterInfo;
 AdapterInfo open_adapter(const wchar_t* path, SafeTensors& st);
 
+// The caller's curve, checked; fn: whose argument it is.
+struct RestoreCurve;
+RestoreCurve read_curve(const srup_restore_curve* c, const char* fn);
+
 }  // namespace srup
 
 struct srup_cancel {

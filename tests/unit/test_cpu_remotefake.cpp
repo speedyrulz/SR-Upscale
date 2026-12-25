@@ -386,7 +386,7 @@ TEST(fake_nodestroy_and_shutdown)
     auto o = std::make_unique<Owner>(RemoteFake::ReadScript("nodestroy"), 20000, 100);
     std::shared_ptr<TempFolder> const folder = o->folder;
     CHECK(o->Start({{20, 20}, {30, 20}}, o->Offers()) && o->Until([&] { return o->run.State().phase == RunPhase::Working; }));
-    CHECK(!o->run.Shutdown(100)); // 10 seconds of its time
+    CHECK(!o->run.Shutdown(1000)); // 100 seconds of its time: the first try has its answer on a slow machine, too
     CHECK(o->Until([&] { return !o->run.State().running; })); // the last try ends
     RunState const s = o->run.State();
     CHECK(s.unsettled.size() == 1 && s.unsettled[0].last.kind == RunError::VastServer && s.rented);

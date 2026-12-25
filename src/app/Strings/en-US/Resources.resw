@@ -103,6 +103,12 @@
   <data name="GroupTones" xml:space="preserve"><value>Recover tones</value></data>
   <data name="ColorDownloadKandinsky" xml:space="preserve"><value>Download adapters...</value></data>
   <data name="ColorDownloadDDColor" xml:space="preserve"><value>Download models...</value></data>
+  <data name="GuidedTip" xml:space="preserve"><value>For faded or tinted color photos: uses the colors that are left. Also colorizes black-and-white photos.</value></data>
+  <data name="ContrastLabel.Text" xml:space="preserve"><value>Contrast</value></data>
+  <data name="ContrastRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>0 keeps the photo's own contrast; 1 uses all the contrast the colorizer suggests.</value></data>
+  <data name="ContrastSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>0 keeps the photo's own contrast; 1 uses all the contrast the colorizer suggests.</value></data>
+  <data name="ContrastSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Contrast</value></data>
+  <data name="ContrastValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Contrast value</value></data>
   <data name="ColorizerTip" xml:space="preserve"><value>{0} Uses DDColor.</value></data>
   <data name="ColorizerLookArtistic" xml:space="preserve"><value>Colors black-and-white photographs in vivid, saturated colors.</value></data>
   <data name="ColorizerLookNatural" xml:space="preserve"><value>Colors black-and-white photographs in calm, restrained colors.</value></data>
@@ -185,6 +191,7 @@
   <data name="EngineUnusableTitle" xml:space="preserve"><value>Engine cannot start</value></data>
   <data name="EngineVersionMessage" xml:space="preserve"><value>srupengine.dll is version {0}; this SR Upscale needs {1}. Copy the whole SR Upscale folder again.</value></data>
   <data name="ErrorNoGraphicsMemory" xml:space="preserve"><value>not enough graphics memory</value></data>
+  <data name="Error16xMemory" xml:space="preserve"><value>16x of this picture needs about {0} of memory, {1} available</value></data>
   <data name="ErrorNoHostMemory" xml:space="preserve"><value>the system is out of memory</value></data>
   <data name="ErrorNoModel" xml:space="preserve"><value>no model loaded</value></data>
   <data name="ErrorSameResultName" xml:space="preserve"><value>not upscaled: {0} has the same result name ({1})</value></data>
@@ -283,6 +290,10 @@
   <data name="ModelScaleFallback" xml:space="preserve"><value>{0} is not available with this model; using 2x.</value></data>
   <data name="LoadOnDemandNote.Text" xml:space="preserve"><value>Loads the model with the first file instead of at startup. Until then, almost no graphics memory is used.</value></data>
   <data name="LoadOnDemandSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Load the model on demand</value></data>
+  <data name="ShowFidelityNote.Text" xml:space="preserve"><value>Adds the Fidelity slider, which blends the enlarged original into the result. While it is hidden, Fidelity is 0.</value></data>
+  <data name="ShowFidelitySwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Show Fidelity</value></data>
+  <data name="ShowFidelitySwitch.Header" xml:space="preserve"><value>Show Fidelity</value></data>
+  <data name="ShowFidelityButton" xml:space="preserve"><value>Show Fidelity</value></data>
   <data name="LoadOnDemandSwitch.Header" xml:space="preserve"><value>Load the model on demand</value></data>
   <data name="ModelStatusCannotCreate" xml:space="preserve"><value>Cannot create the folder {0}</value></data>
   <data name="ModelStatusEjected" xml:space="preserve"><value>Ejected. Press Eject again or Upscale to load it.</value></data>
@@ -315,6 +326,7 @@
   <data name="MsgPassNoMemory" xml:space="preserve"><value>Not enough graphics memory to restore the tones or colors: needs about {0}, {1} free. Close programs that use the graphics card and try again.</value></data>
   <data name="MsgToneDownloaded" xml:space="preserve"><value>{0} is downloaded: switch on Recover tones to use it.</value></data>
   <data name="MsgToneInUse" xml:space="preserve"><value>{0} is downloaded and used by Recover tones from now on.</value></data>
+  <data name="MsgFidelityHidden" xml:space="preserve"><value> It was made with Fidelity {0}; Fidelity is hidden and stays at 0.</value></data>
   <data name="MsgToneOther" xml:space="preserve"><value> Its tones were recovered with {0}; {1} is used now, so they can differ slightly.</value></data>
   <data name="MsgToneSuperseded" xml:space="preserve"><value>{0} is downloaded, but Recover tones uses the newer {1}.</value></data>
   <data name="MsgToneNone" xml:space="preserve"><value> No adapter for tones is installed: they are left as they are.</value></data>
@@ -332,6 +344,8 @@
   <data name="MsgDownloadHttp" xml:space="preserve"><value>The server refused the download of the {0} ({1}).</value></data>
   <data name="MsgDownloadNetwork" xml:space="preserve"><value>The download of the {0} stopped: {1}. Resume continues where it stopped.</value></data>
   <data name="MsgEngineChoices" xml:space="preserve"><value> Made with attention {0} and INT8 {1}; your engine settings are kept.</value></data>
+  <data name="ErrorTypeTooSmall" xml:space="preserve"><value>{0} holds at most {1} pixels a side; the result is {2} x {3}</value></data>
+  <data name="Msg16xFailed" xml:space="preserve"><value>“{0}”: {1}.</value></data>
   <data name="MsgHostMemory" xml:space="preserve"><value>The system is out of memory. Close programs that use a lot of memory, then try again.</value></data>
   <data name="MsgMissingMany" xml:space="preserve"><value>{0} items were not found.</value></data>
   <data name="MsgMissingOne" xml:space="preserve"><value>“{0}” was not found.</value></data>
@@ -558,6 +572,8 @@
   <data name="SaveAutomaticallyLabel.Text" xml:space="preserve"><value>Save automatically</value></data>
   <data name="SaveAutoRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Save each result when it is done, as set in Settings &gt; Output. Off: use Save as.</value></data>
   <data name="Scale1Button.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale 1x</value></data>
+  <data name="Scale16Button.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale 16x</value></data>
+  <data name="Scale16Button.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>4x, then 4x again. Needs much time and memory: a 1024 x 1024 picture becomes 16384 x 16384. Turns off when you open other pictures.</value></data>
   <data name="Scale2Button.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale 2x</value></data>
   <data name="Scale4Button.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale 4x</value></data>
   <data name="ScaleAutoNote.Text" xml:space="preserve"><value>Set for each picture by Auto (training buckets).</value></data>
@@ -786,6 +802,7 @@
   <data name="RemoteStepsColor" xml:space="preserve"><value>Restore colors with the chosen model</value></data>
   <data name="RemoteStepsBoth" xml:space="preserve"><value>Recover tones and Restore colors with the chosen model</value></data>
   <data name="RemoteStepsGo" xml:space="preserve"><value>Continue without it</value></data>
+  <data name="Remote16xHere" xml:space="preserve"><value>16x is possible only on this PC. For the rented GPU, choose 1x, 2x or 4x.</value></data>
   <data name="RemoteVideosHere" xml:space="preserve"><value>Videos are always upscaled on this PC.</value></data>
   <data name="RemoteVideoLater" xml:space="preserve"><value>The video can go on when the pictures on the rented GPU are done.</value></data>
   <data name="RemoteUnsettledFirst" xml:space="preserve"><value>An earlier rented GPU may still be running. Nothing new is rented until it is gone.</value></data>

@@ -31,6 +31,7 @@ UpscaleOptions Normalized(UpscaleOptions o)
 {
     Settings s;
     s.options = o;
+    s.showFidelity = true; // hidden, Fidelity is 0
     s.Normalize();
     return s.options;
 }
@@ -67,6 +68,14 @@ TEST(restore_valid_record_round_trips)
     CHECK(r.options.resize.fit == FitMode::Crop);
     CHECK(r.options.resize.condition == ResizeCondition::Always);
     CHECK(SameOptions(r.options, Normalized(r.options)));
+}
+
+TEST(settings_hidden_fidelity_is_off)
+{
+    Settings s;
+    s.options.fidelity = 0.35;
+    s.Normalize();
+    CHECK(!s.showFidelity && s.options.fidelity == 0);
 }
 
 TEST(restore_out_of_range_record_is_clamped)

@@ -1,5 +1,6 @@
-// The one step of a tone or restoration adapter (recipes "tone-fields" and "restore-guided", adapter.h): the whole
-// photo seen small, in its own colours. What follows from it is arithmetic on the CPU (adapter_fields.h).
+// The one step of a tone or restoration adapter (recipes "tone-fields" and "restore-guided", adapter.h), and the first of
+// "colorize-guided": the whole photo seen small, in its own colours. What follows from it is arithmetic on the CPU
+// (adapter_fields.h); with "colorize-guided", the tiles too (adapter_colorize.h).
 #pragma once
 
 #include "adapter.h"

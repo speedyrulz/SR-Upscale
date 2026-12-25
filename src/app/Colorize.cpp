@@ -79,14 +79,16 @@ namespace srup_app
         return std::clamp((kColorizeNone - residue) / (kColorizeNone - kColorizeAll), 0.0, 1.0);
     }
 
-    std::string ColorizeRecordJson(std::string const& modelId, double strength, ChromaPlanes const& chroma, bool afterTone, double tone)
+    std::string ColorizeRecordJson(std::string const& modelId, double strength, ChromaPlanes const& chroma, bool afterTone, double tone,
+                                   double const* contrast)
     {
         char const* const end = afterTone ? ", \"after_tone\": true}" : "}";
         double const s = std::round(std::clamp(strength, 0.0, 1.0) * 10000.0) / 10000.0;
         if (!chroma.recipe.empty())
             return "{\"model\": " + JsonString(modelId) + ", \"strength\": " + Number(s) + ", \"recipe\": " + JsonString(chroma.recipe) +
                    ", \"recipe_version\": " + std::to_string(chroma.recipeVersion) + ", \"tiles\": " + std::to_string(chroma.tiles) +
-                   ", \"sha256\": " + JsonString(chroma.sha256) + end;
+                   ", \"sha256\": " + JsonString(chroma.sha256) +
+                   (contrast ? ", \"contrast\": " + Number(*contrast) : std::string()) + end;
         double const t = std::round(std::clamp(tone, 0.0, 1.0) * 10000.0) / 10000.0;
         return "{\"model\": " + JsonString(modelId) + ", \"strength\": " + Number(s) + ", \"tone\": " + Number(t) +
                ", \"local\": " + (chroma.local ? "1" : "0") +

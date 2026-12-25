@@ -258,8 +258,9 @@ namespace winrt::SRUpscale::implementation
     {
         ModelFile const* m = SelectedModel();
         m_scaleNote.clear();
-        UpdateScaleButtons(); // enabled as the model allows (and not at all in Auto)
         auto& o = Ctx().settings.options;
+        if (m && !SupportsScale(m->info, 4)) o.twice = false;
+        UpdateScaleButtons(); // enabled as the model allows (and not at all in Auto)
         if (m && !SupportsScale(m->info, o.scale))
         {
             m_scaleNote = StrF(L"ModelScaleFallback", {std::to_wstring(o.scale) + L"x"});

@@ -272,6 +272,12 @@ namespace srup_app
         auto& o = r.options;
         o.scale = int32_t(IntIn(scale->number, INT32_MIN, INT32_MAX));
         o.creativity = int32_t(IntIn(NumberOr(root.Path({"upscale", "creativity"}), o.creativity), INT32_MIN, INT32_MAX));
+        // 16x: "upscale" tells of the second pass, whose settings are fixed; Creativity is the first one's (TwoPasses.h).
+        if (JsonValue const* first = root.Path({"options", "first_pass"}); first && first->type == JsonValue::Type::Object)
+        {
+            o.twice = true;
+            o.creativity = int32_t(IntIn(NumberOr(first->Find("creativity"), o.creativity), INT32_MIN, INT32_MAX));
+        }
         o.seed = IntIn(NumberOr(root.Path({"upscale", "seed"}), double(o.seed)), -1, INT64_MAX);
         if (JsonValue const* ov = root.Path({"upscale", "overlap"}); ov && ov->type == JsonValue::Type::Number)
         {
@@ -304,6 +310,8 @@ namespace srup_app
                     r.colorWeight = std::clamp(w->number, 0.0, 1.0);
             }
         }
+        // Of a guided colorizer's result: with the colours it made.
+        o.contrast = std::clamp(NumberOr(root.Path({"options", "colorize", "contrast"}), UpscaleOptions{}.contrast), 0.0, 1.0);
         // Recover tones (Adapters.h). A record made before it, or with it off, has none.
         if (JsonValue const* t = root.Path({"options", "tone"}); t && t->type == JsonValue::Type::Object)
         {
@@ -370,6 +378,7 @@ namespace srup_app
         Settings limits;
         limits.options = o;
         limits.overlap = r.overlap;
+        limits.showFidelity = true; // as recorded; whether it is shown is the window's affair (ApplyDroppedSettings)
         limits.Normalize();
         o = limits.options;
         if (r.hasOverlap) r.overlap = limits.overlap;

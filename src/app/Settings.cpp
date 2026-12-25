@@ -54,7 +54,7 @@ namespace srup_app
         if (options.scale != 1 && options.scale != 2 && options.scale != 4) options.scale = 2;
         options.creativity = std::clamp(options.creativity, 0, 8);
         if (options.seed < -1) options.seed = -1;
-        options.fidelity = SnapToStep(options.fidelity, 0.0, 1.0, 0.05);
+        options.fidelity = showFidelity ? SnapToStep(options.fidelity, 0.0, 1.0, 0.05) : 0.0;
         options.sharpen = SnapToStep(options.sharpen, 0.0, 2.0, 0.05);
         if (static_cast<int>(options.sharpenMethod) < 0 || static_cast<int>(options.sharpenMethod) > 4)
             options.sharpenMethod = SharpenMethod::Bilateral;
@@ -62,6 +62,7 @@ namespace srup_app
         if (static_cast<int>(options.colorRestore) < 0 || static_cast<int>(options.colorRestore) > 2)
             options.colorRestore = ColorRestoreMode::Never;
         options.keepTint = SnapToStep(options.keepTint, 0.0, 1.0, 0.05);
+        options.contrast = SnapToStep(options.contrast, 0.0, 1.0, 0.05);
         options.toneHighlights = SnapToStep(options.toneHighlights, 0.0, 1.5, 0.05);
         options.toneShadows = SnapToStep(options.toneShadows, 0.0, 1.5, 0.05);
         // A colour model's id is what the engine reads from its file (at most 63 characters): letters, digits, . _ -
@@ -246,6 +247,7 @@ namespace srup_app
         kv("color_restore", kColorRestore[static_cast<int>(s.options.colorRestore)]);
         kv("color_model", s.options.colorModel);
         kd("keep_tint", s.options.keepTint);
+        kd("contrast", s.options.contrast);
         kb("tone", s.options.tone);
         kd("tone_highlights", s.options.toneHighlights);
         kd("tone_shadows", s.options.toneShadows);
@@ -294,6 +296,7 @@ namespace srup_app
         kb("tile_pipeline", s.tilePipeline);
         kb("load_on_demand", s.loadOnDemand);
         ki("earlier_versions", s.earlierVersions);
+        kb("show_fidelity", s.showFidelity);
         kb("after_on_left", s.afterOnLeft);
         kb("crash_log", s.crashLog);
         kd("overlap", s.overlap);
@@ -352,6 +355,7 @@ namespace srup_app
             else if (key == "color_restore") ParseEnum(v, s.options.colorRestore, kColorRestore);
             else if (key == "color_model") s.options.colorModel = value;
             else if (key == "keep_tint" && ParseDouble(v, d)) s.options.keepTint = d;
+            else if (key == "contrast" && ParseDouble(v, d)) s.options.contrast = d;
             else if (key == "tone") b(s.options.tone);
             else if (key == "tone_highlights" && ParseDouble(v, d)) s.options.toneHighlights = d;
             else if (key == "tone_shadows" && ParseDouble(v, d)) s.options.toneShadows = d;
@@ -400,6 +404,7 @@ namespace srup_app
             else if (key == "fast_vae") b(s.fastVae);
             else if (key == "tile_pipeline") b(s.tilePipeline);
             else if (key == "load_on_demand") b(s.loadOnDemand);
+            else if (key == "show_fidelity") b(s.showFidelity);
             else if (key == "earlier_versions" && ParseInt(v, i)) s.earlierVersions = static_cast<int32_t>(std::clamp<int64_t>(i, 0, 100000));
             else if (key == "after_on_left") b(s.afterOnLeft);
             else if (key == "crash_log") b(s.crashLog);

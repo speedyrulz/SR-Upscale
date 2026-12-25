@@ -19,6 +19,8 @@
 
 namespace srup {
 
+struct RestoreCurve;
+
 constexpr int kColorizeInput = 512;     // the network input DDColor was trained and is run at
 constexpr int kColorizeMaxInput = 1024;
 constexpr float kColorizeTone = 0.5f;
@@ -94,9 +96,10 @@ private:
 
 // Puts the chroma (planar a*b*, ab_width x ab_height) on interleaved float RGB (sRGB, 0..1) in place: each pixel
 // keeps its own CIELAB lightness and takes the chroma resized bilinearly (half-pixel centres, edges clamped, as
-// PyTorch's bilinear interpolation without corner alignment) times `strength`. The buffer holds the rectangle at
+// PyTorch's bilinear interpolation without corner alignment) times `strength`. curve (adapter_fields.h), when given: the
+// lightness goes through it first. The buffer holds the rectangle at
 // (x0, y0) of a picture full_width x full_height, so patches give the same pixels as the whole. Several CPU threads.
 void colorize_apply(const float* ab, int ab_width, int ab_height, float strength, float* rgb, int width, int height,
-                    int x0, int y0, int full_width, int full_height);
+                    int x0, int y0, int full_width, int full_height, const RestoreCurve* curve = nullptr);
 
 }  // namespace srup

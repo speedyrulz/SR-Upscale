@@ -447,6 +447,7 @@ namespace winrt::SRUpscale::implementation
             if (f.group != PageGroup::None)
             {
                 // Listed under Color model (or in use by Recover tones) at once; it loads on the card at its first use.
+                std::wstring const jobs = JobKey(0);
                 if (m_colorizers && f.kind == DownloadKind::Colorizer) m_colorizers->Scan(Ctx().engine, ColorizeFolder() + L"\\");
                 if (m_adapters && f.kind == DownloadKind::Adapter) m_adapters->Scan(Ctx().engine, AdapterFolder() + L"\\");
                 if (m_colorModels && f.kind == DownloadKind::ColorModel)
@@ -462,7 +463,8 @@ namespace winrt::SRUpscale::implementation
                     ShowMessage(StrF(Ctx().settings.options.tone ? L"MsgToneInUse" : L"MsgToneDownloaded", {to_hstring(f.id)}), InfoBarSeverity::Success);
                 else ShowMessage(StrF(L"MsgColorizerDownloaded", {DownloadName(f)}), InfoBarSeverity::Success);
                 UpdateColorUi();
-                if (f.group == PageGroup::Tones) OnToneChanged(); // a later version replaces the one before it at once
+                // A later version replaces the one before it at once; and a guided colorizer that was missing has other tiles.
+                if (f.group == PageGroup::Tones || JobKey(0) != jobs) OnToneChanged();
                 else
                 {
                     EnsureColorEstimate(m_current); // the one a restored result asked for: in use from now on

@@ -51,6 +51,7 @@ namespace srup_app
         Holder Image() const { return {&image}; }
         srup_grid const& Grid() const { return grid; }
         bool TileDone(int32_t) const { return true; }
+        EngineJob const* First() const { return nullptr; } // no 16x in the nodes
     };
 
     struct Blended { bool Ok() const { return true; } };

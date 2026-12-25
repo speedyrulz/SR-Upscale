@@ -9,6 +9,7 @@
 #include <srup.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <shared_mutex>
 #include <string>
@@ -58,7 +59,8 @@ namespace srup_app
         int32_t tiles = 0;
         std::string sha256;
     };
-    // What the one pass of a tone or restoration adapter (Adapters.h) changed in a picture: smooth fields, made once from
+    // What the one pass of a tone or restoration adapter (Adapters.h) changed in a picture, or the colours a guided colorizer's
+    // first pass gave it: smooth fields, made once from
     // the picture the engine upscales (srup_adapter_make_fields) and laid on whatever is shown or saved of it, pixel by
     // pixel, by srup_tone_apply (on the picture, before the upscale) or srup_restore_apply (on the upscale). No GPU: a control's
     // change needs no new pass.
@@ -67,7 +69,7 @@ namespace srup_app
         srup_adapter_info info{};   // the adapter's: its id, its recipe and the recipe's numbers
         std::vector<float> planes;  // info's planes of width x height each
         int32_t width = 0, height = 0;
-        srup_restore_curve curve{}; // a restoration adapter's
+        srup_restore_curve curve{}; // a restoration adapter's, or a guided colorizer's
         bool ownTint = false;       // a tone adapter on a black-and-white or toned photo: what was healed gets `tint`
         srup_tone_tint tint{};
         std::string sha256;         // the adapter file's, for the record
@@ -88,6 +90,9 @@ namespace srup_app
         ColorizeApplyFn colorize = nullptr;              // set instead of `apply` for a colorizer
         std::shared_ptr<ChromaPlanes const> chroma;      // for a colorizer
         std::shared_ptr<std::shared_mutex> guard;        // set while `chroma` is still being made: held to read it
+        std::shared_ptr<AdapterFields const> curve;      // for a guided colorizer: the tones go towards its curve
+        double contrast = 0;                             // how far, 0..1
+        bool grey = false;                               // for a guided colorizer: the picture has its own colours still
         decltype(&srup_restore_apply) restore = nullptr; // set instead of both for a restoration adapter
         std::shared_ptr<AdapterFields const> restored;   // for a restoration adapter
         double weight = 0;            // 0..1, as ColorWeight or ColorizeWeight gives it for the mode
@@ -117,6 +122,7 @@ namespace srup_app
         double sharpen = 0;    // 0..2
         SharpenMethod sharpenMethod = SharpenMethod::Bilateral;
         ColorFix colorFix = ColorFix::None;
+        int waveletLevels = 5; // Wavelet: 5 as in StableSR, made for 4x; the split between detail and colour is 2^levels pixels wide
         ColorStats stats;      // for AdaIN
         ColorStep color;       // Recover tones and Restore colors; per picture, so PostOptionsFrom leaves it off
 
@@ -125,6 +131,9 @@ namespace srup_app
     };
 
     PostOptions PostOptionsFrom(UpscaleOptions const& o);
+
+    // Splits [0, n) into bands, one per hardware thread, and runs them in parallel.
+    void ParallelFor(int32_t n, std::function<void(int32_t, int32_t)> const& fn);
 
     // How far (in pixels) the operations reach: a change of one pixel alters the result this far around it.
     int32_t OperationsMargin(PostOptions const& post);

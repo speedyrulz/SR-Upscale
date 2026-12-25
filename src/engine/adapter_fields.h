@@ -1,5 +1,5 @@
 // What stands before and after the one pass of a tone or a restoration adapter (recipes "tone-fields" and
-// "restore-guided", adapter.h): the picture the model is shown, the smooth fields that say what it changed, and laying
+// "restore-guided", adapter.h), and the first of "colorize-guided": the picture the model is shown, the smooth fields that say what it changed, and laying
 // these on a picture of any size, pixel by pixel. The model's own picture is never used itself: it is small, and its
 // detail is not the photo's. Everything here runs on the CPU; no CUDA headers.
 //
@@ -7,6 +7,7 @@
 // own lightness in every neighbourhood (a guided filter, He et al., solved at the size of the pass).
 // Restoration: the lightness goes through one rising curve; a* and b* are in every neighbourhood a straight function of
 // the photo's own L*, a* and b*. So nothing runs over the borders of things, however small the pass was.
+// "colorize-guided": the colours as they were painted, which tiles then fit to the borders, and the same rising curve.
 #pragma once
 
 #include <vector>
@@ -59,6 +60,9 @@ struct RestoreCurve {
     float x[kMaxCurve] = {}, y[kMaxCurve] = {};
 };
 
+// The lightness fy = (L* + 16) / 116 (cielab.h) through the curve.
+float curve_fy(const RestoreCurve& curve, float fy);
+
 inline int restore_field_side(int n) { return (n + kRestoreStep - 1) / kRestoreStep; }
 // fields: kRestoreFields planes of restore_field_side(w) x restore_field_side(h). full: when given, receives them at the
 // size of the pass, before they are reduced (tests).
@@ -68,5 +72,13 @@ void restore_fields(const RestoreNumbers& n, const float* seen, const float* mad
 // weight, keep_tint: as srup_color_apply's.
 void restore_apply(const float* fields, int fw, int fh, const RestoreCurve& curve, float weight, float keep_tint, float* rgb,
                    const FieldRect& r);
+
+// ---- guided colouring ----
+
+constexpr int kGuidedFields = 2;  // a* and b* of what the model painted
+
+// fields: kGuidedFields planes of w x h. curve: from the lightness of the photo's mean of red, green and blue, which is what
+// gets the colours, to that of `made`.
+void guided_fields(int curve_steps, const float* seen, const float* made, int w, int h, float* fields, RestoreCurve& curve);
 
 }  // namespace srup

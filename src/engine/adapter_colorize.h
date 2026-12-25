@@ -2,6 +2,7 @@
 // once over the whole picture at a reduced size and chooses the colours, then over tiles at the full size, each with
 // those colours laid on it, and fits them to the borders of things. The first pass alone bleeds over borders at full
 // size, so it is never the result. Only the CIELAB a*b* of the model's output is used; the lightness stays the picture's.
+// "colorize-guided" is the same from the tiles on: its first pass is adapter_pass, on the photo in colour.
 //
 // A plain version: one stage at a time on one device, the picture's arithmetic on the CPU.
 #pragma once
@@ -18,6 +19,7 @@ namespace srup {
 
 class Transformer;
 class Vae;
+struct RestoreCurve;
 
 // How a picture is cut: the sizes in pixels, each a multiple of 16 (what the model is given).
 struct AdapterPlan {
@@ -49,6 +51,11 @@ struct AdapterColorizeOptions {
     // the upscaler's fitted tiles (896 to 1152 pixels), or exactly the recipe's tile side, as the adapter was tested
     bool fixed_tiles = false;
     bool first_only = false;  // stop after the first pass: `ab` takes its a*b*, adapter_first_size each
+    // "colorize-guided" only, and there needed: the first pass's a*, then b* (guided_fields), first_w x first_h each. It counts
+    // as a step that is done.
+    const float* first_ab = nullptr;
+    int first_w = 0, first_h = 0;
+    const RestoreCurve* curve = nullptr;  // the same recipe, for tests: the tiles see the picture on this curve, as the training's reference
     int focus_x = -1, focus_y = -1;  // the tiles nearest this point of the picture first; -1: from the top left
     // The first pass and every tile; going on from `progress`, the first call says how many of them are there already.
     std::function<void(int done, int total)> on_step;
@@ -70,7 +77,7 @@ struct AdapterColorizeStats {
     double gap_mean = 0, gap_p90 = 0;
 };
 
-// rgb: interleaved float RGB, 0..1. ab: planar a* then b*, width x height each, for colorize_apply. The transformer
+// rgb: interleaved float RGB, 0..1; its mean is coloured. ab: planar a* then b*, width x height each, for colorize_apply. The transformer
 // holds the adapter (Transformer::set_adapter). Runs on the calling thread's device; polls current_cancel() between tiles.
 // The order of the tiles does not change the result, not even by rounding.
 void adapter_colorize(Transformer& tr, Vae& vae, const AdapterRecipe& recipe, const float* rgb, int width, int height,

@@ -1207,7 +1207,7 @@ namespace winrt::SRUpscale::implementation
         auto const& o = s.options;
         StillsSummaryText().Text(s.stillsOpen ? hstring()
                                  : o.resize.mode == ResizeMode::Auto ? Str(L"StillsSummaryAuto")
-                                                                     : StrF(L"StillsSummaryScale", {std::to_wstring(o.scale)}));
+                                                                     : StrF(L"StillsSummaryScale", {std::to_wstring(o.twice ? 16 : o.scale)}));
     }
 
     void MainWindow::OnVideoModeChanged(IInspectable const&, SelectionChangedEventArgs const&)

@@ -71,15 +71,17 @@ namespace srup_app
     struct UpscaleOptions
     {
         int32_t scale = 2;       // 1, 2 or 4
+        bool twice = false;      // 16x: 4x, and that result 4x again (TwoPasses.h). Not kept: `scale` holds the choice it goes back to
         int32_t creativity = 4;  // 0..8
         int64_t seed = 42;       // -1 = new random seed per upscale
-        double fidelity = 0.0;   // 0..1, step 0.05
+        double fidelity = 0.0;   // 0..1, step 0.05; 0 while its slider is hidden (Settings::showFidelity)
         double sharpen = 0.20;   // 0..2, step 0.05
         SharpenMethod sharpenMethod = SharpenMethod::Bilateral;
         ColorFix colorFix = ColorFix::None;
         ColorRestoreMode colorRestore = ColorRestoreMode::Never;
         std::string colorModel;  // the colour model's id ("faded-prints-1"); empty = the first one found
         double keepTint = 0.0;   // 0..1, step 0.05: share of the original's tint given back by the colour restoration
+        double contrast = 0.5;   // 0..1, step 0.05: of a guided colorizer (Adapters.h): from the photo's own tones to those it proposes
         bool tone = false;       // Recover tones
         std::string toneModel;   // the tone adapter a result was made with, from its record; not a setting: the latest version here is used
         double toneHighlights = 1.0, toneShadows = 1.0; // 0..1.5, step 0.05
@@ -170,6 +172,7 @@ namespace srup_app
         // Settings, Advanced: how many earlier versions of the picture shown stay in memory, and steps of undo there are
         // (MainWindow.Versions.cpp). 0..20; 0 = neither. Fewer versions when the memory is short.
         int32_t earlierVersions = 5;
+        bool showFidelity = false;  // Settings, Advanced: the Fidelity slider. While it is hidden, options.fidelity is 0
         bool crashLog = false;      // SRUpscale.log beside the program (Settings, Advanced; CrashLog.h): off, no logs at all
         double overlap = 0.25;      // 0.05..0.75, step 0.05
         Tiling tiling = Tiling::Fitted; // Settings, Advanced
