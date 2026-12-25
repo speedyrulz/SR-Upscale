@@ -1,5 +1,6 @@
 // The application's RemoteSession against this worker's own code, with the fake engine, over a Unix socket that fails.
 #include <algorithm>
+#include <condition_variable>
 #include <csignal>
 #include <functional>
 #include <mutex>
@@ -33,6 +34,17 @@ public:
     void unload(bool lost) override { fake_->unload(lost); }
     srup::Status run(const srup::PictureSettings& s, std::shared_ptr<const uint8_t[]> rgb, srup::Cancel& c,
                      const std::function<void(int)>& on_tile, std::unique_ptr<srup::Rendered>* out) override {
+        {
+            std::unique_lock lk(m_);
+            ++begun;
+            told_.wait(lk, [&] { return !hold_ || c.requested(); });
+            if (const auto it = fail_.find(s.sha256); it != fail_.end()) {
+                const std::string code = it->second;
+                lk.unlock();
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));  // the one before is packed by then
+                return {code, "as the test wants"};
+            }
+        }
         const srup::Status st = fake_->run(s, std::move(rgb), c, on_tile, out);
         if (!st.ok()) return st;
         (*out)->binding = real((*out)->binding);
@@ -44,7 +56,16 @@ public:
         std::lock_guard lk(m_);
         return runs_[sha];
     }
-    std::atomic<int> loads{0};
+    void fail(const std::string& sha, const std::string& code) {
+        std::lock_guard lk(m_);
+        fail_[sha] = code;
+    }
+    void hold(bool on) {
+        std::lock_guard lk(m_);
+        hold_ = on;
+        told_.notify_all();
+    }
+    std::atomic<int> loads{0}, begun{0};
 
 private:
     static Json real(Json b) {
@@ -59,6 +80,9 @@ private:
     std::unique_ptr<srup::Backend> fake_ = srup::make_fake_backend(1);
     std::mutex m_;
     std::map<std::string, int> runs_;
+    std::map<std::string, std::string> fail_;  // by the pixels' hash: the error's code
+    bool hold_ = false;
+    std::condition_variable told_;
 };
 
 struct Fault {
@@ -113,7 +137,10 @@ private:
 class Machine : public RemoteLink {
 public:
     Machine() { start(); }
-    ~Machine() override { stop(); }
+    ~Machine() override {
+        stop();
+        if (line_ >= 0) ::close(line_);
+    }
     void start() {
         std::lock_guard lk(m_);
         server_ = std::make_unique<srup::Server>(path_, (dir_.path / "contact").string(), backend, srup::WorkerLimits{});
@@ -127,6 +154,7 @@ public:
     }
     std::unique_ptr<RemotePipe> Connect(const VastStop&) override {
         ++connections;
+        if (away) return nullptr;
         const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         sockaddr_un a{};
         a.sun_family = AF_UNIX;
@@ -136,10 +164,16 @@ public:
             return nullptr;
         }
         std::lock_guard lk(faults_m_);
+        if (line_ >= 0) ::close(line_);
+        line_ = ::dup(fd);
         return std::make_unique<SocketPipe>(fd, fault ? fault(connections) : Fault{});
     }
     Failure LastFailure() override { return Failure::NotReady; }
     std::string LastProblem() override { return "no worker"; }
+    void drop() {
+        std::lock_guard lk(faults_m_);
+        ::shutdown(line_, SHUT_RDWR);
+    }
     void set_fault(std::function<Fault(int)> f) {
         std::lock_guard lk(faults_m_);
         fault = std::move(f);
@@ -148,9 +182,11 @@ public:
 
     CountingBackend backend;
     std::atomic<int> connections{0};
+    std::atomic<bool> away{false};  // nobody answers
 
 private:
     std::function<Fault(int)> fault;
+    int line_ = -1;  // of the latest connection, for `drop`
     TempDir dir_;
     const std::string path_ = (dir_.path / "s").string();
     std::mutex m_, faults_m_;
@@ -176,6 +212,42 @@ TEST(remote_batch) {
     CHECK(o.run() && o.all_done() && o.lost == 0);
     for (const Sample& s : all) CHECK(machine.backend.runs(s.sha()) == 1);
     CHECK(machine.backend.loads == 1);
+}
+
+// Two pictures fail and the third succeeds while the connection is lost: that one is not lost with them.
+TEST(remote_failures_while_away) {
+    for (const char* code : {"out_of_memory", "device_lost"}) {
+        const bool lost = std::string(code) == "device_lost";
+        Machine machine;
+        FastClock clock(20);
+        RemoteSession session(machine, {}, {}, &clock);
+        Owner o(session);
+        const std::vector<Sample> all = batch(1);
+        // The card is lost after the good one: before it, that one would be lost too.
+        const size_t good = lost ? 0 : 2;
+        for (size_t i = 0; i < 3; ++i)
+            if (i != good) machine.backend.fail(all[i].sha(), code);
+        machine.backend.hold(true);
+        for (size_t i = 0; i < 3; ++i) o.add(all[i]);
+        // the first runs, the others wait for it
+        std::set<uint64_t> queued;
+        CHECK(o.until([&] {
+            if (o.last.kind == Kind::Queued || o.last.kind == Kind::Running) queued.insert(o.last.picture);
+            return queued.size() == 3 && machine.backend.begun == 1;
+        }));
+        machine.away = true;
+        machine.drop();
+        CHECK(o.until([&] { return o.lost == 1; }));
+        machine.backend.hold(false);
+        CHECK(o.until([&] { return machine.backend.runs(all[good].sha()) == 1 && machine.backend.begun >= (lost ? 2 : 3); }));
+        o.until([] { return false; }, 400);  // all is over there
+        machine.away = false;
+        const bool right = o.run() && o.done == std::set<uint64_t>{good + 1} && o.wrong == 0 && o.late == 0;
+        if (!right) o.say(code);
+        CHECK(right);
+        if (lost) CHECK(o.ended.end == RemoteEnd::DeviceLost);
+        else CHECK(o.failed.size() == 2 && !o.until([&] { return o.ended.kind == Kind::Ended; }, 200));
+    }
 }
 
 // One worker all the time, so each session also finds what the one before has left.

@@ -56,7 +56,9 @@ namespace srup_app
         constexpr int kNonsense = 3;                // breaches of the protocol in one session
         constexpr int kOutOfMemory = 2;             // pictures in a row
         constexpr int kEngineErrors = 3;            // the same
-        constexpr size_t kLoadKeysMost = 64;
+        constexpr size_t kLoadKeysMost = 16;        // stages and files of a load that count as progress,
+        constexpr int64_t kLoadSteps = 1000;        // each in so many steps of its size: 25 MB of a model of 25 GB
+        constexpr int kLoadAgain = 5;               // and as often from the start again: the worker may have to repeat a download
 
         // The other side broke the protocol.
         struct Nonsense
@@ -296,9 +298,9 @@ namespace srup_app
 
         void Cancel(uint64_t id)
         {
+            if (id == 0) return;
             std::deque<RemoteEvent> dropped; // freed without the lock
             std::lock_guard lock(m_mutex);
-            if (m_live.erase(id) == 0) return;
             for (size_t i = 0; i < m_events.size();)
             {
                 if (m_events[i].picture != id)
@@ -309,7 +311,7 @@ namespace srup_app
                 dropped.push_back(std::move(m_events[i]));
                 m_events.erase(m_events.begin() + static_cast<std::ptrdiff_t>(i));
             }
-            if (m_over) return;
+            if (m_live.erase(id) == 0 || m_over) return; // failed, or stored: the session has forgotten it
             m_commands.push_back({Command::What::Cancel, id, {}});
             m_wake.notify_all();
         }
@@ -317,6 +319,7 @@ namespace srup_app
         void CancelAll()
         {
             std::deque<RemoteEvent> dropped;
+            std::vector<Command> before; // with callbacks of the owner's, which must not be freed under the lock
             std::lock_guard lock(m_mutex);
             m_live.clear();
             for (size_t i = 0; i < m_events.size();)
@@ -330,7 +333,7 @@ namespace srup_app
                 m_events.erase(m_events.begin() + static_cast<std::ptrdiff_t>(i));
             }
             if (m_over) return;
-            m_commands.clear(); // nothing before this matters any more
+            before.swap(m_commands); // nothing before this matters any more
             m_commands.push_back({Command::What::CancelAll, 0, {}});
             m_wake.notify_all();
         }
@@ -345,6 +348,7 @@ namespace srup_app
 
         bool Next(RemoteEvent& event, int64_t waitMs)
         {
+            RemoteEvent const old = std::exchange(event, {}); // freed without the lock: a result may be large
             std::unique_lock lock(m_mutex);
             m_told.wait_for(lock, std::chrono::milliseconds(waitMs), [&] { return m_closing || m_over || !m_events.empty(); });
             if (m_closing || m_events.empty()) return false;
@@ -442,7 +446,7 @@ namespace srup_app
             std::string sha;                      // of the pixels, from the first time on
             std::vector<bool> there, everWritten; // input parts: the worker may have it, for this attempt; written once at least
             int64_t bytesUp = 0, bytesDown = 0;
-            int tilesDone = 0;
+            int tilesDone = 0, tiles = 0;
             int restarts = 0, badParts = 0, badPictures = 0, badResults = 0, unknown = 0, renewals = 0;
             RemoteResult result; // with its pixels from Downloading on
             std::vector<bool> have;
@@ -615,20 +619,19 @@ namespace srup_app
         {
             for (;;)
             {
-                FetchJob job;
+                std::optional<FetchJob> job; // the owner's callback: copied, called and freed without the lock
                 {
                     std::unique_lock lock(m_mutex);
                     m_fetch.wait(lock, [&] { return m_closing || m_fetchJob; });
                     if (m_closing) return;
-                    job = std::move(*m_fetchJob);
-                    m_fetchJob.reset();
+                    job.swap(m_fetchJob);
                 }
                 Fetched f;
-                f.id = job.id;
+                f.id = job->id;
                 try
                 {
-                    if (job.pixels) f.rgb = job.pixels();
-                    if (f.rgb) f.sha = wire::sha256_hex(f.rgb.get(), job.bytes);
+                    if (job->pixels) f.rgb = job->pixels();
+                    if (f.rgb) f.sha = wire::sha256_hex(f.rgb.get(), job->bytes);
                 }
                 catch (std::exception const& e)
                 {
@@ -639,7 +642,7 @@ namespace srup_app
                 {
                     f.rgb.reset();
                 }
-                job = {};
+                job.reset();
                 std::lock_guard lock(m_mutex);
                 m_fetched = std::move(f);
                 m_wake.notify_all();
@@ -714,6 +717,7 @@ namespace srup_app
                 try
                 {
                     Handle(received->frame);
+                    if (!m_over) EndIfInARow();
                 }
                 catch (Nonsense const& e)
                 {
@@ -733,7 +737,7 @@ namespace srup_app
         {
             if (c.what == Command::What::Add)
             {
-                m_pictures[c.id].want = std::move(c.picture);
+                if (!m_ending) m_pictures[c.id].want = std::move(c.picture); // too late otherwise
                 return;
             }
             if (c.what == Command::What::CancelAll)
@@ -943,7 +947,11 @@ namespace srup_app
         void DropParts(Picture const& p)
         {
             if (!m_line) return;
+            std::vector<RemotePixels> dropped; // perhaps the last of them, whose deleter is the owner's: freed without the lock
             std::lock_guard lock(m_mutex);
+            dropped.reserve(m_line->parts.size()); // first, so that none can be left without its pixels
+            for (PartOut& part : m_line->parts)
+                if (part.name == p.name) dropped.push_back(std::move(part.rgb));
             std::erase_if(m_line->parts, [&](PartOut const& part) { return part.name == p.name; });
         }
 
@@ -974,7 +982,11 @@ namespace srup_app
             m_over = true;
         }
 
-        // The results that are done are fetched first. `lookAgain`: by a new connection, whose `welcome` tells which those are.
+        // Computed, and being packed there: its result is about to come.
+        static bool Finishing(Picture const& p) { return p.stage == Stage::Running && p.tiles > 0 && p.tilesDone >= p.tiles; }
+
+        // The results that are done, or as good as done, are fetched first; those the owner has not stored stay on the machine
+        // until it says so. `lookAgain`: by a new connection, whose `welcome` tells which those are.
         void BeginEnd(RemoteEnd end, std::string const& code, std::string const& text, bool lookAgain = false)
         {
             if (m_ending) return;
@@ -983,22 +995,26 @@ namespace srup_app
             for (auto it = m_pictures.begin(); it != m_pictures.end();)
             {
                 Stage const stage = it->second.stage;
-                if (stage == Stage::Downloading || (lookAgain && stage >= Stage::Uploading && stage <= Stage::Running))
+                if (stage >= Stage::Downloading || Finishing(it->second) || (lookAgain && stage >= Stage::Uploading))
                 {
                     ++it;
                     continue;
                 }
-                if (stage != Stage::Delivered) DropThere(it->second);
+                DropThere(it->second);
                 it = Erase(it);
             }
-            if (m_pictures.empty())
-            {
-                Finish();
-                return;
-            }
-            if (!lookAgain) return;
+            EndIfFetched();
+            if (m_over || !lookAgain) return;
             if (m_line) LineEnded(text);
             m_nextTry = Now();
+        }
+
+        // One picture may be too large for the card, or odd. Several in a row: the machine is. Asked after a whole frame, because
+        // a `welcome` may tell of many pictures.
+        void EndIfInARow()
+        {
+            if (m_outOfMemory >= kOutOfMemory) BeginEnd(RemoteEnd::OutOfMemory, "out_of_memory", m_failure);
+            else if (m_engineErrors >= kEngineErrors) BeginEnd(RemoteEnd::EngineFailing, "engine", m_failure);
         }
 
         void EndIfFetched()
@@ -1043,9 +1059,16 @@ namespace srup_app
                 ++p.renewals;
             }
             p.stage = p.rgb ? Stage::Ready : Stage::Waiting;
-            p.tilesDone = 0;
+            p.tilesDone = p.tiles = 0;
             p.result = {};
             p.have.clear();
+        }
+
+        // The worker does not have what it had. It does not do that; one that does would go on for ever.
+        void Forgotten(Pictures::iterator it)
+        {
+            if (++it->second.unknown > kRetries) Fail(it, RemoteFailure::Refused, {}, "the worker forgets the picture again and again");
+            else Again(it->second, false); // `picture` again asks which parts it lacks
         }
 
         void OnFetched(Fetched& f)
@@ -1121,8 +1144,9 @@ namespace srup_app
             if (taken > 0 && bytes + ResultBytes(want) > m_options.resultBytes) return;
             next->second.stage = Stage::Fetching;
             m_fetching = true;
+            std::optional<FetchJob> job = FetchJob{next->first, want.pixels, size_t{3} * static_cast<size_t>(pixels)};
             std::lock_guard lock(m_mutex);
-            m_fetchJob = FetchJob{next->first, want.pixels, size_t{3} * static_cast<size_t>(pixels)};
+            m_fetchJob.swap(job);
             m_fetch.notify_all();
         }
 
@@ -1228,23 +1252,52 @@ namespace srup_app
                     j.set("id", id);
                     Send(j);
                 }
+            // Loaded for us before, but no more: what comes of the new load is news. Again and again it is like a restart.
+            bool const unloaded = m_loaded && !IsOurs(h.find("loaded"));
+            if (unloaded) m_loaded = false, m_loading.clear();
             if (!m_ending) SendLoad(); // also when it is loaded: the answer tells
+
             std::vector<uint64_t> mine;
             for (auto const& [id, p] : m_pictures)
                 if (p.stage >= Stage::Announced && p.stage != Stage::Delivered) mine.push_back(id);
+            auto const isDone = [&](std::string const& name) {
+                auto const there = held.find(name);
+                return there != held.end() && TextOf(*there->second, "state") == "done";
+            };
+            // First the results that can be fetched: a failure may be the end of the run, which keeps only these.
+            for (uint64_t const id : mine)
+                if (auto const it = m_pictures.find(id); it != m_pictures.end() && isDone(it->second.name)) OnState(it, *held.at(it->second.name), true);
             for (uint64_t const id : mine)
             {
-                auto const it = m_pictures.find(id);
-                if (it == m_pictures.end()) continue; // gone with the one before
-                auto const there = held.find(it->second.name);
-                if (m_ending && (there == held.end() || TextOf(*there->second, "state") != "done")) DropThere(it->second), Erase(it);
-                else if (there == held.end()) Again(it->second, false);
-                else OnState(it, *there->second, true);
                 if (m_over) return;
+                auto const it = m_pictures.find(id);
+                if (it == m_pictures.end()) continue; // gone with one before
+                Picture& p = it->second;
+                auto const there = held.find(p.name);
+                if (isDone(p.name)) m_outOfMemory = m_engineErrors = 0; // in the order they were computed: the row ends here
+                else if (m_ending && (there == held.end() || TextOf(*there->second, "state") == "receiving")) DropThere(p), Erase(it);
+                else if (there != held.end()) OnState(it, *there->second, true);
+                else if (p.stage >= Stage::Uploading) Forgotten(it);
+                else Again(p, false); // `picture` has not arrived
             }
+            if (m_over) return;
             if (m_ending) // also what a restart has lost
-                for (auto it = m_pictures.begin(); it != m_pictures.end();) it = it->second.stage < Stage::Downloading ? Erase(it) : std::next(it);
-            EndIfFetched();
+            {
+                for (auto it = m_pictures.begin(); it != m_pictures.end();)
+                {
+                    bool const keep = it->second.stage >= Stage::Downloading || Finishing(it->second);
+                    if (!keep) DropThere(it->second);
+                    it = keep ? std::next(it) : Erase(it);
+                }
+                return EndIfFetched();
+            }
+            if (unloaded && ++m_blankRestarts >= kBlankRestarts) BeginEnd(RemoteEnd::Restarts, {}, "the worker lost the model again");
+        }
+
+        bool IsOurs(Json const* loaded) const
+        {
+            return loaded && TextOf(*loaded, "model") == m_load.model && TextOf(*loaded, "vae") == m_load.vae &&
+                   TextOf(*loaded, "vae_precision") == m_load.vaePrecision && TextOf(*loaded, "int8_path") == m_load.int8Path;
         }
 
         // The worker is another process now, which has nothing. What it was doing when it ended may be why.
@@ -1287,15 +1340,27 @@ namespace srup_app
             RemoteEvent e;
             e.kind = Kind::Loading;
             e.stage = in.str("stage"), e.file = in.str("file"), e.done = in.integer("done"), e.total = in.integer("total");
-            if (!in.ok() || (e.stage != "download" && e.stage != "verify" && e.stage != "load") || e.file.size() > 1000) throw Nonsense{"a bad 'loading'"};
+            bool const known = e.stage == "download" || e.stage == "verify" || e.stage == "load";
+            if (!in.ok() || !known || e.done < 0 || e.total < 0 || e.file.size() > 1000) throw Nonsense{"a bad 'loading'"};
             if (m_loaded || m_ending) return;
-            auto const key = std::pair(e.stage, e.file);
-            auto const seen = m_loading.find(key);
-            if (seen != m_loading.end() ? e.done > seen->second : m_loading.size() < kLoadKeysMost)
+            auto const seen = m_loading.find({e.stage, e.file});
+            if (seen != m_loading.end())
             {
-                m_loading[key] = e.done;
+                Load& l = seen->second;
+                if ((e.done < l.done || e.total != l.total) && l.again < kLoadAgain) l = {std::min(e.done, e.total), e.total, l.again + 1};
+                // More than all is possible: a server that sends too much. It is no progress, and the worker ends it.
+                if (e.total == l.total && e.done <= l.total && (e.done == l.total ? e.done > l.done : e.done - l.done > l.total / kLoadSteps))
+                {
+                    l.done = e.done;
+                    Progress();
+                }
+            }
+            else if (m_loading.size() < kLoadKeysMost)
+            {
+                m_loading[{e.stage, e.file}] = {std::min(e.done, e.total), e.total, 0};
                 Progress();
             }
+            e.done = std::min(e.done, e.total);
             Push(std::move(e));
         }
 
@@ -1343,7 +1408,7 @@ namespace srup_app
                     indices.push_back(static_cast<int>(i));
                 }
                 if (!in.ok() || indices.empty()) throw Nonsense{"the missing parts"};
-                if (!p.rgb) return Again(p, false); // it said before that it had them all; `picture` again asks which it lacks
+                if (!p.rgb) return Forgotten(it); // it said before that it had them all
                 p.stage = Stage::Uploading;
                 SendParts(it->first, p, indices);
                 TellUploading(it->first, p);
@@ -1358,8 +1423,8 @@ namespace srup_app
             p.rgb.reset(); // it has them all
             DropParts(p);
             if (!news && done <= p.tilesDone) return;
-            p.tilesDone = static_cast<int>(std::max<int64_t>(p.tilesDone, done));
-            Progress();
+            p.tilesDone = static_cast<int>(std::max<int64_t>(p.tilesDone, done)), p.tiles = static_cast<int>(tiles);
+            if (!m_ending) Progress();
             if (running) Tell(Kind::Running, it->first, p.tilesDone, tiles);
             else Tell(Kind::Queued, it->first);
         }
@@ -1387,6 +1452,7 @@ namespace srup_app
                 p.have.assign(static_cast<size_t>(p.lacking), false);
                 p.bytesDown = 0;
                 p.stage = Stage::Downloading;
+                m_outOfMemory = m_engineErrors = 0;
                 p.rgb.reset();
                 DropParts(p);
                 Progress();
@@ -1429,7 +1495,7 @@ namespace srup_app
             RemoteEvent e;
             e.kind = Kind::Done, e.picture = it->first, e.bytes = p.bytesDown, e.result = std::move(r);
             p.stage = Stage::Delivered;
-            m_outOfMemory = m_engineErrors = m_blankRestarts = 0;
+            m_blankRestarts = 0;
             Push(std::move(e));
             EndIfFetched();
         }
@@ -1460,6 +1526,13 @@ namespace srup_app
         {
             Picture& p = it->second;
             if (p.stage == Stage::Delivered) return;
+            if (m_ending && (code == "device_lost" || code == "bad_part" || code == "bad_picture" || code == "limit" || code == "id_in_use" ||
+                             code == "unknown_id" || code == "not_loaded"))
+            {
+                DropThere(p); // nothing of it can be had any more, and nothing is begun again
+                Erase(it);
+                return EndIfFetched();
+            }
             if (code == "bad_part")
             {
                 Fields in(h);
@@ -1502,10 +1575,9 @@ namespace srup_app
                                           : code == "too_large"   ? RemoteFailure::TooLarge
                                                                   : RemoteFailure::Refused;
             Fail(it, failure, code, message);
-            if (m_over) return;
-            // One picture may be too large for the card, or odd. Several in a row: the machine is.
-            if (failure == RemoteFailure::OutOfMemory && ++m_outOfMemory >= kOutOfMemory) BeginEnd(RemoteEnd::OutOfMemory, code, message);
-            if (failure == RemoteFailure::Engine && ++m_engineErrors >= kEngineErrors) BeginEnd(RemoteEnd::EngineFailing, code, message);
+            if (failure != RemoteFailure::OutOfMemory && failure != RemoteFailure::Engine) return;
+            ++(failure == RemoteFailure::Engine ? m_engineErrors : m_outOfMemory);
+            m_failure = message;
         }
 
         RemoteLink& m_link;
@@ -1544,12 +1616,19 @@ namespace srup_app
         int m_capacity = 1000; // lower once the worker has refused a picture
 
         bool m_loaded = false;
-        std::map<std::pair<std::string, std::string>, int64_t> m_loading; // the furthest each stage and file has come
+        struct Load
+        {
+            int64_t done = 0, total = 0; // up to where it counted
+            int again = 0;               // so often it began again
+        };
+        std::map<std::pair<std::string, std::string>, Load> m_loading; // each stage and file
 
         Pictures m_pictures;
         std::map<std::string, uint64_t> m_byName;
         bool m_fetching = false;
-        int m_outOfMemory = 0, m_engineErrors = 0, m_blankRestarts = 0;
+        int m_outOfMemory = 0, m_engineErrors = 0; // pictures in a row,
+        std::string m_failure;                     // and the text of the last one
+        int m_blankRestarts = 0;
 
         int64_t m_progressAt = 0, m_creditFrom = 0;
         int m_credits = 0, m_creditsBest = 0; // on this connection; on any since the last real step

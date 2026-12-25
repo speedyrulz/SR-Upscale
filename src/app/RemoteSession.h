@@ -50,6 +50,8 @@ namespace srup_app
         // Called when the picture's turn to be sent comes, on a thread of the session that does nothing else, and again if the
         // machine loses the picture: it must then give the same pixels. Null, or an exception: the picture fails. The session
         // holds the pixels only until the machine has them all, and of two pictures at most.
+        // The end of the session waits for a call under way, so it must not wait for the thread that destroys the session (the
+        // user interface's, say). What it holds, and the deleter of the pixels, may be freed on any thread.
         std::function<RemotePixels()> pixels;
     };
 
@@ -157,13 +159,14 @@ namespace srup_app
             Connected,   // `machine`; the first time and again after Lost
             Lost,        // the connection; it is being made again. `text`: why
             Loading,     // `stage` (download, verify, load), `file`, `done` of `total` bytes
-            Loaded,      // `binding`; again after a restart of the worker
+            Loaded,      // `binding`; again when the worker had to load it again
             // Of `picture`. After a restart of the worker these may begin again.
             Uploading,   // `done` of `total` parts are sent, `bytes` in all
             Queued,      // the machine has it
             Running,     // `done` of `total` tiles
             Downloading, // `done` of `total` parts are here, `bytes` in all
-            Done,        // `result`. Call Stored once it is safe; until then the machine keeps its copy
+            Done,        // `result`. Answer every one: Stored once it is safe, and Stored or Cancel also when saving failed. Until
+                         // then the machine keeps its copy, and the session cannot tell a machine that hangs from one that waits
             Failed,      // `failure`, `code`, `text`
             // Of the session, the last event: `end`, `code`, `text`. Every result that was done and could still be fetched came
             // before it. Pictures without Done or Failed are not done.
@@ -204,11 +207,12 @@ namespace srup_app
         // Forgets it here and on the machine, also when it is done: no event of it comes after this.
         void Cancel(uint64_t picture);
         void CancelAll();
-        // The result of Done is stored, or is no longer wanted here: the machine may forget it, and its place is free.
+        // The result of Done is stored, or saving it failed for good: the machine may forget it, and its place is free.
+        // Every Done needs this or Cancel. Without it nothing notices when the machine hangs.
         void Stored(uint64_t picture);
 
         // Waits up to `waitMs` (real time) for the next event. False: none came, or none will: after Ended, and after Close.
-        // Progress that was not taken in time is replaced by the newer one.
+        // `event` is emptied first. Progress that was not taken in time is replaced by the newer one.
         bool Next(RemoteEvent& event, int64_t waitMs);
         RemoteTraffic Traffic() const;
         // Ends everything now, without fetching or telling anything more. What the machine was doing goes on there.

@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -162,6 +163,7 @@ namespace
             std::vector<uint8_t> rgb;
             std::vector<bool> have;
             std::string state = "receiving", code;
+            int tiles = 0; // done, of 2
             std::vector<std::pair<Json, std::vector<uint8_t>>> parts;
         };
 
@@ -194,13 +196,18 @@ namespace
         std::vector<std::string> types, cancelled;
         int connections = 0, twice = 0, mostHeld = 0;
         std::string boot = "boot-0";
+        Json loaded; // the frame, or null
         std::mutex m;
 
         void Restart() // m held
         {
             boot = "boot-" + std::to_string(++m_boots);
             pictures.clear();
-            m_loaded = false;
+            loaded = {};
+            Drop();
+        }
+        void Drop() // m held
+        {
             if (now) now->Close();
         }
         void Say(Json header, std::vector<uint8_t> data = {}) // m held; to the current connection
@@ -213,7 +220,7 @@ namespace
         }
         Json State(std::string const& id, Picture const& p, char const* type = "state")
         {
-            Json j = Object({{"type", type}, {"id", id}, {"state", p.state}, {"tiles", 2}, {"tiles_done", p.state == "done" ? 2 : 0}});
+            Json j = Object({{"type", type}, {"id", id}, {"state", p.state}, {"tiles", 2}, {"tiles_done", p.state == "done" ? 2 : p.tiles}});
             if (p.state == "receiving")
             {
                 Json missing = Json::array();
@@ -341,17 +348,16 @@ namespace
                 for (auto const& [name, p] : pictures) list.add(State(name, p));
                 Say(Object({{"type", "welcome"}, {"protocol", 1}, {"worker", "stand-in"}, {"api", 8}, {"boot", boot}, {"watchdog", "ok"}, {"gpu", Json()},
                             {"limits", Object({{"pictures", limit}, {"pixels_in", 1 << 26}, {"pixels_out", 1 << 28}, {"result_bytes", 1 << 30}})},
-                            {"loaded", Json()}, {"pictures", list}}));
+                            {"loaded", loaded}, {"pictures", list}}));
             }
             else if (f.type == "ping") Say(Object({{"type", "pong"}, {"n", *h.find("n")}}));
             else if (f.type == "load")
             {
                 if (!loadError.empty()) return Error(loadError.c_str());
-                if (!m_loaded)
+                if (loaded.is_null())
                     for (int i = 0; i < 3; ++i) Say(Object({{"type", "loading"}, {"stage", "load"}, {"file", "t"}, {"done", i}, {"total", 3}}));
                 if (!loads) return;
-                m_loaded = true;
-                Json loaded = h;
+                loaded = h;
                 loaded.set("type", "loaded"), loaded.set("binding", loadedBinding);
                 Say(loaded);
             }
@@ -419,7 +425,6 @@ namespace
 
         std::shared_ptr<Wires> now;
         std::vector<std::thread> threads;
-        bool m_loaded = false;
         int m_boots = 0;
         std::atomic<Failure> m_failure{Failure::None};
     };
@@ -447,6 +452,39 @@ namespace
             CHECK(!session->Next(e, 1000));
             owner.reset();
             session.reset();
+        }
+        // Until the owner has heard that so many pictures run; for workers that hold them.
+        bool Running(size_t number)
+        {
+            std::set<uint64_t> running;
+            return owner->until([&] {
+                if (owner->last.kind == Kind::Running) running.insert(owner->last.picture);
+                return running.size() >= number;
+            });
+        }
+        // The worker's picture of that width. worker.m held.
+        std::pair<std::string const, StandIn::Picture>& There(int width)
+        {
+            for (auto& p : worker.pictures)
+                if (p.second.w == width) return p;
+            throw std::runtime_error("the worker does not have this picture");
+        }
+        void Finish(int width) // these: worker.m held
+        {
+            auto& [id, p] = There(width);
+            worker.Finish(id, p);
+        }
+        void Fail(int width, char const* code)
+        {
+            auto& [id, p] = There(width);
+            worker.Fail(id, p, code);
+        }
+        // All its tiles are done, and it is being packed.
+        void Pack(int width)
+        {
+            auto& [id, p] = There(width);
+            p.tiles = 2;
+            worker.Say(worker.State(id, p));
         }
         int ComputedMost()
         {
@@ -594,6 +632,71 @@ TEST(session_inbox)
     go = true;
     flood.join();
     CHECK(o.until([&] { return t.session->Traffic().received > (150u << 20); }) && o.lost == 0);
+}
+
+// The owner's callbacks and pixels are not freed while the session's lock is held: freeing them may use the session.
+TEST(session_frees_without_the_lock)
+{
+    std::atomic<bool> stuck{false};
+    std::atomic<int> freed{0};
+    std::deque<std::future<void>> others; // each would wait at its end, under the lock if it is held
+    auto const free = [&](RemoteSession& session) {
+        others.push_back(std::async(std::launch::async, [&] { session.Cancel(999); }));
+        if (others.back().wait_for(std::chrono::seconds(5)) != std::future_status::ready) stuck = true;
+        ++freed;
+    };
+    // a callback that the session's thread has not taken yet
+    {
+        Test t(5);
+        t.worker.onRun = [&](StandIn::Picture const&) { return "hold"; };
+        std::atomic<bool> busy{false}, go{false};
+        Owner& o = t.Start();
+        RemotePicture first = kFew[0].picture();
+        first.pixels = [&] {
+            RemotePixels const rgb = kFew[0].picture().pixels();
+            return RemotePixels(rgb.get(), [&, rgb](uint8_t const*) {
+                busy = true;
+                while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            });
+        };
+        t.session->Add(std::move(first));
+        CHECK(o.until([&] { return busy.load(); }, 20000) || busy);
+        {
+            RemotePicture second = kFew[1].picture();
+            std::shared_ptr<int> const held(new int(0), [&](int* p) { free(*t.session), delete p; });
+            second.pixels = [held] { return RemotePixels(); };
+            t.session->Add(std::move(second));
+        }
+        t.session->CancelAll();
+        CHECK(freed == 1 && !stuck);
+        others.clear();
+        go = true;
+    }
+    stuck = false;
+    // the last pixels, of a part that waits to be sent, when the worker says that it has them all
+    {
+        Test t(5);
+        t.worker.onConnect = [&](Wires& w, int) { w.up.perMs = 500; };
+        Owner& o = t.Start();
+        Sample const s = {6000, 300, 1, 0, 1, false}; // three parts
+        RemotePicture picture = s.picture();
+        picture.pixels = [&] {
+            RemotePixels const rgb = s.picture().pixels();
+            return RemotePixels(rgb.get(), [&, rgb](uint8_t const*) { free(*t.session); });
+        };
+        uint64_t const id = t.session->Add(std::move(picture));
+        o.samples[id] = s;
+        CHECK(o.until([&] { return o.last.kind == Kind::Uploading; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300)); // the first part is on its way
+        {
+            std::lock_guard lock(t.worker.m);
+            auto& [name, p] = t.There(6000);
+            p.state = "queued";
+            t.worker.Say(t.worker.State(name, p));
+        }
+        CHECK(o.until([&] { return freed == 2; }, 20000) && !stuck);
+        others.clear();
+    }
 }
 
 // Of a picture in three parts only what had not arrived goes over the line again.
@@ -1100,6 +1203,203 @@ TEST(session_end_fetches_what_is_done)
     CHECK(o.ended.end == RemoteEnd::DeviceLost && o.done.size() == 1 && o.wrong == 0 && o.failed.empty());
 }
 
+// What became of the pictures while the connection was lost comes all at once: a failure must not cost what is done.
+TEST(session_failures_while_away)
+{
+    struct Case
+    {
+        std::vector<char const*> fate; // of pictures 1, 2, ...: an error's code, or "" for done
+        RemoteEnd end;
+        size_t failed;
+    };
+    for (Case const& c : {Case{{"out_of_memory", "out_of_memory", ""}, RemoteEnd::None, 2}, Case{{"out_of_memory", "", "out_of_memory"}, RemoteEnd::None, 2},
+                          Case{{"", "out_of_memory", "out_of_memory"}, RemoteEnd::OutOfMemory, 2},
+                          Case{{"engine", "engine", "engine", ""}, RemoteEnd::None, 3}, Case{{"engine", "", "engine", "engine"}, RemoteEnd::None, 3},
+                          Case{{"", "engine", "engine", "engine"}, RemoteEnd::EngineFailing, 3},
+                          Case{{"device_lost", "device_lost", ""}, RemoteEnd::DeviceLost, 0}, Case{{"", "device_lost"}, RemoteEnd::DeviceLost, 0}})
+    {
+        Test t(100);
+        t.worker.onRun = [&](StandIn::Picture const&) { return "hold"; };
+        Owner& o = t.Start();
+        int const n = static_cast<int>(c.fate.size());
+        for (int i = 0; i < n; ++i) o.add({40 + i, 30, 1, 4, i});
+        CHECK(t.Running(c.fate.size()));
+        {
+            std::lock_guard lock(t.worker.m);
+            t.worker.Drop();
+            for (int i = 0; i < n; ++i)
+                if (*c.fate[static_cast<size_t>(i)]) t.Fail(40 + i, c.fate[static_cast<size_t>(i)]);
+                else t.Finish(40 + i);
+        }
+        bool const good = o.until([&] { return o.done.size() == 1 && (o.ended.kind == Kind::Ended || o.failed.size() == c.failed); }, 20000) &&
+                          o.until([&] { return o.ended.kind == Kind::Ended; }, c.end == RemoteEnd::None ? 200 : 20000) == (c.end != RemoteEnd::None) &&
+                          o.ended.end == c.end &&
+                          o.failed.size() == c.failed && o.wrong == 0 && o.late == 0;
+        if (!good) std::printf("  %s, %s, %s\n", c.fate[0], c.fate[1], c.fate.back()), o.say("away");
+        CHECK(good);
+    }
+}
+
+// The run ends while one picture is only being packed there: its result still comes. What the owner has not stored stays on
+// the machine, also over a new connection, and what is added now does not hold up the end.
+TEST(session_end_waits_for_the_packed)
+{
+    for (bool const reconnect : {false, true})
+        for (bool const lost : {false, true}) // the card, which takes the packed one, too
+        {
+            Test t(10);
+            t.worker.onRun = [&](StandIn::Picture const& p) { return p.w == 40 ? "" : "hold"; };
+            Owner& o = t.Start();
+            o.store = false;
+            for (int i = 0; i < 5; ++i) o.add({40 + i, 30, 1, 4, i}); // done, packed, two that fail, one that only runs
+            CHECK(t.Running(4) && o.until([&] { return o.done.size() == 1; }));
+            {
+                std::lock_guard lock(t.worker.m);
+                t.Pack(41);
+                if (lost) t.Fail(42, "device_lost");
+                else t.Fail(42, "out_of_memory"), t.Fail(43, "out_of_memory");
+            }
+            auto const gone = [&](int width) {
+                std::lock_guard lock(t.worker.m);
+                return std::none_of(t.worker.pictures.begin(), t.worker.pictures.end(), [&](auto const& p) { return p.second.w == width; });
+            };
+            CHECK(o.until([&] { return gone(44); }, 20000)); // so the end has begun
+            int64_t const begun = t.clock.NowMs();
+            CHECK(o.ended.kind == Kind::None && !gone(40) && !gone(41));
+            o.add({50, 50, 1, 4, 1});
+            if (reconnect)
+            {
+                {
+                    std::lock_guard lock(t.worker.m);
+                    t.worker.Drop();
+                }
+                CHECK(o.until([&] { return o.connected == 2; }, 20000));
+                o.until([] { return false; }, 100);
+                CHECK(o.ended.kind == Kind::None && !gone(40) && !gone(41));
+            }
+            t.session->Stored(1);
+            CHECK(o.until([&] { return gone(40); }, 20000));
+            {
+                std::lock_guard lock(t.worker.m);
+                if (lost) t.Fail(41, "device_lost");
+                else t.Finish(41);
+                CHECK(std::count(t.worker.types.begin(), t.worker.types.end(), "ack") == 1);
+            }
+            CHECK(o.until([&] { return o.ended.kind == Kind::Ended; }, 20000));
+            CHECK(o.ended.end == (lost ? RemoteEnd::DeviceLost : RemoteEnd::OutOfMemory) && o.done.size() == (lost ? 1 : 2) && o.wrong == 0);
+            CHECK(t.clock.NowMs() - begun < t.options.salvageMs / 2);
+        }
+}
+
+// A worker that never keeps what it has: each time there is news, and it must end all the same.
+TEST(session_forgetful_worker)
+{
+    for (bool const whole : {true, false}) // the picture, or only its parts
+    {
+        Test t(200);
+        t.worker.onRun = [&](StandIn::Picture const&) { return "hold"; };
+        Owner& o = t.Start();
+        o.add(kFew[0]);
+        int runs = 0;
+        CHECK(o.until(
+            [&] {
+                if (std::exchange(o.last.kind, Kind::None) == Kind::Running)
+                {
+                    ++runs;
+                    std::lock_guard lock(t.worker.m);
+                    StandIn::Picture& p = t.There(40).second;
+                    p.state = "receiving", p.have.assign(p.have.size(), false);
+                    if (whole) t.worker.pictures.clear();
+                    t.worker.Drop();
+                }
+                return !o.failed.empty() || runs > 20;
+            },
+            30000));
+        CHECK(runs == 4 && o.failed[1] == RemoteFailure::Refused && o.ended.kind == Kind::None);
+    }
+}
+
+// The model is loaded a second time, slowly: that is progress. Loaded and lost again and again is not.
+TEST(session_loads_again)
+{
+    {
+        Test t(100);
+        t.options.noProgressMs = 100000; // a second
+        t.worker.onRun = [&](StandIn::Picture const&) { return "hold"; };
+        Owner& o = t.Start();
+        o.add(kFew[0]);
+        CHECK(t.Running(1));
+        {
+            std::lock_guard lock(t.worker.m);
+            t.worker.loaded = {}, t.worker.loads = false;
+            t.worker.Drop();
+        }
+        CHECK(o.until([&] { return o.connected == 2; }));
+        for (int i = 3; i < 60; ++i) // three seconds
+        {
+            o.until([] { return false; }, 50);
+            std::lock_guard lock(t.worker.m);
+            t.worker.Say(Object({{"type", "loading"}, {"stage", "load"}, {"file", "t"}, {"done", 100 * i}, {"total", 10000}}));
+        }
+        CHECK(o.ended.kind == Kind::None && o.lost == 1);
+        std::lock_guard lock(t.worker.m);
+        t.Finish(40);
+    }
+    Test t(200);
+    t.worker.onRun = [&](StandIn::Picture const&) { return "hold"; };
+    Owner& o = t.Start();
+    o.add(kFew[0]);
+    int loads = 0;
+    CHECK(o.until(
+        [&] {
+            if (std::exchange(o.last.kind, Kind::None) == Kind::Loaded)
+            {
+                ++loads;
+                std::lock_guard lock(t.worker.m);
+                t.worker.loaded = {};
+                t.worker.Drop();
+            }
+            return o.ended.kind == Kind::Ended || loads > 20;
+        },
+        30000));
+    CHECK(loads == 2 && o.ended.end == RemoteEnd::Restarts);
+}
+
+// Loading that creeps, or goes on after all of it, is no progress. A slow one is, also when it had to begin again.
+TEST(session_loading)
+{
+    struct Case
+    {
+        char const* what;
+        std::function<int64_t(int)> done; // of a million, every 10 ms
+        bool good;
+    };
+    for (Case const& c : {Case{"creeps", [](int i) { return i; }, false}, Case{"beyond the end", [](int i) { return 1000000 + 5000 * i; }, false},
+                          Case{"up and down", [](int i) { return 500000 * (i % 2); }, false},
+                          Case{"slow", [](int i) { return 1500 * i; }, true}, Case{"again", [](int i) { return 5000 * (i % 100); }, true}})
+    {
+        Test t(200);
+        t.options.noProgressMs = 100000; // half a second
+        t.worker.loads = false;
+        Owner& o = t.Start();
+        CHECK(o.until([&] { return o.last.kind == Kind::Loading; }));
+        bool within = true;
+        auto const start = std::chrono::steady_clock::now();
+        for (int i = 0; o.ended.kind == Kind::None && std::chrono::steady_clock::now() - start < std::chrono::milliseconds(c.good ? 2500 : 8000); ++i)
+        {
+            {
+                std::lock_guard lock(t.worker.m);
+                t.worker.Say(Object({{"type", "loading"}, {"stage", "download"}, {"file", "m"}, {"done", c.done(i)}, {"total", 1000000}}));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            while (o.step(0)) within = within && o.last.done <= o.last.total;
+        }
+        bool const good = o.lost == 0 && within && (c.good ? o.ended.kind == Kind::None : o.ended.end == RemoteEnd::NoProgress);
+        if (!good) std::printf("  %s\n", c.what), o.say("loading");
+        CHECK(good);
+    }
+}
+
 TEST(session_limits)
 {
     // the worker takes fewer than it says
@@ -1240,6 +1540,27 @@ TEST(session_leftovers)
 
 TEST(session_cancel)
 {
+    // one that has failed, which the owner has not heard yet
+    for (bool const all : {false, true})
+    {
+        Test t(20);
+        t.worker.onRun = [&](StandIn::Picture const&) { return "invalid"; };
+        t.Start();
+        t.session->Add(kFew[0].picture());
+        auto const start = std::chrono::steady_clock::now();
+        for (bool failed = false; !failed && std::chrono::steady_clock::now() - start < std::chrono::seconds(20);)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            std::lock_guard lock(t.worker.m);
+            failed = !t.worker.cancelled.empty(); // it says so after the event
+        }
+        t.session->Cancel(0);
+        all ? t.session->CancelAll() : t.session->Cancel(1);
+        RemoteEvent e;
+        std::vector<Kind> kinds;
+        while (t.session->Next(e, 100)) kinds.push_back(e.kind);
+        CHECK(kinds == (std::vector<Kind>{Kind::Connected, Kind::Loading, Kind::Loaded}));
+    }
     // a picture that runs, one that waits, one that is done and not stored
     {
         Test t(200);
