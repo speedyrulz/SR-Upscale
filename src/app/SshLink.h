@@ -20,7 +20,7 @@ namespace srup_app
         std::wstring ssh, keygen;        // full paths
         std::vector<std::string> before; // arguments in front of ssh's own
         std::string user, command;       // on the machine
-        std::filesystem::path fallback;  // instead of the folders of the Windows user
+        std::filesystem::path local;     // instead of the folders of the Windows user
     };
 
     // An ed25519 key pair without passphrase, deleted with this object, together with the host key noted beside it. It is
@@ -28,10 +28,10 @@ namespace srup_app
     class SshKeys
     {
     public:
-        // In a new folder under `root` that only the current user can read: ssh refuses a key others can read, and a
-        // portable folder often hands its rights down to every user. Where `root` cannot give that (a drive without
-        // rights such as FAT or exFAT, a network drive, a path too long for ssh, a folder that is not writable), under
-        // %LOCALAPPDATA%\SRUpscale\ssh, then in the temp folder. Null: `problem` says why (UTF-8).
+        // In a new folder that only the current user can read: ssh refuses a key others can read. It is under
+        // %LOCALAPPDATA%\SRUpscale\ssh, which no OneDrive or other sync carries away, as it may a portable folder. Where
+        // that cannot be used (a drive without rights such as FAT or exFAT, a network drive, a path too long for ssh, a
+        // folder that is not writable), under `root`, then in the temp folder. Null: `problem` says why (UTF-8).
         static std::shared_ptr<SshKeys> Make(std::filesystem::path const& root, std::string& problem, SshTest const& test = {});
         ~SshKeys();
         SshKeys(SshKeys const&) = delete;

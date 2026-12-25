@@ -199,9 +199,9 @@ namespace
             SshTest test;
             test.ssh = test.keygen = Self();
             test.before = {"--fake-ssh", "hang"};
-            test.fallback = fs::path(std::u8string(a[3].begin(), a[3].end()));
+            test.local = fs::path(std::u8string(a[3].begin(), a[3].end()));
             std::string problem;
-            SshLink link(SshKeys::Make(test.fallback, problem, test), {{"h", 1}}, test);
+            SshLink link(SshKeys::Make(test.local, problem, test), {{"h", 1}}, test);
             auto const pipe = link.Connect({});
             uint8_t buffer[100];
             size_t const n = pipe ? pipe->Read(buffer) : 0;
@@ -261,7 +261,7 @@ namespace
         if (OpenSsh(L"ssh-keygen.exe").empty()) t.keygen = Self();
         t.before = std::move(mode);
         t.before.insert(t.before.begin(), "--fake-ssh");
-        t.fallback = folder.path / L"fallback";
+        t.local = folder.path / L"local";
         return t;
     }
 
@@ -399,7 +399,7 @@ TEST(SshLinkKeysArePrivateAndDeleted)
     if (!keys) return;
     std::string const pub = keys->PublicKey();
     CHECK(pub.starts_with("ssh-ed25519 AAAA") && pub.ends_with(" sr-upscale") && pub.find('\n') == std::string::npos);
-    CHECK(keys->Folder().parent_path() == folder.path);
+    CHECK(keys->Folder().parent_path() == test.local); // not beside the program, which may be synced
 
     HANDLE token = nullptr;
     OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token);
@@ -444,15 +444,19 @@ TEST(SshLinkKeysGoElsewhereWithoutRights)
     SshTest const test = FakeSsh(folder, {"echo"});
     std::string problem;
     // No drive with rights, no path of its own, too long for ssh.
-    for (fs::path const& root : {fs::path(L"\\\\127.0.0.1\\none\\x"), fs::path(L"relative"), folder.path / std::wstring(200, L'x'), fs::path()})
+    for (fs::path const& local : {fs::path(L"\\\\127.0.0.1\\none\\x"), fs::path(L"relative"), folder.path / std::wstring(200, L'x')})
     {
-        auto const keys = SshKeys::Make(root, problem, test);
-        CHECK(keys && keys->Folder().parent_path() == test.fallback && problem.empty());
+        SshTest other = test;
+        other.local = local;
+        auto const keys = SshKeys::Make(folder.path, problem, other);
+        CHECK(keys && keys->Folder().parent_path() == folder.path && problem.empty());
     }
+    CHECK(folder.Count() == 0);
+    CHECK(SshKeys::Make({}, problem, test)); // nor is one needed
     SshTest none = test;
     none.keygen = folder.path / L"missing.exe";
     CHECK(!SshKeys::Make(folder.path, problem, none) && !problem.empty());
-    CHECK(folder.Count() == 1); // only "fallback": nothing is left of a failure
+    CHECK(folder.Count() == 1); // only "local": nothing is left of a failure
 }
 
 TEST(SshLinkCleansOnlyItsOwn)
@@ -795,7 +799,9 @@ TEST(SshLinkRealServer)
     fs::create_directories(plain);
     std::string problem;
     auto const keys = Keys(folder, {}), stranger = Keys(folder, {});
-    auto host = SshKeys::Make(plain, problem), otherHost = SshKeys::Make(plain, problem);
+    SshTest here;
+    here.local = plain;
+    auto host = SshKeys::Make(plain, problem, here), otherHost = SshKeys::Make(plain, problem, here);
     CHECK(keys && stranger && host && otherHost);
     if (!keys || !stranger || !host || !otherHost) return;
     uint16_t const port = FreePort();

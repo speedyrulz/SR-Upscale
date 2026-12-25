@@ -23,15 +23,17 @@ namespace
 {
     // ---- a connection in memory
 
-    // One direction: at most 1 MiB under way. `cut`: the connection ends when so many bytes have gone through.
+    // One direction: at most `room` bytes under way. `cut`: the connection ends when so many bytes have gone through.
     struct Channel
     {
         std::mutex m;
         std::condition_variable cv;
         std::deque<std::vector<uint8_t>> bytes;
-        size_t held = 0, begin = 0;
+        size_t held = 0, begin = 0, room = 1 << 20;
         int64_t cut = -1;
         size_t perMs = 0; // bytes on a slow line; 0: at once
+        double credit = 0; // of them, not yet used
+        std::chrono::steady_clock::time_point counted{};
         bool closed = false;
 
         void Close()
@@ -43,7 +45,7 @@ namespace
         bool Write(std::span<uint8_t const> in)
         {
             std::unique_lock lock(m);
-            cv.wait(lock, [&] { return closed || held < (1u << 20); });
+            cv.wait(lock, [&] { return closed || held < room; });
             if (closed) return false;
             size_t n = in.size();
             if (cut >= 0) n = static_cast<size_t>(std::min<int64_t>(cut, static_cast<int64_t>(n)));
@@ -62,14 +64,21 @@ namespace
             size_t n = std::min(into.size(), first.size() - begin);
             if (perMs > 0)
             {
-                // By the time it really slept: 2 ms may be 16 on Windows.
-                auto const before = std::chrono::steady_clock::now();
-                lock.unlock(); // only the reader takes from the front
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                lock.lock();
-                if (closed) return 0;
-                auto const ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - before).count();
-                n = std::min(n, perMs * static_cast<size_t>(std::max<int64_t>(ms, 1)));
+                // By the time that really passed: a sleep of 2 ms may take 16 on Windows. An idle line saves nothing up.
+                for (;;)
+                {
+                    auto const now = std::chrono::steady_clock::now();
+                    double const ms = std::chrono::duration<double, std::milli>(now - counted).count();
+                    counted = now;
+                    credit = std::min(credit + ms * static_cast<double>(perMs), 50.0 * static_cast<double>(perMs));
+                    if (credit >= 1) break;
+                    lock.unlock(); // only the reader takes from the front
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    lock.lock();
+                    if (closed) return 0;
+                }
+                n = std::min(n, static_cast<size_t>(credit));
+                credit -= static_cast<double>(n);
             }
             std::copy_n(first.begin() + static_cast<std::ptrdiff_t>(begin), n, into.begin());
             begin += n, held -= n;
@@ -975,16 +984,25 @@ TEST(session_stall)
 }
 
 // A part that takes longer than the time after which a silent connection is dead, in either direction. On the way up its
-// last MiB leaves the pipe's buffer long after the last write.
+// last 3 MiB leave the pipe's buffer long after the last write. The line is a little faster than the slowest one that is allowed for.
 TEST(session_slow_line)
 {
-    for (bool const up : {true, false})
+    struct Line
     {
-        Test t(75);
+        bool up;
+        int speed;       // of the clock
+        size_t kbPerSec; // by the clock
+        size_t room;
+        int height;
+    };
+    // The last one is far slower, but little waits in its buffer: that it still takes bytes shows that it lives.
+    for (Line const& l : {Line{true, 75, 40, 3 << 20, 1900}, Line{false, 75, 40, 1 << 20, 1900}, Line{true, 150, 10, 64 << 10, 1024}})
+    {
+        Test t(l.speed);
         t.options.inFlight = 1;
-        t.worker.onConnect = [&](Wires& w, int) { (up ? w.up : w.down).perMs = 1024; };
+        t.worker.onConnect = [&](Wires& w, int) { (l.up ? w.up : w.down).perMs = l.kbPerSec * static_cast<size_t>(l.speed), w.up.room = l.room; };
         Owner& o = t.Start();
-        o.add({900, 700, 1, 0, 1, false}); // 1.8 MB: about 2 s
+        o.add({1024, l.height, 1, 0, 1, false}); // about 2 s
         int64_t const before = t.clock.NowMs();
         CHECK(o.run() && o.all_done() && o.lost == 0);
         CHECK(t.clock.NowMs() - before > 2 * t.options.deadMs);

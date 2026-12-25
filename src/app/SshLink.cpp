@@ -333,12 +333,13 @@ namespace srup_app
         std::vector<fs::path> Places(fs::path const& root, SshTest const& test)
         {
             std::vector<fs::path> places;
+            if (!test.local.empty())
+                places.push_back(test.local);
+            else if (std::wstring const local = KnownFolder(FOLDERID_LocalAppData); !local.empty())
+                places.push_back(fs::path(local) / L"SRUpscale" / L"ssh");
             if (!root.empty()) places.push_back(root);
-            if (!test.fallback.empty())
-                places.push_back(test.fallback);
-            else
+            if (test.local.empty())
             {
-                if (std::wstring const local = KnownFolder(FOLDERID_LocalAppData); !local.empty()) places.push_back(fs::path(local) / L"SRUpscale" / L"ssh");
                 wchar_t temp[MAX_PATH + 1] = {};
                 DWORD const n = GetTempPathW(MAX_PATH + 1, temp);
                 if (n && n <= MAX_PATH) places.push_back(temp);
