@@ -45,6 +45,11 @@ namespace srup_app
     // estimate's auto_weight for Auto; 1 for Always.
     double ColorWeight(ColorRestoreMode mode, ColorEstimate const& estimate);
 
+    // Whether a guided colorizer (Adapters.h) colours a picture, 1 or 0: it puts all its colours anew, so there is no share. In
+    // Auto those that are black-and-white (`residue`: MeasureBlackAndWhite, Grey.h) or faded, as a colour model's `estimate`
+    // (may be null) has it.
+    double GuidedWeight(ColorRestoreMode mode, double residue, ColorEstimate const* estimate);
+
     // "never", "auto", "always" (the settings file and the record use the same words).
     char const* ColorRestoreKey(ColorRestoreMode mode);
     bool ColorRestoreFromKey(std::string_view key, ColorRestoreMode& out);

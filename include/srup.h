@@ -36,7 +36,8 @@ extern "C" {
                               5: colour adapters (srup_adapter_identify, srup_engine_colorize);
                               6: tone and restoration adapters (srup_engine_adapter_pass);
                               7: a colour run that goes on (srup_adapter_progress);
-                              8: a model layer computed on another machine (srup_job_import_layer) */
+                              8: guided colourisers (SRUP_ADAPTER_GUIDED);
+                              9: a model layer computed on another machine (srup_job_import_layer) */
 
 /* Most devices one engine can use (srup_engine_options.devices). */
 #define SRUP_MAX_DEVICES 8
@@ -489,7 +490,7 @@ SRUP_API void srup_run_options_init(srup_run_options* o);
    different devices can differ slightly in their pixels (other kernels per GPU architecture). */
 SRUP_API srup_status srup_engine_run(srup_engine* e, srup_job* job, const srup_run_options* o, srup_cancel* cancel);
 
-/* ---- a model layer from another machine (API version 8) ---------------------------------------------------------- */
+/* ---- a model layer from another machine (API version 9) ---------------------------------------------------------- */
 
 /* The model that computed an imported layer: what srup_job_record writes. Texts are UTF-8 and copied. */
 typedef struct srup_layer_source {
@@ -679,10 +680,14 @@ typedef struct srup_colorize_apply_options {
     /* The buffer is the rectangle at (x, y) of a picture full_width x full_height (0 = the buffer's own size), so
        patches and tiles get the same pixels as the whole picture. */
     int32_t x, y, full_width, full_height;
+    /* The lightness goes through this curve first (API version 8; from srup_adapter_make_fields of a guided colouriser).
+       NULL: it stays as it is. contrast: how far it goes from its own value to the curve's, 0..1. */
+    const struct srup_restore_curve* curve;
+    float contrast;
 } srup_colorize_apply_options;
-SRUP_API void srup_colorize_apply_options_init(srup_colorize_apply_options* o); /* strength 1, the whole picture */
+SRUP_API void srup_colorize_apply_options_init(srup_colorize_apply_options* o); /* strength 1, the whole picture, no curve, contrast 1 */
 /* Colours interleaved float RGB (sRGB, 0..1; values outside are clamped) in place: each pixel keeps its CIELAB
-   lightness and takes the chroma ab (ab_width x ab_height planes, as srup_colorize_predict writes them) resized
+   lightness (but for the curve) and takes the chroma ab (ab_width x ab_height planes, as srup_colorize_predict writes them) resized
    bilinearly to full_width x full_height (pixel centres aligned, edges clamped). Uses several CPU threads; no GPU. */
 SRUP_API srup_status srup_colorize_apply(const float* ab, int32_t ab_width, int32_t ab_height,
                                          const srup_colorize_apply_options* o, float* rgb, int32_t width,
@@ -694,12 +699,20 @@ SRUP_API srup_status srup_colorize_apply(const float* ab, int32_t ab_width, int3
    at its own size: the model looks at the whole picture small and chooses the colours, then goes over it in tiles at
    the full size and fits them to the borders of things. Like the colouriser above it returns only CIELAB a* and b*,
    for srup_colorize_apply; the lightness stays the picture's. An upscale never uses the adapter: its result is the
-   same byte for byte whether one is loaded or not. */
+   same byte for byte whether one is loaded or not.
+
+   A guided colouriser (SRUP_ADAPTER_GUIDED, API version 8) is told by a photo's own colours, however faded or tinted, what
+   its colours were: it looks at the photo itself first, in colour. The order: srup_engine_adapter_pass on the photo in
+   colour and srup_adapter_make_fields, which gives the first pass's a* and b* and a tone curve; the upscale of the photo
+   without its colours (every pixel the mean of its red, green and blue); srup_engine_colorize on that upscale with
+   srup_adapter_run_options.first_ab; srup_colorize_apply on the same, where the curve gives the picture the contrast the
+   first pass proposes, as far as is asked for. A black-and-white photo is coloured the same way. */
 
 typedef enum srup_adapter_kind {
     SRUP_ADAPTER_COLORIZE = 0, /* "colorize-two-pass": srup_engine_colorize */
     SRUP_ADAPTER_TONE = 1,     /* "tone-fields": srup_engine_adapter_pass, then srup_tone_apply */
-    SRUP_ADAPTER_RESTORE = 2   /* "restore-guided": srup_engine_adapter_pass, then srup_restore_apply */
+    SRUP_ADAPTER_RESTORE = 2,  /* "restore-guided": srup_engine_adapter_pass, then srup_restore_apply */
+    SRUP_ADAPTER_GUIDED = 3    /* "colorize-guided": srup_engine_adapter_pass, then srup_engine_colorize (API version 8) */
 } srup_adapter_kind;
 
 typedef struct srup_adapter_info {
@@ -716,7 +729,8 @@ typedef struct srup_adapter_info {
     int32_t first_long_side, tile_side, tile_overlap, min_long_side;
     /* What the adapter is for (srup_adapter_kind, told by its recipe) and the recipe's other numbers, for
        srup_adapter_make_fields (API version 6). SRUP_ADAPTER_TONE: changes.from, .to, .radius, lay.radius, color.from,
-       color.to; SRUP_ADAPTER_RESTORE: curve.steps, guide.radius, .eps, .remainder, saturation; the rest 0. */
+       color.to; SRUP_ADAPTER_RESTORE: curve.steps, guide.radius, .eps, .remainder, saturation; SRUP_ADAPTER_GUIDED:
+       curve.steps; the rest 0. */
     int32_t kind;
     float numbers[8];
 } srup_adapter_info;
@@ -725,8 +739,8 @@ SRUP_API void srup_adapter_info_init(srup_adapter_info* info);
    SRUP_E_UNSUPPORTED_SETTING: an adapter whose format, model or recipe this version does not know (never run by a
    recipe that is only partly understood). */
 SRUP_API srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out);
-/* How many steps srup_engine_colorize takes for a picture of this size: the first pass and every tile; 1 for the kinds
-   with one pass. A step costs about what a tile of an upscale does. */
+/* How many steps srup_engine_colorize takes for a picture of this size: the first pass (a guided colouriser's too, though
+   it is made before) and every tile; 1 for the kinds with one pass. A step costs about what a tile of an upscale does. */
 SRUP_API srup_status srup_adapter_step_count(const srup_adapter_info* info, int32_t width, int32_t height,
                                              srup_tiling tiling, int32_t* count);
 /* srup_estimate_memory for a configuration that also holds this adapter and runs it. */
@@ -766,8 +780,8 @@ typedef struct srup_adapter_colors {
 /* What a colour run has made so far. A run that is given one leaves there the first pass and every tile it finished, so
    that after a cancel the next run with it, for the same picture, does only the rest; the result is the same. It is empty
    when it is created and after a run that succeeded, and takes about 12 bytes for every pixel in between. With another size,
-   tiling or adapter the run starts anew; that the picture is the same is the caller's to see to. For one run at a time,
-   and not to be destroyed during it. */
+   tiling or adapter the run starts anew; that the picture and the first colours are the same is the caller's to see to.
+   For one run at a time, and not to be destroyed during it. */
 typedef struct srup_adapter_progress srup_adapter_progress;
 SRUP_API srup_status srup_adapter_progress_create(srup_adapter_progress** out);
 SRUP_API void srup_adapter_progress_destroy(srup_adapter_progress* p); /* NULL is allowed */
@@ -790,6 +804,10 @@ typedef struct srup_adapter_run_options {
        tiles there are. May be NULL; it takes a little time on the CPU for every tile. */
     void (*on_colors)(void* user, const srup_adapter_colors* c);
     srup_adapter_progress* progress; /* where a cancelled run is gone on with (API version 7); may be NULL */
+    /* A guided colouriser's only, and needed there (API version 8): the a* plane, then the b* plane of its first pass, as
+       srup_adapter_make_fields gives them. The run's first step is then done before it starts. */
+    const float* first_ab;
+    int32_t first_width, first_height;
 } srup_adapter_run_options;
 SRUP_API void srup_adapter_run_options_init(srup_adapter_run_options* o);
 /* Colours a picture with the engine's adapter. rgb: interleaved float RGB, 0..1, rows of width * 3; its colours are not
@@ -825,10 +843,10 @@ SRUP_API srup_status srup_engine_colorize_first(srup_engine* e, const float* rgb
    itself and returns it. seen: interleaved RGB 0..1; count: its length in floats, at least 3 * w * h. */
 SRUP_API srup_status srup_adapter_pass_input(const srup_adapter_info* info, const float* rgb, int32_t width,
                                              int32_t height, int32_t grey, float* seen, size_t count);
-/* The one step of the engine's tone or restoration adapter. rgb: interleaved float RGB, 0..1, rows of width * 3.
+/* The one step of the engine's tone or restoration adapter, or the first of its guided colouriser. rgb: interleaved float RGB, 0..1, rows of width * 3.
    seen: what the model was shown; made: what it painted; both interleaved RGB 0..1 of srup_adapter_first_size, `count`
-   floats each (at least 3 * w * h). SRUP_E_NOT_FOUND without an adapter, SRUP_E_MISMATCH with a colouring one; the rest as
-   srup_engine_colorize. */
+   floats each (at least 3 * w * h). SRUP_E_NOT_FOUND without an adapter, SRUP_E_MISMATCH with one of
+   SRUP_ADAPTER_COLORIZE; the rest as srup_engine_colorize. */
 SRUP_API srup_status srup_engine_adapter_pass(srup_engine* e, const float* rgb, int32_t width, int32_t height,
                                               int32_t grey, float* seen, float* made, size_t count, srup_cancel* cancel);
 
@@ -839,12 +857,13 @@ typedef struct srup_restore_curve {
     float x[131], y[131];
 } srup_restore_curve;
 SRUP_API void srup_restore_curve_init(srup_restore_curve* c); /* no change */
-/* The size of the fields of a pass of w x h: planes of field_w x field_h, one after the other. */
+/* The size of the fields of a pass of w x h: planes of field_w x field_h, one after the other. A guided colouriser's are the
+   a* and the b* of what it painted, w x h. */
 SRUP_API srup_status srup_adapter_fields_size(const srup_adapter_info* info, int32_t w, int32_t h, int32_t* field_w,
                                               int32_t* field_h, int32_t* planes);
 /* The fields from the two pictures of the pass. No GPU, no engine; some hundredths of a second on several CPU threads.
-   count: the length of `fields` in floats, at least field_w * field_h * planes. curve: SRUP_ADAPTER_RESTORE only,
-   else NULL. */
+   count: the length of `fields` in floats, at least field_w * field_h * planes. curve: SRUP_ADAPTER_RESTORE and
+   SRUP_ADAPTER_GUIDED only, else NULL. */
 SRUP_API srup_status srup_adapter_make_fields(const srup_adapter_info* info, const float* seen, const float* made,
                                               int32_t w, int32_t h, float* fields, size_t count,
                                               srup_restore_curve* curve);

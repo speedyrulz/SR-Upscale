@@ -34,6 +34,76 @@ namespace srup_app
             return job.Blend(o, cancel);
         }
 
+        // The second pass of 16x: a pixel of the original is four times as wide there as at 4x, and so must be the Wavelet color
+        // fix's split. Without it the original's own blur is laid over the result.
+        PostOptions PostOf(EngineJob const& job, PostOptions post)
+        {
+            if (job.First())
+                for (int32_t by = job.Grid().scale; by > 1; by /= 2) ++post.waveletLevels;
+            return post;
+        }
+
+        // `area` of the original enlarged to the result's size, as the engine does it. For the second pass of 16x that is the
+        // picture itself, not the first result: the first pass's own enlargement, made four times larger once more.
+        EngineError OriginalInto(EngineJob const& job, srup_rect area, srup_blend_mode mode, FloatImage& out, srup_cancel* cancel)
+        {
+            out.w = area.width;
+            out.h = area.height;
+            out.px.assign(size_t(area.width) * area.height * 3, 0.0f);
+            EngineJob const* const first = job.First();
+            if (!first)
+                return BlendInto(job, area, mode, SRUP_LAYER_BICUBIC, SRUP_FORMAT_RGB_F32, out.px.data(), size_t(area.width) * 12, nullptr, cancel);
+            srup_grid const& g = first->Grid();
+            int32_t const by = job.Grid().scale;
+            srup_rect const from = Clip(Grow({area.x / by, area.y / by, area.width / by + 2, area.height / by + 2}, 2), g.output_width, g.output_height);
+            std::vector<float> small(size_t(from.width) * from.height * 3);
+            if (EngineError e = BlendInto(*first, from, SRUP_BLEND_FINAL, SRUP_LAYER_BICUBIC, SRUP_FORMAT_RGB_F32, small.data(), size_t(from.width) * 12, nullptr, cancel); !e.Ok())
+                return e;
+            // Each of four neighbours a pixel is made of: which, and how much of it.
+            struct Taps { int32_t at[4]; float weight[4]; };
+            auto tapsOf = [by](int32_t x0, int32_t n, int32_t start, int32_t count) {
+                std::vector<Taps> taps(static_cast<size_t>(n));
+                auto keys = [](double d) { return d <= 1 ? (1.5 * d - 2.5) * d * d + 1 : d < 2 ? ((-0.5 * d + 2.5) * d - 4) * d + 2 : 0.0; };
+                for (int32_t i = 0; i < n; ++i)
+                {
+                    double const x = (x0 + i + 0.5) / by - 0.5;
+                    int32_t const base = int32_t(std::floor(x)) - 1;
+                    for (int32_t k = 0; k < 4; ++k)
+                    {
+                        taps[size_t(i)].at[k] = std::clamp(base + k - start, 0, count - 1);
+                        taps[size_t(i)].weight[k] = float(keys(std::abs(x - (base + k))));
+                    }
+                }
+                return taps;
+            };
+            auto const across = tapsOf(area.x, area.width, from.x, from.width), down = tapsOf(area.y, area.height, from.y, from.height);
+            std::vector<float> wide(size_t(area.width) * from.height * 3, 0.0f);
+            ParallelFor(from.height, [&](int32_t y0, int32_t y1) {
+                for (int32_t y = y0; y < y1; ++y)
+                {
+                    float const* s = small.data() + size_t(y) * from.width * 3;
+                    float* d = wide.data() + size_t(y) * area.width * 3;
+                    for (Taps const& t : across)
+                        for (int32_t c = 0; c < 3; ++c)
+                            *d++ = t.weight[0] * s[t.at[0] * 3 + c] + t.weight[1] * s[t.at[1] * 3 + c] + t.weight[2] * s[t.at[2] * 3 + c] + t.weight[3] * s[t.at[3] * 3 + c];
+                }
+            });
+            size_t const row = size_t(area.width) * 3;
+            ParallelFor(area.height, [&](int32_t y0, int32_t y1) {
+                for (int32_t y = y0; y < y1; ++y)
+                {
+                    float* d = out.px.data() + size_t(y) * row;
+                    Taps const& t = down[size_t(y)];
+                    for (int32_t k = 0; k < 4; ++k)
+                    {
+                        float const* s = wide.data() + size_t(t.at[k]) * row;
+                        for (size_t x = 0; x < row; ++x) d[x] += t.weight[k] * s[x];
+                    }
+                }
+            });
+            return {};
+        }
+
         // `region` of the result with the operations applied, as premultiplied BGRA (alpha 0 where not covered);
         // `plain`, when given, the same before Restore colors and Sharpen.
         EngineError ComposeBgra(EngineJob const& job, srup_rect region, PostOptions const& post, std::vector<uint8_t>& bgra, srup_cancel* cancel,
@@ -65,9 +135,7 @@ namespace srup_app
                 FillUncovered(model, areaCoverage);
                 if (post.NeedsBicubic())
                 {
-                    bicubic.px.assign(an * 3, 0.0f);
-                    e = BlendInto(job, area, SRUP_BLEND_PARTIAL, SRUP_LAYER_BICUBIC, SRUP_FORMAT_RGB_F32, bicubic.px.data(), size_t(area.width) * 12,
-                                  nullptr, cancel);
+                    e = OriginalInto(job, area, SRUP_BLEND_PARTIAL, bicubic, cancel);
                     if (!e.Ok()) return e;
                     FillUncovered(bicubic, areaCoverage);
                 }
@@ -112,9 +180,10 @@ namespace srup_app
         }
     }
 
-    EngineError ComposePatch(EngineJob const& job, srup_rect changed, PostOptions const& post, double reduction, AfterPatch& out, srup_cancel* cancel,
+    EngineError ComposePatch(EngineJob const& job, srup_rect changed, PostOptions const& given, double reduction, AfterPatch& out, srup_cancel* cancel,
                              bool withPlain)
     {
+        PostOptions const post = PostOf(job, given);
         srup_grid const& g = job.Grid();
         srup_rect const affected = Clip(Grow(changed, post.IsIdentity() ? 0 : OperationsMargin(post)), g.output_width, g.output_height);
         out = {};
@@ -256,8 +325,9 @@ namespace srup_app
         }
     }
 
-    EngineError ComposeResult(EngineJob const& job, PostOptions const& post, std::vector<uint8_t>& rgb, srup_cancel* cancel)
+    EngineError ComposeResult(EngineJob const& job, PostOptions const& given, std::vector<uint8_t>& rgb, srup_cancel* cancel)
     {
+        PostOptions const post = PostOf(job, given);
         srup_grid const& g = job.Grid();
         size_t const rowBytes = size_t(g.output_width) * 3;
         rgb.assign(rowBytes * g.output_height, 0);
@@ -280,9 +350,7 @@ namespace srup_app
             if (!e.Ok()) return e;
             if (post.NeedsBicubic())
             {
-                bicubic.px.assign(model.px.size(), 0.0f);
-                e = BlendInto(job, area, SRUP_BLEND_FINAL, SRUP_LAYER_BICUBIC, SRUP_FORMAT_RGB_F32, bicubic.px.data(), size_t(area.width) * 12, nullptr,
-                              cancel);
+                e = OriginalInto(job, area, SRUP_BLEND_FINAL, bicubic, cancel);
                 if (!e.Ok()) return e;
             }
             ApplyOperations(post, model, bicubic, nullptr, {area.x, area.y, g.output_width, g.output_height});
@@ -300,10 +368,12 @@ namespace srup_app
     {
         ColorStats st;
         EngineApi const& api = job.Api();
-        srup_image const* image = job.Image().get();
+        EngineJob const& original = job.First() ? *job.First() : job; // 16x: the picture the first pass was made of
+        srup_image const* image = original.Image().get();
         int32_t const iw = api.srup_image_width(image), ih = api.srup_image_height(image);
         uint8_t const* rgb = api.srup_image_rgb8(image);
         srup_grid const& g = job.Grid();
+        int32_t const scale = job.First() ? g.scale * original.Grid().scale : g.scale;
         // With only some tiles present the original is measured where they are: one tile's colours stretched to the
         // whole picture's would be wrong everywhere (a dark tile makes the picture burn out).
         std::vector<srup_rect> present;
@@ -317,7 +387,7 @@ namespace srup_app
         if (present.empty()) return st;
         bool const whole = int32_t(present.size()) == g.tile_count;
         auto const measured = [&](int32_t x, int32_t y) {
-            int32_t const ox = x * g.scale, oy = y * g.scale;
+            int32_t const ox = x * scale, oy = y * scale;
             return std::any_of(present.begin(), present.end(), [&](srup_rect const& r) {
                 return ox >= r.x && ox < r.x + r.width && oy >= r.y && oy < r.y + r.height;
             });

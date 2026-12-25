@@ -308,25 +308,32 @@ void write_png_file(const srup_png_write_options& o, const srup_record* rec) {
         hr_ok(frame->SetPixelFormat(&fmt), "pixel format");
         if (!IsEqualGUID(fmt, want))
             throw ApiError(SRUP_E_INTERNAL, grey ? "PNG encoder does not take 8-bit grey" : "PNG encoder does not take 24-bit BGR");
-        // the whole image in one WritePixels call, as the CLI always did (the encoded bytes depend on it)
+        // The whole image in one WritePixels call, as the CLI always did (the encoded bytes depend on it). One call takes less
+        // than 4 GiB: a larger image goes in bands of rows of up to 256 MiB, without a second copy of it all.
         const size_t row = static_cast<size_t>(o.width) * (grey ? 1 : 3);
-        std::vector<uint8_t> bgr(row * o.height);
+        const int band = row * o.height <= 0xffffffffu
+                             ? o.height
+                             : static_cast<int>(std::max<size_t>(1, std::min<size_t>(o.height, (size_t{256} << 20) / row)));
+        std::vector<uint8_t> bgr(row * band);
         const int src_px = o.format == SRUP_FORMAT_BGRA8 ? 4 : 3;
-        for (int y = 0; grey && y < o.height; ++y)
-            std::memcpy(bgr.data() + row * y, static_cast<const uint8_t*>(o.pixels) + static_cast<size_t>(y) * o.stride, row);
-        for (int y = 0; !grey && y < o.height; ++y) {
-            const uint8_t* s = static_cast<const uint8_t*>(o.pixels) + static_cast<size_t>(y) * o.stride;
-            uint8_t* d = bgr.data() + row * y;
-            for (int x = 0; x < o.width; ++x) {
-                const uint8_t* px = s + static_cast<size_t>(x) * src_px;
-                if (src_px == 3) d[3 * x] = px[2], d[3 * x + 1] = px[1], d[3 * x + 2] = px[0];
-                else d[3 * x] = px[0], d[3 * x + 1] = px[1], d[3 * x + 2] = px[2];
+        for (int y0 = 0; y0 < o.height; y0 += band) {
+            const int n = std::min(band, o.height - y0);
+            for (int y = 0; y < n; ++y) {
+                const uint8_t* s = static_cast<const uint8_t*>(o.pixels) + static_cast<size_t>(y0 + y) * o.stride;
+                uint8_t* d = bgr.data() + row * y;
+                if (grey) {
+                    std::memcpy(d, s, row);
+                    continue;
+                }
+                for (int x = 0; x < o.width; ++x) {
+                    const uint8_t* px = s + static_cast<size_t>(x) * src_px;
+                    if (src_px == 3) d[3 * x] = px[2], d[3 * x + 1] = px[1], d[3 * x + 2] = px[0];
+                    else d[3 * x] = px[0], d[3 * x + 1] = px[1], d[3 * x + 2] = px[2];
+                }
             }
+            hr_ok(frame->WritePixels(static_cast<UINT>(n), static_cast<UINT>(row), static_cast<UINT>(row * n), bgr.data()),
+                  "write pixels");
         }
-        if (bgr.size() > 0xffffffffu) throw ApiError(SRUP_E_INVALID_ARGUMENT, "image too large for one PNG write");
-        hr_ok(frame->WritePixels(static_cast<UINT>(o.height), static_cast<UINT>(row), static_cast<UINT>(bgr.size()),
-                                 bgr.data()),
-              "write pixels");
         hr_ok(frame->Commit(), "frame commit");
         hr_ok(enc->Commit(), "encoder commit");
         if (!stream->complete()) throw ApiError(SRUP_E_INTERNAL, "PNG: no IHDR was written");

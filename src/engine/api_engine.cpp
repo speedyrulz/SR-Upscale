@@ -1670,7 +1670,7 @@ void adapter_run(srup_engine* e, bool colorizing, srup_cancel* cancel, Size&& si
     if (e->lost) throw ApiError(SRUP_E_DEVICE_LOST, "the device was lost; destroy the engine and release the device");
     if (!e->adapter) throw ApiError(SRUP_E_NOT_FOUND, "the engine has no adapter (srup_engine_set_adapter)");
     const AdapterRecipe& recipe = e->adapter->info.recipe;
-    if (colorizing != (recipe.kind == AdapterKind::Colorize))
+    if (!(colorizing ? recipe.two_passes() : recipe.kind != AdapterKind::Colorize))  // Guided: its first pass, then its tiles
         throw ApiError(SRUP_E_MISMATCH, "the adapter \"" + e->adapter->info.id + "\" has the recipe \"" + recipe.name +
                                             "\", which is not run this way");
     const CancelFlag cf(cancel ? &cancel->flag : nullptr, &e->abort);
@@ -1715,8 +1715,15 @@ srup_status colorize(srup_engine* e, const float* rgb, int32_t width, int32_t he
         co.first_only = first_only;
         co.focus_x = o.focus_x, co.focus_y = o.focus_y;
         co.progress = o.progress ? &o.progress->made : nullptr;
+        co.first_ab = o.first_ab, co.first_w = o.first_width, co.first_h = o.first_height;
         int before = 0;  // how many steps were there already
         auto size = [&](const AdapterRecipe& r) {
+            if (r.kind != AdapterKind::Guided && o.first_ab)
+                throw ApiError(SRUP_E_MISMATCH, "only a guided colouriser takes first colours");
+            if (r.kind == AdapterKind::Guided && first_only)
+                throw ApiError(SRUP_E_MISMATCH, "a guided colouriser's first pass is srup_engine_adapter_pass");
+            if (r.kind == AdapterKind::Guided && (!o.first_ab || o.first_width < 1 || o.first_height < 1))
+                throw ApiError(SRUP_E_INVALID_ARGUMENT, "a guided colouriser needs the colours of its first pass (srup_engine_adapter_pass)");
             if (first_only) {
                 int fw = 0, fh = 0;
                 adapter_first_size(r, width, height, fw, fh);

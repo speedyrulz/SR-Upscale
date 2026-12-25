@@ -26,6 +26,7 @@
 #include <thread>
 #include <vector>
 
+#include "adapter_fields.h"
 #include "cielab.h"
 #include "colorize_kernels.h"
 #include "conv2d.h"
@@ -1106,7 +1107,7 @@ inline void src_index(int dst, float scale, int in, int& i0, int& i1, float& lam
 }  // namespace
 
 void colorize_apply(const float* ab, int aw, int ah, float strength, float* rgb, int width, int height, int x0, int y0,
-                    int full_width, int full_height) {
+                    int full_width, int full_height, const RestoreCurve* curve) {
     if (width <= 0 || height <= 0) return;
     const float sx = static_cast<float>(aw) / static_cast<float>(full_width);
     const float sy = static_cast<float>(ah) / static_cast<float>(full_height);
@@ -1126,7 +1127,8 @@ void colorize_apply(const float* ab, int aw, int ah, float strength, float* rgb,
             const float r = std::min(std::max(p[0], 0.0f), 1.0f), g = std::min(std::max(p[1], 0.0f), 1.0f),
                         b = std::min(std::max(p[2], 0.0f), 1.0f);
             const float Y = 0.212671f * srgb_lin(r) + 0.715160f * srgb_lin(g) + 0.072169f * srgb_lin(b);
-            const float fy = Y > 0.008856f ? std::cbrt(std::max(Y, 1e-12f)) : 7.787f * Y + 16.0f / 116.0f;
+            float fy = Y > 0.008856f ? std::cbrt(std::max(Y, 1e-12f)) : 7.787f * Y + 16.0f / 116.0f;
+            if (curve) fy = curve_fy(*curve, fy);
             const float lx = xl[x];
             const size_t i00 = static_cast<size_t>(r0) * aw + xi0[x], i01 = static_cast<size_t>(r0) * aw + xi1[x];
             const size_t i10 = static_cast<size_t>(r1) * aw + xi0[x], i11 = static_cast<size_t>(r1) * aw + xi1[x];

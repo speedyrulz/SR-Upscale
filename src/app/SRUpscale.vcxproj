@@ -187,6 +187,7 @@
     <ClInclude Include="ModelCatalog.h" />
     <ClInclude Include="ImageOps.h" />
     <ClInclude Include="Compose.h" />
+    <ClInclude Include="TwoPasses.h" />
     <ClInclude Include="Restore.h" />
     <ClInclude Include="MemoryCheck.h" />
     <ClInclude Include="Gpus.h" />
@@ -236,6 +237,7 @@
     <ClCompile Include="ModelCatalog.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="ImageOps.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Compose.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TwoPasses.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Restore.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="MemoryCheck.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Gpus.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>

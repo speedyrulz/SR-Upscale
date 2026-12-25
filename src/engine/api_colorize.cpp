@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 
+#include "adapter_fields.h"
 #include "api_internal.h"
 #include "api_objects.h"
 #include "colorize.h"
@@ -46,6 +47,7 @@ srup_colorize_apply_options default_apply() {
     srup_colorize_apply_options o{};
     o.size = sizeof o;
     o.strength = 1.0f;
+    o.contrast = 1.0f;
     return o;
 }
 
@@ -238,7 +240,17 @@ srup_status srup_colorize_apply(const float* ab, int32_t ab_width, int32_t ab_he
             return api_fail(SRUP_E_INVALID_ARGUMENT, "srup_colorize_apply: the rectangle is outside the picture");
         if (!(opt.strength >= 0.0f && opt.strength <= 2.0f))
             return api_fail(SRUP_E_INVALID_ARGUMENT, "srup_colorize_apply: strength must be 0..2");
-        colorize_apply(ab, ab_width, ab_height, opt.strength, rgb, width, height, opt.x, opt.y, fw, fh);
+        if (!(opt.contrast >= 0.0f && opt.contrast <= 1.0f))
+            return api_fail(SRUP_E_INVALID_ARGUMENT, "srup_colorize_apply: contrast must be 0..1");
+        const bool curved = opt.curve && opt.contrast > 0.0f;
+        RestoreCurve curve;
+        if (curved) {
+            curve = read_curve(opt.curve, "srup_colorize_apply");
+            // between the knots both are straight, so this is the same share everywhere
+            if (opt.contrast < 1.0f)
+                for (int i = 0; i < curve.points; ++i) curve.y[i] = curve.x[i] + opt.contrast * (curve.y[i] - curve.x[i]);
+        }
+        colorize_apply(ab, ab_width, ab_height, opt.strength, rgb, width, height, opt.x, opt.y, fw, fh, curved ? &curve : nullptr);
         return SRUP_OK;
     });
 }

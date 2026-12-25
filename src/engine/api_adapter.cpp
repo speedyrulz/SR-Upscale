@@ -1,5 +1,5 @@
-// C interface of the tone and restoration adapters' arithmetic (srup.h, "tone and restoration adapters";
-// adapter_fields.h). Their pass on the graphics card is in api_engine.cpp.
+// C interface of the arithmetic of the tone and restoration adapters and of the guided colourisers' first pass (srup.h,
+// "tone and restoration adapters"; adapter_fields.h). Their pass on the graphics card is in api_engine.cpp.
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -24,7 +24,7 @@ srup_adapter_info checked(const srup_adapter_info* info, bool one_pass) {
     srup_adapter_info_init(&d);
     d.kind = -1;
     const srup_adapter_info i = read_struct(info, d);
-    if (i.first_long_side < 16 || i.kind < SRUP_ADAPTER_COLORIZE || i.kind > SRUP_ADAPTER_RESTORE)
+    if (i.first_long_side < 16 || i.kind < SRUP_ADAPTER_COLORIZE || i.kind > SRUP_ADAPTER_GUIDED)
         bad("info is not from srup_adapter_identify");
     if (one_pass && i.kind == SRUP_ADAPTER_COLORIZE)
         throw ApiError(SRUP_E_MISMATCH, "\"" + std::string(i.id) + "\" is a colouring adapter: it has no fields (srup_engine_colorize)");
@@ -52,6 +52,11 @@ RestoreNumbers restore_numbers(const srup_adapter_info& i) {
     return r;
 }
 
+int curve_steps(const srup_adapter_info& i) {
+    if (!between(i.numbers[0], 9, 129)) bad("info is not from srup_adapter_identify");
+    return static_cast<int>(i.numbers[0]);
+}
+
 void first_size(const srup_adapter_info& i, int width, int height, int& w, int& h) {
     AdapterRecipe r;
     r.first_long_side = i.first_long_side;
@@ -72,6 +77,18 @@ void check_buffers(const float* fields, int32_t fw, int32_t fh, const float* rgb
 }
 
 }  // namespace
+
+RestoreCurve srup::read_curve(const srup_restore_curve* c, const char* fn) {
+    srup_restore_curve n;
+    srup_restore_curve_init(&n);
+    if (!size_ok(c)) bad(std::string(fn) + ": curve is null");
+    const srup_restore_curve in = read_struct(c, n);
+    if (in.points < 2 || in.points > kMaxCurve) bad(std::string(fn) + ": the curve is not from srup_adapter_make_fields");
+    RestoreCurve r;
+    r.points = in.points;
+    std::copy_n(in.x, kMaxCurve, r.x), std::copy_n(in.y, kMaxCurve, r.y);
+    return r;
+}
 
 extern "C" {
 
@@ -102,9 +119,9 @@ srup_status srup_adapter_fields_size(const srup_adapter_info* info, int32_t w, i
     return api_guard([&] {
         const srup_adapter_info i = checked(info, true);
         if (!field_w || !field_h || !planes || w < 1 || h < 1) bad("a size is null, or the picture is empty");
-        const bool tone = i.kind == SRUP_ADAPTER_TONE;
-        *field_w = tone ? w : restore_field_side(w), *field_h = tone ? h : restore_field_side(h);
-        *planes = tone ? kToneFields : kRestoreFields;
+        const bool restore = i.kind == SRUP_ADAPTER_RESTORE;
+        *field_w = restore ? restore_field_side(w) : w, *field_h = restore ? restore_field_side(h) : h;
+        *planes = restore ? kRestoreFields : i.kind == SRUP_ADAPTER_TONE ? kToneFields : kGuidedFields;
         return SRUP_OK;
     });
 }
@@ -123,9 +140,10 @@ srup_status srup_adapter_make_fields(const srup_adapter_info* info, const float*
             tone_fields(tone_numbers(i), seen, made, w, h, fields);
             return SRUP_OK;
         }
-        if (!size_ok(curve)) bad("a restoration adapter needs room for its curve");
+        if (!size_ok(curve)) bad("a restoration adapter or guided colouriser needs room for its curve");
         RestoreCurve c;
-        restore_fields(restore_numbers(i), seen, made, w, h, fields, c);
+        if (i.kind == SRUP_ADAPTER_GUIDED) guided_fields(curve_steps(i), seen, made, w, h, fields, c);
+        else restore_fields(restore_numbers(i), seen, made, w, h, fields, c);
         srup_restore_curve r;
         srup_restore_curve_init(&r);
         r.points = c.points;
@@ -207,14 +225,7 @@ srup_status srup_restore_apply(const float* fields, int32_t field_w, int32_t fie
         srup_restore_apply_options_init(&d);
         const srup_restore_apply_options opt = read_struct(o, d);
         if (!between(opt.weight, 0, 1) || !between(opt.keep_tint, 0, 1)) bad("srup_restore_apply: weight and keep_tint must be 0..1");
-        srup_restore_curve n;
-        srup_restore_curve_init(&n);
-        if (!size_ok(curve)) bad("srup_restore_apply: curve is null");
-        const srup_restore_curve in = read_struct(curve, n);
-        if (in.points < 2 || in.points > kMaxCurve) bad("srup_restore_apply: the curve is not from srup_adapter_make_fields");
-        RestoreCurve c;
-        c.points = in.points;
-        std::copy_n(in.x, kMaxCurve, c.x), std::copy_n(in.y, kMaxCurve, c.y);
+        const RestoreCurve c = read_curve(curve, "srup_restore_apply");
         restore_apply(fields, field_w, field_h, c, opt.weight, opt.keep_tint, rgb, place(opt, width, height, "srup_restore_apply"));
         return SRUP_OK;
     });

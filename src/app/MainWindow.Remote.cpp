@@ -318,6 +318,15 @@ namespace winrt::SRUpscale::implementation
         return std::wstring(Str(steps.tone && steps.color ? L"RemoteStepsBoth" : steps.tone ? L"RemoteStepsTone" : L"RemoteStepsColor"));
     }
 
+    // 16x is made of a finished 4x result, on this PC only. Whether the settings ask for it; then it is said.
+    bool MainWindow::SixteenHere()
+    {
+        auto const& o = Ctx().settings.options;
+        if (!o.twice || o.resize.mode == ResizeMode::Auto) return false;
+        ShowMessage(Str(L"Remote16xHere"), InfoBarSeverity::Informational);
+        return true;
+    }
+
     // Everything the pictures of a click, or of an add, are made with, read at once: the pane stays usable during the run.
     std::shared_ptr<MainWindow::RemoteSetup const> MainWindow::ReadRemoteSetup(std::vector<uint64_t> const& ids)
     {
@@ -330,6 +339,7 @@ namespace winrt::SRUpscale::implementation
         auto const& s = Ctx().settings;
         auto setup = std::make_shared<RemoteSetup>();
         setup->options = s.options;
+        setup->options.twice = false; // of Auto, which does not use it (SixteenHere)
         setup->steps = GpuStepsOf(s.options, static_cast<RemoteColor>(SelectedColorKind()));
         setup->js = JobSettingsNow();
         setup->choices = PictureChoices{s.overlap, setup->js.attention, s.tiling, s.tilePipeline, setup->js.seed};
@@ -489,6 +499,7 @@ namespace winrt::SRUpscale::implementation
             ShowMessage(Str(L"RemoteBackendUnknown"), InfoBarSeverity::Error);
             co_return;
         }
+        if (SixteenHere()) co_return;
         std::shared_ptr<RemoteSetup const> const setup = ReadRemoteSetup(ids);
         VastKeyState const key = RemoteKey();
         if (key == VastKeyState::Failed)
@@ -910,6 +921,7 @@ namespace winrt::SRUpscale::implementation
             if (!notice.empty()) ShowMessage(hstring(notice), InfoBarSeverity::Informational);
             if (ids.empty()) return;
         }
+        if (SixteenHere()) return; // they wait for the next run
         std::shared_ptr<RemoteSetup const> setup = ReadRemoteSetup(ids);
         // A step the user has not agreed to leave out, or another model than the machine has: they wait for the next run.
         GpuSteps const late{setup->steps.tone && !m_remoteWithout.tone, setup->steps.color && !m_remoteWithout.color};

@@ -50,9 +50,10 @@ namespace srup_app
     // whether the hinted local pass ran (the app leaves it to the model and the engine), with "local_batch" when it ran
     // or "local_skipped": "memory" when it did not fit: the command line's keys (srup_colorize_get_last).
     // For an adapter's chroma (Adapters.h): {"model": ..., "strength": ..., "recipe": ..., "recipe_version": ...,
-    // "tiles": ..., "sha256": ...}. `afterTone`: with "after_tone": true, chosen on the picture with its tones recovered.
+    // "tiles": ..., "sha256": ...}, a guided one's with "contrast": 0..1. `afterTone`: with "after_tone": true, chosen
+    // on the picture with its tones recovered.
     std::string ColorizeRecordJson(std::string const& modelId, double strength, ChromaPlanes const& chroma, bool afterTone = false,
-                                   double tone = SRUP_COLORIZE_TONE);
+                                   double tone = SRUP_COLORIZE_TONE, double const* contrast = nullptr);
 
     class Colorizers
     {

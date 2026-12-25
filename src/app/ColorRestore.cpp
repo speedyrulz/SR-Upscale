@@ -10,6 +10,8 @@
 #include <cstring>
 #include <thread>
 
+#include "Grey.h"
+
 namespace srup_app
 {
     namespace
@@ -65,6 +67,13 @@ namespace srup_app
         if (mode == ColorRestoreMode::Always) return 1.0;
         float const w = e.transform.auto_weight;
         return std::isfinite(w) ? std::clamp(double(w), 0.0, 1.0) : 0.0;
+    }
+
+    double GuidedWeight(ColorRestoreMode mode, double residue, ColorEstimate const* estimate)
+    {
+        if (mode != ColorRestoreMode::Auto) return mode == ColorRestoreMode::Always ? 1.0 : 0.0;
+        if (residue >= 0.0 && residue <= kBwResidueMax) return 1.0;
+        return estimate && ColorWeight(mode, *estimate) >= 0.5 ? 1.0 : 0.0;
     }
 
     char const* ColorRestoreKey(ColorRestoreMode mode)

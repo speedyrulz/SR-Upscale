@@ -19,7 +19,10 @@ namespace srup {
 //             parts lost; what it changed is laid on the picture as smooth fields.
 //   Restore   "restore-guided" (adapter_fields.h): one pass gives a faded photo its colours back; a tone curve and
 //             functions of the photo's own colours carry them over to the picture.
-enum class AdapterKind { Colorize = 0, Tone = 1, Restore = 2 };
+//   Guided    "colorize-guided": as Colorize, but the first pass sees the photo in its own colours, however faded or tinted,
+//             and is guided by them (adapter_pass.h). From there on the photo is black-and-white: so it is upscaled, and the
+//             tiles go over that. If wanted, its tones take the contrast the first pass proposes, by one curve.
+enum class AdapterKind { Colorize = 0, Tone = 1, Restore = 2, Guided = 3 };
 
 // The numbers of "tone-fields".
 struct ToneNumbers {
@@ -45,15 +48,16 @@ struct AdapterRecipe {
     float strength = 1.0f;
     float first_t = 0.0f;       // timestep of the first pass (of Tone and Restore: the only one)
     int first_long_side = 0;    // pixels
-    // Colorize only:
+    // Colorize and Guided only:
     float tile_t = 0.0f;        // timestep of the tiles
     int tile_side = 0, tile_overlap = 0;
     int min_long_side = 0;      // smaller pictures are enlarged to this for the tiles
     double keep_sigma = 0.0, keep_gain = 0.0;  // what is broader than sigma (pixels) comes from the first pass
+    int curve_steps = 0;        // Guided: of the tone curve
     ToneNumbers tone;
     RestoreNumbers restore;
 
-    bool two_passes() const { return kind == AdapterKind::Colorize; }
+    bool two_passes() const { return kind == AdapterKind::Colorize || kind == AdapterKind::Guided; }
 };
 
 struct AdapterInfo {

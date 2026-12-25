@@ -74,6 +74,19 @@ namespace winrt::SRUpscale::implementation
         divider.Visibility(Visibility::Collapsed);
         ViewerHost().Children().InsertAt(1, divider);
         m_divider->Moved = [this](double) { RequestRender(); };
+        // A right-click shows the upscaled side alone, the next one both again. The release answers it wherever the mouse moved
+        // meanwhile, as in the queue; a long touch comes through ContextRequested.
+        for (UIElement const& part : std::initializer_list<UIElement>{panel, divider, BeforeLabel(), AfterLabel()})
+        {
+            part.AddHandler(UIElement::PointerReleasedEvent(), box_value(Input::PointerEventHandler([this](IInspectable const&, Input::PointerRoutedEventArgs const& e) {
+                                if (e.GetCurrentPoint(nullptr).Properties().PointerUpdateKind() == Microsoft::UI::Input::PointerUpdateKind::RightButtonReleased) ToggleAfterOnly();
+                            })),
+                            true);
+            part.ContextRequested([this](UIElement const&, Input::ContextRequestedEventArgs const& e) {
+                e.Handled(true);
+                ToggleAfterOnly();
+            });
+        }
         PlaceSides();
 
         // Holding B shows the "before" side everywhere (except while typing in a field).
@@ -125,7 +138,10 @@ namespace winrt::SRUpscale::implementation
         m_renderPending = false;
         if (!m_renderer) return;
         // A lost graphics device is recreated by the next frame, so one is asked for (the renderer reports a loss once).
-        auto const shows = m_holdBefore ? ViewRenderer::Sides::Before : Ctx().settings.afterOnLeft ? ViewRenderer::Sides::AfterBefore : ViewRenderer::Sides::BeforeAfter;
+        auto const shows = m_holdBefore                  ? ViewRenderer::Sides::Before
+                           : m_afterOnly                 ? ViewRenderer::Sides::After
+                           : Ctx().settings.afterOnLeft ? ViewRenderer::Sides::AfterBefore
+                                                        : ViewRenderer::Sides::BeforeAfter;
         if (!m_renderer->Render(m_view, m_divider ? m_divider->Position() * m_view.viewW : 0, shows)) RequestRender();
     }
 
@@ -219,9 +235,7 @@ namespace winrt::SRUpscale::implementation
             m_shownReduction = 1;
             m_renderer->SetGeometry({0, 0, double(before.w), double(before.h)}, after.w, after.h);
             if (after.w != m_view.imageW || after.h != m_view.imageH) SetImage(m_view, after.w, after.h);
-            BeforeLabel().Visibility(Visibility::Visible);
-            AfterLabel().Visibility(Visibility::Visible);
-            if (m_divider) m_divider.as<Control>().Visibility(Visibility::Visible);
+            ShowSides(true);
             UpdateZoomUi();
             RequestRender();
             return;
@@ -230,7 +244,7 @@ namespace winrt::SRUpscale::implementation
         bool const viewOnly = CurrentViewOnly();
         if (shown)
         {
-            auto const& o = Ctx().settings.options;
+            UpscaleOptions const o = StillOptions(m_current);
             PixelSize const src{m_image->Width(), m_image->Height()};
             // A result shown on its own is not upscaled again: it is displayed at its own size (UI design 6.2).
             SourceRect region{0, 0, double(src.w), double(src.h)};
@@ -282,10 +296,7 @@ namespace winrt::SRUpscale::implementation
             SetImage(m_view, 0, 0);
         }
         // Without an original the divider is inactive and the pane is a viewer.
-        auto const visibility = shown && !viewOnly ? Visibility::Visible : Visibility::Collapsed;
-        BeforeLabel().Visibility(visibility);
-        AfterLabel().Visibility(visibility);
-        if (m_divider) m_divider.as<Control>().Visibility(visibility);
+        ShowSides(shown && !viewOnly);
         UpdateZoomUi();
         RequestRender();
         SyncAfter();
@@ -304,6 +315,37 @@ namespace winrt::SRUpscale::implementation
         ZoomText().Text(shown ? hstring(percent + L" %") : hstring());
         Automation::AutomationProperties::SetItemStatus(
             ViewerPanel(), shown ? StrF(m_view.fit ? L"ViewerStatusFit" : L"ViewerStatusZoom", {percent}) : hstring());
+    }
+
+    // The divider and its labels: where there are two sides to compare, unless the upscaled one is shown alone.
+    void MainWindow::ShowSides(bool both)
+    {
+        m_twoSides = both;
+        auto const visibility = both && !m_afterOnly ? Visibility::Visible : Visibility::Collapsed;
+        BeforeLabel().Visibility(visibility);
+        AfterLabel().Visibility(visibility);
+        if (m_divider) m_divider.as<Control>().Visibility(visibility);
+    }
+
+    // Not a setting: a new picture starts with both sides (NewPicture), another one of the queue keeps the view.
+    void MainWindow::ToggleAfterOnly()
+    {
+        if (GetTickCount64() - m_afterOnlyAt < 250 || !m_twoSides) return; // the same click, told a second time
+        m_afterOnlyAt = GetTickCount64();
+        m_afterOnly = !m_afterOnly;
+        ShowSides(m_twoSides);
+        RequestRender();
+    }
+
+    // A picture was opened, dropped or pasted in place of the ones before: what lasts only that long goes back to the usual, the
+    // upscaled side alone and 16x. Never during a run.
+    void MainWindow::NewPicture()
+    {
+        if (PictureRun() || m_videoRunning) return;
+        if (std::exchange(m_afterOnly, false)) ShowSides(m_twoSides);
+        if (!std::exchange(Ctx().settings.options.twice, false)) return;
+        UpdateScaleButtons();
+        UpdateResizeUi();
     }
 
     // The labels over the sides they name; the divider stays where it is.

@@ -3,7 +3,7 @@
 // - Mouse utilities (drag-to-scroll, gesture and wheel tools) post WM_MOUSEWHEEL, WM_MOUSEHWHEEL or right-button
 //   messages straight to the window under the cursor. Classic Win32 controls act on those; WinUI takes mouse input as
 //   pointer input and ignores them. The window's message stream is watched here so that such a wheel message scrolls
-//   the scrollable area under the cursor and such a right-click opens the queue's menu.
+//   the scrollable area under the cursor and such a right-click opens the queue's menu or switches the viewer's sides.
 // - A menu is shown in a pop-up window of its own. When that window appears under a still mouse it can keep a resize
 //   cursor (up-down arrows) until the mouse moves; the arrow is put back.
 #include "pch.h"
@@ -135,11 +135,18 @@ namespace winrt::SRUpscale::implementation
         return {static_cast<float>(screen.x / scale), static_cast<float>(screen.y / scale)};
     }
 
-    // A right-click delivered as a window message: the queue's menu, if it landed on the list.
+    // A right-click delivered as a window message: the queue's menu, if it landed on the list; over the viewer, its sides.
     bool MainWindow::LegacyContextMenu(POINT screen)
     {
         if (GetTickCount64() - m_menuShownAt < 500) return true; // the input system already opened it
         auto at = XamlPointFromScreen(screen);
+        for (auto const& element : Media::VisualTreeHelper::FindElementsInHostCoordinates(at, ViewerHost()))
+        {
+            if (element == ViewerBottomBar()) break;
+            if (element != ViewerPanel()) continue;
+            ToggleAfterOnly();
+            return true;
+        }
         auto list = QueueList();
         if (list.Visibility() != Visibility::Visible) return false;
         auto bounds = list.TransformToVisual(nullptr).TransformBounds({0, 0, static_cast<float>(list.ActualWidth()),

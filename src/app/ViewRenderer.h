@@ -54,8 +54,8 @@ namespace srup_app
         bool Streaming() const { return m_streamBefore != nullptr; }
         // How the source maps to the displayed image: `region` of the source fills displayW x displayH.
         void SetGeometry(SourceRect region, double displayW, double displayH);
-        // What is left and right of the divider; Before: that side everywhere.
-        enum class Sides { BeforeAfter, AfterBefore, Before };
+        // What is left and right of the divider; Before, After: that side everywhere.
+        enum class Sides { BeforeAfter, AfterBefore, Before, After };
         // Draws and presents. `dividerX` is the divider's position in physical pixels from the pane's left edge. False when
         // the graphics device was lost while presenting (it is recreated by the next Render, which the caller should ask
         // for); reported once per loss, so a device that keeps failing does not make the caller loop.

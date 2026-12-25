@@ -405,7 +405,7 @@ namespace srup_app
         auto const afterPart = [sides](D2D1_RECT_F part, float divider) {
             if (sides == Sides::BeforeAfter) part.left = std::max(part.left, divider);
             else if (sides == Sides::AfterBefore) part.right = std::min(part.right, divider);
-            else part.right = part.left;
+            else if (sides == Sides::Before) part.right = part.left;
             return part;
         };
         double const t0 = Now();

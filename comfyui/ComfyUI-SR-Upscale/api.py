@@ -1,4 +1,4 @@
-"""ctypes mirror of include/srup.h (API versions 7 and 8): only what the nodes use.
+"""ctypes mirror of include/srup.h (API versions 7 to 9): only what the nodes use.
 
 srup_device_release is deliberately not bound: it calls cudaDeviceReset, which would destroy PyTorch's CUDA context.
 """
@@ -6,7 +6,7 @@ import ctypes as C
 import os
 import threading
 
-API_VERSIONS = 7, 8  # 8 only adds functions, which the nodes do not use
+API_VERSIONS = 7, 8, 9  # 8 and 9 only add what the nodes do not use
 
 OK, CANCELLED, E_DEVICE_OUT_OF_MEMORY, E_DEVICE_LOST = 0, 1, 14, 16
 FILE_TRANSFORMER, FILE_VAE = 1, 2

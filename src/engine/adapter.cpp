@@ -23,6 +23,7 @@ constexpr KnownRecipe kRecipes[] = {
     {"colorize-two-pass", AdapterKind::Colorize, 1},
     {"tone-fields", AdapterKind::Tone, 1},
     {"restore-guided", AdapterKind::Restore, 1},
+    {"colorize-guided", AdapterKind::Guided, 1},
 };
 
 std::string meta(const SafeTensors& st, const std::string& key) {
@@ -136,6 +137,8 @@ AdapterRecipe read_recipe(const std::string& text) {
     Fields first(f.get("first"), "recipe.first");
     r.first_t = static_cast<float>(first.number("t", 1e-6, 1.0));
     r.first_long_side = first.whole("long_side", 256, kFitCeiling);
+    if (r.kind == AdapterKind::Guided && first.text("input") != "color")
+        unknown("recipe.first.input is outside what this version can run");
     first.done();
     Fields tiles(f.get("tiles"), "recipe.tiles");
     r.tile_t = static_cast<float>(tiles.number("t", 1e-6, 1.0));
@@ -147,6 +150,11 @@ AdapterRecipe read_recipe(const std::string& text) {
     r.keep_sigma = keep.number("sigma", 8.0, 1024.0);
     r.keep_gain = keep.number("gain", 0.1, 10.0);
     keep.done();
+    if (r.kind == AdapterKind::Guided) {
+        Fields curve(f.get("curve"), "recipe.curve");
+        r.curve_steps = curve.whole("steps", 9, 129);
+        curve.done();
+    }
     f.done();
     return r;
 }

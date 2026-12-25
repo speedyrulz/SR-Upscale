@@ -120,6 +120,7 @@ namespace winrt::SRUpscale::implementation
             row->outputPath = d.path;
         }
         else row->viewOnly = true;
+        if (replacing) NewPicture();
         m_dropped[id] = d;
         RefreshQueueRows();
         if (replacing || m_current == 0) ShowItem(id);
@@ -180,6 +181,7 @@ namespace winrt::SRUpscale::implementation
             s.options.sharpenMethod = before.sharpenMethod;
         }
         else s.options.buckets = before.buckets; // and the other way round: such a record has no settings of the mode
+        if (r.options.twice) s.options.scale = before.scale; // 16x: what it goes back to
         // The drawn seed, never -1 (UI design 6.1); a seed that changes no pixels is not taken from the record.
         if (!EngineStochastic()) s.options.seed = seed;
         if (r.hasOverlap) s.overlap = std::clamp(std::round(r.overlap * 20) / 20, 0.05, 0.75);
@@ -209,6 +211,11 @@ namespace winrt::SRUpscale::implementation
         }
 
         std::string const toneMade = std::exchange(s.options.toneModel, {}); // for the message; the latest version here is used
+
+        // Hidden, Fidelity is 0: said, with the way to have what the record says.
+        double const fidelity = SnapToStep(s.options.fidelity, 0, 1, 0.05);
+        bool const noFidelity = fidelity > 0 && !s.showFidelity;
+        if (noFidelity) s.options.fidelity = 0;
 
         LoadOptionsToUi();
         std::wstring modelNote;
@@ -273,7 +280,19 @@ namespace winrt::SRUpscale::implementation
         else if (!colorFile && !(colorNote.empty() && toneNote.empty())) // not known here: the page is read when its list is opened
             actions.insert(actions.begin(), {Str(L"ColorDownloadKandinsky"),
                                              [this, group = colorNote.empty() ? PageGroup::Tones : PageGroup::None] { OpenSettings(true, false, group); }});
-        ShowMessageActions(hstring(text), modelNote.empty() && colorNote.empty() && toneNote.empty() ? InfoBarSeverity::Success : InfoBarSeverity::Warning, std::move(actions));
+        if (noFidelity)
+        {
+            text += StrF(L"MsgFidelityHidden", {std::wstring(MakeValueFormatter(2).FormatDouble(fidelity))});
+            actions.insert(actions.begin(), {Str(L"ShowFidelityButton"), [this, fidelity] {
+                                                 Ctx().settings.showFidelity = true;
+                                                 Ctx().settings.options.fidelity = fidelity;
+                                                 SyncValueControls();
+                                                 OnPostOptionsChanged(true);
+                                                 Ctx().Save();
+                                                 MessageBar().IsOpen(false);
+                                             }});
+        }
+        ShowMessageActions(hstring(text), modelNote.empty() && colorNote.empty() && toneNote.empty() && !noFidelity ? InfoBarSeverity::Success : InfoBarSeverity::Warning, std::move(actions));
     }
 
     void MainWindow::UndoRestore()
@@ -312,6 +331,7 @@ namespace winrt::SRUpscale::implementation
         m_rowById.erase(id); // a new row, with the new file's name and folder
         RefreshQueueRows();
         m_stepsItem = 0; // another picture under the same id: undo starts anew
+        NewPicture();
         ShowItem(id);
         UpdateQueueSummary();
         UpdateUpscaleUi();

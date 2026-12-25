@@ -14,26 +14,6 @@ namespace srup_app
     {
         constexpr double kPi = 3.14159265358979323846;
 
-        // Splits [0, n) into bands, one per hardware thread, and runs them in parallel.
-        void ParallelFor(int32_t n, std::function<void(int32_t, int32_t)> const& fn)
-        {
-            unsigned const threads = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
-            if (n < 64 || threads == 1)
-            {
-                fn(0, n);
-                return;
-            }
-            int32_t const per = (n + int32_t(threads) - 1) / int32_t(threads);
-            std::vector<std::thread> workers;
-            for (unsigned t = 0; t < threads; ++t)
-            {
-                int32_t const a = int32_t(t) * per, b = std::min(n, a + per);
-                if (a >= b) break;
-                workers.emplace_back([&fn, a, b] { fn(a, b); });
-            }
-            for (auto& w : workers) w.join();
-        }
-
         FloatImage SameSize(FloatImage const& like)
         {
             FloatImage out;
@@ -235,7 +215,72 @@ namespace srup_app
             }
         }
 
-        constexpr int kWaveletLevels = 5; // the StableSR colour fix
+        constexpr int kFineLevels = 5; // up to here the Wavelet color fix works on every pixel
+
+        // The Wavelet color fix with a wider split (16x): image + low(bicubic - image). What is added is so smooth that it is
+        // made of square cells of pixels, on which the split is the usual one. The cells lie on the whole picture's grid, so a
+        // picture composed in parts has no seams.
+        void AddLowOfDifference(FloatImage& image, FloatImage const& bicubic, int levels, ImagePlace const& place)
+        {
+            int32_t const by = 1 << (levels - kFineLevels), w = image.w, h = image.h;
+            int32_t const cx = place.x / by, cy = place.y / by; // the first cell
+            FloatImage low;
+            low.w = (place.x + w - 1) / by - cx + 1;
+            low.h = (place.y + h - 1) / by - cy + 1;
+            low.px.assign(size_t(low.w) * low.h * 3, 0.0f);
+            ParallelFor(low.h, [&](int32_t from, int32_t to) {
+                for (int32_t j = from; j < to; ++j)
+                {
+                    int32_t const y0 = std::max(0, (cy + j) * by - place.y), y1 = std::min(h, (cy + j + 1) * by - place.y);
+                    float* d = low.Row(j);
+                    for (int32_t y = y0; y < y1; ++y)
+                    {
+                        float const* a = bicubic.Row(y);
+                        float const* b = image.Row(y);
+                        for (int32_t x = 0; x < w; ++x)
+                        {
+                            float* c = d + size_t((place.x + x) / by - cx) * 3;
+                            for (int k = 0; k < 3; ++k) c[k] += a[x * 3 + k] - b[x * 3 + k];
+                        }
+                    }
+                    for (int32_t i = 0; i < low.w; ++i)
+                    {
+                        int32_t const x0 = std::max(0, (cx + i) * by - place.x), x1 = std::min(w, (cx + i + 1) * by - place.x);
+                        float const n = 1.0f / float((x1 - x0) * (y1 - y0));
+                        for (int k = 0; k < 3; ++k) d[i * 3 + k] *= n;
+                    }
+                }
+            });
+            for (int i = 0; i < kFineLevels; ++i) low = AtrousBlur(low, 1 << i);
+            // Between the cells' centres it goes on evenly.
+            auto at = [by](int32_t position, int32_t first, int32_t count, int32_t& i0, int32_t& i1) {
+                float const p = std::clamp((float(position % by) + 0.5f) / float(by) - 0.5f + float(position / by - first), 0.0f, float(count - 1));
+                i0 = int32_t(p);
+                i1 = std::min(i0 + 1, count - 1);
+                return p - float(i0);
+            };
+            std::vector<int32_t> left(static_cast<size_t>(w)), right(static_cast<size_t>(w));
+            std::vector<float> part(static_cast<size_t>(w));
+            for (int32_t x = 0; x < w; ++x) part[size_t(x)] = at(place.x + x, cx, low.w, left[size_t(x)], right[size_t(x)]);
+            ParallelFor(h, [&](int32_t y0, int32_t y1) {
+                std::vector<float> row(size_t(low.w) * 3);
+                for (int32_t y = y0; y < y1; ++y)
+                {
+                    int32_t j0 = 0, j1 = 0;
+                    float const v = at(place.y + y, cy, low.h, j0, j1);
+                    float const* a = low.Row(j0);
+                    float const* b = low.Row(j1);
+                    for (size_t i = 0; i < row.size(); ++i) row[i] = a[i] + (b[i] - a[i]) * v;
+                    float* d = image.Row(y);
+                    for (int32_t x = 0; x < w; ++x)
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            float const l = row[size_t(left[size_t(x)]) * 3 + k], r = row[size_t(right[size_t(x)]) * 3 + k];
+                            d[x * 3 + k] += l + (r - l) * part[size_t(x)];
+                        }
+                }
+            });
+        }
 
         double Lanczos3(double x)
         {
@@ -296,10 +341,30 @@ namespace srup_app
         return p;
     }
 
+    void ParallelFor(int32_t n, std::function<void(int32_t, int32_t)> const& fn)
+    {
+        unsigned const threads = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        if (n < 64 || threads == 1)
+        {
+            fn(0, n);
+            return;
+        }
+        int32_t const per = (n + int32_t(threads) - 1) / int32_t(threads);
+        std::vector<std::thread> workers;
+        for (unsigned t = 0; t < threads; ++t)
+        {
+            int32_t const a = int32_t(t) * per, b = std::min(n, a + per);
+            if (a >= b) break;
+            workers.emplace_back([&fn, a, b] { fn(a, b); });
+        }
+        for (auto& w : workers) w.join();
+    }
+
     int32_t OperationsMargin(PostOptions const& post)
     {
         int32_t m = 0;
-        if (post.colorFix == ColorFix::Wavelet) m += (1 << kWaveletLevels) - 1;
+        if (post.colorFix == ColorFix::Wavelet)
+            m += (1 << post.waveletLevels) - 1 + (post.waveletLevels > kFineLevels ? 2 << (post.waveletLevels - kFineLevels) : 0); // whole cells
         if (post.sharpen > 0) m += SharpenReach(post.sharpenMethod);
         return m;
     }
@@ -313,11 +378,12 @@ namespace srup_app
         }
         bool const haveBicubic = bicubic.w == image.w && bicubic.h == image.h && !bicubic.px.empty();
 
-        if (post.colorFix == ColorFix::Wavelet && haveBicubic)
+        if (post.colorFix == ColorFix::Wavelet && haveBicubic && post.waveletLevels > kFineLevels) AddLowOfDifference(image, bicubic, post.waveletLevels, place);
+        else if (post.colorFix == ColorFix::Wavelet && haveBicubic)
         {
             // The model's detail over the original's low frequencies: high(model) + low(bicubic).
             FloatImage lowModel = image, lowRef = bicubic;
-            for (int i = 0; i < kWaveletLevels; ++i)
+            for (int i = 0; i < post.waveletLevels; ++i)
             {
                 lowModel = AtrousBlur(lowModel, 1 << i);
                 lowRef = AtrousBlur(lowRef, 1 << i);
@@ -414,11 +480,15 @@ namespace srup_app
         // and Keep tone (both scale the share of the new colours: a grey picture's tone is grey).
         float const share = float(std::clamp(color.weight, 0.0, 1.0) * (1.0 - std::clamp(color.keepTint, 0.0, 1.0)));
         if (share <= 0) return;
+        if (color.grey)
+            for (size_t i = 0; i < n * 3; i += 3) rgb[i] = rgb[i + 1] = rgb[i + 2] = (rgb[i] + rgb[i + 1] + rgb[i + 2]) / 3.0f;
         std::vector<float> original;
         if (share < 1) original.assign(rgb, rgb + n * 3);
         srup_colorize_apply_options co{};
         co.size = sizeof(co);
         co.strength = 1.0f;
+        co.curve = color.curve ? &color.curve->curve : nullptr;
+        co.contrast = float(std::clamp(color.contrast, 0.0, 1.0));
         co.x = place.x;
         co.y = place.y;
         co.full_width = place.fullWidth;

@@ -310,6 +310,10 @@
                 <ToggleSwitch x:Name="LoadOnDemandSwitch" x:Uid="LoadOnDemandSwitch" Toggled="OnLoadOnDemandToggled" />
                 <TextBlock x:Uid="LoadOnDemandNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <!-- The Fidelity slider of the options pane (Settings.h: showFidelity); hidden, Fidelity is 0 -->
+                <ToggleSwitch x:Name="ShowFidelitySwitch" x:Uid="ShowFidelitySwitch" Toggled="OnShowFidelityToggled" />
+                <TextBlock x:Uid="ShowFidelityNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 <!-- The crash log (CrashLog.h): off by default, beside the program only; when that folder cannot be
                      written the switch goes back off and the note says why. -->
                 <ToggleSwitch x:Name="CrashLogSwitch" x:Uid="CrashLogSwitch" Toggled="OnCrashLogToggled" />

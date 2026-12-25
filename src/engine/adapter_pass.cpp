@@ -8,7 +8,7 @@ namespace srup {
 
 void adapter_pass(Transformer& tr, Vae& vae, const AdapterRecipe& r, const float* rgb, int width, int height, bool grey,
                   float* seen, float* made, SafeTensorsWriter* dump) {
-    SRUP_REQUIRE(!r.two_passes(), "adapter pass: the adapter has another recipe");
+    SRUP_REQUIRE(r.kind != AdapterKind::Colorize, "adapter pass: the adapter has another recipe");
     int w = 0, h = 0;
     adapter_first_size(r, width, height, w, h);
     adapter_pass_input(rgb, width, height, w, h, grey, seen);

@@ -132,7 +132,8 @@ namespace srup_app
         SourceRect region;       // the part of the source used
         PixelSize input;         // what goes into the model
         int32_t scale = 2;
-        PixelSize modelOutput;   // input times scale
+        bool twice = false;      // 16x: `scale` (4) twice
+        PixelSize modelOutput;   // input times scale, or times 16
         PixelSize result;        // the saved size: the bucket in Auto, else the model's output
         // Auto only.
         Placement placement;

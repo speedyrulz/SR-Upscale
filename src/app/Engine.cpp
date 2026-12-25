@@ -70,6 +70,16 @@ namespace srup_app
                std::memcmp(api.srup_image_rgb8(a.get()), api.srup_image_rgb8(b.get()), size_t(w) * size_t(h) * 3) == 0;
     }
 
+    EngineImage GreyImage(EngineApi const& api, EngineImage const& picture, EngineError& error)
+    {
+        int32_t const w = api.srup_image_width(picture.get()), h = api.srup_image_height(picture.get());
+        uint8_t const* from = api.srup_image_rgb8(picture.get());
+        std::vector<uint8_t> bytes(size_t(w) * h * 3);
+        for (size_t i = 0; i < bytes.size(); i += 3)
+            bytes[i] = bytes[i + 1] = bytes[i + 2] = uint8_t((from[i] + from[i + 1] + from[i + 2] + 1) / 3);
+        return EngineImageFromPixels(api, w, h, SRUP_FORMAT_RGB8, bytes.data(), size_t(w) * 3, error);
+    }
+
     EngineImage HealedImage(EngineApi const& api, EngineImage const& picture, std::shared_ptr<AdapterFields const> const& tone, double highlights,
                             double shadows, EngineError& error)
     {
@@ -82,16 +92,27 @@ namespace srup_app
     }
 
     std::shared_ptr<EngineJob> EngineJob::Create(EngineApi const& api, EngineImage image, srup_job_settings const& settings,
-                                                 EngineError& error)
+                                                 EngineError& error, std::shared_ptr<EngineJob> first)
     {
         std::shared_ptr<EngineJob> job(new EngineJob(api));
         error = CaptureError(api, api.srup_job_create(image.get(), &settings, &job->m_job));
         if (!error.Ok()) return {};
         job->m_image = std::move(image);
+        job->m_first = std::move(first);
         job->m_grid.size = sizeof(srup_grid);
         error = CaptureError(api, api.srup_job_get_grid(job->m_job, &job->m_grid));
         if (!error.Ok()) return {};
         return job;
+    }
+
+    std::shared_ptr<EngineJob> EngineJob::Planned(std::shared_ptr<EngineJob> const& first, EngineError& error)
+    {
+        std::shared_ptr<EngineJob> job(new EngineJob(first->m_api));
+        srup_grid const& g = first->m_grid;
+        job->m_first = first;
+        job->m_grid.size = sizeof(srup_grid);
+        error = CaptureError(first->m_api, first->m_api.srup_grid_compute_ex(g.output_width, g.output_height, 4, g.overlap, g.tiling, &job->m_grid));
+        return error.Ok() ? job : nullptr;
     }
 
     EngineJob::~EngineJob()
@@ -100,8 +121,8 @@ namespace srup_app
         if (m_job) m_api.srup_job_destroy(m_job);
     }
 
-    bool EngineJob::TileDone(int32_t index) const { return m_api.srup_job_tile_done(m_job, index) != 0; }
-    int32_t EngineJob::TilesDone() const { return m_api.srup_job_tiles_done(m_job); }
+    bool EngineJob::TileDone(int32_t index) const { return m_job && m_api.srup_job_tile_done(m_job, index) != 0; }
+    int32_t EngineJob::TilesDone() const { return m_job ? m_api.srup_job_tiles_done(m_job) : 0; }
 
     EngineError EngineJob::Blend(srup_blend_options const& options, srup_cancel* cancel) const
     {
@@ -581,6 +602,12 @@ namespace srup_app
         o.focus_x = request.focusX;
         o.focus_y = request.focusY;
         o.progress = request.progress.get();
+        if (request.first)
+        {
+            o.first_ab = request.first->planes.data();
+            o.first_width = request.first->width;
+            o.first_height = request.first->height;
+        }
         o.user = &context;
         o.on_step = [](void* user, int32_t done, int32_t total) {
             auto& c = *static_cast<Context*>(user);
@@ -730,10 +757,10 @@ namespace srup_app
         if (EngineError const e = CaptureError(m_api, m_api.srup_adapter_fields_size(&request.info, w, h, &fields.width, &fields.height, &planes)); !e.Ok())
             return e;
         fields.planes.resize(size_t(fields.width) * fields.height * planes);
-        bool const restore = request.info.kind == SRUP_ADAPTER_RESTORE;
-        if (restore) m_api.srup_restore_curve_init(&fields.curve);
+        bool const curve = request.info.kind == SRUP_ADAPTER_RESTORE || request.info.kind == SRUP_ADAPTER_GUIDED;
+        if (curve) m_api.srup_restore_curve_init(&fields.curve);
         if (EngineError const e = CaptureError(m_api, m_api.srup_adapter_make_fields(&request.info, seen.data(), made.data(), w, h, fields.planes.data(),
-                                                                                     fields.planes.size(), restore ? &fields.curve : nullptr));
+                                                                                     fields.planes.size(), curve ? &fields.curve : nullptr));
             !e.Ok())
             return e;
         if (request.sha256) fields.sha256 = request.sha256();

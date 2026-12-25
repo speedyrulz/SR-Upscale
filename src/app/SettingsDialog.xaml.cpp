@@ -90,6 +90,7 @@ namespace winrt::SRUpscale::implementation
         VaePrecisionCombo().SelectedIndex(static_cast<int32_t>(s.vaePrecision)); // in the order of VaePrecision
         VersionsBox().Value(s.earlierVersions);
         LoadOnDemandSwitch().IsOn(s.loadOnDemand);
+        ShowFidelitySwitch().IsOn(s.showFidelity);
         CrashLogSwitch().IsOn(s.crashLog);
         BuildGpuList();
         auto const& b = s.options.buckets;
@@ -982,6 +983,15 @@ namespace winrt::SRUpscale::implementation
     {
         if (m_loading) return;
         Ctx().settings.loadOnDemand = LoadOnDemandSwitch().IsOn();
+    }
+
+    // The options pane follows when the dialog closes (OpenSettings).
+    void SettingsDialog::OnShowFidelityToggled(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (m_loading) return;
+        auto& s = Ctx().settings;
+        s.showFidelity = ShowFidelitySwitch().IsOn();
+        if (!s.showFidelity) s.options.fidelity = 0;
     }
 
     // The tile pipeline: from the next picture run, and from the next video job (SetVideoTilePipeline).

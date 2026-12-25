@@ -5,6 +5,10 @@
 //
 // An adapter colours the finished upscale, not the source, so its colours follow the result's own borders: they are
 // made once every tile is there, kept with the picture, and made again only for another adapter or another upscale.
+//
+// A guided colorizer (SRUP_ADAPTER_GUIDED) is for faded and tinted colour photos. It makes its colours in a first pass on the
+// photo as it is, led by what is left of its own; what is upscaled then is the photo's black-and-white copy, so that no tint
+// comes through, and the tiles put the colours on that. So the job is another one than without it (MainWindow::JobKey).
 // Plain C++ with no WinRT dependency; the engine's functions come in through EngineApi.
 #pragma once
 

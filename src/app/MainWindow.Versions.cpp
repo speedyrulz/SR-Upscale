@@ -43,6 +43,43 @@ namespace winrt::SRUpscale::implementation
 
     // ---- the versions ------------------------------------------------------------------------------------------
 
+    // The whole result as it is saved, and the engine's copy of it: a PNG over 4 GiB goes out in parts of 256 MiB.
+    static uint64_t SavedBytes(uint64_t pixels)
+    {
+        uint64_t const bytes = pixels * 3;
+        return bytes + (bytes > UINT32_MAX ? uint64_t(256) << 20 : bytes);
+    }
+
+    uint64_t MainWindow::MemoryToCome(Version const& v)
+    {
+        srup_grid const& g = v.job->Grid();
+        return TileBytes(g, g.tile_count - v.job->TilesDone()) + (v.job->IsPlanned() ? InputBytes(g) : 0) +
+               (v.first ? TileBytes(v.first->Grid(), v.first->Grid().tile_count - v.first->TilesDone()) : 0) +
+               SavedBytes(uint64_t(g.output_width) * uint64_t(g.output_height));
+    }
+
+    // 16x is made of the 4x upscale with the same settings: one goes on where the other is.
+    bool MainWindow::Convert(Version& v, bool twice, std::wstring const& key)
+    {
+        if (!v.job || twice == bool(v.first)) return false;
+        if (twice)
+        {
+            EngineError e;
+            std::shared_ptr<EngineJob> const planned = EngineJob::Planned(v.job, e);
+            if (!planned) return false;
+            v.first = std::exchange(v.job, planned);
+        }
+        else
+        {
+            v.job = std::exchange(v.first, nullptr);
+            v.firstView = nullptr;
+        }
+        v.secondFailed = false;
+        v.options.twice = twice;
+        v.key = key;
+        return true;
+    }
+
     bool MainWindow::KeepsVersions(uint64_t id)
     {
         QueueItem const* item = m_queue.Find(id);
@@ -60,22 +97,52 @@ namespace winrt::SRUpscale::implementation
         std::wstring const key = JobKey(id);
         if (w.job && w.key == key) return false;
         if (m_previewItem == id) StopPreview(); // of the version before
-        if (w.job && w.job->TilesDone() > 0)
+        // The 4x upscale for the settings of a 16x one, and the other way round.
+        UpscaleOptions pair = StillOptions(id);
+        bool const twice = pair.twice;
+        bool const paired = twice || (pair.scale == 4 && pair.resize.mode != ResizeMode::Auto);
+        pair.twice = !twice;
+        pair.scale = 4;
+        std::wstring const pairKey = paired ? JobKey(id, pair) : std::wstring();
+        if (w.job && TilesHeld(w) > 0)
         {
             std::erase_if(w.kept, [&](Version const& v) { return v.key == w.key; });
             w.kept.push_back(w); // the last one is the newest
             w.job.reset();       // what else belongs to the input stays for the job to come (OnJobPrepared)
+            w.first.reset();
+            w.firstView.reset();
             w.healing.reset();
+            w.second.reset();
             w.input.reset();
             w.chroma.clear();
             w.parts.clear();
         }
-        auto const found = std::find_if(w.kept.begin(), w.kept.end(), [&](Version const& v) { return v.key == key; });
-        bool const back = found != w.kept.end();
+        auto keptAs = [&](std::wstring const& k) { return std::find_if(w.kept.begin(), w.kept.end(), [&](Version const& v) { return v.key == k; }); };
+        Version v;
+        bool back = false;
+        if (auto const found = keptAs(key); found != w.kept.end())
+        {
+            v = std::move(*found);
+            w.kept.erase(found);
+            back = true;
+        }
+        if (auto const other = paired ? keptAs(pairKey) : w.kept.end(); other != w.kept.end() && !other->rented) // a rented one may lack tones or colours
+        {
+            if (!back)
+            {
+                v = *other;
+                back = Convert(v, twice, key);
+            }
+            else // the colours made since: both have them of the same job
+            {
+                v.chroma.insert(other->chroma.begin(), other->chroma.end());
+                for (auto const& [k, part] : other->parts) v.parts.insert_or_assign(k, part);
+                std::erase_if(v.parts, [&](auto const& p) { return v.chroma.count(p.first) > 0; });
+            }
+            if (back && (twice || other->job->IsPlanned())) w.kept.erase(other); // the one taken has all of it
+        }
         if (back)
         {
-            Version v = std::move(*found);
-            w.kept.erase(found);
             if (w.overlayInput && SamePixels(Ctx().engine, v.input, w.overlayInput))
             {
                 v.fields.merge(w.fields); // of the same input: what was made since
@@ -90,6 +157,7 @@ namespace winrt::SRUpscale::implementation
             }
             static_cast<Version&>(w) = std::move(v);
             w.healing = nullptr;
+            w.second = nullptr;
             w.skipped = false;
             w.error.clear();
             // A preparation under way was for other settings; who waits for it gets this job.
@@ -101,13 +169,13 @@ namespace winrt::SRUpscale::implementation
                 });
             if (QueueItem* item = m_queue.Find(id))
             {
-                item->tileCount = w.job->Grid().tile_count;
-                item->tileDone = w.job->TilesDone();
+                item->tileCount = TileCount(w);
+                item->tileDone = TilesHeld(w);
             }
             if (w.automatic) UpdateSizesText();
         }
         // The colours being made for the version before stop where they are (Version::parts); a pass is the input's and goes on.
-        StopColoring([id, job = w.job](ColorRun const& c) { return c.item == id && !c.pass && c.job != job; });
+        StopColoring([id, job = FirstJob(w)](ColorRun const& c) { return c.item == id && !c.pass && c.job != job; });
         TrimVersions();
         return back;
     }
@@ -126,8 +194,8 @@ namespace winrt::SRUpscale::implementation
         auto it = m_work.find(m_current);
         std::shared_ptr<EngineJob> const job = m_afterJob.lock();
         // of this picture, not of the one shown before it
-        if (it == m_work.end() || (it->second.job != job && std::none_of(it->second.kept.begin(), it->second.kept.end(), [&](Version const& v) { return v.job == job; })))
-            return;
+        auto of = [&](Version const& v) { return v.job == job || v.first == job; };
+        if (it == m_work.end() || (!of(it->second) && std::none_of(it->second.kept.begin(), it->second.kept.end(), of))) return;
         if (!PartThere(it->second, m_afterPart)) return; // the same settings, whose colours have just been finished
         std::erase_if(m_sides, [&](AfterSide const& s) { return s.signature == m_afterSignature; });
         m_sides.push_back({m_afterSignature, m_plainKey, m_sharpKey, m_afterJob, m_afterPart, m_after, m_plainKey.empty() ? nullptr : m_afterPlain});
@@ -164,12 +232,12 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::DropVersions()
     {
         m_sides.clear();
-        Adapters::Entry const* const adapter = SelectedAdapter();
         for (auto& [id, w] : m_work)
         {
             w.kept.clear();
             // The colour step of the picture shown can still go on, in a run too.
-            std::string const wanted = adapter && id == m_current ? ColorKey(id, adapter->info.id) : std::string();
+            Adapters::Entry const* const adapter = id == m_current ? AdapterFor(id) : nullptr;
+            std::string const wanted = adapter ? ColorKey(id, adapter->info.id) : std::string();
             std::erase_if(w.parts, [&](auto const& p) { return p.first != wanted; });
         }
         if (m_versionTimer) m_versionTimer.Stop();
@@ -184,8 +252,13 @@ namespace winrt::SRUpscale::implementation
         if (!CurrentGrid(g)) return 0;
         auto it = m_work.find(m_current);
         bool const made = it != m_work.end() && it->second.job && it->second.key == JobKey();
-        return TileBytes(g, g.tile_count - (made ? it->second.job->TilesDone() : 0)) + (made ? 0 : InputBytes(g)) +
-               uint64_t(g.output_width) * uint64_t(g.output_height) * kResultBytes;
+        uint64_t const pixels = uint64_t(g.output_width) * uint64_t(g.output_height);
+        if (Twice(m_current)) // shown reduced, and coloured at a sixteenth of the size
+        {
+            double const reduction = std::min(1.0, 16384.0 / std::max(g.output_width, g.output_height));
+            return (made ? MemoryToCome(it->second) : TileBytes(g, g.tile_count) + InputBytes(g) + SavedBytes(pixels)) + uint64_t(double(pixels) * reduction * reduction * 10) + pixels / 2;
+        }
+        return TileBytes(g, g.tile_count - (made ? it->second.job->TilesDone() : 0)) + (made ? 0 : InputBytes(g)) + pixels * kResultBytes;
     }
 
     // The earlier versions the setting and the memory allow, the oldest going first. The memory: what the picture shown can still
@@ -221,11 +294,12 @@ namespace winrt::SRUpscale::implementation
             while (!w.kept.empty() && free < wanted)
             {
                 Version const& v = w.kept.front();
-                free += TileBytes(v.job->Grid(), v.job->TilesDone()) + InputBytes(v.job->Grid());
+                free += TileBytes(v.job->Grid(), v.job->TilesDone()) + (v.job->IsPlanned() ? 0 : InputBytes(v.job->Grid()));
+                if (v.first && v.first != FirstJob(w)) free += TileBytes(v.first->Grid(), v.first->TilesDone()) + InputBytes(v.first->Grid());
                 for (auto const& [key, chroma] : v.chroma)
                     if (chroma) free += chroma->ab.size() * sizeof(float);
                 for (auto const& [key, part] : v.parts)
-                    if (part->done > 0) free += PartBytes(v.job->Grid());
+                    if (part->done > 0) free += PartBytes(FirstJob(v)->Grid());
                 w.kept.erase(w.kept.begin());
             }
             if (free < wanted)
@@ -329,6 +403,7 @@ namespace winrt::SRUpscale::implementation
     {
         auto& s = Ctx().settings;
         s.options = step.options;
+        if (!s.showFidelity) s.options.fidelity = 0; // hidden since
         s.overlap = step.overlap;
         s.tiling = step.tiling;
         s.vaePrecision = step.vaePrecision;

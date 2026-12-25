@@ -439,6 +439,7 @@ srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out) {
             numbers = {t.from, t.to, double(t.radius), double(t.lay_radius), t.color_from, t.color_to};
         if (a.recipe.kind == AdapterKind::Restore)
             numbers = {double(g.steps), double(g.radius), g.eps, double(g.remainder), g.saturation};
+        if (a.recipe.kind == AdapterKind::Guided) numbers = {double(a.recipe.curve_steps)};
         std::transform(numbers.begin(), numbers.end(), r.numbers, [](double v) { return static_cast<float>(v); });
         write_struct(out, r);
         return SRUP_OK;
@@ -472,7 +473,7 @@ srup_status srup_adapter_step_count(const srup_adapter_info* info, int32_t width
         srup_adapter_info d;
         srup_adapter_info_init(&d);
         const srup_adapter_info i = read_struct(info, d);
-        if (i.kind != SRUP_ADAPTER_COLORIZE && i.first_long_side >= 16) {  // one pass, and no tiles
+        if ((i.kind == SRUP_ADAPTER_TONE || i.kind == SRUP_ADAPTER_RESTORE) && i.first_long_side >= 16) {  // one pass, and no tiles
             *count = 1;
             return SRUP_OK;
         }
@@ -502,7 +503,8 @@ srup_status srup_estimate_adapter_memory(const srup_adapter_info* info, const sr
         r.device_weights += i.weight_bytes;
         if (v.vae_layout == SRUP_VAE_TAEF1) r.device_weights += vae_device_bytes(false);  // the official one beside it
         const bool fused = t.precision == SRUP_PRECISION_INT8_CONVROT && int8 != SRUP_INT8_DEQUANT;
-        const int side = i.kind == SRUP_ADAPTER_COLORIZE ? kMaxTileOut : (std::clamp(i.first_long_side, 16, kMaxTileOut) + 15) / 16 * 16;
+        const bool tiles = i.kind == SRUP_ADAPTER_COLORIZE || i.kind == SRUP_ADAPTER_GUIDED;
+        const int side = tiles ? kMaxTileOut : (std::clamp(i.first_long_side, 16, kMaxTileOut) + 15) / 16 * 16;
         r.device_scratch = std::max(r.device_scratch, adapter_scratch_bytes(fused, side, side));
         r.device_total = r.device_weights + r.device_scratch + r.device_runtime + device_margin_bytes();
         write_struct(out, r);

@@ -304,8 +304,9 @@ namespace srup_app
         {
             plan.region = SourceRegion(source, o.resize);
             plan.input = PreResize(source, o.resize);
-            plan.scale = o.scale;
-            plan.modelOutput = Upscaled(plan.input, o.scale);
+            plan.twice = o.twice;
+            plan.scale = o.twice ? 4 : o.scale;
+            plan.modelOutput = Upscaled(plan.input, o.twice ? 16 : o.scale);
             plan.result = plan.modelOutput;
             return plan;
         }

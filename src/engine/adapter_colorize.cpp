@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "adapter_fields.h"
 #include "adapter_step.h"
 #include "cielab.h"
 #include "parallel.h"
@@ -323,7 +324,10 @@ void adapter_first_size(const AdapterRecipe& r, int width, int height, int& w, i
 void adapter_colorize(Transformer& tr, Vae& vae, const AdapterRecipe& r, const float* rgb, int width, int height,
                       const AdapterColorizeOptions& o, float* ab, AdapterColorizeStats* stats) {
     SRUP_REQUIRE(width > 0 && height > 0, "colorize: empty picture");
-    SRUP_REQUIRE(r.kind == AdapterKind::Colorize, "colorize: the adapter has another recipe");
+    const bool guided = r.kind == AdapterKind::Guided;
+    SRUP_REQUIRE(r.two_passes(), "colorize: the adapter has another recipe");
+    SRUP_REQUIRE(guided ? o.first_ab && o.first_w > 0 && o.first_h > 0 && !o.first_only : !o.first_ab && !o.curve,
+                 "colorize: the first pass's colours go with the recipe \"colorize-guided\", and only with it");
     Stopwatch total;
     AdapterColorizeStats st;
 
@@ -358,25 +362,31 @@ void adapter_colorize(Transformer& tr, Vae& vae, const AdapterRecipe& r, const f
     const bool going_on = held != nullptr;
 
     // 1: the whole picture, small and grey: the model chooses the colours
-    int sw = 0, sh = 0;
-    adapter_first_size(r, width, height, sw, sh);
+    int sw = o.first_w, sh = o.first_h;
+    if (!guided) adapter_first_size(r, width, height, sw, sh);
     const int tile_px = o.first_only ? 0 : adapter_padded(ax.tile) * adapter_padded(ay.tile);
-    AdapterStep step(tr, vae, static_cast<size_t>(std::max(adapter_padded(sw) * adapter_padded(sh), tile_px)));
+    AdapterStep step(tr, vae, static_cast<size_t>(guided ? tile_px : std::max(adapter_padded(sw) * adapter_padded(sh), tile_px)));
     check_cancel(current_cancel());
     Stopwatch part;
     if (!going_on) {
         auto s = std::make_unique<AdapterColorProgress::State>();
         s->adapter = o.adapter, s->width = width, s->height = height, s->fixed_tiles = o.fixed_tiles;
         s->soft_a = Plane(sw, sh), s->soft_b = Plane(sw, sh);
-        const Plane small = reduce(grey, sw, sh, true);
-        std::vector<float> x;
-        x.reserve(small.v.size() * 3);
-        for (int c = 0; c < 3; ++c)
-            x.insert(x.end(), small.v.begin(), small.v.end());
-        SafeTensorsWriter* d = o.dump ? &(*o.dump)["pass1"] : nullptr;
-        step.run(x, sw, sh, r.first_t, d);
-        chroma(x, s->soft_a, s->soft_b);
-        if (d) add_pair(*d, "soft", s->soft_a, s->soft_b);
+        if (guided) {
+            const size_t n = s->soft_a.v.size();
+            std::copy_n(o.first_ab, n, s->soft_a.v.begin());
+            std::copy_n(o.first_ab + n, n, s->soft_b.v.begin());
+        } else {
+            const Plane small = reduce(grey, sw, sh, true);
+            std::vector<float> x;
+            x.reserve(small.v.size() * 3);
+            for (int c = 0; c < 3; ++c)
+                x.insert(x.end(), small.v.begin(), small.v.end());
+            SafeTensorsWriter* d = o.dump ? &(*o.dump)["pass1"] : nullptr;
+            step.run(x, sw, sh, r.first_t, d);
+            chroma(x, s->soft_a, s->soft_b);
+            if (d) add_pair(*d, "soft", s->soft_a, s->soft_b);
+        }
         if (!o.first_only) s->a = Sum(W, H), s->b = Sum(W, H), s->weight = Sum(W, H), s->made.assign(st.tiles, 0);
         held = std::move(s);
     }
@@ -409,6 +419,7 @@ void adapter_colorize(Transformer& tr, Vae& vae, const AdapterRecipe& r, const f
     rows(H, [&](int y) {
         // a neutral grey has Y = its linear value (the matrix's middle row adds up to 1)
         for (int x = 0; x < W; ++x) fy.row(y)[x] = lab_f(srgb_lin(grey.row(y)[x]));
+        for (int x = 0; o.curve && x < W; ++x) fy.row(y)[x] = curve_fy(*o.curve, fy.row(y)[x]);
     });
     grey = Plane();
     std::vector<float> gaps;
