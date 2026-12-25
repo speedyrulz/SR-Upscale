@@ -99,7 +99,7 @@ namespace winrt::SRUpscale::implementation
             return RegisterClassExW(&wc);
         }();
         if (!registered) return;
-        std::wstring const key = srup_single::HomeKey(Ctx().homeDir);
+        std::wstring const key = srup_single::InstanceKey(Ctx().homeDir);
         m_forward = CreateWindowExW(0, srup_single::kForwardClass, key.c_str(), 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!m_forward) return;
         SetWindowLongPtrW(m_forward, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));

@@ -573,6 +573,19 @@
 
                 <StackPanel Grid.Row="1" Padding="16,8,16,12" Spacing="6"
                             BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+                    <!-- Pictures only: videos are always upscaled on this PC (MainWindow.Remote.cpp) -->
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="108" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Uid="UpscaleOnLabel" VerticalAlignment="Center" />
+                        <ComboBox x:Name="UpscaleOnCombo" x:Uid="UpscaleOnCombo" Grid.Column="1" HorizontalAlignment="Stretch"
+                                  SelectionChanged="OnUpscaleOnChanged">
+                            <ComboBoxItem x:Uid="UpscaleOnThisPc" />
+                            <ComboBoxItem x:Uid="UpscaleOnRented" />
+                        </ComboBox>
+                    </Grid>
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -630,6 +643,8 @@
                 </Grid.RowDefinitions>
                 <StackPanel x:Name="MessageArea" Grid.Row="0" Spacing="4" Padding="8,8,8,0">
                     <InfoBar x:Name="ModelBanner" x:Uid="ModelBanner" IsClosable="False" Severity="Informational" />
+                    <!-- Rented GPUs that may still cost money (MainWindow.Remote.cpp) -->
+                    <InfoBar x:Name="RentBar" IsClosable="False" Severity="Warning" />
                     <InfoBar x:Name="MessageBar" IsClosable="True" />
                 </StackPanel>
 

@@ -6,6 +6,7 @@
 
 #include "AppContext.h"
 #include "ImageInfo.h"
+#include "RemoteHost.h"
 #include "SettingsDialog.xaml.h"
 
 #include <microsoft.ui.xaml.window.h>
@@ -68,7 +69,7 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::SetupWindow()
     {
-        Title(Str(L"AppTitle"));
+        Title(RemoteBackend() == RemoteMode::Test ? Str(L"RemoteTestTitle") : Str(L"AppTitle"));
         auto native = this->try_as<::IWindowNative>();
         if (native) native->get_WindowHandle(&m_hwnd);
         Ctx().mainHwnd = m_hwnd;
@@ -81,9 +82,10 @@ namespace winrt::SRUpscale::implementation
             presenter.PreferredMinimumWidth(900);
             presenter.PreferredMinimumHeight(600);
         }
-        m_closingToken = m_appWindow.Closing([this](auto const&, auto const&) {
+        m_closingToken = m_appWindow.Closing([this](auto const&, Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args) {
             RememberPlacement();
             Ctx().Save();
+            RequestClose(args); // not while a rented GPU may cost money (MainWindow.Remote.cpp)
         });
         EmptyHint().Text(Str(L"EmptyHintText"));
         m_extensions = DecodableExtensions();
@@ -229,6 +231,7 @@ namespace winrt::SRUpscale::implementation
         ParallelBox().Value(s.filesInParallel);
         ResizeBackSwitch().IsOn(o.resizeBack);
         SaveAutoSwitch().IsOn(s.saveAutomatically);
+        UpscaleOnCombo().SelectedIndex(s.remote.upscaleOn == UpscaleOn::RentedGpu ? 1 : 0);
         m_loading = false;
         UpdateScaleButtons();
         SyncValueControls();
@@ -893,12 +896,13 @@ namespace winrt::SRUpscale::implementation
         co_return;
     }
 
-    winrt::fire_and_forget MainWindow::OpenSettings(bool downloads, bool video, std::optional<PageGroup> wanted)
+    winrt::fire_and_forget MainWindow::OpenSettings(bool downloads, bool video, std::optional<PageGroup> wanted, bool remote)
     {
         if (m_settingsOpen) co_return;
         m_settingsOpen = true;
         auto strong = get_strong();
         hstring failure;
+        bool newKey = false;
         try
         {
             SRUpscale::SettingsDialog dialog;
@@ -906,9 +910,12 @@ namespace winrt::SRUpscale::implementation
             impl->SetHost(this);
             if (downloads) impl->ShowDownloads(wanted);
             else if (video) impl->ShowVideo();
+            else if (remote) impl->ShowRemote();
+            impl->SetRemoteRun(m_remoteRunning);
             dialog.XamlRoot(Content().XamlRoot());
             dialog.RequestedTheme(RootGrid().RequestedTheme());
             auto result = co_await dialog.ShowAsync();
+            newKey = impl->KeyChanged();
             OutputDebugStringW((L"SRUpscale: settings dialog closed, result " + std::to_wstring(static_cast<int>(result)) + L"\n").c_str());
         }
         catch (hresult_error const& e)
@@ -923,6 +930,12 @@ namespace winrt::SRUpscale::implementation
         OnJobOptionsChanged(); // overlap, the engine choices and the bucket settings make the tiles too
         RecheckVideoSizes();   // the encoder chosen there decides which sizes can be written
         UpdateVideoUi();       // the Videos group names the codec, container and encoder chosen there
+        // Another vast.ai key: what was rented earlier can be looked for with it.
+        if (newKey && !m_closing && !m_remoteRunning && RemoteBackend() != RemoteMode::Refused && RemoteKey() == VastKeyState::Found)
+        {
+            EnsureRemote();
+            LookForLeftovers();
+        }
     }
 
     void MainWindow::OnAcceleratorOpen(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)
@@ -958,6 +971,7 @@ namespace winrt::SRUpscale::implementation
         MessageBar().Severity(severity);
         MessageBar().Message(text);
         MessageBar().Content(nullptr);
+        ToolTipService::SetToolTip(MessageBar(), nullptr); // ShowProblem gives one
         MessageBar().IsOpen(true);
     }
 }

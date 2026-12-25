@@ -486,7 +486,7 @@ namespace winrt::SRUpscale::implementation
         item.kind = ItemKind::Video;
         item.path = name;
         plan.files.push_back(std::move(item));
-        auto added = m_queue.Add(std::move(plan), m_running);
+        auto added = m_queue.Add(std::move(plan), PictureRun());
         if (added.empty()) return;
         m_videoSources[added.front()] = std::move(sources);
         RefreshQueueRows();

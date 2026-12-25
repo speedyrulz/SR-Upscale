@@ -30,6 +30,9 @@ namespace winrt::SRUpscale::implementation
             m_videoEngine->store(nullptr);
             SetTaskbarIdentity(false);
             if (m_running) SetThreadExecutionState(ES_CONTINUOUS);
+            if (m_remoteTimer) m_remoteTimer.Stop();
+            if (m_remotePlanStop) m_remotePlanStop->store(true);
+            m_remote.reset(); // before the engine. No machine is there by now (RequestClose), or it is noted for the next start
             m_composer.reset();
             m_engine.reset();
             m_downloader.reset(); // stops the transfer; its .part stays for the next start
@@ -84,6 +87,7 @@ namespace winrt::SRUpscale::implementation
         DispatcherQueue().TryEnqueue([weak = get_weak()] {
             if (auto self = weak.get()) self->OpenCommandLineFiles();
         });
+        if (!m_closing) SetupRemote(); // whatever became of the engine: destroying a rented GPU needs none
         switch (result)
         {
         case ApiLoad::Ok:

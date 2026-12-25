@@ -652,7 +652,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::EnsurePasses(uint64_t id)
     {
         auto it = m_work.find(id);
-        if (m_closing || m_running || m_videoRunning || m_ejected || !m_engine || m_modelState != ModelState::Loaded ||
+        if (m_closing || m_running || OtherRun() || m_ejected || !m_engine || m_modelState != ModelState::Loaded ||
             !SamePath(m_loadedModel, Ctx().settings.model) || id != m_current || it == m_work.end() || !it->second.job || !it->second.input ||
             it->second.key != JobKey())
             return;
@@ -719,7 +719,7 @@ namespace winrt::SRUpscale::implementation
             }
         StopColoring();
         SyncAfter(); // what the picture shown had of them goes
-        if (!m_running && !m_videoRunning) RunStatusText().Text(Str(L"RunStatusCancelled"));
+        if (!PictureRun() && !m_videoRunning) RunStatusText().Text(Str(L"RunStatusCancelled"));
     }
 
     // The colour step of the picture shown, by itself: with the model loaded and nothing running, as preview tiles, and
@@ -729,7 +729,7 @@ namespace winrt::SRUpscale::implementation
         if (m_closing || m_running) return;
         EnsurePasses(m_current);
         if (!NeedsColoring(m_current) || NeedsPass(m_current)) return EnsureOverlay(m_current); // the pass comes back here
-        if (m_videoRunning || m_ejected || !m_engine || m_modelState != ModelState::Loaded || !SamePath(m_loadedModel, Ctx().settings.model) ||
+        if (OtherRun() || m_ejected || !m_engine || m_modelState != ModelState::Loaded || !SamePath(m_loadedModel, Ctx().settings.model) ||
             !CanSaveCurrent())
             return;
         std::string const key = ColorKey(m_current, SelectedAdapter()->info.id);
@@ -761,7 +761,7 @@ namespace winrt::SRUpscale::implementation
         ColorRestoreMode const mode = OptionsFor(id).colorRestore;
         QueueItem const* item = m_queue.Find(id);
         auto it = m_work.find(id);
-        if (m_closing || m_videoRunning || m_ejected || !m_engine || m_modelState != ModelState::Loaded || !SamePath(m_loadedModel, Ctx().settings.model) ||
+        if (m_closing || OtherRun() || m_ejected || !m_engine || m_modelState != ModelState::Loaded || !SamePath(m_loadedModel, Ctx().settings.model) ||
             !adapter || mode == ColorRestoreMode::Never || id != m_current || !item || item->viewOnly || item->kind != ItemKind::Picture || it == m_work.end())
             return;
         ItemWork& w = it->second;
@@ -943,7 +943,7 @@ namespace winrt::SRUpscale::implementation
             step();
             return;
         }
-        if (!m_running) RunStatusText().Text(Str(L"RunStatusLoading"));
+        if (!PictureRun()) RunStatusText().Text(Str(L"RunStatusLoading"));
         LoadSelectedModel([this, id, then, step](bool ok) {
             if (ok && (NeedsPass(id) || NeedsColoring(id)))
             {
@@ -972,7 +972,7 @@ namespace winrt::SRUpscale::implementation
             UpdateRunProgress();
             return;
         }
-        if (m_videoRunning) return;
+        if (OtherRun()) return;
         ColorRun const* c = m_colorings.empty() ? nullptr : m_colorings.front().get();
         QueueItem const* item = c ? m_queue.Find(c->item) : nullptr;
         RunProgress().IsIndeterminate(false);

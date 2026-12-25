@@ -58,7 +58,8 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/RemoteSession.cpp
     ${SRUP_ROOT}/src/app/RemoteRun.cpp
     ${SRUP_ROOT}/src/app/SshLink.cpp
-    ${SRUP_ROOT}/src/app/RemotePlan.cpp)
+    ${SRUP_ROOT}/src/app/RemotePlan.cpp
+    ${SRUP_ROOT}/src/app/RemoteFake.cpp)
 target_include_directories(srup_unit_cpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SRUP_ROOT}/include ${SRUP_ROOT}/src/engine
                                                  ${SRUP_ROOT}/src/app)
 file(TO_CMAKE_PATH "${SRUP_ROOT}/src/app/Strings/en-US/Resources.resw" SRUP_RESOURCES_RESW) # test_cpu_remoteplan.cpp

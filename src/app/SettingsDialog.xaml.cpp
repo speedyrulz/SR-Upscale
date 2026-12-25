@@ -9,12 +9,16 @@
 #include "MemoryCheck.h"
 #include "ModuleVideo.h"
 #include "Pickers.h"
+#include "RemoteHost.h"
+#include "RemotePlan.h"
 #include "SendTo.h"
 #include "CrashLog.h"
+#include "VastWin.h"
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -35,6 +39,12 @@ namespace winrt::SRUpscale::implementation
         CloseButtonText(Str(L"SettingsClose"));
         LoadFromSettings();
         LoadAbout();
+        Closed([weak = get_weak()](auto const&, auto const&) {
+            auto self = weak.get();
+            if (!self) return;
+            self->StopKeyTest();
+            self->RemoteKeyBox().Password(L"");
+        });
     }
 
     HWND SettingsDialog::OwnerWindow() { return Ctx().mainHwnd; }
@@ -47,6 +57,7 @@ namespace winrt::SRUpscale::implementation
         OutputPanel().Visibility(tag == L"output" ? Visibility::Visible : Visibility::Collapsed);
         VideoPanel().Visibility(tag == L"video" ? Visibility::Visible : Visibility::Collapsed);
         EnginePanel().Visibility(tag == L"engine" ? Visibility::Visible : Visibility::Collapsed);
+        RemotePanel().Visibility(tag == L"remote" ? Visibility::Visible : Visibility::Collapsed);
         AdvancedPanel().Visibility(tag == L"advanced" ? Visibility::Visible : Visibility::Collapsed);
         AboutPanel().Visibility(tag == L"about" ? Visibility::Visible : Visibility::Collapsed);
     }
@@ -88,10 +99,17 @@ namespace winrt::SRUpscale::implementation
         TooSmallCombo().SelectedIndex(static_cast<int32_t>(b.tooSmall));
         FaithfulCombo().SelectedIndex(static_cast<int32_t>(b.faithful));
         DetailSlider().Value(b.slider);
+        RemotePerHourBox().NumberFormatter(MakeValueFormatter(2));
+        RemotePerHourBox().Value(s.remote.maxPerHour);
+        RemotePerRunBox().NumberFormatter(MakeValueFormatter(2));
+        RemotePerRunBox().Value(s.remote.maxPerRun);
+        RemoteIgnoredBrowse().Content(box_value(Str(L"ModelsFolderBrowse/Content"))); // not its x:Uid: that names the models folder
         m_loading = false;
         UpdateOutputUi();
         UpdateVideoUi();
         UpdateMinimumTiers();
+        UpdateRemoteKeyUi();
+        UpdateRemoteIgnored();
     }
 
     // ---- models ------------------------------------------------------------------------------------------------
@@ -285,6 +303,19 @@ namespace winrt::SRUpscale::implementation
             if (!self) return;
             self->SectionBar().SelectedItem(self->VideoSectionItem());
             self->VideoCodecCombo().Focus(FocusState::Programmatic);
+        });
+    }
+
+    void SettingsDialog::ShowRemote()
+    {
+        ModelsSectionItem().IsSelected(false);
+        RemoteSectionItem().IsSelected(true);
+        SectionBar().SelectedItem(RemoteSectionItem());
+        Opened([weak = get_weak()](auto const&, auto const&) {
+            auto self = weak.get();
+            if (!self) return;
+            self->SectionBar().SelectedItem(self->RemoteSectionItem());
+            self->RemoteKeyBox().Focus(FocusState::Programmatic);
         });
     }
 
@@ -1020,6 +1051,265 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         Ctx().settings.earlierVersions = std::clamp(static_cast<int32_t>(std::lround(v)), 0, 20);
+    }
+
+    // ---- rented GPU ----------------------------------------------------------------------------------------------
+
+    namespace
+    {
+        void WipeKey(std::string& key)
+        {
+            SecureZeroMemory(key.data(), key.size());
+            key.clear();
+        }
+
+        // The key test's trouble in the words a run has for the same one.
+        RunError KeyTestError(VastError::Kind kind)
+        {
+            switch (kind)
+            {
+            case VastError::Kind::Cancelled: return RunError::Cancelled;
+            case VastError::Kind::BadRequest: return RunError::BadRequest;
+            case VastError::Kind::Network: return RunError::Network;
+            case VastError::Kind::Busy: return RunError::Busy;
+            case VastError::Kind::KeyRejected: return RunError::KeyRejected;
+            case VastError::Kind::NoCredit: return RunError::NoCredit;
+            case VastError::Kind::NotFound: return RunError::NotFound;
+            case VastError::Kind::Rejected: return RunError::VastRejected;
+            case VastError::Kind::Server: return RunError::VastServer;
+            case VastError::Kind::BadReply: return RunError::VastBadReply;
+            default: return RunError::Internal; // the test reads the account only: no other kind comes of it
+            }
+        }
+    }
+
+    void SettingsDialog::SetRemoteRun(bool on)
+    {
+        m_remoteRun = on;
+        UpdateRemoteKeyUi();
+    }
+
+    // What may be done with the key now. Without it a rented machine cannot be destroyed, and with a key of another account
+    // the machine is not in the list, counts as gone and is forgotten although it runs. So a run keeps the key as it is, and
+    // while a rental is noted it cannot be removed, and a new one is saved only on a second click.
+    bool SettingsDialog::UpdateRemoteKeyUi()
+    {
+        RemoteMode const mode = RemoteBackend();
+        bool const real = mode == RemoteMode::Real; // else the stored key is left alone
+        bool const rentals = RemoteJournalHasRentals();
+        RemoteKeyBox().IsEnabled(real);
+        RemoteKeyBox().PlaceholderText(Str(mode == RemoteMode::Test          ? L"RemoteTestKey"
+                                           : RemoteKey() == VastKeyState::Found ? L"RemoteKeySaved"
+                                                                                : L"RemoteKeyNone"));
+        RemoteKeySaveButton().IsEnabled(real && !m_remoteRun);
+        RemoteKeyTestButton().IsEnabled(mode != RemoteMode::Refused && !m_testStop);
+        RemoteKeyRemoveButton().IsEnabled(real && !m_remoteRun && !rentals);
+        wchar_t const* const warning = mode == RemoteMode::Refused ? L"RemoteBackendUnknown"
+                                       : m_remoteRun               ? L"RemoteKeyInUse"
+                                       : rentals                   ? L"RemoteKeySameAccount"
+                                                                   : nullptr;
+        RemoteKeyWarning().Text(warning ? Str(warning) : hstring());
+        RemoteKeyWarning().Visibility(warning ? Visibility::Visible : Visibility::Collapsed);
+        return rentals;
+    }
+
+    // The line about the key; vast.ai's or the system's own words only in its tooltip, after the line.
+    void SettingsDialog::ShowKeyResult(hstring const& text, hstring const& details)
+    {
+        RemoteKeyResult().Text(text);
+        RemoteKeyResult().Visibility(text.empty() ? Visibility::Collapsed : Visibility::Visible);
+        ToolTipService::SetToolTip(RemoteKeyResult(), details.empty() ? IInspectable{nullptr} : box_value(std::wstring(text) + L"\n" + std::wstring(details)));
+    }
+
+    void SettingsDialog::StopKeyTest()
+    {
+        if (!m_testStop) return;
+        *m_testStop = true;
+        m_testStop = nullptr;
+        RemoteKeyTestButton().IsEnabled(true);
+    }
+
+    void SettingsDialog::OnRemoteKeySave(IInspectable const&, RoutedEventArgs const&)
+    {
+        bool const rentals = UpdateRemoteKeyUi();
+        if (RemoteBackend() != RemoteMode::Real || m_remoteRun) return;
+        std::string key = to_string(RemoteKeyBox().Password());
+        if (!CleanVastKey(key))
+        {
+            WipeKey(key);
+            StopKeyTest();
+            ShowKeyResult(Str(L"RemoteKeyWrong"));
+            return;
+        }
+        if (rentals && !m_saveArmed)
+        {
+            WipeKey(key);
+            m_saveArmed = true;
+            RemoteKeySaveButton().Content(box_value(Str(L"RemoteKeySaveAnyway")));
+            return;
+        }
+        uint32_t const error = SaveVastKey(key);
+        WipeKey(key);
+        StopKeyTest(); // it may be testing the key that was saved before
+        if (error)
+        {
+            ShowKeyResult(error == ERROR_INVALID_PARAMETER ? Str(L"RemoteKeyWrong") : StrF(L"RemoteKeyNotSaved", {SystemErrorText(error)}));
+            return;
+        }
+        m_keyChanged = true;
+        m_saveArmed = false;
+        RemoteKeySaveButton().Content(box_value(Str(L"RemoteKeySaveButton/Content")));
+        RemoteKeyBox().Password(L"");
+        ShowKeyResult({});
+        UpdateRemoteKeyUi();
+    }
+
+    // Tests the key in the box, or with an empty box the saved one.
+    void SettingsDialog::OnRemoteKeyTest(IInspectable const&, RoutedEventArgs const&)
+    {
+        UpdateRemoteKeyUi();
+        if (RemoteBackend() == RemoteMode::Refused) return;
+        std::string key = to_string(RemoteKeyBox().Password());
+        if (key.empty())
+        {
+            if (VastKeyState const stored = RemoteKey(); stored != VastKeyState::Found)
+            {
+                ShowKeyResult(Str(stored == VastKeyState::None ? ErrorTextId(RunError::NoKey) : std::wstring_view(L"RemoteKeyUnreadable")));
+                return;
+            }
+        }
+        else if (!CleanVastKey(key))
+        {
+            WipeKey(key);
+            ShowKeyResult(Str(L"RemoteKeyWrong"));
+            return;
+        }
+        StopKeyTest();
+        m_testStop = std::make_shared<std::atomic<bool>>(false);
+        RemoteKeyTestButton().IsEnabled(false);
+        ShowKeyResult(Str(L"RemoteKeyTesting"));
+        TestKeyAsync(key, m_testStop);
+        WipeKey(key);
+    }
+
+    // The test blocks for up to half a minute, so it runs on another thread. `stop` ends it, and a stopped test says nothing.
+    fire_and_forget SettingsDialog::TestKeyAsync(std::string key, std::shared_ptr<std::atomic<bool>> stop)
+    {
+        auto weak = get_weak();
+        auto dispatcher = DispatcherQueue();
+        co_await resume_background();
+        std::optional<RemoteKeyTest> test;
+        try
+        {
+            test = TestRemoteKey(key, VastStop(*stop));
+        }
+        catch (...)
+        {
+        }
+        WipeKey(key);
+        dispatcher.TryEnqueue([weak, stop, test] {
+            auto self = weak.get();
+            if (!self || *stop) return;
+            self->StopKeyTest(); // it is over: the button again
+            if (!test) self->ShowKeyResult(Str(ErrorTextId(RunError::Internal)));
+            else if (test->error) self->ShowKeyResult(Str(ErrorTextId(KeyTestError(test->error.kind))), to_hstring(test->error.text));
+            else if (test->account.canPay == false) self->ShowKeyResult(Str(L"RemoteKeyCannotPay"));
+            else if (test->account.credit) self->ShowKeyResult(StrF(L"RemoteKeyWorks", {Money(*test->account.credit)}));
+            else self->ShowKeyResult(Str(L"RemoteKeyWorksOnly"));
+        });
+    }
+
+    void SettingsDialog::OnRemoteKeyRemove(IInspectable const&, RoutedEventArgs const&)
+    {
+        bool const rentals = UpdateRemoteKeyUi();
+        if (RemoteBackend() != RemoteMode::Real || m_remoteRun || rentals) return;
+        StopKeyTest();
+        if (DeleteVastKey()) ShowKeyResult({});
+        else ShowKeyResult(hstring(SystemErrorText(GetLastError())));
+        UpdateRemoteKeyUi();
+    }
+
+    void SettingsDialog::OnRemotePerHourChanged(NumberBox const& box, NumberBoxValueChangedEventArgs const& e)
+    {
+        if (m_loading) return;
+        double const v = e.NewValue();
+        if (!std::isfinite(v))
+        {
+            box.Value(Ctx().settings.remote.maxPerHour);
+            return;
+        }
+        Ctx().settings.remote.maxPerHour = std::clamp(v, 0.05, 10.0); // the range of Settings.cpp
+    }
+
+    void SettingsDialog::OnRemotePerRunChanged(NumberBox const& box, NumberBoxValueChangedEventArgs const& e)
+    {
+        if (m_loading) return;
+        double const v = e.NewValue();
+        if (!std::isfinite(v))
+        {
+            box.Value(Ctx().settings.remote.maxPerRun);
+            return;
+        }
+        Ctx().settings.remote.maxPerRun = std::clamp(v, 0.1, 100.0); // the range of Settings.cpp
+    }
+
+    // The path of the ignored list, and under it how many numbers it holds, read on another thread.
+    void SettingsDialog::UpdateRemoteIgnored()
+    {
+        std::wstring const& file = Ctx().settings.remote.ignoredFile;
+        RemoteIgnoredBox().Text(file);
+        RemoteIgnoredClear().IsEnabled(!file.empty());
+        ++m_ignoredRead;
+        ToolTipService::SetToolTip(RemoteIgnoredNote(), IInspectable{nullptr});
+        RemoteIgnoredNote().Text(file.empty() ? Str(L"RemoteIgnoredNote/Text") : hstring());
+        if (!file.empty()) CountIgnored(LimitsOf(Ctx().settings.remote), m_ignoredRead);
+    }
+
+    fire_and_forget SettingsDialog::CountIgnored(VastLimits limits, int read)
+    {
+        auto weak = get_weak();
+        auto dispatcher = DispatcherQueue();
+        co_await resume_background();
+        std::vector<uint64_t> ids;
+        VastError error;
+        try
+        {
+            error = LoadVastIgnored(limits, ids);
+        }
+        catch (...)
+        {
+            error.kind = VastError::Kind::IgnoredList;
+        }
+        dispatcher.TryEnqueue([weak, read, error, count = ids.size()] {
+            auto self = weak.get();
+            if (!self || read != self->m_ignoredRead) return;
+            if (error)
+            {
+                hstring const text = Str(ErrorTextId(RunError::IgnoredList));
+                self->RemoteIgnoredNote().Text(text);
+                ToolTipService::SetToolTip(self->RemoteIgnoredNote(), box_value(std::wstring(text) + L"\n" + std::wstring(to_hstring(error.text))));
+            }
+            else self->RemoteIgnoredNote().Text(StrF(L"RemoteIgnoredCount", {std::to_wstring(count)}));
+        });
+    }
+
+    Windows::Foundation::IAsyncAction SettingsDialog::OnBrowseRemoteIgnored(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto strong = get_strong();
+        std::wstring const start = fs::path(Ctx().settings.remote.ignoredFile).parent_path().wstring();
+        auto const files = PickOpenFiles(OwnerWindow(), std::wstring(Str(L"RemoteIgnoredHeader/Header")), {}, start, false); // any file
+        if (!files.empty())
+        {
+            Ctx().settings.remote.ignoredFile = files.front();
+            UpdateRemoteIgnored();
+        }
+        co_return;
+    }
+
+    void SettingsDialog::OnClearRemoteIgnored(IInspectable const&, RoutedEventArgs const&)
+    {
+        Ctx().settings.remote.ignoredFile.clear();
+        UpdateRemoteIgnored();
     }
 
     // ---- graphics cards ----------------------------------------------------------------------------------------

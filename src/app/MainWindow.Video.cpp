@@ -436,7 +436,7 @@ namespace winrt::SRUpscale::implementation
     // The videos one at a time, `prefer` first when it is one of them. `keepMessage`: the message shown stays.
     void MainWindow::StartVideoRun(uint64_t prefer, bool keepMessage)
     {
-        if (m_running || !m_videoBackend) return;
+        if (PictureRun() || m_remoteAsking || !m_videoBackend) return;
         if (!m_videoRunning)
         {
             m_videoRunning = true;
@@ -823,9 +823,9 @@ namespace winrt::SRUpscale::implementation
     {
         QueueItem const* item = m_queue.Find(id);
         if (!item || item->kind != ItemKind::Video || item->state != ItemState::Paused) return;
-        if (m_running)
+        if (PictureRun())
         {
-            ShowMessage(Str(L"VideoAfterPictures"), InfoBarSeverity::Informational);
+            ShowMessage(Str(m_remoteRunning ? L"RemoteVideoLater" : L"VideoAfterPictures"), InfoBarSeverity::Informational);
             return;
         }
         if (m_videoJob && m_videoItem != id && m_videoJob->State() == VideoJobState::Running)

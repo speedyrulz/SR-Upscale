@@ -80,7 +80,7 @@ namespace winrt::SRUpscale::implementation
         item.path = withOriginal ? d.original : d.path;
         AddPlan plan;
         plan.files.push_back(item);
-        bool const replacing = !m_running && (!append || m_queue.Items().empty());
+        bool const replacing = !PictureRun() && !AnyRentedKept() && (!append || m_queue.Items().empty());
         if (replacing)
         {
             StopPreview();
@@ -100,7 +100,7 @@ namespace winrt::SRUpscale::implementation
             uint64_t const id = queued->id;
             ShowItem(id);
             UpdateRunEstimate();
-            if (m_running) return;
+            if (PictureRun()) return;
             std::wstring const name = FileNameOnly(d.path);
             if (d.state == SRUP_RECORD_NEWER || !d.parsed)
             {
@@ -136,7 +136,7 @@ namespace winrt::SRUpscale::implementation
         if (!replacing)
         {
             // Settings do not change under a running job, nor under the files already queued: the message offers them.
-            ShowMessageActions(StrF(m_running ? L"MsgResultDuringRun" : L"MsgResultJoined", {name}), InfoBarSeverity::Informational,
+            ShowMessageActions(StrF(PictureRun() ? L"MsgResultDuringRun" : L"MsgResultJoined", {name}), InfoBarSeverity::Informational,
                                {{Str(L"ApplySettingsButton"), [this, id] { ApplyDroppedSettings(id); }}, {Str(L"UseAsSourceButton"), [this, id] { UseAsSource(id); }}});
             LoadForFiles();
             return;
@@ -149,7 +149,7 @@ namespace winrt::SRUpscale::implementation
     {
         auto found = m_dropped.find(id);
         if (found == m_dropped.end() || !found->second.parsed) return;
-        if (m_running)
+        if (PictureRun())
         {
             ShowMessage(Str(L"MsgRestoreAfterRun"), InfoBarSeverity::Informational);
             return;
@@ -278,7 +278,7 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::UndoRestore()
     {
-        if (!m_restoreUndo || m_running) return;
+        if (!m_restoreUndo || PictureRun()) return;
         ApplyStep(*std::exchange(m_restoreUndo, std::nullopt));
         MessageBar().IsOpen(false);
     }
@@ -287,7 +287,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::UseAsSource(uint64_t id)
     {
         auto found = m_dropped.find(id);
-        if (found == m_dropped.end()) return;
+        if (found == m_dropped.end() || m_remoteItems.count(id)) return; // not while the picture is in a run on a rented GPU
         std::wstring const resultPath = found->second.path;
         m_dropped.erase(found);
         QueueItem* item = m_queue.Find(id);

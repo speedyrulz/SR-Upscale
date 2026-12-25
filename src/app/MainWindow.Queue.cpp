@@ -75,7 +75,7 @@ namespace winrt::SRUpscale::implementation
     {
         if (!e.DataView().Contains(StandardDataFormats::StorageItems())) return;
         e.AcceptedOperation(DataPackageOperation::Copy);
-        e.DragUIOverride().Caption(Str(m_running ? L"DropCaptionAdd" : L"DropCaptionOpen"));
+        e.DragUIOverride().Caption(Str(PictureRun() ? L"DropCaptionAdd" : L"DropCaptionOpen"));
         e.Handled(true);
     }
 
@@ -132,7 +132,7 @@ namespace winrt::SRUpscale::implementation
     fire_and_forget MainWindow::AddPaths(std::vector<std::wstring> paths, bool append)
     {
         if (paths.empty()) co_return;
-        append = append || m_running;
+        append = append || PictureRun();
         if (append && m_scanning)
         {
             m_addsWaiting.push_back(std::move(paths));
@@ -224,7 +224,7 @@ namespace winrt::SRUpscale::implementation
         if (!plan.copies.empty())
             m_scanNote = plan.copies.size() == 1 ? std::wstring(StrF(L"StatusCopyLeftOut", {FileName(plan.copies.front())}))
                                                  : std::wstring(StrF(L"StatusCopiesLeftOut", {std::to_wstring(plan.copies.size())}));
-        bool const replacing = !m_running && !append;
+        bool const replacing = !PictureRun() && !append && !AnyRentedKept(); // paid results that are not saved stay
         auto added = m_queue.Add(std::move(plan), !replacing);
         for (uint64_t id : added)
             if (QueueItem* item = m_queue.Find(id); item && m_pastedPaths.count(item->path)) item->pasted = true;
@@ -245,6 +245,7 @@ namespace winrt::SRUpscale::implementation
         UpdateQueueSummary();
         UpdateRunEstimate();
         LoadForFiles();
+        if (m_remoteRunning) JoinRemote(added);
     }
 
     void MainWindow::OnIncludeSkippedClick(IInspectable const&, RoutedEventArgs const&)
@@ -254,6 +255,7 @@ namespace winrt::SRUpscale::implementation
         if (m_current == 0 && !added.empty()) ShowItem(added.front());
         UpdateQueueSummary();
         LoadForFiles();
+        if (m_remoteRunning) JoinRemote(added);
     }
 
     // ---- the queue list ----------------------------------------------------------------------------------------
@@ -263,6 +265,21 @@ namespace winrt::SRUpscale::implementation
         if (item.viewOnly) return Str(L"QueueStateResult");
         if (item.kind == ItemKind::Video)
             if (hstring video = VideoStateText(item); !video.empty()) return video;
+        if (auto const remote = m_remoteItems.find(item.id);
+            remote != m_remoteItems.end() && (item.state == ItemState::Waiting || item.state == ItemState::Running))
+        {
+            RemoteItem const& r = remote->second; // on the rented GPU, or on its way (MainWindow.Remote.cpp)
+            std::wstring const percent = std::to_wstring(r.total > 0 ? std::clamp<int64_t>(r.done * 100 / r.total, 0, 100) : 0);
+            switch (r.stage)
+            {
+            case RemoteItem::Stage::Waiting: return Str(L"QueueStateWaiting");
+            case RemoteItem::Stage::Uploading: return StrF(L"RemoteRowUploading", {percent});
+            case RemoteItem::Stage::Queued: return Str(L"RemoteRowQueued");
+            case RemoteItem::Stage::Running: return StrF(L"QueueStateTile", {std::to_wstring(r.done), std::to_wstring(r.total)});
+            case RemoteItem::Stage::Downloading: return StrF(L"RemoteRowDownloading", {percent});
+            case RemoteItem::Stage::Importing: return Str(L"QueueStateSaving");
+            }
+        }
         switch (item.state)
         {
         case ItemState::Waiting: return Str(L"QueueStateWaiting");
@@ -485,7 +502,9 @@ namespace winrt::SRUpscale::implementation
     {
         auto items = sender.as<MenuFlyout>().Items();
         QueueItem* item = m_queue.Find(m_menuItemId);
-        auto busy = [](QueueItem const& q) {
+        auto busy = [this](QueueItem const& q) {
+            // One on a rented GPU can be taken out of the run until its result is here (RemoteLetsGo).
+            if (auto const r = m_remoteItems.find(q.id); r != m_remoteItems.end()) return r->second.stage == RemoteItem::Stage::Importing;
             return q.state == ItemState::Decoding || q.state == ItemState::Running || q.state == ItemState::Saving;
         };
         items.GetAt(0).as<MenuFlyoutItem>().IsEnabled(item && item->state == ItemState::Saved && !item->outputPath.empty());
@@ -523,7 +542,7 @@ namespace winrt::SRUpscale::implementation
         std::vector<uint64_t> ids;
         for (auto const& item : m_queue.Items()) ids.push_back(item.id);
         for (uint64_t id : ids)
-            if (m_queue.Remove(id))
+            if (RemoteLetsGo(id) && m_queue.Remove(id))
             {
                 m_pipeline.Removed(id);
                 m_sizeById.erase(id);
@@ -547,6 +566,7 @@ namespace winrt::SRUpscale::implementation
         auto it = std::find_if(items.begin(), items.end(), [&](QueueItem const& q) { return q.id == id; });
         if (it == items.end()) return;
         size_t const index = static_cast<size_t>(it - items.begin());
+        if (!RemoteLetsGo(id)) return;   // its result has come from the rented GPU and is being saved
         if (!m_queue.Remove(id)) return; // a file in progress stays until it finishes or is cancelled
         m_pipeline.Removed(id);
         m_sizeById.erase(id);

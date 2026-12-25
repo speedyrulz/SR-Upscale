@@ -45,7 +45,7 @@ namespace winrt::SRUpscale::implementation
         // One window per copy (SingleInstance.h); the launcher hands files over before it starts this exe, this covers a
         // direct start and two starts at the same moment. The first start holds the mutex for its lifetime (the handle is
         // never closed); a later one waits up to 5 s for the first one's window, hands it the files and ends.
-        std::wstring const key = srup_single::HomeKey(srup_app::Ctx().homeDir);
+        std::wstring const key = srup_single::InstanceKey(srup_app::Ctx().homeDir);
         HANDLE const instance = CreateMutexW(nullptr, FALSE, srup_single::MutexName(key).c_str());
         bool const another = instance && GetLastError() == ERROR_ALREADY_EXISTS;
         if (another)

@@ -66,6 +66,11 @@ TEST(single_instance_keys_are_per_copy)
     CHECK(HomeKey(L"D:\\") == L"d:\\");
     CHECK(MutexName(HomeKey(L"C:\\A")) == MutexName(HomeKey(L"c:\\a\\")));
     CHECK(MutexName(HomeKey(L"C:\\A")) != MutexName(HomeKey(L"C:\\B")));
+    // A test of the rented GPU has a window of its own.
+    CHECK(InstanceKey(L"C:\\A") == HomeKey(L"C:\\A"));
+    SetEnvironmentVariableW(L"SRUP_REMOTE_BACKEND", L"fake");
+    CHECK(InstanceKey(L"C:\\A") != HomeKey(L"C:\\A") && InstanceKey(L"C:\\A") == InstanceKey(L"c:\\a\\"));
+    SetEnvironmentVariableW(L"SRUP_REMOTE_BACKEND", nullptr);
     CHECK(MutexName(L"x").rfind(L"Local\\SRUpscale.", 0) == 0);
 }
 
