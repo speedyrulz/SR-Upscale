@@ -563,7 +563,7 @@ TEST(plan_close_while_a_question_is_open)
     }
     RemoteClose c = Trying();
     CHECK(c.Changed(Gone()) == CloseStep::Shutdown); // the machine went while the question was open
-    CHECK(c.GiveUp() == CloseStep::Wait);             // the answer comes too late
+    CHECK(c.GiveUp(Facts(Unconfirmed())) == CloseStep::Wait);             // the answer comes too late
     CHECK(c.LoseUnsaved() == CloseStep::Wait);
     c.Stay();
     c.Agreed();
@@ -571,16 +571,28 @@ TEST(plan_close_while_a_question_is_open)
 
     c = Trying();
     CHECK(c.Changed(Gone(true)) == CloseStep::AskUnsaved);
-    CHECK(c.GiveUp() == CloseStep::Wait && c.Closing());
+    CHECK(c.GiveUp(Facts(Unconfirmed())) == CloseStep::Wait && c.Closing());
+
+    // Results in memory, or on their way there, are asked for before the window lets go of the machine.
+    for (CloseFacts const& f : {Facts(Unconfirmed(), false, true), Facts(Unconfirmed(), true)})
+    {
+        c = Trying();
+        CHECK(c.GiveUp(f) == CloseStep::AskUnsaved && c.Closing());
+        CHECK(c.LoseUnsaved() == CloseStep::Shutdown);
+        c = Trying();
+        CHECK(c.GiveUp(f) == CloseStep::AskUnsaved);
+        c.Stay();
+        CHECK(!c.Closing() && c.Requested(f) == CloseStep::AskGiveUp);
+    }
 
     c = Trying();
     CHECK(c.LoseUnsaved() == CloseStep::Wait);
-    CHECK(c.GiveUp() == CloseStep::Shutdown);
+    CHECK(c.GiveUp(Facts(Unconfirmed())) == CloseStep::Shutdown);
 
     c = Trying();
     c.Stay();
     CHECK(!c.Closing());
-    CHECK(c.GiveUp() == CloseStep::Wait);
+    CHECK(c.GiveUp(Facts(Unconfirmed())) == CloseStep::Wait);
     CHECK(c.Changed(Gone()) == CloseStep::Wait); // the app stays open
     CHECK(c.Requested(Facts(Unconfirmed())) == CloseStep::AskGiveUp);
 
@@ -588,7 +600,7 @@ TEST(plan_close_while_a_question_is_open)
     CHECK(c.Changed(Gone(true)) == CloseStep::Wait);
     CHECK(c.Changed(Gone()) == CloseStep::Wait);
     CHECK(c.Requested(Gone(true)) == CloseStep::Wait);
-    CHECK(c.GiveUp() == CloseStep::Wait);
+    CHECK(c.GiveUp(Facts(Unconfirmed())) == CloseStep::Wait);
     CHECK(c.LoseUnsaved() == CloseStep::Shutdown);
     c = Leaving();
     c.Stay();
@@ -602,7 +614,7 @@ TEST(plan_close_after_the_shutdown)
     CHECK(c.Changed(Gone()) == CloseStep::Wait && c.Closing()); // Shutdown has not returned
     CHECK(c.Requested(Facts(Unconfirmed(), false, false, true)) == CloseStep::Wait);
     c.Stay();
-    CHECK(c.GiveUp() == CloseStep::Wait && c.Closing());
+    CHECK(c.GiveUp(Facts(Unconfirmed())) == CloseStep::Wait && c.Closing());
     c.ShutDown();
     CHECK(c.Changed(Facts(RunState{}, true)) == CloseStep::Wait && c.Closing()); // results that arrived are written
     CHECK(c.Changed(Facts(Unconfirmed(), true)) == CloseStep::Wait);
@@ -616,4 +628,26 @@ TEST(plan_close_after_the_shutdown)
     early.Agreed();
     CHECK(early.Changed(Gone()) == CloseStep::Shutdown);
     CHECK(early.Changed(Gone()) == CloseStep::Wait);
+}
+
+TEST(plan_exif_chunks)
+{
+    auto const has = [](std::string const& bytes) {
+        std::istringstream file(bytes);
+        return HasExifChunk(file);
+    };
+    auto const png = [](std::string const& type, std::string const& data) {
+        return std::string(3, '\0') + char(data.size()) + type + data + "crc!";
+    };
+    auto const webp = [](std::string const& type, std::string const& data) {
+        return type + char(data.size()) + std::string(3, '\0') + data + std::string(data.size() & 1, '\0');
+    };
+    std::string const p = "\x89PNG\r\n\x1a\n", w = "RIFF1234WEBP";
+    CHECK(has(p + png("IHDR", "1234567890123") + png("eXIf", "MM")));
+    CHECK(has(p + png("IDAT", "123") + png("eXIf", "MM"))); // also behind the pixels
+    CHECK(!has(p + png("IHDR", "1234567890123") + png("IDAT", "eXIf") + png("IEND", "")));
+    CHECK(has(w + webp("VP8X", "1234567890") + webp("VP8 ", "123") + webp("EXIF", "MM"))); // an odd size is filled up
+    CHECK(!has(w + webp("VP8 ", "EXIF")));
+    CHECK(!has("") && !has(p) && !has(p + "abc") && !has("RIFF1234WAVE" + webp("EXIF", "MM")) && !has("\xFF\xD8\xFF\xE1 Exif eXIf"));
+    CHECK(!has(p + "\xFF\xFF\xFF\xFF" + "IDAT12")); // cut off
 }

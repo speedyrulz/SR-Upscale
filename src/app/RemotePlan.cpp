@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <istream>
 
 namespace srup_app
 {
@@ -288,6 +290,24 @@ namespace srup_app
                });
     }
 
+    bool HasExifChunk(std::istream& file)
+    {
+        unsigned char b[12];
+        auto const read = [&](size_t n) { return static_cast<bool>(file.read(reinterpret_cast<char*>(b), static_cast<std::streamsize>(n))); };
+        if (!read(8)) return false;
+        bool const png = !std::memcmp(b, "\x89PNG\r\n\x1a\n", 8);
+        if (!png && (std::memcmp(b, "RIFF", 4) || !read(4) || std::memcmp(b, "WEBP", 4))) return false;
+        while (read(8))
+        {
+            // PNG: size, type, data, checksum. WebP: type, size, data to an even length.
+            if (!std::memcmp(png ? b + 4 : b, png ? "eXIf" : "EXIF", 4)) return true;
+            uint32_t const size = png ? uint32_t{b[0]} << 24 | uint32_t{b[1]} << 16 | uint32_t{b[2]} << 8 | b[3]
+                                      : uint32_t{b[7]} << 24 | uint32_t{b[6]} << 16 | uint32_t{b[5]} << 8 | b[4];
+            if (!file.seekg(png ? std::streamoff{size} + 4 : std::streamoff{size} + (size & 1), std::ios::cur)) return false;
+        }
+        return false;
+    }
+
     // ---- closing the window --------------------------------------------------------------------------------------
 
     CloseFacts FactsOf(RunState const& s, bool writing, bool unsaved, bool late)
@@ -343,7 +363,12 @@ namespace srup_app
         if (m_state == State::Open) m_state = State::Stopping;
     }
 
-    CloseStep RemoteClose::GiveUp() { return m_state == State::Trying ? Shut() : CloseStep::Wait; }
+    // Before Shutdown, which is final: after it "Keep open" could not be kept.
+    CloseStep RemoteClose::GiveUp(CloseFacts const& f)
+    {
+        if (m_state != State::Trying) return CloseStep::Wait;
+        return f.unsaved || f.writing ? AskForUnsaved() : Shut();
+    }
 
     CloseStep RemoteClose::LoseUnsaved() { return m_state == State::Leaving ? Shut() : CloseStep::Wait; }
 

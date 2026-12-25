@@ -13,6 +13,8 @@
 #include "VastWin.h"
 
 #include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <utility>
 
 using namespace winrt;
@@ -379,7 +381,14 @@ namespace winrt::SRUpscale::implementation
         }
         else
         {
-            PixelSize const size = ReadImageSize(path);
+            PixelSize size = ReadImageSize(path);
+            if (std::ifstream file(std::filesystem::path(path), std::ios::binary); file && HasExifChunk(file))
+            {
+                EngineError error; // as the engine will see it when the picture is sent
+                EngineImage const image = LoadEngineImage(Ctx().engine, path, error);
+                if (!image) return made;
+                size = {static_cast<uint32_t>(Ctx().engine.srup_image_width(image.get())), static_cast<uint32_t>(Ctx().engine.srup_image_height(image.get()))};
+            }
             if (size.w == 0 || size.h == 0) return made;
             plan = PlanInput(size, options);
         }
@@ -1678,7 +1687,7 @@ namespace winrt::SRUpscale::implementation
             m_remote->Stop(true);
             UpdateUpscaleUi();
         }
-        else next = unsaved ? m_remoteClose.LoseUnsaved() : m_remoteClose.GiveUp();
+        else next = unsaved ? m_remoteClose.LoseUnsaved() : m_remoteClose.GiveUp(RemoteCloseFacts());
         TakeCloseStep(next);
         RemoteCloseChanged();
     }

@@ -396,6 +396,7 @@ namespace srup_app
             RunState s;
             Run const& r = m_run;
             s.phase = m_phase, s.detail = m_detail, s.done = m_done, s.total = m_total;
+            if (m_destroying && !r.active) s.phase = RunPhase::Destroying; // also while it waits for a search to end
             s.running = r.active, s.taking = r.active && r.accepting;
             s.rented = r.open, s.connected = r.connected, s.watchdog = r.watchdog, s.limit = r.limit, s.end = r.end;
             int64_t const now = m_clock.NowMs();

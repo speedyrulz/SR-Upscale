@@ -1192,7 +1192,7 @@ namespace winrt::SRUpscale::implementation
         WipeKey(key);
     }
 
-    // The test blocks for up to half a minute, so it runs on another thread. `stop` ends it, and a stopped test says nothing.
+    // The test blocks for up to a few minutes, so it runs on another thread. `stop` ends it, and a stopped test says nothing.
     fire_and_forget SettingsDialog::TestKeyAsync(std::string key, std::shared_ptr<std::atomic<bool>> stop)
     {
         auto weak = get_weak();

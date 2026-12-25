@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iosfwd>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -106,6 +107,10 @@ namespace srup_app
     // The PC must not sleep: a machine is being destroyed, or tried again.
     bool KeepAwake(RunState const& s);
 
+    // A PNG or WebP with an EXIF block, which can hold a rotation that Windows does not tell of (ReadImageSize) but the engine
+    // applies. Reads only the heads of the chunks.
+    bool HasExifChunk(std::istream& file);
+
     // ---- closing the window --------------------------------------------------------------------------------------
 
     struct CloseFacts
@@ -126,7 +131,7 @@ namespace srup_app
     public:
         CloseStep Requested(CloseFacts const& f); // the X, Alt+F4
         void Agreed();                            // Yes to AskStop
-        CloseStep GiveUp();                       // Yes to AskGiveUp
+        CloseStep GiveUp(CloseFacts const& f);    // Yes to AskGiveUp; results in memory are still asked for
         CloseStep LoseUnsaved();                  // Yes to AskUnsaved
         void Stay();                              // No to any of the three
         CloseStep Changed(CloseFacts const& f);   // after every event, write and tick; never AskStop
