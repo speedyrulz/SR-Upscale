@@ -70,6 +70,32 @@ namespace srup_app
             return out;
         }
 
+        // The last line of a status text when it reports an error, or nothing. While a machine loads, the text is the end of
+        // docker's and apt's output, where a package may be named libgpg-error0 and an error further up was got over. A
+        // failure that is missed only costs waiting; a false alarm destroys a good machine.
+        std::string_view ReportedError(std::string_view text)
+        {
+            size_t const end = text.find_last_not_of(" \t\r\n");
+            if (end == std::string_view::npos) return {};
+            std::string_view line = text.substr(0, end + 1);
+            line.remove_prefix(line.find_last_of("\r\n") + 1); // npos + 1 is 0
+            line.remove_prefix(line.find_first_not_of(" \t"));
+            std::string_view rest = line;
+            if (rest.starts_with('#')) // a docker build step: "#7 11.65 " or "#7 "
+            {
+                size_t const step = rest.find_first_not_of("0123456789", 1);
+                if (step == std::string_view::npos || step == 1 || rest[step] != ' ') return {};
+                rest.remove_prefix(step + 1);
+                size_t const time = rest.find_first_not_of("0123456789.");
+                if (time != std::string_view::npos && time != 0 && rest[time] == ' ') rest.remove_prefix(time + 1);
+            }
+            if (rest.starts_with("docker: ")) rest.remove_prefix(8);
+            for (std::string_view word : {"Error", "ERROR", "error"})
+                if (rest.starts_with(word) && rest.size() > word.size() && (rest[word.size()] == ':' || rest[word.size()] == ' ')) return line;
+            // Not "Failed to": the scripts of packages say that when there is no systemd, and go on.
+            return rest.starts_with("failed to ") ? line : std::string_view{};
+        }
+
         std::string Quoted(std::string_view text)
         {
             static char const hex[] = "0123456789abcdef";
@@ -694,6 +720,8 @@ namespace srup_app
         int64_t machine = 0;                // 0: not given
         std::optional<double> perHour;
         std::string status, message;
+        std::string fullMessage;            // as received: to see whether it changes
+        std::string failure;                // the error that it reports, if it does
         std::vector<VastSsh> ssh;
         bool direct = false;                // ssh.front() is the direct way
 
@@ -709,7 +737,11 @@ namespace srup_app
         if (!Get(j, "machine_id", machine)) machine = 0;
         if (double v = 0; Get(j, "dph_total", v)) perHour = v;
         Get(j, "actual_status", status);
-        if (std::string s; Get(j, "status_msg", s)) message = CleanText(s);
+        if (Get(j, "status_msg", fullMessage))
+        {
+            message = CleanText(fullMessage);
+            failure = CleanText(ReportedError(fullMessage));
+        }
 
         if (std::string address, port; Get(j, "public_ipaddr", address))
         {
@@ -880,7 +912,15 @@ namespace srup_app
         ForgetId(rental.m_entry);
         rental.m_entry.foreign = true;
         rental.m_ownReply = false;
-        m_journal.Save(rental.m_entry);
+        if (!Closed(rental.Label())) m_journal.Save(rental.m_entry);
+    }
+
+    // Whether the rental was surely gone and has no entry since. One that showed up again has an entry, and that counts.
+    bool VastClient::Closed(std::string const& label)
+    {
+        std::vector<VastEntry> entries;
+        return m_journal.WasGone(label) && m_journal.Entries(entries) &&
+               std::none_of(entries.begin(), entries.end(), [&](VastEntry const& e) { return e.label == label; });
     }
 
     // The journal may know more by now than the caller's copy of a rental.
@@ -1054,6 +1094,7 @@ namespace srup_app
         double const highest = request.confirmedPerHour + std::max(0.0005, request.confirmedPerHour * 0.005); // rounding
         bool attached = false;
         int stopped = 0, failing = 0, keyless = 0, unattached = 0, indirect = 0;
+        std::string failingMessage;
         VastError last;
         for (;; Wait(kPollMs, cancel))
         {
@@ -1095,9 +1136,13 @@ namespace srup_app
             if (i.perHour && !(*i.perHour <= highest)) return Failed(Kind::PriceChanged, Number(*i.perHour));
             bool const runs = i.status == "running";
             stopped = i.status == "exited" || i.status == "offline" ? stopped + 1 : 0;
-            failing = !runs && (i.message.find("rror") != std::string::npos || i.message.find("ERROR") != std::string::npos) ? failing + 1 : 0;
+            // Another message is progress, also when it is an error again.
+            if (runs || i.failure.empty()) failing = 0;
+            else failing = i.fullMessage == failingMessage ? failing + 1 : 1;
+            failingMessage = i.fullMessage;
             if (!i.message.empty()) last = Failed(Kind::StartTimeout, i.message);
-            if (stopped >= kInARow || failing >= kInARow) return Failed(Kind::StartFailed, i.message.empty() ? i.status : i.message);
+            if (failing >= kInARow) return Failed(Kind::StartFailed, i.failure);
+            if (stopped >= kInARow) return Failed(Kind::StartFailed, i.message.empty() ? i.status : i.message);
 
             if (!attached)
             {
@@ -1247,7 +1292,8 @@ namespace srup_app
                     ownerRead = owner == Owner::Ours;
                     if (owner != Owner::Foreign)
                     {
-                        if (!entry.seen)
+                        // Also when its entry was closed: it is there after all, and must be known until it is gone again.
+                        if (!entry.seen || Closed(entry.label))
                         {
                             entry.seen = true;
                             m_journal.Save(entry);
@@ -1280,6 +1326,7 @@ namespace srup_app
             }
             if (entry.id == 0)
             {
+                if (Closed(entry.label)) return gone(false); // an old copy of a rental that was surely gone
                 if (!entry.foreign) continue;
                 result.outcome = VastDestroyed::Outcome::NotOurs;
                 return result;

@@ -1253,6 +1253,109 @@ TEST(vast_old_copy_does_not_bring_an_entry_back)
     CHECK(b.client.Destroy(*copy, 60000).outcome == Outcome::Destroyed && b.stored.empty());
 }
 
+TEST(vast_machine_back_after_all_is_noted_again)
+{
+    Bench b;
+    VastStarted const s = b.Go();
+    Machine const m = b.vast.machines[1000];
+    CHECK(b.client.Destroy(*s.rental, 60000).outcome == Outcome::Destroyed && b.stored.empty());
+    b.vast.machines[1000] = m;
+    b.vast.fault = [](std::string const& method, auto const&) { return method == "DELETE" ? Fault::ErrorBefore : Fault::None; };
+    CHECK(b.client.Destroy(*s.rental, 30000).outcome == Outcome::NotConfirmed && b.stored.size() == 1 && b.Accounted());
+}
+
+TEST(vast_old_copy_without_an_id_is_gone)
+{
+    Bench b;
+    b.vast.fault = [](std::string const& method, auto const&) { return method == "PUT" ? Fault::LostBefore : Fault::None; };
+    VastStarted const s = b.Go();
+    CHECK(s.rental && s.rental->Id() == 0 && b.stored.size() == 1);
+    VastEntry const entry = b.stored.begin()->second;
+    CHECK(b.client.Destroy(*s.rental, 60000).outcome == Outcome::NotConfirmed && b.stored.size() == 1); // not closed yet
+    for (int i = 0; i < 4; ++i)
+    {
+        b.clock.ms += 3600000;
+        b.client.FindLeftovers(b.cancel);
+    }
+    CHECK(b.stored.empty());
+
+    // Only a complete list says so.
+    b.vast.fault = [](auto const&, auto const&) { return Fault::ErrorBefore; };
+    CHECK(b.client.Destroy(*s.rental, 60000).outcome == Outcome::NotConfirmed && b.stored.empty());
+    b.vast.fault = nullptr;
+    size_t const calls = b.vast.calls.size();
+    CHECK(b.client.Destroy(*s.rental, 60000).outcome == Outcome::Destroyed && b.stored.empty());
+    CHECK(b.vast.calls.size() == calls + 1 && b.vast.Count("DELETE") == 0);
+
+    // With an entry again it is not closed.
+    b.stored[entry.label] = entry;
+    CHECK(b.client.Destroy(*s.rental, 60000).outcome == Outcome::NotConfirmed && b.stored.size() == 1);
+    b.stored.clear();
+
+    // A machine with the label is destroyed all the same.
+    b.vast.machines[1000] = {entry.label, false, 100, 0.1};
+    CHECK(b.client.Destroy(*s.rental, 60000).outcome == Outcome::Destroyed && b.vast.Ours() == 0 && b.stored.empty() && b.Accounted());
+}
+
+TEST(vast_old_copy_with_another_label_stays_closed)
+{
+    Bench b;
+    VastStarted const s = b.Go();
+    CHECK(b.client.Destroy(*s.rental, 60000).outcome == Outcome::Destroyed && b.stored.empty());
+    b.vast.machines[1000] = {"other", false, 100, 0.1};
+    int const deletes = b.vast.Count("DELETE");
+    CHECK(b.client.Check(*s.rental, b.cancel).error.kind == Kind::WrongMachine && b.stored.empty());
+    CHECK(b.client.Destroy(*s.rental, 60000).outcome == Outcome::Destroyed && b.stored.empty());
+    CHECK(b.vast.Count("DELETE") == deletes && b.vast.foreignDeletes == 0 && b.vast.machines.count(1000) == 1);
+
+    // With an entry again, the other label is noted in it.
+    VastEntry e;
+    e.label = s.rental->Label();
+    e.id = 1000;
+    e.seen = true;
+    b.stored[e.label] = e;
+    CHECK(b.client.Check(*s.rental, b.cancel).error.kind == Kind::WrongMachine);
+    CHECK(b.stored.size() == 1 && b.stored.begin()->second.foreign && b.stored.begin()->second.id == 0);
+}
+
+TEST(vast_only_an_error_report_counts_as_failing)
+{
+    // The message stays for longer than three looks, and then the machine runs.
+    auto const fails = [](std::string const& message) {
+        Bench b;
+        b.start.machines = 1;
+        b.vast.rented = [&](Machine& m) { m.message = message; };
+        VastStarted const s = b.Go();
+        CHECK(s.error ? s.error.kind == Kind::StartFailed && !s.rental && b.vast.Ours() == 0 : s.rental && b.vast.Ours() == 1);
+        return static_cast<bool>(s.error);
+    };
+    for (char const* good :
+         {"#7 11.65 Get:45 http://archive.ubuntu.com/ubuntu noble/main amd64 libglib2.0-0", "#7 22.21 Setting up perl-base (5.38.2) ...",
+          "#7 11.70 Get:46 http://archive.ubuntu.com/ubuntu noble/main amd64 libgpg-error0 amd64 1.47", "#7 22.30 Setting up libgpg-error0:amd64 (1.47) ...",
+          "Unpacking liberror-perl (0.17029-2) ...", "7b1bda5b9b14: Verifying Checksum", "ghcr.io/speedyrulz/srup-worker: Pulling from x",
+          "Successfully loaded ghcr.io/speedyrulz/srup-worker", "#7 12.00 libgpg-error0 libxcb-errors0", "#7 12.00 error-pages", "Errors: 0", "error", "#7", "#",
+          "#7 12.00 Err:5 http://archive.ubuntu.com/ubuntu noble InRelease", "#7 30.10 Failed to connect to bus: No such file or directory",
+          "#7 9.00 ERROR: a warning of pip\\n#7 9.10 Installing", "\\n \\r\\n"})
+        CHECK(!fails(good));
+    for (char const* bad :
+         {"Error response from daemon: no such image", "docker: Error response from daemon: x", "Error: x", "ERROR: failed to solve: x", "error: x", "error x",
+          "#7 ERROR: process x did not complete", "#7 11.65 error: x", "failed to solve: x", "#7 11.65 failed to fetch x",
+          "#7 1.00 Get:1 x\\n#7 2.00 Error: x\\n", "Pulling\\r\\n  Error: x"})
+        CHECK(fails(bad));
+
+    // An error that is another one each time is progress; the reason given is its line.
+    Bench b;
+    int n = 0;
+    b.vast.before = [&](std::string const&, auto const&) {
+        if (auto const m = b.vast.machines.find(1000); m != b.vast.machines.end()) m->second.message = "Error: try " + std::to_string(++n / 3);
+    };
+    CHECK(!b.Go().error && n > 6);
+    Bench c;
+    c.start.machines = 1;
+    c.vast.rented = [](Machine& m) { m.message = "#7 1.00 Get:1 x\\nError: the reason"; };
+    CHECK(c.Go().error.text == "Error: the reason");
+}
+
 TEST(vast_second_machine_counts_the_first_one)
 {
     // What the first one cost no longer leaves room for the second.

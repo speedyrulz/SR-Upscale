@@ -425,6 +425,7 @@ namespace srup_app
         void SetId(VastEntry& entry, int64_t id);
         static void ForgetId(VastEntry& entry);
         void Disown(VastRental& rental);
+        bool Closed(std::string const& label);
         VastError Refresh(VastRental& rental);
         bool Settled(VastEntry const& entry);
 
