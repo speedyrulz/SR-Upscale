@@ -1,6 +1,7 @@
 # Plan: upscale the queue on a rented vast.ai GPU
 
-Status: phases 0, 1 and 2 done except SSH from Windows (see their results), the rest is a proposal. Written 2026-12-24 against 0.4.0.
+Status: phases 0, 1 and 2 done except SSH from Windows, phase 3 built but not yet tried with a real rental (see their results).
+Phases 4 and 5 are a proposal. Written 2026-12-24 against 0.4.0.
 
 ## Goal
 
@@ -64,7 +65,7 @@ One new function imports a finished model layer and the identity of the model th
 that, `srup_job_blend` and `srup_job_record` work as if the tiles had been computed here, so composing, the viewer,
 Save as and the result's record need no remote version. The API version goes up by one.
 
-### 3. vast.ai client (`src/app/VastClient.*`, new)
+### 3. vast.ai client (`src/app/Vast.*` and `VastWin.*`, new)
 
 Plain C++ on WinHTTP, like `Downloader`, with JSON handling covered by unit tests.
 
@@ -203,6 +204,22 @@ Still open: SSH from Windows with a key per rental, a comparison with a Windows 
 - ComfyUI nodes already installed refuse API version 8. The updated ones take 7 and 8: release them with the app.
 - Still open: a run on an imported job, on a GPU.
 
+### Phase 3 results, 2026-12-25
+
+`src/app/Vast.*` (portable) and `VastWin.*` (WinHTTP, Credential Manager), merged in PR 32. The app does not use them yet.
+
+- Tested against a simulated vast.ai, including thousands of random runs with lost replies, crashes and clock jumps.
+- The key test, the search and the leftover list work with the real service: 137 suitable offers on 2026-12-25.
+- Every rental is noted on the disk before it is asked for. While a note is open, nothing else is rented.
+- A second machine is tried only when the first one was shown by vast.ai and is confirmed gone.
+- One copy of the app at a time owns the notes. Any other gets the error `InUse`.
+- Phase 4: call `Destroy` for each `possible` leftover that has an ID, show how many ignored machines were read, and map all
+  error kinds to texts.
+- Two small things to tidy in phase 4: `Destroy` of an old copy of a rental that never had an ID searches for its whole time, and
+  an old copy whose ID now has another label can bring a closed note back for an hour.
+- **Still open: one supervised rental and destroy.** It also shows how vast.ai answers a DELETE for a machine it does not know;
+  the notes of a machine that never shows up can only be closed when that is a 404.
+
 ## What it might cost
 
 An illustration, not a measurement: 500 pictures of 1024 x 1024 at x4 are about 25 tiles each. At the README's 0.69 s per
@@ -225,11 +242,10 @@ sample's typical $0.005 per GB, but $2.80 at its highest. Startup and disk are e
 1. **Decided 2026-12-24:** version 1 is pictures only, without videos or GPU colour steps.
 2. **Decided 2026-12-24:** the worker is a public image on GitHub's registry under your account, and the app talks to it with
    messages over SSH.
-3. **Rent automatically, or show a list of offers?** Recommended: pick the best automatically, with "Choose another" in the
-   confirmation.
-4. **What default limits?** Recommended: $0.50 per hour and $2 per run, both editable.
-5. **How should the ignored machines get in?** Recommended: a file path in Settings pointing to your existing list, plus manual
-   entries. Its format is needed, as it is only on your PC.
+3. **Decided 2026-12-24:** the best offer is picked automatically, with "Choose another" in the confirmation.
+4. **Decided 2026-12-24:** the default limits are $0.50 per hour and $2 per run, both editable.
+5. **Decided 2026-12-24:** the ignored machines come from any text file, plus manual entries. Every whole number in it counts as a
+   machine ID, and nothing is rented when the file cannot be read.
 6. **Keep this in your fork, or offer it upstream?** Recommended: build in the fork, and offer the Linux platform split
    upstream early, since that is the part most likely to conflict in merges.
 
