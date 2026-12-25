@@ -882,10 +882,10 @@ namespace srup_app
                     Push(std::move(e));
                 };
                 uint64_t const now = it->request; // asked for meanwhile, perhaps
+                if (gone) m_debts.erase(it); // before what may throw: a debt that stays would be taken for the next machine's
                 if (gone && !with) tell(now);
                 else if (!gone && request != 0) tell(request);
-                if (gone) m_debts.erase(it);
-                else debt.request = now == request ? 0 : now, debt.tried = true, *it = std::move(debt);
+                if (!gone) debt.request = now == request ? 0 : now, debt.tried = true, *it = std::move(debt);
                 Changed();
             }
             m_retryAt = m_clock.NowMs() + kRetryPauseMs;
@@ -963,7 +963,7 @@ namespace srup_app
                 }
                 if (used->session) used->session->Close();
                 if (n > 1 && (end.kind == RunError::NoOffer || end.kind == RunError::OffersTaken)) end = first;
-                if (std::lock_guard lock(m_mutex); MachinesFault(end.kind) && m_run.pictures.empty()) end = NothingLeft();
+                if (std::lock_guard lock(m_mutex); MachinesFault(end.kind) && m_run.pictures.empty()) end = NothingLeft(), m_run.accepting = false;
                 bool const another = n < kMachines && MachinesFault(end.kind) && AnotherOffer();
                 if (!another) End(end);
                 Release(transport.get());
@@ -971,7 +971,7 @@ namespace srup_app
                 if (!another) break;
                 if (!confirmed || !AnotherOffer())
                 {
-                    if (std::lock_guard lock(m_mutex); m_run.pictures.empty()) end = NothingLeft();
+                    if (std::lock_guard lock(m_mutex); m_run.pictures.empty()) end = NothingLeft(), m_run.accepting = false;
                     else if (m_run.stop) end = Problem(RunError::Stopped);
                     End(end);
                     break;

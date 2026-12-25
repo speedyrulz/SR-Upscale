@@ -280,7 +280,8 @@ namespace srup_app
 
         // For the application's exit: stops at once, waits up to `waitMs` of real time until the machine is confirmed gone, then
         // gives that up within seconds: the journal has the machine for the next start. Nothing is begun after it. Events can
-        // still be taken: results that arrived are among them. True: no machine is left.
+        // still be taken: results that arrived are among them. True: no machine is left. False: one may be, or a callback of the
+        // owner's has not returned; `rented` and `unsettled` of State tell which.
         bool Shutdown(int64_t waitMs = 12000);
 
     private:
