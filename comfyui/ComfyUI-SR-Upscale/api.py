@@ -6,7 +6,9 @@ import ctypes as C
 import os
 import threading
 
-API_VERSIONS = 7, 8, 9  # 8 and 9 only add what the nodes do not use
+# 8 and 9 add functions the nodes do not use, and fields at the end of two structs. Those must be here: the engine's _init
+# functions write the whole struct. An engine of version 7 leaves them 0 and does not read them.
+API_VERSIONS = 7, 8, 9
 
 OK, CANCELLED, E_DEVICE_OUT_OF_MEMORY, E_DEVICE_LOST = 0, 1, 14, 16
 FILE_TRANSFORMER, FILE_VAE = 1, 2
@@ -82,7 +84,7 @@ srup_colorize_options = _struct(
     "srup_colorize_options", ("size", u32), ("input_size", i32), ("tone", f32), ("local", i32), ("local_batch", i32))
 srup_colorize_apply_options = _struct(
     "srup_colorize_apply_options", ("size", u32), ("strength", f32), ("x", i32), ("y", i32), ("full_width", i32),
-    ("full_height", i32))
+    ("full_height", i32), ("curve", ptr), ("contrast", f32))
 srup_adapter_info = _struct(
     "srup_adapter_info", ("size", u32), ("recipe_version", i32), ("id", C.c_char * 64), ("name", C.c_char * 128),
     ("description", C.c_char * 512), ("recipe", C.c_char * 64), ("base_model", C.c_char * 128),
@@ -90,7 +92,8 @@ srup_adapter_info = _struct(
     ("min_long_side", i32), ("kind", i32), ("numbers", f32 * 8))
 srup_adapter_run_options = _struct(
     "srup_adapter_run_options", ("size", u32), ("tiling", i32), ("on_step", STEP_FN), ("user", ptr),
-    ("focus_x", i32), ("focus_y", i32), ("on_colors", ptr), ("progress", ptr))
+    ("focus_x", i32), ("focus_y", i32), ("on_colors", ptr), ("progress", ptr),
+    ("first_ab", ptr), ("first_width", i32), ("first_height", i32))
 srup_restore_curve = _struct("srup_restore_curve", ("size", u32), ("points", i32), ("x", f32 * 131), ("y", f32 * 131))
 srup_tone_tint = _struct("srup_tone_tint", ("size", u32), ("points", i32), ("x", f32 * 33), ("a", f32 * 33),
                          ("b", f32 * 33))
