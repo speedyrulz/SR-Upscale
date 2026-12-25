@@ -174,6 +174,10 @@ namespace winrt::SRUpscale::implementation
         // Recover tones: the upscale is of the photo healed as far as the sliders say. Not for videos (VideoFrameOptions).
         if (Adapters::Entry const* const tone = ToneAdapter(); tone && !video)
             k += L"|t" + std::wstring(to_hstring(tone->info.id)) + L"," + std::to_wstring(o.toneHighlights) + L"," + std::to_wstring(o.toneShadows);
+        // A paid result that is not saved yet is of the colour photo, that step left out: the choice of colours does not make it another.
+        if (!video && HoldsRented(id))
+            if (auto const w = m_work.find(id); w != m_work.end() && (w->second.key == k || w->second.key == k + L"|grey" || w->second.key == k + L"|grey?"))
+                return w->second.key;
         // A guided colorizer: the upscale is of the photo's black-and-white copy, whichever adapter colours it then; in Auto only of
         // a photo that needs it.
         if (!video && GuidedIn(o)) k += o.colorRestore == ColorRestoreMode::Always ? L"|grey" : L"|grey?";
@@ -1170,12 +1174,19 @@ namespace winrt::SRUpscale::implementation
             });
             return false;
         };
-        int32_t const longest = std::max(g.output_width, g.output_height);
+        PixelSize saved{uint32_t(g.output_width), uint32_t(g.output_height)}; // the file's: resized back, the original's (WriteResult)
+        if (OptionsFor(id).resizeBack && w.source)
+        {
+            EngineApi const& api = Ctx().engine;
+            PixelSize const source{uint32_t(api.srup_image_width(w.source.get())), uint32_t(api.srup_image_height(w.source.get()))};
+            if (PixelSize const back = OriginalSize(source, w.options.resize); back.w > 0) saved = back;
+        }
+        int64_t const longest = std::max<int64_t>(saved.w, saved.h);
         OutputFormat const format = Ctx().settings.outputFormat;
-        int32_t const most = format == OutputFormat::Webp ? 16383 : format == OutputFormat::Jpeg ? 65535 : longest;
+        int64_t const most = format == OutputFormat::Webp ? 16383 : format == OutputFormat::Jpeg ? 65535 : longest;
         if (longest > most && Ctx().settings.saveAutomatically && item && !item->pasted)
-            return fail(StrF(L"ErrorTypeTooSmall", {format == OutputFormat::Webp ? L"WebP" : L"JPEG", std::to_wstring(most), std::to_wstring(g.output_width),
-                                                    std::to_wstring(g.output_height)}));
+            return fail(StrF(L"ErrorTypeTooSmall", {format == OutputFormat::Webp ? L"WebP" : L"JPEG", std::to_wstring(most), std::to_wstring(saved.w),
+                                                    std::to_wstring(saved.h)}));
 
         uint64_t const needed = MemoryToCome(w);
         auto fits = [&] {

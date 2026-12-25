@@ -30,7 +30,7 @@ extern "C" {
 #define SRUP_API __declspec(dllimport)
 #endif
 
-#define SRUP_API_VERSION 8 /* 2: engines on several devices, colour restoration, image writing (PNG, JPEG, WebP);
+#define SRUP_API_VERSION 9 /* 2: engines on several devices, colour restoration, image writing (PNG, JPEG, WebP);
                               3: whole pictures through Flash (SRUP_TILING_WHOLE, srup_engine_choose_tiling);
                               4: the tile pipeline (srup_run_options.tile_pipeline);
                               5: colour adapters (srup_adapter_identify, srup_engine_colorize);
