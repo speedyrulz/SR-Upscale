@@ -125,7 +125,7 @@ namespace srup_app
         Loading,    // `detail`: the stage and the file; `done` of `total` bytes
         Working,
         Fetching,   // the run ends: only results on their way are waited for
-        Destroying
+        Destroying  // also while a callback of the owner's has not returned after it: RunState::rented says whether it is gone
     };
 
     struct RunMachine
@@ -149,6 +149,7 @@ namespace srup_app
         VastOffer offer;        // with the machine's own price if that is higher
         int64_t machineId = 0;  // 0: none, or not known
         std::string label;
+        bool rented = false;    // a machine of the run is there, or may be; false once it is confirmed gone
         bool connected = false;
         RemoteMachine::Watchdog watchdog = RemoteMachine::Watchdog::Unknown; // NoKey and Failing deserve a warning
         double seconds = 0;     // since the first machine was asked for, until the last one was gone
@@ -248,11 +249,13 @@ namespace srup_app
         uint64_t TestKey(std::shared_ptr<VastTransport> with = {}); // `with`: for a key that is not the host's yet
         uint64_t FindLeftovers();                                   // for the application's start, and after OpenRental
         uint64_t Search(VastNeeds needs, VastLimits limits);
-        // Machines of a Leftovers event that the user wants gone, running or possible. One event for each; never replaced,
-        // but a machine asked for twice is answered with the later number only, if it was not dealt with before.
+        // Machines of a Leftovers event that the user wants gone, running or possible. One event for each; never replaced.
+        // A machine asked for again before its event has one for the later number. The earlier number has its own only when it
+        // was tried for that, and is not gone.
         uint64_t Destroy(std::vector<VastRental> machines);
         // The unsettled ones again, now and for longer, each with its event. Those that a Destroy is to try yet, or tries, are
-        // left to it. False: there are none.
+        // left to it. False: there are none. During a run too, once its own try has failed: Ended waits for callbacks of the
+        // owner's that have not returned, and meanwhile the machine is tried again as at any other time.
         bool DestroyAgain();
 
         // Rents and works. A second machine is tried when the first does not work, nothing was computed, and it is confirmed gone.

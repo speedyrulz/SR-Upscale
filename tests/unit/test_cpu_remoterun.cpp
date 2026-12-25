@@ -1115,8 +1115,8 @@ TEST(run_not_confirmed_and_tried_again)
         // Other work goes on meanwhile.
         CHECK(o.run.TestKey() != 0 && o.Until([&] { return !o.others.empty(); }) && o.others[0].kind == Kind::KeyTested && !o.others[0].problem);
         o.others.clear();
+        if (ask) CHECK(o.run.DestroyAgain()); // before the retry can be faster
         broken = false;
-        if (ask) CHECK(o.run.DestroyAgain());
         CHECK(o.Until([&] { return !o.others.empty(); }) && o.others[0].kind == Kind::Destroyed && !o.others[0].problem && o.others[0].machine.id == w.rentals[0].id);
         CHECK(o.run.State().unsettled.empty() && w.Running() == 0 && w.Stored().empty() && !o.run.DestroyAgain());
         double const cost = o.run.State().cost;
@@ -1460,6 +1460,94 @@ TEST(run_link_that_hangs)
         go = true;
         CHECK(o.Finish() && o.Sound() && o.End() == (how == 1 ? RunError::TimeLimit : RunError::Stopped) && o.ended[0].confirmed);
     }
+}
+
+// It still hangs when the machine could not be destroyed at first: that is tried again all the same.
+TEST(run_hanging_owner_and_a_machine_that_stays)
+{
+    for (bool const pixels : {false, true})
+        for (bool const ask : {false, true})
+        {
+            World w(1000);
+            std::atomic<bool> broken{true}, called{false}, go{false};
+            std::atomic<int> calls{0};
+            w.vast.fault = [&](std::string const& method, std::string const&) { return broken && method == "DELETE" ? Fault::ErrorBefore : Fault::None; };
+            RunHost h = Host(w);
+            auto const hang = [&] {
+                called = true, ++calls;
+                while (!go) RealSleep(1);
+            };
+            if (!pixels)
+                h.ssh = [&, ssh = h.ssh](std::string& problem) {
+                    auto r = ssh(problem);
+                    r->link = [&, link = r->link](std::vector<VastSsh> const& to) { return hang(), link(to); };
+                    return r;
+                };
+            Owner o(w, h);
+            RunRequest r = o.Request(2);
+            if (pixels) r.pictures[1].picture.pixels = [&, give = r.pictures[1].picture.pixels] { return hang(), give(); };
+            CHECK(o.run.Start(std::move(r)) == RunStart::Ok && o.Until([&] { return called.load(); }));
+            CHECK(!o.run.DestroyAgain() && o.run.State().rented);
+            o.run.Stop();
+            CHECK(o.Until([&] { return !o.run.State().unsettled.empty(); }, 5000) && o.ended.empty() && w.Running() == 1 && o.run.State().rented);
+            if (ask)
+            {
+                CHECK(o.run.DestroyAgain() && o.Until([&] { return !o.others.empty(); }, 5000));
+                CHECK(o.others.size() == 1 && o.others[0].kind == Kind::Destroyed && o.others[0].request != 0 && o.others[0].problem.kind == RunError::VastServer);
+                o.others.clear();
+            }
+            if (ask) CHECK(o.run.DestroyAgain()); // before the retry can be faster
+            broken = false;
+            CHECK(o.Until([&] { return !o.others.empty(); }, 5000) && w.Running() == 0 && o.ended.empty());
+            CHECK(o.others.size() == 1 && o.others[0].kind == Kind::Destroyed && !o.others[0].problem);
+            RunState const s = o.run.State();
+            CHECK(!s.rented && s.unsettled.empty() && s.running && !o.run.DestroyAgain() && o.run.Start(o.Request(2)) == RunStart::Busy);
+            double const cost = s.cost;
+            RealSleep(20);
+            CHECK(o.run.State().cost == cost);
+            go = true;
+            CHECK(o.Finish() && o.Sound() && o.End() == RunError::Stopped && o.ended[0].confirmed && w.Stored().empty());
+            int const before = calls;
+            RealSleep(20);
+            CHECK(calls == before);
+            o.last.clear(), o.samples.clear();
+            CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish(2) && o.End() == RunError::None);
+        }
+}
+
+// A machine asked for twice while it is being destroyed has one event, for the later number.
+TEST(run_destroy_asked_twice)
+{
+    World w;
+    {
+        std::lock_guard lock(w.m);
+        w.vast.machines[700] = {"srup-0123456789abcdef-0000000000000001", false, 55, 0.1};
+    }
+    Owner o(w);
+    CHECK(o.run.FindLeftovers() != 0 && o.Until([&] { return !o.others.empty(); }) && o.others[0].leftovers.running.size() == 1);
+    std::vector<VastRental> const found = o.others[0].leftovers.running;
+    o.others.clear();
+    int const before = w.calls;
+    w.hang = true;
+    uint64_t const first = o.run.Destroy(found);
+    CHECK(first != 0 && o.Until([&] { return w.calls > before; }));
+    uint64_t const second = o.run.Destroy(found);
+    w.hang = false;
+    CHECK(second > first && o.Until([&] { return w.Running() == 0 && o.run.State().phase == RunPhase::Idle; }));
+    while (o.Step(20)) {}
+    CHECK(o.others.size() == 1 && o.others[0].request == second && !o.others[0].problem);
+}
+
+// All pictures are cancelled while the first machine, which did not work, goes away: that is why the run ends.
+TEST(run_cancelled_between_the_machines)
+{
+    World w(100);
+    w.vast.goneDelay = 10000;
+    w.onRent = [](Worker& x, int) { x.loadError = "download"; };
+    Owner o(w);
+    CHECK(o.run.Start(o.Request(2)) == RunStart::Ok && o.UntilPhase(RunPhase::Destroying));
+    CHECK(o.run.Cancel(1) && o.run.Cancel(2) && o.Finish() && o.Sound() && w.Rented() == 1);
+    CHECK(o.End() == RunError::Cancelled && o.run.State().end.kind == RunError::Cancelled && o.ended[0].confirmed);
 }
 
 // "Try again" while leftovers are being destroyed is for the others too.

@@ -263,7 +263,7 @@ namespace srup_app
             auto op = std::make_shared<Op>();
             op->what = Op::What::Destroy;
             Lock lock(*this);
-            if (m_closing || m_run.active || m_debts.empty()) return false;
+            if (m_closing || std::none_of(m_debts.begin(), m_debts.end(), [&](Debt const& d) { return d.tried || !m_run.active; })) return false;
             // Another one may wait or be under way: what it is for keeps its number, and so its event.
             if (std::none_of(m_debts.begin(), m_debts.end(), [](Debt const& d) { return d.request == 0; })) return true;
             uint64_t const number = Enqueue(op);
@@ -397,7 +397,7 @@ namespace srup_app
             Run const& r = m_run;
             s.phase = m_phase, s.detail = m_detail, s.done = m_done, s.total = m_total;
             s.running = r.active, s.taking = r.active && r.accepting;
-            s.connected = r.connected, s.watchdog = r.watchdog, s.limit = r.limit, s.end = r.end;
+            s.rented = r.open, s.connected = r.connected, s.watchdog = r.watchdog, s.limit = r.limit, s.end = r.end;
             int64_t const now = m_clock.NowMs();
             if (!r.machines.empty())
             {
@@ -505,6 +505,22 @@ namespace srup_app
             int64_t computedMs = -1;          // the last end of a picture's tiles that was seen as it happened
             std::chrono::steady_clock::time_point connectedAt{};
             RemoteMachine::Watchdog watchdog = RemoteMachine::Watchdog::Unknown;
+        };
+
+        struct Making // of the link, by the owner's code: it may hang
+        {
+            RunSsh ssh;
+            std::vector<VastSsh> to;
+            std::unique_ptr<RemoteLink> link;
+            std::atomic<bool> stop{false};
+            std::optional<Background> call; // the last one: it uses the others
+        };
+
+        struct Used // for one machine. Its end may wait for a call of the owner's, so it comes after the machine's
+        {
+            Making making;
+            std::unique_ptr<RemoteLink> link;
+            std::unique_ptr<RemoteSession> session; // uses the link
         };
 
         // A machine that must go.
@@ -747,25 +763,30 @@ namespace srup_app
                     else if (m_closing && (m_debts.empty() || m_abandon || m_lastTry)) break;
                     m_lastTry = m_closing && !op;
                 }
-                try
-                {
-                    if (!op) Settle(kRetryMs, 0, m_lastTry ? m_abandon : m_yield);
-                    else if (op->what == Op::What::Run) RunOnce();
-                    else if (op->what == Op::What::Destroy) Settle(kDestroyMs, op->number, m_abandon);
-                    else DoLook(*op);
-                }
-                catch (...) // no memory: the retry has what is left
-                {
-                    m_retryAt = m_clock.NowMs() + kRetryPauseMs;
-                    std::lock_guard lock(m_mutex);
-                    for (Debt& d : m_debts)
-                        if (op && d.request == op->number) d.request = 0;
-                }
+                Do(op.get());
             }
             std::lock_guard lock(m_mutex);
             m_finished = true;
             m_over.notify_all();
             m_told.notify_all();
+        }
+
+        void Do(Op* op) noexcept // nothing: the retry in the background
+        {
+            try
+            {
+                if (!op) Settle(kRetryMs, 0, m_lastTry ? m_abandon : m_yield);
+                else if (op->what == Op::What::Run) RunOnce();
+                else if (op->what == Op::What::Destroy) Settle(kDestroyMs, op->number, m_abandon);
+                else DoLook(*op);
+            }
+            catch (...) // no memory: the retry has what is left
+            {
+                m_retryAt = m_clock.NowMs() + kRetryPauseMs;
+                std::lock_guard lock(m_mutex);
+                for (Debt& d : m_debts)
+                    if (op && d.request == op->number) d.request = 0;
+            }
         }
 
         void DoLook(Op& op)
@@ -861,8 +882,8 @@ namespace srup_app
                     Push(std::move(e));
                 };
                 uint64_t const now = it->request; // asked for meanwhile, perhaps
-                if (request != 0 && (!gone || now != request)) tell(request);
                 if (gone && !with) tell(now);
+                else if (!gone && request != 0) tell(request);
                 if (gone) m_debts.erase(it);
                 else debt.request = now == request ? 0 : now, debt.tried = true, *it = std::move(debt);
                 Changed();
@@ -930,28 +951,28 @@ namespace srup_app
             bool confirmed = true;
             for (int n = 1;; ++n)
             {
-                Making making; // waits for the owner's call too, after the machine
-                std::unique_ptr<RemoteLink> link;
-                std::unique_ptr<RemoteSession> session; // before the link, and after the machine: it may wait for a call of the owner's
+                auto used = std::make_unique<Used>();
                 try
                 {
                     if (!transport) transport = Transport();
-                    end = transport ? RentAndWork(*transport, making, link, session) : Problem(RunError::NoKey);
+                    end = transport ? RentAndWork(*transport, used->making, used->link, used->session) : Problem(RunError::NoKey);
                 }
                 catch (...)
                 {
                     end = Caught();
                 }
-                if (session) session->Close();
+                if (used->session) used->session->Close();
                 if (n > 1 && (end.kind == RunError::NoOffer || end.kind == RunError::OffersTaken)) end = first;
+                if (std::lock_guard lock(m_mutex); MachinesFault(end.kind) && m_run.pictures.empty()) end = NothingLeft();
                 bool const another = n < kMachines && MachinesFault(end.kind) && AnotherOffer();
                 if (!another) End(end);
-                confirmed = Release(transport.get());
+                Release(transport.get());
+                confirmed = LetGo(std::move(used));
                 if (!another) break;
-                session.reset(), link.reset();
                 if (!confirmed || !AnotherOffer())
                 {
-                    if (std::lock_guard lock(m_mutex); m_run.stop) end = Problem(RunError::Stopped);
+                    if (std::lock_guard lock(m_mutex); m_run.pictures.empty()) end = NothingLeft();
+                    else if (m_run.stop) end = Problem(RunError::Stopped);
                     End(end);
                     break;
                 }
@@ -1022,6 +1043,57 @@ namespace srup_app
             }
         }
 
+        // Takes down what the run used, which waits for calls of the owner's that have not returned. The machine does not wait for
+        // them: while it is not confirmed gone it is tried again, each minute and for DestroyAgain. True: none is left.
+        bool LetGo(std::unique_ptr<Used> used)
+        {
+            std::atomic<bool> stop{false};
+            std::optional<Background> call;
+            bool closed = m_closing; // and so tried for the last time
+            for (;;)
+            {
+                if (!call)
+                {
+                    try
+                    {
+                        call.emplace(stop, [&used] { used.reset(); });
+                    }
+                    catch (std::exception const&) // no memory or no thread, for now
+                    {
+                        if (m_abandon) used.reset();
+                        if (!used) break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(kTickMs));
+                    }
+                }
+                if (call && call->Wait(kTickMs)) break;
+                std::shared_ptr<Op> op;
+                {
+                    Lock lock(*this);
+                    bool const last = m_closing && !closed;
+                    if (!m_ops.empty() && m_ops.front()->what == Op::What::Destroy)
+                    {
+                        op = m_ops.front();
+                        m_ops.pop_front();
+                    }
+                    else if (m_debts.empty() || m_abandon || !(last || m_clock.NowMs() >= m_retryAt)) continue;
+                    m_yield = false;
+                    m_lastTry = m_closing && !op;
+                    closed = closed || m_lastTry;
+                }
+                Do(op.get());
+                Lock lock(*this);
+                m_lastTry = false;
+                m_destroying = std::any_of(m_ops.begin(), m_ops.end(), [](auto const& o) { return o->what == Op::What::Destroy; });
+            }
+            std::lock_guard lock(m_mutex);
+            return !m_run.open;
+        }
+
+        RunProblem NothingLeft() const // of the pictures; m_mutex held
+        {
+            return Problem(m_run.finished + m_run.failed > 0 ? RunError::None : RunError::Cancelled);
+        }
+
         double Left() const // for another machine; m_mutex held
         {
             return m_run.limit - Cost(m_clock.NowMs());
@@ -1054,22 +1126,13 @@ namespace srup_app
                 given = given || p.stage == Stage::Given;
                 if (p.stage == Stage::Told) oldest = std::min(oldest, p.toldMs);
             }
-            if (m_run.pictures.empty()) end = Problem(m_run.finished + m_run.failed > 0 ? RunError::None : RunError::Cancelled);
+            if (m_run.pictures.empty()) end = NothingLeft();
             else if (m_run.stop) end = Problem(RunError::Stopped);
             else if (oldest != INT64_MAX && now - std::max(oldest, m_run.answeredMs) > m_host.saveMs) end = Problem(RunError::NotSaved);
             else end = Beyond(now, kDestroyS + (given ? kFetchS : 0));
             if (end) m_run.accepting = false;
             return end;
         }
-
-        struct Making // of the link, by the owner's code: it may hang
-        {
-            RunSsh ssh;
-            std::vector<VastSsh> to;
-            std::unique_ptr<RemoteLink> link;
-            std::atomic<bool> stop{false};
-            std::optional<Background> call; // the last one: it uses the others
-        };
 
         RunProblem RentAndWork(VastTransport& transport, Making& making, std::unique_ptr<RemoteLink>& link, std::unique_ptr<RemoteSession>& session)
         {
