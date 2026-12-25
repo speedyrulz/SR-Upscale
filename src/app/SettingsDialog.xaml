@@ -21,6 +21,7 @@
             <SelectorBarItem x:Name="OutputSectionItem" x:Uid="OutputSection" Tag="output" />
             <SelectorBarItem x:Name="VideoSectionItem" x:Uid="VideoSection" Tag="video" />
             <SelectorBarItem x:Name="EngineSectionItem" x:Uid="EngineSection" Tag="engine" />
+            <SelectorBarItem x:Name="RemoteSectionItem" x:Uid="RemoteSection" Tag="remote" />
             <SelectorBarItem x:Name="AdvancedSectionItem" x:Uid="AdvancedSection" Tag="advanced" />
             <SelectorBarItem x:Name="AboutSectionItem" x:Uid="AboutSection" Tag="about" />
         </SelectorBar>
@@ -239,6 +240,46 @@
                     <TextBlock x:Uid="GpuNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Remote: upscaling on a rented GPU. The vast.ai key is not a setting: only Windows' Credential Manager keeps it,
+             and Save, Test and Remove act at once (SettingsDialog::UpdateRemoteKeyUi). -->
+        <ScrollViewer x:Name="RemotePanel" Grid.Row="1" Visibility="Collapsed">
+            <StackPanel Spacing="12" MaxWidth="640" HorizontalAlignment="Left">
+                <PasswordBox x:Name="RemoteKeyBox" x:Uid="RemoteKeyBox" Width="420" HorizontalAlignment="Left" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="RemoteKeySaveButton" x:Uid="RemoteKeySaveButton" Click="OnRemoteKeySave" />
+                    <Button x:Name="RemoteKeyTestButton" x:Uid="RemoteKeyTestButton" Click="OnRemoteKeyTest" />
+                    <Button x:Name="RemoteKeyRemoveButton" x:Uid="RemoteKeyRemoveButton" Click="OnRemoteKeyRemove" />
+                </StackPanel>
+                <TextBlock x:Name="RemoteKeyWarning" TextWrapping="Wrap" Visibility="Collapsed" />
+                <TextBlock x:Name="RemoteKeyResult" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                <TextBlock x:Uid="RemoteKeyNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <HyperlinkButton x:Name="RemoteKeyLink" x:Uid="RemoteKeyLink" Padding="0" Margin="0,-8,0,0"
+                                 NavigateUri="https://cloud.vast.ai/manage-keys/" />
+                <NumberBox x:Name="RemotePerHourBox" x:Uid="RemotePerHourBox" Minimum="0.05" Maximum="10" SmallChange="0.05" LargeChange="0.5"
+                           Width="300" HorizontalAlignment="Left" Margin="0,8,0,0" SpinButtonPlacementMode="Inline"
+                           ValidationMode="InvalidInputOverwritten" ValueChanged="OnRemotePerHourChanged" />
+                <NumberBox x:Name="RemotePerRunBox" x:Uid="RemotePerRunBox" Minimum="0.1" Maximum="100" SmallChange="0.1" LargeChange="1"
+                           Width="300" HorizontalAlignment="Left" SpinButtonPlacementMode="Inline"
+                           ValidationMode="InvalidInputOverwritten" ValueChanged="OnRemotePerRunChanged" />
+                <TextBlock x:Uid="RemoteLimitNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <!-- The list of machines never to rent: its path, and how many numbers were read from it -->
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="RemoteIgnoredBox" x:Uid="RemoteIgnoredHeader" IsReadOnly="True" />
+                    <Button x:Name="RemoteIgnoredBrowse" Grid.Column="1" VerticalAlignment="Bottom" Click="OnBrowseRemoteIgnored" />
+                    <Button x:Name="RemoteIgnoredClear" x:Uid="RemoteIgnoredClear" Grid.Column="2" VerticalAlignment="Bottom" Click="OnClearRemoteIgnored" />
+                </Grid>
+                <TextBlock x:Name="RemoteIgnoredNote" x:Uid="RemoteIgnoredNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                           Margin="0,-8,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
         </ScrollViewer>
 

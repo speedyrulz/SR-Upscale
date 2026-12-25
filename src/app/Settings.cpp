@@ -110,6 +110,9 @@ namespace srup_app
         earlierVersions = std::clamp(earlierVersions, 0, 20);
         threadCount = std::clamp(threadCount, 1, 64);
         gpus = NormalizeGpuList(gpus);
+        if (remote.upscaleOn != UpscaleOn::ThisPc && remote.upscaleOn != UpscaleOn::RentedGpu) remote.upscaleOn = UpscaleOn::ThisPc;
+        remote.maxPerHour = std::isfinite(remote.maxPerHour) ? std::clamp(remote.maxPerHour, 0.05, 10.0) : RemoteSettings{}.maxPerHour;
+        remote.maxPerRun = std::isfinite(remote.maxPerRun) ? std::clamp(remote.maxPerRun, 0.10, 100.0) : RemoteSettings{}.maxPerRun;
         if (!std::isfinite(divider)) divider = 0.5;
         divider = std::clamp(divider, 0.0, 1.0);
         // The window clamps it again to its own limits (at least the default, at most 30 % of the window).
@@ -297,6 +300,10 @@ namespace srup_app
         kv("tiling", kTiling[std::clamp(static_cast<int>(s.tiling), 0, 1)]);
         ki("tile_cap", s.tileCap);
         kv("gpus", JoinGpuList(s.gpus));
+        kv("upscale_on", s.remote.upscaleOn == UpscaleOn::RentedGpu ? "rented_gpu" : "this_pc");
+        kd("remote_max_per_hour", s.remote.maxPerHour);
+        kd("remote_max_per_run", s.remote.maxPerRun);
+        kw("remote_ignored_file", s.remote.ignoredFile);
         if (s.window.valid)
         {
             kv("window", std::to_string(s.window.x) + "," + std::to_string(s.window.y) + "," + std::to_string(s.window.width) +
@@ -400,6 +407,10 @@ namespace srup_app
             else if (key == "tiling") ParseEnum(v, s.tiling, kTiling);
             else if (key == "tile_cap" && ParseInt(v, i)) s.tileCap = static_cast<int32_t>(std::clamp<int64_t>(i, 0, 100000));
             else if (key == "gpus") s.gpus = SplitGpuList(v);
+            else if (key == "upscale_on") s.remote.upscaleOn = v == "rented_gpu" ? UpscaleOn::RentedGpu : UpscaleOn::ThisPc;
+            else if (key == "remote_max_per_hour" && ParseDouble(v, d)) s.remote.maxPerHour = d;
+            else if (key == "remote_max_per_run" && ParseDouble(v, d)) s.remote.maxPerRun = d;
+            else if (key == "remote_ignored_file") s.remote.ignoredFile = FromUtf8(v);
             else if (key == "window")
             {
                 int64_t f[4];

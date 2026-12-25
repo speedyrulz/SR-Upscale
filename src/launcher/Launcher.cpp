@@ -57,7 +57,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 
     // A window of this copy is open: the files join its queue (none: it comes to the front). One that does not answer
     // within a few seconds hangs, and a new window starts.
-    if (srup_single::ForwardToRunning(srup_single::HomeKey(home), srup_single::CommandLinePaths(), 5000)) return 0;
+    if (srup_single::ForwardToRunning(srup_single::InstanceKey(home), srup_single::CommandLinePaths(), 5000)) return 0;
 
     DWORD const attributes = GetFileAttributesW(app.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))

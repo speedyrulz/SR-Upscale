@@ -3,10 +3,14 @@
 
 #include "Gpus.h"
 #include "ModelsHost.h"
+#include "Vast.h"
 #include "VideoOptions.h"
 
+#include <atomic>
 #include <map>
+#include <memory>
 #include <set>
+#include <string>
 
 namespace winrt::SRUpscale::implementation
 {
@@ -20,6 +24,10 @@ namespace winrt::SRUpscale::implementation
         // the list of adapters and colour models open at that group ("Download adapters...").
         void ShowDownloads(std::optional<srup_app::PageGroup> wanted = {});
         void ShowVideo(); // opened from the main window's Videos group
+        void ShowRemote(); // opened for the vast.ai key
+        // A run on a rented GPU is on as the dialog opens (none can begin while it is open): the key is kept.
+        void SetRemoteRun(bool on);
+        bool KeyChanged() const { return m_keyChanged; } // a key was saved while the dialog was open
 
         void OnSectionChanged(Microsoft::UI::Xaml::Controls::SelectorBar const&, Microsoft::UI::Xaml::Controls::SelectorBarSelectionChangedEventArgs const&);
         Windows::Foundation::IAsyncAction OnBrowseModelsFolder(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -59,6 +67,13 @@ namespace winrt::SRUpscale::implementation
         void OnVersionsChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnTileCapChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnGpuClicked(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnRemoteKeySave(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnRemoteKeyTest(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnRemoteKeyRemove(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnRemotePerHourChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
+        void OnRemotePerRunChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
+        Windows::Foundation::IAsyncAction OnBrowseRemoteIgnored(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnClearRemoteIgnored(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
 
     private:
         void LoadFromSettings();
@@ -74,6 +89,12 @@ namespace winrt::SRUpscale::implementation
         void BuildGpuList();
         void UpdateMinimumTiers();
         void LoadAbout();
+        bool UpdateRemoteKeyUi(); // returns whether a rental is noted on this PC
+        void ShowKeyResult(winrt::hstring const& text, winrt::hstring const& details = {});
+        void StopKeyTest();
+        winrt::fire_and_forget TestKeyAsync(std::string key, std::shared_ptr<std::atomic<bool>> stop);
+        void UpdateRemoteIgnored();
+        winrt::fire_and_forget CountIgnored(srup_app::VastLimits limits, int read);
         HWND OwnerWindow();
         srup_app::ModelsHost* m_host = nullptr;
         // The download choice: the catalogue's files not yet here and not under way, as listed (by catalogue key).
@@ -98,6 +119,11 @@ namespace winrt::SRUpscale::implementation
         std::vector<srup_app::VideoEncoder> m_videoEncoders;           // the encoder list's entries, Automatic first
         std::vector<srup_app::GpuInfo> m_gpus;                         // the CUDA devices, as the engine lists them
         std::vector<Microsoft::UI::Xaml::Controls::CheckBox> m_gpuBoxes; // one per entry of m_gpus
+        std::shared_ptr<std::atomic<bool>> m_testStop; // of the key test under way; null: none
+        bool m_remoteRun = false;                      // SetRemoteRun
+        bool m_saveArmed = false;                      // Save has warned and reads "Save anyway"
+        bool m_keyChanged = false;
+        int m_ignoredRead = 0;                         // the latest reading of the ignored list: an earlier one says nothing
         bool m_loading = true; // true until the stored values are in the controls: XAML loading fires change events (a slider coerced to its minimum)
     };
 }

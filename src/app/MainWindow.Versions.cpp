@@ -46,7 +46,7 @@ namespace winrt::SRUpscale::implementation
     bool MainWindow::KeepsVersions(uint64_t id)
     {
         QueueItem const* item = m_queue.Find(id);
-        return Ctx().settings.earlierVersions > 0 && item && id == m_current && item->kind == ItemKind::Picture && !item->viewOnly && !m_running && !m_videoRunning;
+        return Ctx().settings.earlierVersions > 0 && item && id == m_current && item->kind == ItemKind::Picture && !item->viewOnly && !m_running && !OtherRun();
     }
 
     // Called wherever the settings may have changed: the picture's upscale for the settings before goes to its earlier versions,
@@ -55,7 +55,7 @@ namespace winrt::SRUpscale::implementation
     bool MainWindow::SwitchVersion(uint64_t id)
     {
         auto it = m_work.find(id);
-        if (it == m_work.end() || !KeepsVersions(id)) return false;
+        if (it == m_work.end() || !KeepsVersions(id) || HoldsRented(id)) return false; // paid for and not saved: it stays where it is
         ItemWork& w = it->second;
         std::wstring const key = JobKey(id);
         if (w.job && w.key == key) return false;
@@ -317,7 +317,7 @@ namespace winrt::SRUpscale::implementation
     // One step back (-1) or forward (1) through the settings of the picture shown.
     void MainWindow::StepSettings(int32_t by)
     {
-        if (m_closing || m_settingsOpen || m_running || m_videoRunning || m_scanPending || !StepsHere()) return;
+        if (m_closing || m_settingsOpen || m_running || OtherRun() || m_scanPending || !StepsHere()) return;
         CommitStep(); // a change not yet a step of its own
         if (by < 0 ? m_step == 0 : m_step + 1 >= m_steps.size()) return;
         m_step = by < 0 ? m_step - 1 : m_step + 1;

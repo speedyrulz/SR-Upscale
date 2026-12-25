@@ -3,7 +3,7 @@
 // Send to and a second click on the program both go through it. Shared by the launcher and the application: plain
 // Win32, header only.
 //
-// The open window owns a message-only window of class kForwardClass titled with the copy's HomeKey; a start finds it,
+// The open window owns a message-only window of class kForwardClass titled with the copy's InstanceKey; a start finds it,
 // lets it take the foreground, and sends it the paths with WM_COPYDATA. Two starts at the same moment are decided by a
 // mutex named after the copy.
 #pragma once
@@ -37,6 +37,15 @@ namespace srup_single
         }
         while (key.size() > 3 && (key.back() == L'\\' || key.back() == L'/')) key.pop_back();
         if (!key.empty()) CharLowerBuffW(key.data(), DWORD(key.size()));
+        return key;
+    }
+
+    // The key of the window that a start reaches. With SRUP_REMOTE_BACKEND set (RemoteHost.h) it is another one: a test start
+    // must not end up in an open window that rents for real, nor a normal start in a test window.
+    inline std::wstring InstanceKey(std::wstring const& home)
+    {
+        std::wstring key = HomeKey(home);
+        if (GetEnvironmentVariableW(L"SRUP_REMOTE_BACKEND", nullptr, 0) > 1) key += L"|remote-test"; // 1: set, but empty
         return key;
     }
 

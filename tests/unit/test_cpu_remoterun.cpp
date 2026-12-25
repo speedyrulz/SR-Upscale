@@ -1273,8 +1273,16 @@ TEST(run_leftovers_block_a_run)
     CHECK(o.run.FindLeftovers() != 0 && o.Until([&] { return !o.others.empty(); }) && o.others[0].leftovers.running.size() == 1);
     std::vector<VastRental> const found = o.others[0].leftovers.running;
     o.others.clear();
+    // A search that hangs: the destroying behind it shows at once, or the window would close as if nothing were left to do.
+    w.hang = true;
+    int const calls = w.calls;
+    CHECK(o.run.TestKey() != 0 && o.Until([&] { return w.calls > calls; }));
     uint64_t const request = o.run.Destroy(found);
     CHECK(request != 0 && o.run.Start(o.Request(2)) == RunStart::Busy);
+    CHECK(o.run.State().phase == RunPhase::Destroying);
+    w.hang = false;
+    CHECK(o.Until([&] { return !o.others.empty(); }) && !o.others[0].problem);
+    o.others.clear();
     CHECK(o.Until([&] { return !o.others.empty(); }) && o.others[0].request == request && o.others[0].machine.id == 700 && !o.others[0].problem);
     CHECK(w.Running() == 0);
     o.last.clear(), o.samples.clear();

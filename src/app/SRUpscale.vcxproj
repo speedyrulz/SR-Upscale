@@ -199,6 +199,9 @@
     <ClInclude Include="RemoteSession.h" />
     <ClInclude Include="RemoteRun.h" />
     <ClInclude Include="SshLink.h" />
+    <ClInclude Include="RemotePlan.h" />
+    <ClInclude Include="RemoteHost.h" />
+    <ClInclude Include="RemoteFake.h" />
     <ClInclude Include="ModelsHost.h" />
     <ClInclude Include="QueueRow.h"><DependentUpon>QueueRow.idl</DependentUpon></ClInclude>
   </ItemGroup>
@@ -215,6 +218,7 @@
     <ClCompile Include="MainWindow.Input.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Player.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Video.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.Remote.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Viewer.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Engine.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Run.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
@@ -243,6 +247,9 @@
     <ClCompile Include="RemoteSession.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RemoteRun.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SshLink.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RemotePlan.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RemoteHost.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RemoteFake.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <!-- The worker protocol, shared with src\worker, and the engine's SHA-256. -->
     <ClCompile Include="..\worker\wire_json.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="..\worker\wire_frame.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>

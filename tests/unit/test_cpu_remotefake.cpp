@@ -1,0 +1,430 @@
+// The stand-in for vast.ai (src/app/RemoteFake.h) with the real controller, client and session, and the window's rules for
+// closing. Time passes up to some hundred times faster.
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <random>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "../../src/app/RemoteFake.h"
+#include "../../src/app/RemotePlan.h"
+#include "../../src/worker/tests/remote_common.h"
+#include "../../src/worker/wire_parts.h"
+#include "test.h"
+
+using namespace srup_app;
+using remote_test::FastClock;
+namespace fs = std::filesystem;
+namespace wire = srup::wire;
+using Kind = RunEvent::Kind;
+using Script = RemoteFake::Script;
+
+namespace
+{
+    constexpr int kSpeed = 400;
+
+    struct TempFolder
+    {
+        fs::path path = fs::temp_directory_path() / ("srup_fake_test_" + std::to_string(std::random_device{}()));
+        TempFolder() = default;
+        TempFolder(TempFolder const&) = delete;
+        TempFolder& operator=(TempFolder const&) = delete;
+        ~TempFolder()
+        {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+        int Rentals() const // as RemoteHost.cpp looks for them
+        {
+            int n = 0;
+            std::error_code ec;
+            for (fs::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec))
+            {
+                std::string const name = it->path().filename().string();
+                n += name.size() == 43 && name.starts_with("srup-") && name.ends_with(".json");
+            }
+            return n;
+        }
+    };
+
+    struct Shape
+    {
+        int width = 0, height = 0, scale = 2, lowBits = 0, creativity = 4;
+        bool webp = true;
+    };
+
+    std::vector<uint8_t> Pixels(Shape const& s, uint64_t id)
+    {
+        std::vector<uint8_t> v(size_t{3} * static_cast<size_t>(s.width) * static_cast<size_t>(s.height));
+        std::mt19937 noise(static_cast<unsigned>(id));
+        for (size_t i = 0; i < v.size(); ++i) v[i] = static_cast<uint8_t>(i % 1500 < 300 ? noise() : i / 30 + id);
+        return v;
+    }
+
+    // Bit for bit the enlarged picture with its stripes, as the import takes it.
+    bool Right(RemoteResult const& r, Shape const& s, uint64_t id)
+    {
+        if (!r.pixels || r.width != s.width * s.scale || r.height != s.height * s.scale || r.lowBits != s.lowBits) return false;
+        std::vector<uint8_t> const in = Pixels(s, id);
+        float const color[3] = {255, 0, 160};
+        size_t striped = 0;
+        uint16_t const* p = r.pixels.get();
+        for (int y = 0; y < r.height; ++y)
+            for (int x = 0; x < r.width; ++x)
+            {
+                bool const stripe = RemoteFake::OnStripe(x, y, r.width, r.height);
+                striped += stripe;
+                for (size_t c = 0; c < 3; ++c)
+                {
+                    float const from = in[3 * (static_cast<size_t>(y / s.scale) * static_cast<size_t>(s.width) + static_cast<size_t>(x / s.scale)) + c];
+                    float const v = ((stripe ? (from + color[c]) / 2 : from) + 0.25f) / 255.0f;
+                    uint8_t hi = 0, lo = 0;
+                    wire::to_fixed(&v, 1, s.lowBits, &hi, &lo);
+                    if (*p++ != static_cast<uint16_t>(hi << 8 | (s.lowBits == 4 ? lo << 4 : lo))) return false;
+                }
+            }
+        size_t const all = static_cast<size_t>(r.width) * static_cast<size_t>(r.height);
+        return striped > all / 6 && striped < all / 3;
+    }
+
+    VastLimits Limits()
+    {
+        VastLimits l;
+        l.maxPerHour = 1, l.maxPerRun = 5;
+        return l;
+    }
+
+    // The window, without a window.
+    struct Owner
+    {
+        std::shared_ptr<TempFolder> folder = std::make_shared<TempFolder>();
+        int speed;
+        FastClock clock;
+        RemoteFake fake;
+        RemoteRun run;
+        std::map<uint64_t, Shape> shapes;
+        std::map<uint64_t, std::vector<Kind>> last;
+        std::map<uint64_t, RunProblem> problems;
+        std::map<Kind, int> seen;
+        std::vector<RunEvent> answers;
+        std::vector<RemoteBinding> bindings;
+        RunEvent ended;
+        int wrong = 0, lost = 0;
+        bool connected = false;
+        double seconds = 0;
+        std::function<void(uint64_t, RunTicket)> save = [this](uint64_t, RunTicket t) { run.Saved(t); };
+
+        explicit Owner(Script script = {}, int tileMs = 150, int times = kSpeed) : speed(times), clock(times), fake(script, tileMs, &clock), run(Host()) {}
+
+        RunHost Host()
+        {
+            RunHost h;
+            h.transport = [this] { return fake.Transport(); };
+            h.ssh = [this](std::string&) { return std::optional<RunSsh>(fake.Ssh()); };
+            h.journal = fake.Journal(folder->path);
+            h.clock = &clock;
+            // As in test_cpu_remoterun.cpp: half a second of real time for what only a dead line should reach.
+            int64_t const real = 500 * speed;
+            h.session.deadMs = std::max(h.session.deadMs, real), h.session.pingMs = h.session.deadMs / 4;
+            h.session.noProgressMs = std::max(h.session.noProgressMs, 2 * real);
+            return h;
+        }
+        bool Step(int ms = 5)
+        {
+            RunState const s = run.State();
+            if (connected && !s.connected && s.phase < RunPhase::Destroying) ++lost;
+            connected = s.connected;
+            RunEvent e;
+            if (!run.Next(e, ms)) return false;
+            ++seen[e.kind];
+            if (e.kind == Kind::Done || e.kind == Kind::Failed || e.kind == Kind::NotDone) last[e.picture].push_back(e.kind), problems[e.picture] = e.problem;
+            if (e.kind == Kind::Done)
+            {
+                if (!Right(e.result, shapes[e.picture], e.picture)) ++wrong;
+                bindings.push_back(e.result.binding);
+                seconds += e.result.seconds;
+                save(e.picture, e.ticket);
+            }
+            else if (e.kind == Kind::Ended) ended = std::move(e);
+            else if (e.kind >= Kind::KeyTested && e.kind <= Kind::Destroyed) answers.push_back(std::move(e));
+            return true;
+        }
+        template <typename F>
+        bool Until(F const& enough)
+        {
+            auto const end = std::chrono::steady_clock::now() + std::chrono::milliseconds(remote_test::kPatienceMs);
+            while (!enough())
+            {
+                Step();
+                if (std::chrono::steady_clock::now() > end) return false;
+            }
+            return true;
+        }
+        bool Finish()
+        {
+            return Until([&] { return ended.kind == Kind::Ended; });
+        }
+        // The answer to a request, taken out.
+        RunEvent Answer(uint64_t request)
+        {
+            RunEvent e;
+            Until([&] {
+                auto const it = std::find_if(answers.begin(), answers.end(), [&](RunEvent const& a) { return a.request == request; });
+                if (it == answers.end()) return false;
+                e = std::move(*it);
+                answers.erase(it);
+                return true;
+            });
+            return e;
+        }
+        int Count(Kind kind) const
+        {
+            return static_cast<int>(std::count_if(last.begin(), last.end(), [&](auto const& l) { return l.second.size() == 1 && l.second[0] == kind; }));
+        }
+
+        VastNeeds Needs() const
+        {
+            VastNeeds n;
+            n.gpuRamMiB = 8000, n.job.tiles = 10;
+            return n;
+        }
+        std::vector<VastOffer> Offers(VastLimits const& limits = Limits()) { return Answer(run.Search(Needs(), limits)).offers; }
+
+        RunPicture Picture(uint64_t id, Shape const& s)
+        {
+            shapes[id] = s;
+            RunPicture p;
+            p.id = id, p.tiles = 1;
+            RemotePicture& r = p.picture;
+            r.width = s.width, r.height = s.height, r.scale = s.scale, r.lowBits = s.lowBits, r.creativity = s.creativity;
+            r.webpInput = r.webpResult = s.webp;
+            r.pixels = [s, id] {
+                std::vector<uint8_t> const v = Pixels(s, id);
+                std::shared_ptr<uint8_t[]> out(new uint8_t[v.size()]);
+                std::memcpy(out.get(), v.data(), v.size());
+                return RemotePixels(out);
+            };
+            return p;
+        }
+        bool Start(std::vector<Shape> const& pictures, std::vector<VastOffer> offers, RemoteLoad const& load = {})
+        {
+            RunRequest r;
+            r.offers = std::move(offers);
+            r.limits = Limits(), r.confirmedPerHour = r.limits.maxPerHour, r.confirmedTotal = r.limits.maxPerRun;
+            r.image = kWorkerImage, r.load = load, r.modelBytes = ModelBytes(load), r.maxMinutes = kRunMinutes;
+            for (Shape const& s : pictures) r.pictures.push_back(Picture(r.pictures.size() + 1, s));
+            ended = {}, last.clear(), problems.clear();
+            return run.Start(std::move(r)) == RunStart::Ok;
+        }
+        bool Clean() const { return fake.Running() == 0 && folder->Rentals() == 0 && ended.confirmed && wrong == 0; }
+    };
+}
+
+TEST(fake_run)
+{
+    Owner o({}, 400, 80); // slow enough for every kind of progress to be seen: what is not taken in time is left out
+    std::vector<VastOffer> const offers = o.Offers();
+    CHECK(offers.size() == 3 && std::all_of(offers.begin(), offers.end(), [](VastOffer const& x) { return x.gpuName.starts_with("TEST ") && Selectable(x); }));
+    // Parts are 2048 pixels wide: the second one is sent as two and comes back as three, the third one comes back as two.
+    CHECK(o.Start({{40, 30, 2, 0}, {2100, 40, 2, 4}, {70, 1100, 2, 8}}, offers));
+    CHECK(o.Until([&] { return o.run.State().phase == RunPhase::Working || o.ended.kind == Kind::Ended; }) && o.folder->Rentals() == 1 && o.fake.Running() == 1);
+    CHECK(o.Finish() && o.ended.problem.kind == RunError::None && o.Count(Kind::Done) == 3 && o.Clean() && o.fake.Rented() == 1);
+    CHECK(o.seen[Kind::Uploading] && o.seen[Kind::Running] && o.seen[Kind::Downloading] && !o.seen[Kind::Watchdog] && o.lost == 0);
+    RunState const s = o.run.State();
+    CHECK(s.finished == 3 && s.cost > 0 && s.cost < 0.2 && s.seconds > 5 && s.offer.gpuName.starts_with("TEST ") && !CannotDestroyItself(s));
+    for (RemoteBinding const& b : o.bindings)
+        CHECK(b.transformerName == "TEST-int8" && b.vaeName == "TEST-vae" && b.attention == "flash2" && b.timestep == 0.15f && b.int8Path == 1);
+    // And another one.
+    CHECK(o.Start({{33, 21, 1, 8, 0, false}, {25, 60, 4, 4, 8, false}}, o.Offers()) && o.Finish() && o.Count(Kind::Done) == 2 && o.Clean() && o.fake.Rented() == 2);
+    CHECK(o.bindings.size() == 5 && o.bindings[3].timestep == 0.005f && o.bindings[4].timestep == 0.38f);
+    CHECK(o.run.Shutdown());
+}
+
+TEST(fake_models)
+{
+    struct Row
+    {
+        RemoteModel model;
+        bool taef1, fused;
+        VaePrecision precision;
+        char const* name;
+        srup_variant variant;
+        int path;
+    };
+    for (Row const& r : {Row{RemoteModel::Int8, false, false, VaePrecision::Bf16, "TEST-int8", SRUP_VARIANT_4B, 2},
+                         Row{RemoteModel::Flash, true, true, VaePrecision::Fp16, "TEST-flash-int8", SRUP_VARIANT_FLASH, 1},
+                         Row{RemoteModel::Bf16, false, true, VaePrecision::Fp16, "TEST-bf16", SRUP_VARIANT_4B, 0}})
+    {
+        Owner o;
+        CHECK(o.Start({{20, 20, 2, 8}}, o.Offers(), LoadFor(r.model, r.taef1, r.precision, r.fused)) && o.Finish() && o.Count(Kind::Done) == 1 && o.Clean());
+        if (o.bindings.size() != 1) continue;
+        RemoteBinding const& b = o.bindings[0];
+        CHECK(b.transformerName == r.name && b.variant == r.variant && b.int8Path == r.path && b.vaeLayout == (r.taef1 ? SRUP_VAE_TAEF1 : SRUP_VAE_BFL));
+        CHECK(RemoteModelOf(b.variant, b.precision, b.transformerBytes) == r.model && b.vaePrecision == (r.model == RemoteModel::Bf16 ? SRUP_VAE_FP16 : SRUP_VAE_BF16));
+    }
+}
+
+TEST(fake_account)
+{
+    Owner o;
+    RunEvent const key = o.Answer(o.run.TestKey());
+    CHECK(!key.problem && key.account.credit == 12.34 && key.account.canPay == true);
+    // As the Settings dialog does it: an account of its own, and a journal that is never opened.
+    VastJournal none{fs::path()};
+    VastAccount account;
+    std::unique_ptr<VastTransport> const transport = RemoteFake(Script{}, 150, &o.clock).Transport();
+    CHECK(!VastClient(*transport, o.clock, none).TestKey(account, {}) && account.credit == 12.34);
+
+    VastLimits limits = Limits();
+    limits.maxPerHour = 0.35;
+    std::vector<VastOffer> offers = o.Offers(limits);
+    CHECK(offers.size() == 2 && offers[0].perHour < 0.32 && offers[1].perHour < 0.32);
+    limits.ignoredByHand = {static_cast<uint64_t>(offers[0].machine)};
+    CHECK(o.Offers(limits).size() == 1);
+    VastNeeds needs = o.Needs();
+    needs.gpuRamMiB = 30000;
+    offers = o.Answer(o.run.Search(needs, Limits())).offers;
+    CHECK(offers.size() == 1 && offers[0].gpuName == "TEST RTX 5090" && offers[0].perHour == 0.45);
+
+    RunEvent const left = o.Answer(o.run.FindLeftovers());
+    CHECK(!left.problem && left.leftovers.running.empty() && left.leftovers.possible.empty() && left.leftovers.elsewhere.empty() && o.fake.Rented() == 0);
+}
+
+TEST(fake_reads_its_script)
+{
+    Script const none = RemoteFake::ReadScript(""), odd = RemoteFake::ReadScript(",cuts,,Taken, ");
+    CHECK(!none.taken && !none.cut && !none.nodestroy && !none.leftover && !none.slow && !none.failpicture);
+    CHECK(!odd.taken && !odd.cut);
+    Script const some = RemoteFake::ReadScript("taken, cut ,slow");
+    CHECK(some.taken && some.cut && some.slow && !some.nodestroy && !some.leftover && !some.failpicture);
+    Script const others = RemoteFake::ReadScript("nodestroy,leftover,failpicture");
+    CHECK(others.nodestroy && others.leftover && others.failpicture && !others.taken && !others.cut && !others.slow);
+}
+
+TEST(fake_taken)
+{
+    Owner o(RemoteFake::ReadScript("taken"));
+    std::vector<VastOffer> const offers = o.Offers();
+    CHECK(o.Start({{20, 20}}, offers) && o.Finish() && o.Count(Kind::Done) == 1 && o.Clean());
+    CHECK(o.fake.Rented() == 1 && o.run.State().offer.machine == offers[1].machine && o.Offers().size() == 2);
+    // The only one.
+    Owner alone(RemoteFake::ReadScript("taken"));
+    CHECK(alone.Start({{20, 20}}, {alone.Offers()[0]}) && alone.Finish() && alone.ended.problem.kind == RunError::OffersTaken && alone.Count(Kind::NotDone) == 1);
+    CHECK(alone.Clean() && alone.fake.Rented() == 0);
+}
+
+TEST(fake_cut)
+{
+    // The picture is not done yet when there is a connection again, or long done.
+    for (int const tileMs : {20000, 500})
+    {
+        Owner o(RemoteFake::ReadScript("cut"), tileMs, 50);
+        CHECK(o.Start({{20, 20, 2, 8}, {30, 20, 2, 4}, {40, 20}}, o.Offers()) && o.Finish());
+        CHECK(o.lost == 1 && o.Count(Kind::Done) == 3 && o.Clean() && o.fake.Rented() == 1);
+    }
+}
+
+TEST(fake_failpicture)
+{
+    Owner o(RemoteFake::ReadScript("failpicture"));
+    CHECK(o.Start({{20, 20}, {30, 20}, {40, 20}}, o.Offers()) && o.Finish() && o.ended.problem.kind == RunError::None);
+    CHECK(o.Count(Kind::Done) == 2 && o.Count(Kind::Failed) == 1 && o.problems[2].kind == RunError::PictureEngine && o.Clean());
+}
+
+TEST(fake_slow)
+{
+    Owner o(RemoteFake::ReadScript("slow"), 150, 50);
+    CHECK(o.Start({{1000, 30}}, o.Offers()) && o.Finish() && o.Count(Kind::Done) == 1 && o.Clean()); // 2000 pixels: two tiles
+    CHECK(o.seconds >= 6 && o.seconds < 60);
+}
+
+TEST(fake_leftover)
+{
+    Owner o(RemoteFake::ReadScript("leftover"));
+    CHECK(o.fake.Running() == 0); // until the journal is opened
+    RunEvent const left = o.Answer(o.run.FindLeftovers());
+    CHECK(!left.problem && left.leftovers.running.size() == 1 && left.leftovers.possible.empty() && left.leftovers.elsewhere.empty());
+    CHECK(o.fake.Running() == 1 && o.folder->Rentals() == 1);
+    // Nothing is rented beside it.
+    CHECK(o.Start({{20, 20}}, o.Offers()) && o.Finish() && o.ended.problem.kind == RunError::OpenRental && o.fake.Rented() == 0);
+    RunEvent const gone = o.Answer(o.run.Destroy(left.leftovers.running));
+    CHECK(gone.kind == Kind::Destroyed && !gone.problem && o.fake.Running() == 0 && o.folder->Rentals() == 0);
+    CHECK(o.Start({{20, 20}}, o.Offers()) && o.Finish() && o.Count(Kind::Done) == 1 && o.Clean());
+}
+
+TEST(fake_stop)
+{
+    for (bool const atOnce : {false, true})
+    {
+        Owner o({}, 20000);
+        CHECK(o.Start({{20, 20}, {30, 20}, {40, 20}, {50, 20}}, o.Offers()));
+        CHECK(o.Until([&] { return o.Count(Kind::Done) == 1 || o.ended.kind == Kind::Ended; }));
+        o.run.Stop(atOnce);
+        CHECK(o.Finish() && o.ended.problem.kind == RunError::Stopped && o.Clean());
+        // Otherwise the others may be waited for: the connection is too young for the controller to know that they are not begun.
+        CHECK(o.Count(Kind::Done) + o.Count(Kind::NotDone) == 4 && (!atOnce || o.Count(Kind::NotDone) >= 2));
+    }
+    // While it starts.
+    Owner o;
+    CHECK(o.Start({{20, 20}}, o.Offers()) && o.Until([&] { return o.fake.Running() == 1; }));
+    o.run.Stop(true);
+    CHECK(o.Finish() && o.Count(Kind::NotDone) == 1 && o.Clean());
+}
+
+// The application is closed while its machine cannot be destroyed, and started again.
+TEST(fake_nodestroy_and_shutdown)
+{
+    auto o = std::make_unique<Owner>(RemoteFake::ReadScript("nodestroy"), 20000, 100);
+    std::shared_ptr<TempFolder> const folder = o->folder;
+    CHECK(o->Start({{20, 20}, {30, 20}}, o->Offers()) && o->Until([&] { return o->run.State().phase == RunPhase::Working; }));
+    CHECK(!o->run.Shutdown(100)); // 10 seconds of its time
+    CHECK(o->Until([&] { return !o->run.State().running; })); // the last try ends
+    RunState const s = o->run.State();
+    CHECK(s.unsettled.size() == 1 && s.unsettled[0].last.kind == RunError::VastServer && s.rented);
+    CHECK(o->fake.Running() == 1 && folder->Rentals() == 1);
+    if (s.unsettled.empty()) return;
+
+    FastClock clock(kSpeed);
+    RemoteFake again(Script{}, 150, &clock);
+    CHECK(again.Journal(folder->path)->Open().kind == VastError::Kind::InUse && again.Running() == 0); // the other one still runs
+    o.reset();
+    std::shared_ptr<VastJournal> const journal = again.Journal(folder->path);
+    std::unique_ptr<VastTransport> const transport = again.Transport();
+    VastClient client(*transport, clock, *journal);
+    VastLeftovers const left = client.FindLeftovers({});
+    CHECK(!left.error && left.running.size() == 1 && again.Running() == 1);
+    if (left.running.size() != 1) return;
+    CHECK(left.running[0].Id() == s.unsettled[0].id && left.running[0].Label() == s.unsettled[0].label);
+    CHECK(client.Destroy(left.running[0], 60000).outcome == VastDestroyed::Outcome::Destroyed && again.Running() == 0 && folder->Rentals() == 0);
+}
+
+// The window is closed in a run whose machine cannot be destroyed at first: the question comes by itself, and the window goes
+// when it is not needed any more.
+TEST(fake_nodestroy_and_close)
+{
+    Owner o(RemoteFake::ReadScript("nodestroy"), 20000);
+    CHECK(o.Start({{20, 20}, {30, 20}}, o.Offers()) && o.Until([&] { return o.run.State().phase == RunPhase::Working; }));
+    RemoteClose close;
+    auto const facts = [&] { return FactsOf(o.run.State(), false, false, false); };
+    CHECK(close.Requested(facts()) == CloseStep::AskStop);
+    close.Agreed();
+    o.run.Stop(true);
+    CloseStep step = CloseStep::Wait;
+    int64_t const begin = o.clock.NowMs();
+    CHECK(o.Until([&] { return (step = close.Changed(facts())) != CloseStep::Wait; }) && step == CloseStep::AskGiveUp);
+    CHECK(o.clock.NowMs() - begin >= 5 * 60000 && o.run.State().unsettled.size() == 1 && o.fake.Running() == 1 && KeepAwake(o.run.State()));
+    CHECK(o.Until([&] { return (step = close.Changed(facts())) != CloseStep::Wait; }) && step == CloseStep::Shutdown);
+    CHECK(o.clock.NowMs() - begin >= 7 * 60000 && o.fake.Running() == 0 && o.folder->Rentals() == 0 && o.run.State().unsettled.empty());
+    CHECK(o.Finish() && !o.ended.confirmed && o.run.Shutdown());
+    close.ShutDown();
+    CHECK(close.Changed(facts()) == CloseStep::Close);
+}

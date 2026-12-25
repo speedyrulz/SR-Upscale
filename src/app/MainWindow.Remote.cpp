@@ -1,0 +1,1694 @@
+// Upscaling pictures on a GPU rented from vast.ai: from the click on Upscale over the question what it may cost to the
+// results, which are imported into the engine's jobs and saved like those made here. The run itself, the machine and the
+// money are RemoteRun's; the decisions that need no window are in RemotePlan.h. Here is what the window does with them:
+// nothing is rented without the dialog, every result that arrives is answered with Saved or SaveFailed, machines that may
+// still cost money are shown for as long as they may, and the window closes only when they are settled or the user says so.
+#include "pch.h"
+#include "MainWindow.xaml.h"
+
+#include "AppContext.h"
+#include "ImageInfo.h"
+#include "RemoteHost.h"
+#include "RemotePlan.h"
+#include "VastWin.h"
+
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <utility>
+
+using namespace winrt;
+using namespace Microsoft::UI::Xaml;
+using namespace Microsoft::UI::Xaml::Controls;
+using namespace srup_app;
+
+namespace winrt::SRUpscale::implementation
+{
+    // The confirmation while it is open (StartRemoteRun): what it knows so far, and its controls.
+    struct MainWindow::RemoteDialog
+    {
+        std::shared_ptr<RemoteSetup const> setup;
+        std::shared_ptr<std::atomic<bool>> stop = std::make_shared<std::atomic<bool>>(false); // the dialog is closed: no more planning
+        size_t count = 0, read = 0; // pictures
+        bool planned = false, pasted = false;
+        std::vector<PlannedItem> plans;
+        std::optional<RemoteModel> model; // the one selected on this PC, or chosen here
+        bool chooseModel = false;
+        uint64_t search = 0; // the number of the search under way; 0: none
+        bool refused = false; // the controller did not take it
+        RunProblem problem;
+        std::vector<VastOffer> offers; // only those that may be chosen
+        size_t chosen = 0, ignored = 0;
+        bool filling = false; // the lists change by code
+
+        ContentDialog dialog{nullptr};
+        TextBlock status{nullptr}, leftOut{nullptr}, modelNote{nullptr}, estimate{nullptr}, limit{nullptr}, other{nullptr}, ignoredNote{nullptr};
+        ComboBox modelList{nullptr}, machineList{nullptr};
+        HyperlinkButton again{nullptr};
+
+        size_t Refused() const
+        {
+            return static_cast<size_t>(std::count_if(plans.begin(), plans.end(), [](PlannedItem const& p) { return p.picture.refusal != PictureRefusal::None; }));
+        }
+        bool NoneLeft() const { return planned && Refused() == plans.size(); }
+        VastOffer const* Offer() const { return planned && !search && chosen < offers.size() ? &offers[chosen] : nullptr; }
+    };
+
+    namespace
+    {
+        constexpr wchar_t kInstancesPage[] = L"https://cloud.vast.ai/instances/";
+
+        std::wstring Duration(double seconds)
+        {
+            long const s = std::max(1L, std::lround(seconds));
+            if (s < 60) return std::to_wstring(s) + L" s";
+            if (s < 3600) return std::to_wstring(s / 60) + L" min " + std::to_wstring(s % 60) + L" s";
+            return std::to_wstring(s / 3600) + L" h " + std::to_wstring((s % 3600) / 60) + L" min";
+        }
+
+        std::wstring Wide(std::string const& text) { return std::wstring(to_hstring(text)); }
+
+        void Show(UIElement const& element, bool visible) { element.Visibility(visible ? Visibility::Visible : Visibility::Collapsed); }
+
+        TextBlock Text(hstring const& text, bool caption)
+        {
+            TextBlock block;
+            block.Text(text);
+            block.TextWrapping(TextWrapping::Wrap);
+            if (caption)
+                if (auto style = Application::Current().Resources().TryLookup(box_value(L"CaptionTextBlockStyle"))) block.Style(style.as<Microsoft::UI::Xaml::Style>());
+            return block;
+        }
+
+        std::wstring OfferText(VastOffer const& o)
+        {
+            std::wstring text(StrF(L"RemoteAskOffer", {Wide(o.gpuName), std::to_wstring((o.gpuRamMiB + 512) / 1024), Money(o.perHour), Money(o.estimate.cost),
+                                                       Wide(o.location)}));
+            while (!text.empty() && (text.back() == L' ' || text.back() == L',')) text.pop_back(); // without a location
+            return text;
+        }
+
+        std::wstring RefusalText(PictureRefusal refusal)
+        {
+            switch (refusal)
+            {
+            case PictureRefusal::TooLarge: return std::wstring(Str(L"RemoteTooLarge"));
+            case PictureRefusal::ResultTooLarge: return std::wstring(Str(L"RemoteResultTooLarge"));
+            case PictureRefusal::None:
+            case PictureRefusal::Unreadable:
+            case PictureRefusal::TooSmall: break; // TooSmall has its own, with the tier
+            }
+            return std::wstring(Str(L"ErrorUnreadable"));
+        }
+
+        // A machine that is shown already as one that SR Upscale is trying to destroy.
+        bool Unsettled(RunState const& state, std::string const& label)
+        {
+            return std::any_of(state.unsettled.begin(), state.unsettled.end(), [&](RunMachine const& m) { return m.label == label; });
+        }
+
+        bool NeedsAnotherKey(RunError e) { return e == RunError::NoKey || e == RunError::KeyRejected; }
+    }
+
+    // ---- the controller ----------------------------------------------------------------------------------------
+
+    void MainWindow::OnUpscaleOnChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        if (m_loading) return;
+        Ctx().settings.remote.upscaleOn = UpscaleOnCombo().SelectedIndex() == 1 ? UpscaleOn::RentedGpu : UpscaleOn::ThisPc;
+        Ctx().Save();
+        UpdateRunEstimate();
+    }
+
+    // At the start: a machine of an earlier one may still cost money. Without a key and without a rental on the disk nothing
+    // here talks to vast.ai.
+    void MainWindow::SetupRemote()
+    {
+        if (RemoteBackend() == RemoteMode::Refused) return;
+        if (RemoteKey() != VastKeyState::Found && !RemoteJournalHasRentals()) return;
+        EnsureRemote();
+        LookForLeftovers();
+        []() -> fire_and_forget {
+            co_await resume_background();
+            try
+            {
+                CleanRemoteLeftovers();
+            }
+            catch (...) // at the next start then
+            {
+            }
+        }();
+    }
+
+    void MainWindow::EnsureRemote()
+    {
+        if (m_remote || m_closing) return;
+        auto posted = std::make_shared<std::atomic<bool>>(false);
+        // Called on the controller's threads, also while it is destroyed: it holds no window and does not wait.
+        auto notify = [weak = get_weak(), dispatcher = DispatcherQueue(), posted] {
+            if (posted->exchange(true)) return;
+            dispatcher.TryEnqueue([weak, posted] {
+                posted->store(false);
+                if (auto self = weak.get()) self->OnRemoteEvents();
+            });
+        };
+        try
+        {
+            m_remote = std::make_shared<RemoteRun>(MakeRemoteHost(std::move(notify)));
+        }
+        catch (std::exception const&) // no memory, or no thread
+        {
+        }
+    }
+
+    void MainWindow::LookForLeftovers()
+    {
+        if (!m_remote) return;
+        uint64_t const number = m_remote->FindLeftovers();
+        if (!number) return; // a run is under way
+        m_remoteLook = number;
+        m_remoteLookedAt = std::chrono::steady_clock::now();
+    }
+
+    // Every second in a run and while the window waits to close, every five while a machine is left; else there is no timer.
+    void MainWindow::PaceRemoteTimer(RunState const& state)
+    {
+        bool const often = m_remoteRunning || m_remoteClose.Closing();
+        bool const seldom = !state.unsettled.empty() || state.phase == RunPhase::Destroying || LookAgain(m_remoteLeftProblem.kind, m_remoteLeft);
+        if (!often && !seldom)
+        {
+            if (m_remoteTimer) m_remoteTimer.Stop();
+            return;
+        }
+        if (!m_remoteTimer)
+        {
+            m_remoteTimer = DispatcherQueue().CreateTimer();
+            m_remoteTimer.IsRepeating(true);
+            m_remoteTimer.Tick([weak = get_weak()](auto const&, auto const&) {
+                if (auto self = weak.get()) self->OnRemoteTick();
+            });
+        }
+        Windows::Foundation::TimeSpan const pace = std::chrono::seconds(often ? 1 : 5);
+        if (m_remoteTimer.IsRunning() && m_remoteTimer.Interval() == pace) return;
+        m_remoteTimer.Stop();
+        m_remoteTimer.Interval(pace);
+        m_remoteTimer.Start();
+    }
+
+    void MainWindow::OnRemoteTick()
+    {
+        if (m_closing || !m_remote) return;
+        UpdateRemoteUi();
+        RemoteCloseChanged();
+        // The controller tries again only what it was told to destroy. A rental that was never confirmed settles through
+        // several searches, over about an hour. Not while it destroys or tries again: a search would interrupt that.
+        if (m_remoteRunning || m_remoteAsking || !LookAgain(m_remoteLeftProblem.kind, m_remoteLeft)) return;
+        if (std::chrono::steady_clock::now() - m_remoteLookedAt < std::chrono::seconds(60)) return;
+        RunState const state = m_remote->State();
+        if (!state.running && state.unsettled.empty() && state.phase == RunPhase::Idle) LookForLeftovers();
+    }
+
+    void MainWindow::OnRemoteEvents()
+    {
+        if (m_closing || !m_remote) return;
+        RunEvent e;
+        while (!m_closing && m_remote && m_remote->Next(e)) OnRemoteEvent(std::move(e));
+        UpdateRemoteUi();
+        RemoteCloseChanged();
+    }
+
+    void MainWindow::OnRemoteEvent(RunEvent&& e)
+    {
+        auto const progress = [&](RemoteItem::Stage stage) {
+            auto const it = m_remoteItems.find(e.picture);
+            if (it == m_remoteItems.end()) return; // taken out of the run meanwhile
+            it->second.stage = stage;
+            it->second.done = e.done;
+            it->second.total = e.total;
+            if (QueueItem* item = m_queue.Find(e.picture))
+            {
+                item->state = ItemState::Running;
+                if (stage == RemoteItem::Stage::Running) item->tileDone = static_cast<int32_t>(e.done);
+            }
+            RefreshRow(e.picture);
+        };
+        switch (e.kind)
+        {
+        case RunEvent::Kind::None:
+        case RunEvent::Kind::Changed:
+        case RunEvent::Kind::KeyTested: // Settings has a test of its own
+        case RunEvent::Kind::Watchdog:  // in the bar as long as it holds (UpdateRentBar)
+            break;
+        case RunEvent::Kind::Leftovers:
+            if (e.request != m_remoteLook) break; // replaced by a later search
+            m_remoteLookedAt = std::chrono::steady_clock::now();
+            m_remoteLeftProblem = std::move(e.problem);
+            if (m_remoteLeftProblem.kind != RunError::Cancelled) m_remoteLeft = std::move(e.leftovers); // a run came first: it is looked again later
+            m_remoteNoted = RemoteJournalHasRentals();
+            break;
+        case RunEvent::Kind::Destroyed:
+            if (!e.problem) // confirmed gone; with a problem it is in State().unsettled
+            {
+                auto const same = [&](VastRental const& r) { return r.Label() == e.machine.label; };
+                std::erase_if(m_remoteLeft.running, same);
+                std::erase_if(m_remoteLeft.possible, same);
+            }
+            m_remoteNoted = RemoteJournalHasRentals();
+            break;
+        case RunEvent::Kind::Quote: OnRemoteQuote(std::move(e)); break;
+        case RunEvent::Kind::Uploading: progress(RemoteItem::Stage::Uploading); break;
+        case RunEvent::Kind::Queued: progress(RemoteItem::Stage::Queued); break;
+        case RunEvent::Kind::Running: progress(RemoteItem::Stage::Running); break;
+        case RunEvent::Kind::Downloading: progress(RemoteItem::Stage::Downloading); break;
+        case RunEvent::Kind::Done:
+        {
+            auto const it = m_remoteItems.find(e.picture);
+            if (it == m_remoteItems.end())
+            {
+                m_remote->SaveFailed(e.ticket);
+                break;
+            }
+            RemoteItem& r = it->second;
+            r.stage = RemoteItem::Stage::Importing;
+            m_remoteDone.push_back({e.picture, e.ticket, std::make_shared<RemoteResult>(std::move(e.result)), r.options, r.without, r.colorLeftOut});
+            RefreshRow(e.picture);
+            NextRemoteResult();
+            break;
+        }
+        case RunEvent::Kind::Failed:
+        {
+            auto const it = m_remoteItems.find(e.picture);
+            if (it == m_remoteItems.end()) break;
+            if (QueueItem* item = m_queue.Find(e.picture))
+            {
+                item->state = ItemState::Failed;
+                item->error = Str(ErrorTextId(e.problem.kind));
+                WithOptions const its(Ctx().settings, it->second.options, RemoteBackend() == RemoteMode::Test);
+                AppendReport(e.picture, "failed", item->error);
+            }
+            ForgetRemoteItem(e.picture, false);
+            RefreshRow(e.picture);
+            break;
+        }
+        case RunEvent::Kind::NotDone:
+            if (!m_remoteItems.erase(e.picture)) break;
+            if (QueueItem* item = m_queue.Find(e.picture))
+            {
+                item->state = ItemState::Waiting;
+                item->tileDone = 0;
+            }
+            RefreshRow(e.picture);
+            break;
+        case RunEvent::Kind::Ended:
+            if (!m_remoteRunning) break;
+            m_remoteEnded = true;
+            m_remoteEndProblem = std::move(e.problem);
+            m_remoteEndConfirmed = e.confirmed;
+            if (m_remoteDone.empty() && !m_remoteNow) FinishRemoteRun();
+            break;
+        }
+    }
+
+    // ---- before the run ----------------------------------------------------------------------------------------
+
+    std::string MainWindow::ColorChoice(UpscaleOptions const& o) { return std::string(ColorRestoreKey(o.colorRestore)) + "|" + o.colorModel; }
+
+    std::wstring MainWindow::GpuStepsText(GpuSteps steps)
+    {
+        return std::wstring(Str(steps.tone && steps.color ? L"RemoteStepsBoth" : steps.tone ? L"RemoteStepsTone" : L"RemoteStepsColor"));
+    }
+
+    // Everything the pictures of a click, or of an add, are made with, read at once: the pane stays usable during the run.
+    std::shared_ptr<MainWindow::RemoteSetup const> MainWindow::ReadRemoteSetup(std::vector<uint64_t> const& ids)
+    {
+        static_assert(static_cast<int>(RemoteColor::None) == static_cast<int>(ColorKind::None) &&
+                      static_cast<int>(RemoteColor::Model) == static_cast<int>(ColorKind::Model) &&
+                      static_cast<int>(RemoteColor::Colorizer) == static_cast<int>(ColorKind::Colorizer) &&
+                      static_cast<int>(RemoteColor::Adapter) == static_cast<int>(ColorKind::Adapter) &&
+                      static_cast<int>(RemoteColor::Restorer) == static_cast<int>(ColorKind::Restorer) &&
+                      static_cast<int>(RemoteColor::Missing) == static_cast<int>(ColorKind::Missing));
+        auto const& s = Ctx().settings;
+        auto setup = std::make_shared<RemoteSetup>();
+        setup->options = s.options;
+        setup->steps = GpuStepsOf(s.options, static_cast<RemoteColor>(SelectedColorKind()));
+        setup->js = JobSettingsNow();
+        setup->choices = PictureChoices{s.overlap, setup->js.attention, s.tiling, s.tilePipeline, setup->js.seed};
+        setup->taef1 = s.fastVae && !m_catalog.tinyVae.path.empty();
+        setup->int8Fused = s.int8Fused;
+        setup->vaePrecision = s.vaePrecision;
+        setup->model = s.model + L"|" + (setup->taef1 ? L"taef1" : L"vae") + L"|" + std::to_wstring(static_cast<int>(s.vaePrecision)) + (s.int8Fused ? L"|f" : L"|d");
+        if (ModelFile const* const model = SelectedModel())
+        {
+            setup->anyModel = true;
+            setup->remoteModel = RemoteModelOf(model->info.variant, model->info.precision, model->info.file_bytes);
+        }
+        setup->limits = LimitsOf(s.remote);
+        setup->saveAutomatically = s.saveAutomatically;
+        if (s.options.colorRestore != ColorRestoreMode::Never) setup->colorModels = m_colorModels;
+        setup->colorThreads = s.threadCount;
+        for (uint64_t id : ids)
+            if (QueueItem const* item = m_queue.Find(id)) setup->pictures[id] = {item->path, JobKey(id), item->pasted};
+        return setup;
+    }
+
+    MainWindow::PlannedItem MainWindow::PlanRemotePicture(RemoteSetup const& setup, uint64_t id, std::wstring const& path)
+    {
+        PlannedItem made;
+        PlannedPicture& p = made.picture;
+        p.id = id;
+        p.refusal = PictureRefusal::Unreadable;
+        UpscaleOptions options = WithoutGpuSteps(setup.options, setup.steps);
+        InputPlan plan;
+        if (options.resize.mode == ResizeMode::Auto)
+        {
+            // The recipe depends on the pixels: made as for the run, and only the plan is kept.
+            options.colorRestore = ColorRestoreMode::Never;
+            PrepareRequest request;
+            request.withJob = false;
+            request.path = path;
+            request.js = setup.js;
+            request.options = options;
+            Prepared const prepared = PreparePicture(std::move(request));
+            if (!prepared.automatic) return made;
+            if (prepared.automatic->skipped)
+            {
+                p.refusal = PictureRefusal::TooSmall;
+                made.automatic = prepared.automatic;
+                return made;
+            }
+            if (!prepared.input) return made;
+            plan = prepared.automatic->plan;
+        }
+        else
+        {
+            PixelSize size = ReadImageSize(path);
+            if (std::ifstream file(std::filesystem::path(path), std::ios::binary); file && HasExifChunk(file))
+            {
+                EngineError error; // as the engine will see it when the picture is sent
+                EngineImage const image = LoadEngineImage(Ctx().engine, path, error);
+                if (!image) return made;
+                size = {static_cast<uint32_t>(Ctx().engine.srup_image_width(image.get())), static_cast<uint32_t>(Ctx().engine.srup_image_height(image.get()))};
+            }
+            if (size.w == 0 || size.h == 0) return made;
+            plan = PlanInput(size, options);
+        }
+        p.width = static_cast<int>(plan.input.w);
+        p.height = static_cast<int>(plan.input.h);
+        p.scale = plan.scale;
+        p.refusal = CheckSize(p.width, p.height, p.scale);
+        if (p.refusal != PictureRefusal::None) return made;
+        srup_grid grid{};
+        grid.size = sizeof(grid);
+        srup_tiling const tiling = setup.choices.tiling == Tiling::Grid1024 ? SRUP_TILING_GRID1024 : SRUP_TILING_FITTED;
+        EngineApi const& api = Ctx().engine;
+        if (!api.srup_grid_compute_ex || api.srup_grid_compute_ex(p.width, p.height, p.scale, setup.choices.overlap, tiling, &grid) != SRUP_OK)
+        {
+            p.refusal = PictureRefusal::Unreadable;
+            return made;
+        }
+        p.tiles = grid.tile_count;
+        if (grid.tile_width > 0 && grid.tile_height > 0) p.tileArea = double(grid.tile_width) * double(grid.tile_height) / (1024.0 * 1024.0);
+        return made;
+    }
+
+    void MainWindow::PlanRemotePictures(std::shared_ptr<RemoteSetup const> setup, std::vector<uint64_t> const& ids, std::shared_ptr<std::atomic<bool>> stop,
+                                        std::function<void(size_t)> progress, std::function<void(std::vector<PlannedItem> const&)> planned)
+    {
+        [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, std::shared_ptr<RemoteSetup const> setup, std::vector<uint64_t> ids,
+           std::shared_ptr<std::atomic<bool>> stop, std::function<void(size_t)> progress,
+           std::function<void(std::vector<PlannedItem> const&)> planned) -> fire_and_forget {
+            co_await resume_background();
+            std::vector<PlannedItem> plans;
+            auto told = std::chrono::steady_clock::now();
+            for (uint64_t id : ids)
+            {
+                if (stop->load()) co_return;
+                auto const picture = setup->pictures.find(id);
+                if (picture == setup->pictures.end()) continue;
+                PlannedItem made;
+                try
+                {
+                    made = PlanRemotePicture(*setup, id, picture->second.path);
+                }
+                catch (...) // no memory for it: it fails, as in a run here
+                {
+                    made = {};
+                    made.picture.id = id;
+                    made.picture.refusal = PictureRefusal::Unreadable;
+                }
+                plans.push_back(std::move(made));
+                auto const now = std::chrono::steady_clock::now();
+                if (!progress || now - told < std::chrono::milliseconds(100)) continue;
+                told = now;
+                dispatcher.TryEnqueue([weak, stop, progress, n = plans.size()] {
+                    if (auto self = weak.get(); self && !self->m_closing && self->m_remote && !stop->load()) progress(n);
+                });
+            }
+            dispatcher.TryEnqueue([weak, stop, planned, plans = std::move(plans)] {
+                if (auto self = weak.get(); self && !self->m_closing && self->m_remote && !stop->load()) planned(plans);
+            });
+        }(get_weak(), DispatcherQueue(), std::move(setup), ids, std::move(stop), std::move(progress), std::move(planned));
+    }
+
+    ContentDialog MainWindow::MakeRemoteDialog(hstring const& title, hstring const& text)
+    {
+        ContentDialog dialog;
+        dialog.XamlRoot(Content().XamlRoot());
+        dialog.RequestedTheme(RootGrid().RequestedTheme());
+        if (auto style = Application::Current().Resources().TryLookup(box_value(L"DefaultContentDialogStyle")))
+            dialog.Style(style.as<Microsoft::UI::Xaml::Style>());
+        dialog.Title(box_value(title));
+        dialog.Content(box_value(text));
+        dialog.CloseButtonText(Str(L"RemoteCancel"));
+        dialog.DefaultButton(ContentDialogButton::Close);
+        return dialog;
+    }
+
+    // From the click to the run. Until the user has said yes in the last dialog nothing has happened that costs anything.
+    fire_and_forget MainWindow::StartRemoteRun(std::vector<uint64_t> ids, std::wstring notice)
+    {
+        auto strong = get_strong();
+        struct Asking
+        {
+            MainWindow& window;
+            explicit Asking(MainWindow& w) : window(w) { w.m_remoteAsking = true; }
+            ~Asking()
+            {
+                window.m_remoteAsking = false;
+                if (!window.m_closing) window.UpdateUpscaleUi();
+            }
+        } const asking(*this);
+        UpdateUpscaleUi();
+        if (!notice.empty()) // the plan of the tree copy has marked files that are done
+        {
+            RefreshQueueRows();
+            UpdateQueueSummary();
+        }
+        if (RemoteBackend() == RemoteMode::Refused)
+        {
+            ShowMessage(Str(L"RemoteBackendUnknown"), InfoBarSeverity::Error);
+            co_return;
+        }
+        std::shared_ptr<RemoteSetup const> const setup = ReadRemoteSetup(ids);
+        VastKeyState const key = RemoteKey();
+        if (key == VastKeyState::Failed)
+        {
+            ShowMessage(Str(L"RemoteKeyUnreadable"), InfoBarSeverity::Error);
+            co_return;
+        }
+        if (key == VastKeyState::None)
+        {
+            ContentDialogResult answer = ContentDialogResult::None;
+            try
+            {
+                ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteNoKeyTitle"), Str(L"RemoteNoKeyText"));
+                dialog.PrimaryButtonText(Str(L"RemoteNoKeyOpen"));
+                answer = co_await dialog.ShowAsync();
+            }
+            catch (hresult_error const&)
+            {
+                co_return; // another dialog is open
+            }
+            if (!m_closing && answer == ContentDialogResult::Primary) OpenRemoteSettings();
+            co_return;
+        }
+        EnsureRemote();
+        if (!m_remote)
+        {
+            ShowMessage(Str(ErrorTextId(RunError::Internal)), InfoBarSeverity::Error);
+            co_return;
+        }
+        if (!m_remote->State().unsettled.empty() || RemoteJournalHasRentals())
+        {
+            ShowMessage(Str(m_remoteLeftProblem.kind == RunError::JournalInUse ? ErrorTextId(RunError::JournalInUse) : std::wstring_view(L"RemoteUnsettledFirst")),
+                        InfoBarSeverity::Warning);
+            LookForLeftovers();
+            co_return;
+        }
+        if (setup->steps)
+        {
+            ContentDialogResult answer = ContentDialogResult::None;
+            try
+            {
+                ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteStepsTitle"), StrF(L"RemoteStepsText", {GpuStepsText(setup->steps)}));
+                dialog.PrimaryButtonText(Str(L"RemoteStepsGo"));
+                answer = co_await dialog.ShowAsync();
+            }
+            catch (hresult_error const&)
+            {
+                co_return;
+            }
+            if (m_closing || !m_remote || answer != ContentDialogResult::Primary) co_return;
+        }
+        std::shared_ptr<RemoteDialog> const asked = OpenRemoteDialog(setup, ids);
+        ContentDialogResult answer = ContentDialogResult::None;
+        try
+        {
+            answer = co_await asked->dialog.ShowAsync();
+        }
+        catch (hresult_error const&)
+        {
+        }
+        asked->stop->store(true);
+        m_remoteDialog = nullptr;
+        if (m_closing || !m_remote) co_return;
+        if (answer == ContentDialogResult::Primary && asked->Offer() && asked->model) BeginRemoteRun(*asked, *setup, notice);
+        else if (asked->NoneLeft()) RefusePictures(asked->plans, *setup);
+    }
+
+    // The confirmation, open from the first moment: it reads the pictures, then looks for a GPU.
+    std::shared_ptr<MainWindow::RemoteDialog> MainWindow::OpenRemoteDialog(std::shared_ptr<RemoteSetup const> setup, std::vector<uint64_t> const& ids)
+    {
+        auto d = std::make_shared<RemoteDialog>();
+        d->setup = setup;
+        d->count = setup->pictures.size();
+        d->pasted = std::any_of(setup->pictures.begin(), setup->pictures.end(), [](auto const& p) { return p.second.pasted; });
+        d->model = setup->remoteModel;
+        if (!d->model)
+        {
+            d->model = RemoteModel::Int8;
+            d->chooseModel = true;
+        }
+
+        StackPanel panel;
+        panel.Spacing(8);
+        auto const add = [&panel](UIElement const& element) { panel.Children().Append(element); };
+        if (RemoteBackend() == RemoteMode::Test) add(Text(Str(L"RemoteTestMark"), false));
+        d->status = Text({}, false);
+        add(d->status);
+        d->again = HyperlinkButton();
+        d->again.Content(box_value(Str(L"RemoteAskAgain")));
+        d->again.Padding(ThicknessHelper::FromLengths(0, 2, 0, 2));
+        d->again.Click([this](auto const&, auto const&) { SearchForDialog(); });
+        add(d->again);
+        d->machineList = ComboBox();
+        d->machineList.Header(box_value(Str(L"RemoteAskMachine")));
+        d->machineList.HorizontalAlignment(HorizontalAlignment::Stretch);
+        d->machineList.SelectionChanged([this](auto const&, auto const&) {
+            auto const open = m_remoteDialog;
+            if (!open || open->filling || open->machineList.SelectedIndex() < 0) return;
+            open->chosen = static_cast<size_t>(open->machineList.SelectedIndex());
+            UpdateRemoteDialog();
+        });
+        add(d->machineList);
+        d->estimate = Text({}, false);
+        add(d->estimate);
+        d->modelNote = Text(setup->remoteModel ? hstring() : Str(setup->anyModel ? L"RemoteAskModelOther" : L"RemoteAskModelNone"), true);
+        add(d->modelNote);
+        d->modelList = ComboBox();
+        d->modelList.Header(box_value(Str(L"RemoteAskModel")));
+        d->modelList.HorizontalAlignment(HorizontalAlignment::Stretch);
+        for (wchar_t const* name : {L"DownloadNameInt8", L"DownloadNameFlash", L"DownloadNameBf16"}) // as RemoteModel
+            d->modelList.Items().Append(box_value(Str(name)));
+        d->modelList.SelectedIndex(static_cast<int32_t>(*d->model));
+        d->modelList.SelectionChanged([this](auto const&, auto const&) {
+            auto const open = m_remoteDialog;
+            if (!open || open->filling || open->modelList.SelectedIndex() < 0) return;
+            open->model = static_cast<RemoteModel>(open->modelList.SelectedIndex());
+            SearchForDialog();
+        });
+        add(d->modelList);
+        d->limit = Text({}, true);
+        add(d->limit);
+        d->other = Text({}, true);
+        add(d->other);
+        d->leftOut = Text({}, true);
+        add(d->leftOut);
+        if (!setup->saveAutomatically) add(Text(Str(L"RemoteAskNotSaved"), true));
+        else if (d->pasted) add(Text(Str(L"RemoteAskPasted"), true));
+        add(Text(Str(L"RemoteAskEnd"), true));
+        add(Text(Str(L"RemoteAskPrivacy"), true));
+        d->ignoredNote = Text({}, true);
+        add(d->ignoredNote);
+        ScrollViewer scroll; // a low window
+        scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+        scroll.Content(panel);
+
+        d->dialog = MakeRemoteDialog(Str(L"RemoteAskTitle"), {});
+        d->dialog.Content(scroll);
+        d->dialog.PrimaryButtonText(Str(L"RemoteAskGo"));
+        d->dialog.IsPrimaryButtonEnabled(false);
+        m_remoteDialog = d;
+        UpdateRemoteDialog();
+        PlanRemotePictures(
+            setup, ids, d->stop,
+            [this](size_t read) {
+                if (!m_remoteDialog) return;
+                m_remoteDialog->read = read;
+                UpdateRemoteDialog();
+            },
+            [this](std::vector<PlannedItem> const& plans) {
+                if (!m_remoteDialog) return;
+                m_remoteDialog->plans = plans;
+                m_remoteDialog->planned = true;
+                if (m_remoteDialog->NoneLeft()) UpdateRemoteDialog();
+                else SearchForDialog();
+            });
+        return d;
+    }
+
+    void MainWindow::SearchForDialog()
+    {
+        auto const d = m_remoteDialog;
+        if (!d || !m_remote || !d->planned || !d->model || d->NoneLeft()) return;
+        d->offers.clear();
+        d->chosen = 0;
+        d->problem = {};
+        std::vector<PlannedPicture> pictures;
+        for (PlannedItem const& p : d->plans) pictures.push_back(p.picture);
+        RemoteLoad const load = LoadFor(*d->model, d->setup->taef1, d->setup->vaePrecision, d->setup->int8Fused);
+        d->search = m_remote->Search(NeedsFor(*d->model, load, pictures), d->setup->limits);
+        d->refused = d->search == 0;
+        UpdateRemoteDialog();
+    }
+
+    void MainWindow::OnRemoteQuote(RunEvent&& e)
+    {
+        auto const d = m_remoteDialog;
+        if (!d || !d->search || e.request != d->search) return; // of a dialog that is closed, or of an earlier search
+        d->search = 0;
+        d->problem = std::move(e.problem);
+        d->ignored = e.ignored;
+        d->offers = std::move(e.offers);
+        std::erase_if(d->offers, [](VastOffer const& o) { return !Selectable(o); }); // over a limit: neither shown nor handed on
+        if (!d->problem && d->offers.empty()) d->problem.kind = RunError::NoOffer;
+        if (d->problem) d->offers.clear();
+        if (d->problem.kind == RunError::NoOffer) d->chooseModel = true; // another may fit a cheaper one
+        d->chosen = 0;
+        d->filling = true;
+        d->machineList.Items().Clear();
+        for (VastOffer const& o : d->offers) d->machineList.Items().Append(box_value(hstring(OfferText(o))));
+        d->machineList.SelectedIndex(d->offers.empty() ? -1 : 0);
+        d->filling = false;
+        UpdateRemoteDialog();
+    }
+
+    void MainWindow::UpdateRemoteDialog()
+    {
+        auto const d = m_remoteDialog;
+        if (!d) return;
+        size_t const refused = d->Refused();
+        bool const none = d->NoneLeft();
+        VastOffer const* const offer = d->Offer();
+        std::wstring status, detail;
+        if (!d->planned) status = StrF(L"RemoteAskReading", {std::to_wstring(d->read), std::to_wstring(d->count)});
+        else if (none) status = Str(L"RemoteAskNoneLeft");
+        else if (d->search) status = Str(L"RemoteAskSearching");
+        else if (d->refused) status = Str(L"RemoteStillDestroying");
+        else if (d->problem)
+        {
+            status = Str(ErrorTextId(d->problem.kind));
+            if (!d->problem.text.empty()) detail = status + L"\n" + Wide(d->problem.text);
+        }
+        d->status.Text(status);
+        ToolTipService::SetToolTip(d->status, detail.empty() ? IInspectable{nullptr} : box_value(detail));
+        Show(d->status, !status.empty());
+        Show(d->again, d->planned && !none && !d->search && !offer);
+        Show(d->machineList, offer != nullptr);
+        Show(d->modelNote, !d->setup->remoteModel);
+        Show(d->modelList, d->chooseModel && !none);
+        d->leftOut.Text(StrF(L"RemoteAskLeftOut", {std::to_wstring(refused)}));
+        Show(d->leftOut, d->planned && refused > 0 && !none);
+        bool stand = false;
+        if (offer)
+        {
+            Agreed const agreed = AgreedFor(*offer, d->setup->limits);
+            stand = ChosenFirst(d->offers, d->chosen, agreed).size() > 1;
+            d->estimate.Text(StrF(L"RemoteAskEstimate", {std::to_wstring(d->plans.size() - refused), Duration(offer->estimate.seconds), Money(offer->estimate.cost)}));
+            d->limit.Text(StrF(L"RemoteAskLimit", {Money(agreed.total), Duration(kRunMinutes * 60)}));
+            d->other.Text(StrF(L"RemoteAskOther", {Money(agreed.perHour), Money(agreed.estimate)}));
+        }
+        Show(d->estimate, offer != nullptr);
+        Show(d->limit, offer != nullptr);
+        Show(d->other, stand);
+        d->ignoredNote.Text(StrF(L"RemoteAskIgnored", {std::to_wstring(d->ignored)}));
+        Show(d->ignoredNote, offer && !d->setup->limits.ignoredFile.empty());
+        d->dialog.IsPrimaryButtonEnabled(offer != nullptr);
+    }
+
+    // ---- the run -----------------------------------------------------------------------------------------------
+
+    // After the yes: the request, with what was shown and nothing else.
+    void MainWindow::BeginRemoteRun(RemoteDialog const& asked, RemoteSetup const& setup, std::wstring const& notice)
+    {
+        RemoteLoad const load = LoadFor(*asked.model, setup.taef1, setup.vaePrecision, setup.int8Fused);
+        Agreed const agreed = AgreedFor(asked.offers[asked.chosen], setup.limits);
+        RunRequest request;
+        request.offers = ChosenFirst(asked.offers, asked.chosen, agreed);
+        request.confirmedPerHour = agreed.perHour;
+        request.confirmedTotal = agreed.total;
+        request.limits = setup.limits;
+        request.image = kWorkerImage;
+        request.load = load;
+        request.modelBytes = ModelBytes(load);
+        request.maxMinutes = kRunMinutes;
+        std::map<uint64_t, RemoteItem> items;
+        for (PlannedItem const& p : asked.plans)
+        {
+            uint64_t const id = p.picture.id;
+            QueueItem const* const item = m_queue.Find(id);
+            if (p.picture.refusal != PictureRefusal::None || !item || item->path != setup.pictures.at(id).path) continue; // refused, or removed meanwhile
+            request.pictures.push_back(MakeRunPicture(p.picture, setup, items[id]));
+        }
+        if (request.pictures.empty()) return;
+        switch (m_remote->Start(std::move(request)))
+        {
+        case RunStart::Ok: break;
+        case RunStart::Busy: ShowMessage(Str(L"RemoteStillDestroying"), InfoBarSeverity::Warning); return;
+        case RunStart::Unsettled: ShowMessage(Str(L"RemoteUnsettledFirst"), InfoBarSeverity::Warning); return;
+        case RunStart::BadRequest: ShowMessage(Str(ErrorTextId(RunError::BadRequest)), InfoBarSeverity::Error); return;
+        case RunStart::Closing: return;
+        }
+
+        // As StartRun begins a run here.
+        StopPreview();
+        StopColoring();
+        DropStaleJobs();
+        if (items.size() > 1 || !items.count(m_current)) DropVersions();
+        MessageBar().IsOpen(false);
+        if (!notice.empty()) ShowMessage(hstring(notice), InfoBarSeverity::Informational);
+        m_runNote.clear();
+        m_reportsFailed.clear();
+        m_scanNote.clear();
+        m_reportSkipped.clear();
+        if (m_writesPending.empty()) m_reserved.clear();
+        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        m_remoteAwake = true;
+        m_remoteRunning = true;
+        m_remoteEnded = m_remoteEndConfirmed = m_remoteNotWritten = m_remoteStopping = false;
+        m_remoteEndProblem = {};
+        m_remoteBad = 0;
+        m_remoteItems = std::move(items);
+        m_remoteAll = m_remoteItems.size();
+        m_remoteGood = m_remoteSkipped = 0;
+        m_remoteTiles = m_remoteTilesDone = 0;
+        m_remoteWithout = setup.steps;
+        m_remoteModel = setup.model;
+        m_remotePlanStop = nullptr;
+        m_remoteBatches.clear();
+        m_remotePlanning = false;
+        for (auto const& [id, r] : m_remoteItems)
+        {
+            m_remoteTiles += r.plan.tiles;
+            // An earlier result of a rented GPU: saved, or for other settings. It is made anew.
+            if (auto w = m_work.find(id); w != m_work.end() && w->second.rented)
+            {
+                w->second.job.reset();
+                w->second.input.reset();
+            }
+            if (QueueItem* item = m_queue.Find(id))
+            {
+                item->state = ItemState::Waiting;
+                item->error.clear();
+                item->doneEarlier = false;
+                item->tileCount = static_cast<int32_t>(r.plan.tiles);
+                item->tileDone = 0;
+            }
+        }
+        RefusePictures(asked.plans, setup);
+        RefreshQueueRows();
+        UpdateQueueSummary();
+        UpdateModelUi();
+        UpdateUpscaleUi();
+        UpdateRemoteUi();
+    }
+
+    // Reads no settings but those of `setup`.
+    RunPicture MainWindow::MakeRunPicture(PlannedPicture const& plan, RemoteSetup const& setup, RemoteItem& item)
+    {
+        RemoteSetup::Picture const& picture = setup.pictures.at(plan.id);
+        item.key = picture.key;
+        item.options = WithoutGpuSteps(setup.options, setup.steps);
+        item.without = setup.steps;
+        item.colorLeftOut = setup.steps.color ? ColorChoice(setup.options) : std::string();
+        item.plan = plan;
+        item.stash = std::make_shared<RemoteStash>();
+
+        PrepareRequest request;
+        request.withJob = false; // it is made for the import: a job holds a copy of the picture as floats
+        request.path = picture.path;
+        request.js = setup.js;
+        request.options = item.options;
+        if (item.options.colorRestore != ColorRestoreMode::Never) request.colorModels = setup.colorModels;
+        request.colorThreads = setup.colorThreads;
+
+        RunPicture made;
+        made.id = plan.id;
+        made.tiles = plan.tiles;
+        made.picture = PictureFor(plan, setup.choices, item.options);
+        // On a thread of the session, and again if the machine lost the picture. It holds no window.
+        made.picture.pixels = [request, plan, stash = item.stash]() -> RemotePixels {
+            Prepared p = PreparePicture(request);
+            EngineApi const& api = Ctx().engine;
+            if (!p.input || api.srup_image_width(p.input.get()) != plan.width || api.srup_image_height(p.input.get()) != plan.height || p.js.scale != plan.scale)
+                return {}; // not the picture that was planned: the file was changed meanwhile, or cannot be read any more
+            RemotePixels pixels(p.input, api.srup_image_rgb8(p.input.get())); // shares the image, copies nothing
+            std::lock_guard lock(stash->mutex);
+            stash->made = std::move(p);
+            return pixels;
+        };
+        return made;
+    }
+
+    // The pictures that cannot be sent, as a run here treats those it cannot upscale.
+    void MainWindow::RefusePictures(std::vector<PlannedItem> const& plans, RemoteSetup const& setup)
+    {
+        std::vector<uint64_t> refused;
+        {
+            WithOptions const its(Ctx().settings, WithoutGpuSteps(setup.options, setup.steps), RemoteBackend() == RemoteMode::Test);
+            for (PlannedItem const& p : plans)
+            {
+                uint64_t const id = p.picture.id;
+                QueueItem* const item = m_queue.Find(id);
+                if (p.picture.refusal == PictureRefusal::None || !item || item->path != setup.pictures.at(id).path) continue;
+                bool const tooSmall = p.picture.refusal == PictureRefusal::TooSmall && p.automatic;
+                bool const held = UnsavedRented(id); // it keeps a paid result, made with other settings, that is not saved
+                if (auto w = m_work.find(id); !held && w != m_work.end() && w->second.rented)
+                {
+                    w->second.job.reset(); // saved: else, with the state Failed, it would count as one that is not
+                    w->second.input.reset();
+                }
+                item->error = tooSmall ? std::wstring(StrF(L"SkippedTooSmall", {std::to_wstring(p.automatic->plan.placement.tier)})) : RefusalText(p.picture.refusal);
+                item->state = ItemState::Failed;
+                if (tooSmall && !held)
+                {
+                    Prepared made;
+                    made.js = setup.js;
+                    made.automatic = p.automatic;
+                    TakePrepared(m_work[id], id, setup.pictures.at(id).key, setup.options, made);
+                    item->state = ItemState::Skipped;
+                }
+                if (tooSmall) ++m_remoteSkipped;
+                item->tileCount = item->tileDone = 0;
+                AppendReport(id, tooSmall ? "skipped" : "failed", item->error);
+                refused.push_back(id);
+            }
+        }
+        for (uint64_t id : refused) RefreshRow(id); // with the user's settings again
+    }
+
+    // ---- pictures added during the run -------------------------------------------------------------------------
+
+    void MainWindow::JoinRemote(std::vector<uint64_t> const& added)
+    {
+        std::vector<uint64_t> ids;
+        for (uint64_t id : added)
+            if (QueueItem const* item = m_queue.Find(id); item && item->kind == ItemKind::Picture && !item->viewOnly && item->state == ItemState::Waiting)
+                ids.push_back(id);
+        if (ids.empty()) return;
+        if (m_remoteStopping || m_remoteEnded || !m_remote || !m_remote->State().taking)
+        {
+            ShowMessage(Str(L"RemoteLate"), InfoBarSeverity::Informational);
+            return;
+        }
+        if (Ctx().settings.outputLocation == OutputLocation::TreeCopy && Ctx().settings.saveAutomatically)
+        {
+            std::wstring notice;
+            if (!PlanTreeCopyRun(ids, notice)) return;
+            RefreshQueueRows();
+            UpdateQueueSummary();
+            if (!notice.empty()) ShowMessage(hstring(notice), InfoBarSeverity::Informational);
+            if (ids.empty()) return;
+        }
+        std::shared_ptr<RemoteSetup const> setup = ReadRemoteSetup(ids);
+        // A step the user has not agreed to leave out, or another model than the machine has: they wait for the next run.
+        GpuSteps const late{setup->steps.tone && !m_remoteWithout.tone, setup->steps.color && !m_remoteWithout.color};
+        if (late)
+        {
+            ShowMessage(StrF(L"RemoteStepsLate", {GpuStepsText(late)}), InfoBarSeverity::Informational);
+            return;
+        }
+        if (setup->model != m_remoteModel)
+        {
+            ShowMessage(Str(L"RemoteModelLate"), InfoBarSeverity::Informational);
+            return;
+        }
+        m_remoteBatches.push_back({std::move(setup), std::move(ids)});
+        PlanNextBatch();
+    }
+
+    // One batch after the other, each with the settings of the moment it was added.
+    void MainWindow::PlanNextBatch()
+    {
+        if (m_remotePlanning || m_remoteBatches.empty()) return;
+        RemoteBatch const& batch = m_remoteBatches.front(); // it stays there while it is planned (FinishRemoteRun)
+        m_remotePlanning = true;
+        m_remotePlanStop = std::make_shared<std::atomic<bool>>(false);
+        PlanRemotePictures(batch.setup, batch.ids, m_remotePlanStop, nullptr, [this, setup = batch.setup](std::vector<PlannedItem> const& plans) {
+            m_remotePlanning = false;
+            m_remoteBatches.pop_front(); // who empties the list sets the stop flag, and this is not called
+            OnBatchPlanned(*setup, plans);
+            PlanNextBatch();
+        });
+    }
+
+    void MainWindow::OnBatchPlanned(RemoteSetup const& setup, std::vector<PlannedItem> const& plans)
+    {
+        bool late = false;
+        std::vector<PlannedItem> refused;
+        for (PlannedItem const& p : plans)
+        {
+            uint64_t const id = p.picture.id;
+            QueueItem* const item = m_queue.Find(id);
+            if (!item || item->state != ItemState::Waiting || item->path != setup.pictures.at(id).path || m_remoteItems.count(id)) continue; // removed meanwhile
+            if (p.picture.refusal != PictureRefusal::None)
+            {
+                refused.push_back(p);
+                continue;
+            }
+            RemoteItem r;
+            RunPicture picture = MakeRunPicture(p.picture, setup, r);
+            if (!m_remoteRunning || m_remote->Add(std::move(picture)) != RunAdd::Taken)
+            {
+                late = true; // it stays Waiting
+                continue;
+            }
+            ++m_remoteAll;
+            m_remoteTiles += p.picture.tiles;
+            item->error.clear();
+            item->tileCount = static_cast<int32_t>(p.picture.tiles);
+            item->tileDone = 0;
+            m_remoteItems[id] = std::move(r);
+            RefreshRow(id);
+        }
+        RefusePictures(refused, setup);
+        if (late) ShowMessage(Str(L"RemoteLate"), InfoBarSeverity::Informational);
+        UpdateRemoteUi();
+    }
+
+    // ---- results -----------------------------------------------------------------------------------------------
+
+    void MainWindow::ForgetRemoteItem(uint64_t id, bool cancelled)
+    {
+        auto const it = m_remoteItems.find(id);
+        if (it == m_remoteItems.end()) return;
+        if (cancelled)
+        {
+            m_remoteTiles -= it->second.plan.tiles;
+            --m_remoteAll;
+        }
+        else m_remoteTilesDone += it->second.plan.tiles;
+        m_remoteItems.erase(it);
+    }
+
+    bool MainWindow::UnsavedRented(uint64_t id) const
+    {
+        auto const unsaved = [this](uint64_t one, ItemWork const& w) {
+            if (!w.rented || !w.job) return false;
+            QueueItem const* const item = const_cast<Queue&>(m_queue).Find(one);
+            return item && (item->state == ItemState::Finished || item->state == ItemState::Failed);
+        };
+        if (id == 0) return std::any_of(m_work.begin(), m_work.end(), [&](auto const& w) { return unsaved(w.first, w.second); });
+        auto const it = m_work.find(id);
+        return it != m_work.end() && unsaved(id, it->second);
+    }
+
+    bool MainWindow::HoldsRented(uint64_t id) const { return (id != 0 && id == m_remoteWriting) || (id != 0 && UnsavedRented(id)); }
+
+    // One that is being written has the state Saving, and is only in memory as long as that has not worked.
+    bool MainWindow::AnyRentedKept() const { return m_remoteNow.has_value() || !m_remoteDone.empty() || UnsavedRented(); }
+
+    // At a click on Upscale: results of a rented GPU that could not be written are written from memory, with either choice of
+    // "Upscale on". They leave `ids`: nothing is upscaled again, or rented, for them.
+    void MainWindow::SaveKept(std::vector<uint64_t>& ids)
+    {
+        bool stays = false;
+        std::erase_if(ids, [&](uint64_t id) {
+            if ((m_remoteNow && m_remoteNow->id == id) || std::any_of(m_remoteDone.begin(), m_remoteDone.end(), [&](RemoteDone const& d) { return d.id == id; }))
+                return true; // its turn comes, or has come
+            if (!UnsavedRented(id)) return false;
+            ItemWork const& w = m_work[id];
+            if (w.key != JobKey(id) || w.job->TilesDone() != w.job->Grid().tile_count) return false; // for other settings: it is upscaled anew
+            auto const& s = Ctx().settings;
+            QueueItem* const item = m_queue.Find(id);
+            if (!s.saveAutomatically || item->pasted)
+            {
+                item->state = ItemState::Finished;
+                item->error.clear();
+                RefreshRow(id);
+                stays = true;
+                return true;
+            }
+            GpuSteps const steps = GpuStepsOf(s.options, static_cast<RemoteColor>(SelectedColorKind()));
+            m_remoteDone.push_back({id, {}, nullptr, WithoutGpuSteps(s.options, steps), steps, steps.color ? ColorChoice(s.options) : std::string()});
+            return true;
+        });
+        NextRemoteResult();
+        if (ids.empty() && stays) ShowMessage(Str(L"RemoteKept"), InfoBarSeverity::Informational);
+    }
+
+    // One import and save at a time: a result is six bytes a pixel. Every one that came with a ticket is answered, in
+    // OnRemoteImported or OnRemoteWritten.
+    void MainWindow::NextRemoteResult()
+    {
+        if (m_closing || m_remoteNow) return;
+        while (!m_remoteDone.empty())
+        {
+            m_remoteNow = std::move(m_remoteDone.front());
+            m_remoteDone.pop_front();
+            uint64_t const id = m_remoteNow->id;
+            if (!m_remoteNow->result)
+            {
+                if (!UnsavedRented(id)) // removed, or saved meanwhile
+                {
+                    m_remoteNow.reset();
+                    continue;
+                }
+                WriteRemoteResult();
+                return;
+            }
+            auto const it = m_remoteItems.find(id);
+            std::shared_ptr<RemoteStash> const stash = it == m_remoteItems.end() ? nullptr : it->second.stash;
+            [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, std::shared_ptr<RemoteResult> result,
+               std::shared_ptr<RemoteStash> stash) -> fire_and_forget {
+                co_await resume_background();
+                Prepared made;
+                EngineError error;
+                try
+                {
+                    if (stash)
+                    {
+                        std::lock_guard lock(stash->mutex);
+                        made = std::exchange(stash->made, Prepared{});
+                    }
+                    if (made.input) made.job = EngineJob::Create(Ctx().engine, made.input, made.js, error);
+                    if (made.job)
+                    {
+                        srup_file_info transformer{}, vae{}; // with `source` they point to each other: all live until Import returns
+                        srup_layer_source source{};
+                        FillLayerSource(result->binding, transformer, vae, source);
+                        error = made.job->Import(source, result->pixels.get(), result->StrideBytes(), result->lowBits);
+                    }
+                    else if (error.Ok()) error.status = SRUP_E_INTERNAL;
+                }
+                catch (std::bad_alloc const&)
+                {
+                    error = {};
+                    error.status = SRUP_E_HOST_OUT_OF_MEMORY;
+                    error.message = ToUtf8(Str(L"ErrorNoHostMemory"));
+                }
+                catch (std::exception const& ex)
+                {
+                    error = {};
+                    error.status = SRUP_E_INTERNAL;
+                    error.message = ex.what();
+                }
+                result.reset(); // the job has the pixels: before the result is composed for saving
+                dispatcher.TryEnqueue([weak, id, made = std::move(made), error] {
+                    if (auto self = weak.get()) self->OnRemoteImported(id, made, error);
+                });
+            }(get_weak(), DispatcherQueue(), id, std::move(m_remoteNow->result), stash);
+            return;
+        }
+        if (m_remoteRunning && m_remoteEnded) FinishRemoteRun();
+    }
+
+    void MainWindow::OnRemoteImported(uint64_t id, Prepared const& made, EngineError const& error)
+    {
+        if (m_closing || !m_remote || !m_remoteNow || m_remoteNow->id != id) return;
+        auto const it = m_remoteItems.find(id);
+        QueueItem* const item = m_queue.Find(id);
+        if (!item || it == m_remoteItems.end() || !error.Ok() || !made.job)
+        {
+            RemoteDone const failed = std::move(*m_remoteNow);
+            m_remoteNow.reset();
+            if (item)
+            {
+                item->state = ItemState::Failed;
+                item->error = StrF(L"RemoteImportFailed", {Wide(error.message)});
+                WithOptions const its(Ctx().settings, failed.options, RemoteBackend() == RemoteMode::Test);
+                AppendReport(id, "failed", item->error);
+            }
+            m_remote->SaveFailed(failed.ticket);
+            ForgetRemoteItem(id, false);
+            RefreshRow(id);
+            RemoteNotSaved();
+            NextRemoteResult();
+            UpdateRemoteUi();
+            RemoteCloseChanged();
+            return;
+        }
+        if (id == m_previewItem) StopPreview();
+        StopColoringOf(id);
+        ItemWork& w = m_work[id];
+        if (made.source) w.source = made.source;
+        w.preparing = false; // a preview's, for the job this one replaces
+        w.waiters.clear();
+        w.error.clear();
+        TakePrepared(w, id, it->second.key, it->second.options, made);
+        w.rented = true;
+        w.colorLeftOut = m_remoteNow->colorLeftOut;
+        item->tileCount = item->tileDone = made.job->Grid().tile_count;
+        if (id == m_current)
+        {
+            TrimVersions();
+            SyncAfter(); // at once, not only when it is written
+            UpdateSeedUsed();
+            if (w.automatic) UpdateSizesText();
+        }
+        WriteRemoteResult();
+        UpdateRemoteUi();
+        RemoteCloseChanged();
+    }
+
+    // Saves the result of m_remoteNow, whose job is in m_work, on the way every result takes.
+    void MainWindow::WriteRemoteResult()
+    {
+        uint64_t const id = m_remoteNow->id;
+        m_work[id].colorLeftOut = m_remoteNow->colorLeftOut;
+        m_remoteWriting = id;
+        bool writing = false;
+        {
+            WithOptions const its(Ctx().settings, m_remoteNow->options, RemoteBackend() == RemoteMode::Test);
+            writing = SaveResult(id);
+        }
+        UpdateUpscaleUi(); // whether the result shown can be saved: with the user's options again
+        if (!writing) OnRemoteWritten(id, {}); // it waits for Save as, as a result made here
+    }
+
+    // The result of m_remoteNow is on the disk, or is not (`e`), or stays in memory because it is not to be saved by itself.
+    void MainWindow::OnRemoteWritten(uint64_t id, EngineError const& e)
+    {
+        m_remoteWriting = 0;
+        if (m_closing || !m_remoteNow || m_remoteNow->id != id) return;
+        RunTicket const ticket = m_remoteNow->ticket;
+        m_remoteNow.reset();
+        bool const ofRun = m_remoteItems.count(id) != 0;
+        ForgetRemoteItem(id, false);
+        if (e.Ok())
+        {
+            m_remoteBad = 0;
+            if (ofRun) ++m_remoteGood;
+            if (ofRun && m_remote) m_remote->Saved(ticket);
+        }
+        else
+        {
+            if (ofRun && m_remote) m_remote->SaveFailed(ticket); // the machine need not keep it: the job stays in m_work
+            RemoteNotSaved();
+        }
+        RefreshRow(id);
+        NextRemoteResult();
+        UpdateRemoteUi();
+        RemoteCloseChanged();
+    }
+
+    // Two results in a row that could not be imported or written: a full disk, say. The rest would be paid for in vain.
+    void MainWindow::RemoteNotSaved()
+    {
+        if (!m_remoteRunning) return;
+        if (++m_remoteBad < 2 || m_remoteNotWritten || m_remoteEnded) return;
+        m_remoteNotWritten = true;
+        if (!m_remoteStopping) StopRemoteRun(); // what is on its way still comes, and is kept
+    }
+
+    // ---- cancelling, stopping, the end -------------------------------------------------------------------------
+
+    bool MainWindow::RemoteLetsGo(uint64_t id)
+    {
+        if (!m_remoteItems.count(id)) return true; // also one that is only being planned: OnBatchPlanned finds it gone
+        if (!m_remote || !m_remote->Cancel(id)) return false; // its result is here, or comes
+        ForgetRemoteItem(id, true);
+        if (QueueItem* item = m_queue.Find(id))
+        {
+            item->state = ItemState::Waiting;
+            item->tileDone = 0;
+        }
+        return true;
+    }
+
+    // The first click: results on their way are still fetched. The second: at once.
+    void MainWindow::StopRemoteRun()
+    {
+        if (!m_remote || !m_remoteRunning) return;
+        bool const atOnce = m_remoteStopping;
+        m_remoteStopping = true;
+        if (m_remotePlanStop) m_remotePlanStop->store(true);
+        m_remoteBatches.clear();
+        m_remote->Stop(atOnce);
+        UpdateUpscaleUi();
+        UpdateRemoteUi();
+    }
+
+    // Ended has come, and the last result is saved.
+    void MainWindow::FinishRemoteRun()
+    {
+        if (!m_remoteRunning || !m_remote) return;
+        // Pictures that were added and not planned in time: they stay Waiting, and that is said. Not after the user's Stop.
+        bool late = false;
+        if (!m_remoteStopping)
+            for (RemoteBatch const& batch : m_remoteBatches)
+                late = late || std::any_of(batch.ids.begin(), batch.ids.end(), [this](uint64_t id) {
+                           QueueItem const* const added = m_queue.Find(id); // it may have been removed
+                           return added && added->state == ItemState::Waiting;
+                       });
+        m_remoteRunning = m_remoteEnded = m_remoteStopping = false;
+        if (m_remotePlanStop) m_remotePlanStop->store(true);
+        m_remotePlanStop = nullptr;
+        m_remoteBatches.clear();
+        m_remotePlanning = false;
+        for (auto const& entry : m_remoteItems) // none: each has had its last event
+            if (QueueItem* item = m_queue.Find(entry.first); item && item->state == ItemState::Running) item->state = ItemState::Waiting;
+        m_remoteItems.clear();
+        m_remoteNoted = RemoteJournalHasRentals();
+        RunState const state = m_remote->State();
+        RunError const why = m_remoteEndProblem.kind;
+
+        std::wstring text;
+        auto const say = [&text](std::wstring const& sentence) { text += (text.empty() ? L"" : L" ") + sentence; };
+        if (state.machines == 0)
+        {
+            if (why != RunError::None) say(std::wstring(Str(ErrorTextId(why))));
+            say(std::wstring(Str(L"RemoteEndNothing")));
+        }
+        else
+        {
+            std::wstring const good = std::to_wstring(m_remoteGood), time = Duration(state.seconds), cost = Money(state.cost);
+            std::wstring done(m_remoteGood == m_remoteAll ? StrF(L"RemoteEndDone", {good, time, cost})
+                                                          : StrF(L"RemoteEndSome", {good, std::to_wstring(m_remoteAll), time, cost}));
+            if (m_remoteSkipped)
+            {
+                if (!done.empty() && done.back() == L'.') done.pop_back();
+                done = std::wstring(StrF(L"RunStatusSkipped", {done, std::to_wstring(m_remoteSkipped)})) + L".";
+            }
+            say(done);
+            if (m_remoteNotWritten) say(std::wstring(Str(L"RemoteEndNotWritten")));
+            else if (why != RunError::None) say(std::wstring(Str(ErrorTextId(why))));
+            say(std::wstring(Str(m_remoteEndConfirmed ? L"RemoteEndGone" : L"RemoteEndNotGone")));
+        }
+
+        Ctx().Save();
+        RefreshQueueRows();
+        UpdateQueueSummary();
+        UpdateModelUi();
+        UpdateUpscaleUi();
+        UpdateRemoteUi(); // gives the status line, the progress bar and the taskbar back
+        if (!m_remoteClose.Closing())
+        {
+            RunStatusText().Text(text);
+            m_runNote = text;
+            m_runNoteKey = std::to_wstring(m_current) + L"|" + JobKey(); // else the estimate takes its place at once
+        }
+        if (m_remoteNotWritten) ShowMessage(Str(L"RemoteEndNotWritten"), InfoBarSeverity::Error);
+        else if (why != RunError::None && why != RunError::Stopped && why != RunError::Cancelled)
+            ShowProblem(std::wstring(Str(ErrorTextId(why))) + (late ? L" " + std::wstring(Str(L"RemoteLate")) : std::wstring()), InfoBarSeverity::Warning,
+                        m_remoteEndProblem);
+        else if (late) ShowMessage(Str(L"RemoteLate"), InfoBarSeverity::Informational);
+        if (GetForegroundWindow() != m_hwnd)
+        {
+            FLASHWINFO flash{sizeof(flash), m_hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0};
+            FlashWindowEx(&flash);
+        }
+        if (why == RunError::OpenRental) LookForLeftovers();
+        RequestPreview();
+    }
+
+    // ---- what is shown -----------------------------------------------------------------------------------------
+
+    // A message with the technical words in its tooltip; with a way to the settings where only another key helps.
+    void MainWindow::ShowProblem(std::wstring const& text, InfoBarSeverity severity, RunProblem const& problem)
+    {
+        if (NeedsAnotherKey(problem.kind))
+            ShowMessageActions(hstring(text), severity, {{Str(L"RemoteNoKeyOpen"), [this] { OpenRemoteSettings(); }}});
+        else ShowMessage(hstring(text), severity);
+        if (!problem.text.empty()) ToolTipService::SetToolTip(MessageBar(), box_value(text + L"\n" + Wide(problem.text)));
+    }
+
+    void MainWindow::UpdateRemoteUi()
+    {
+        if (m_closing || !m_remote) return;
+        RunState const state = m_remote->State();
+        UpdateRentBar(state);
+        UpdateRemoteStatus(state);
+        PaceRemoteTimer(state);
+        // The PC stays awake in the run, and while a machine is being destroyed or tried again. At each tick: the end of a run
+        // here lets it sleep again.
+        if (m_remoteRunning || KeepAwake(state))
+        {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+            m_remoteAwake = true;
+        }
+        else if (m_remoteAwake)
+        {
+            m_remoteAwake = false;
+            if (!m_running && !m_videoRunning) SetThreadExecutionState(ES_CONTINUOUS);
+        }
+    }
+
+    // The status line, the progress bar and the taskbar button: of the run, and while the window waits to close.
+    void MainWindow::UpdateRemoteStatus(RunState const& state)
+    {
+        bool const closing = m_remoteClose.Closing();
+        if (!m_remoteRunning && (!closing || m_running || m_videoRunning))
+        {
+            ClearRemoteStatus();
+            return;
+        }
+        std::wstring const gpu = Wide(state.offer.gpuName);
+        std::wstring line;
+        double part = -1;
+        if (closing)
+            line = Str(!state.running && !state.rented && state.unsettled.empty() && state.phase != RunPhase::Destroying ? L"RemoteLineClosingSaving"
+                                                                                                                         : L"RemoteLineClosing");
+        else
+        {
+            int64_t done = m_remoteTilesDone;
+            for (auto const& entry : m_remoteItems)
+            {
+                RemoteItem const& r = entry.second;
+                if (r.stage == RemoteItem::Stage::Downloading || r.stage == RemoteItem::Stage::Importing) done += r.plan.tiles;
+                else if (r.stage == RemoteItem::Stage::Running) done += std::min(r.done, r.plan.tiles);
+            }
+            part = ProgressOf(state, done, m_remoteTiles);
+            switch (LineOf(state))
+            {
+            case RemoteLine::Preparing: line = Str(L"RemoteLinePreparing"); break;
+            case RemoteLine::Renting: line = StrF(L"RemoteLineRenting", {gpu}); break;
+            case RemoteLine::Starting: line = StrF(L"RemoteLineStarting", {gpu}); break;
+            case RemoteLine::Connecting: line = StrF(L"RemoteLineConnecting", {gpu}); break;
+            case RemoteLine::Downloading:
+            {
+                double const loaded = state.total > 0 ? std::clamp(100.0 * static_cast<double>(state.done) / static_cast<double>(state.total), 0.0, 100.0) : 0.0;
+                line = StrF(L"RemoteLineDownloading", {gpu, std::to_wstring(static_cast<int>(loaded))});
+                break;
+            }
+            case RemoteLine::Loading: line = StrF(L"RemoteLineLoading", {gpu}); break;
+            case RemoteLine::Working: line = StrF(L"RemoteLineWorking", {gpu, std::to_wstring(m_remoteGood), std::to_wstring(m_remoteAll)}); break;
+            case RemoteLine::Fetching: line = Str(L"RemoteLineFetching"); break;
+            case RemoteLine::Destroying: line = Str(L"RemoteLineDestroying"); break;
+            }
+            // The run is over and its machine too: only the last results are still saved.
+            if (!state.running && state.phase != RunPhase::Destroying) line = Str(L"QueueStateSaving");
+        }
+        std::wstring second = RemoteBackend() == RemoteMode::Test ? std::wstring(Str(L"RemoteTestMark")) : std::wstring();
+        if (m_remoteRunning && state.machines > 0)
+            second += (second.empty() ? L"" : L" ") + std::wstring(StrF(L"RemoteLineCost", {Duration(state.seconds), Money(state.cost), Money(state.limit)}));
+        SetRemoteStatus(second.empty() ? line : line + L"\n" + second, closing ? std::string() : state.detail);
+        RunProgress().IsIndeterminate(part < 0);
+        if (part >= 0) RunProgress().Value(part);
+        if (auto tb = Taskbar())
+        {
+            if (part < 0) tb->SetProgressState(m_hwnd, TBPF_INDETERMINATE);
+            else
+            {
+                tb->SetProgressState(m_hwnd, TBPF_NORMAL);
+                tb->SetProgressValue(m_hwnd, static_cast<ULONGLONG>(part * 1000), 1000);
+            }
+        }
+        m_remoteStatusShown = true;
+    }
+
+    // vast.ai's own words (`detail`) are only in the tooltip, which otherwise is the line itself (MainWindow.xaml).
+    void MainWindow::SetRemoteStatus(std::wstring const& text, std::string const& detail)
+    {
+        RunStatusText().Text(text);
+        std::wstring const tip = Wide(detail);
+        if (tip == m_remoteTip) return;
+        m_remoteTip = tip;
+        if (!tip.empty())
+        {
+            ToolTipService::SetToolTip(RunStatusText(), box_value(tip));
+            return;
+        }
+        Data::RelativeSource self;
+        self.Mode(Data::RelativeSourceMode::Self);
+        Data::Binding own;
+        own.RelativeSource(self);
+        own.Path(PropertyPath(L"Text"));
+        Data::BindingOperations::SetBinding(RunStatusText(), ToolTipService::ToolTipProperty(), own);
+    }
+
+    void MainWindow::ClearRemoteStatus()
+    {
+        if (!m_remoteStatusShown) return;
+        m_remoteStatusShown = false;
+        SetRemoteStatus({}, {});
+        if (m_running || m_videoRunning) return; // the bar is theirs
+        RunProgress().IsIndeterminate(false);
+        RunProgress().Value(0);
+        if (auto tb = Taskbar()) tb->SetProgressState(m_hwnd, TBPF_NOPROGRESS);
+        UpdateRunEstimate();
+    }
+
+    // Everything that may still cost money, in one bar above the picture, as long as it may.
+    void MainWindow::UpdateRentBar(RunState const& state)
+    {
+        struct Line
+        {
+            std::wstring text, detail;
+            hstring label; // of its button; empty: none
+            std::function<void()> action;
+        };
+        std::vector<Line> lines;
+        bool machines = false, elsewhere = false;
+        bool const watch = CannotDestroyItself(state);
+        // While the controller is at it there is nothing to click.
+        bool const trying = !state.running && state.phase == RunPhase::Destroying;
+        RunError const problem = m_remoteLeftProblem.kind;
+        auto const machine = [](int64_t id) { return std::to_wstring(id); };
+
+        if (watch) lines.push_back({std::wstring(Str(L"RemoteWatchdog")), {}, {}, {}});
+        for (RunMachine const& m : state.unsettled)
+        {
+            machines = true;
+            std::wstring text(m.id ? StrF(L"RentBarUnsettled", {machine(m.id), Wide(m.label)}) : StrF(L"RentBarNoId", {Wide(m.label)}));
+            if (NeedsAnotherKey(m.last.kind)) text += L" " + std::wstring(Str(ErrorTextId(m.last.kind)));
+            lines.push_back({std::move(text), Wide(m.last.text), {}, {}});
+        }
+        if (!state.unsettled.empty())
+        {
+            if (trying) lines.push_back({std::wstring(Str(L"RemoteLineDestroying")), {}, {}, {}});
+            else lines.push_back({{}, {}, Str(L"RentBarTry"), [this] {
+                                      if (m_remote) m_remote->DestroyAgain();
+                                      UpdateRemoteUi();
+                                  }});
+        }
+        if (problem != RunError::JournalInUse && !m_remoteRunning) // else they are the other copy's, or of before the run
+        {
+            auto const left = [&](std::vector<VastRental> const& rentals) {
+                for (VastRental const& r : rentals)
+                {
+                    if (Unsettled(state, r.Label())) continue;
+                    machines = true;
+                    if (r.Id() == 0)
+                    {
+                        lines.push_back({std::wstring(StrF(L"RentBarNoId", {Wide(r.Label())})), {}, {}, {}});
+                        continue;
+                    }
+                    Line line{std::wstring(StrF(L"RentBarLeft", {machine(r.Id()), Wide(r.Label()), Money(r.PerHour())})), {}, {}, {}};
+                    if (trying) line.text += L" " + std::wstring(Str(L"RemoteLineDestroying"));
+                    else if (!NeedsAnotherKey(problem))
+                    {
+                        line.label = Str(L"RentBarDestroy");
+                        line.action = [this, r] {
+                            if (m_remote) m_remote->Destroy({r});
+                            UpdateRemoteUi();
+                        };
+                    }
+                    lines.push_back(std::move(line));
+                }
+            };
+            left(m_remoteLeft.running);
+            left(m_remoteLeft.possible);
+            if (m_remoteNoted && problem != RunError::None && problem != RunError::Cancelled)
+            {
+                machines = true;
+                bool const key = NeedsAnotherKey(problem);
+                Line line{std::wstring(problem == RunError::NoKey ? Str(L"RemoteLeftNoKey")
+                                                                  : StrF(L"RentBarNoCheck", {std::wstring(Str(ErrorTextId(problem)))})),
+                          Wide(m_remoteLeftProblem.text), key ? Str(L"RemoteNoKeyOpen") : Str(L"RentBarTry"), {}};
+                if (key) line.action = [this] { OpenRemoteSettings(); };
+                else line.action = [this] {
+                    LookForLeftovers();
+                    UpdateRemoteUi();
+                };
+                lines.push_back(std::move(line));
+            }
+        }
+        if (!m_remoteLeft.elsewhere.empty())
+        {
+            elsewhere = true;
+            std::wstring names;
+            for (auto const& other : m_remoteLeft.elsewhere)
+                names += (names.empty() ? L"" : L", ") + machine(other.id) + L" (" + Wide(other.label) + L")";
+            lines.push_back({std::wstring(StrF(L"RentBarElsewhere", {names})), {}, {}, {}});
+        }
+
+        std::wstring key;
+        for (Line const& line : lines) key += line.text + L"\n" + line.detail + L"\n" + std::wstring(line.label) + L"\n";
+        if (key == m_rentBarKey) return; // a button under the pointer stays; a bar the user has closed too
+        m_rentBarKey = key;
+        InfoBar const bar = RentBar();
+        if (lines.empty())
+        {
+            bar.IsOpen(false);
+            bar.Content(nullptr);
+            return;
+        }
+        StackPanel panel;
+        panel.Spacing(8);
+        panel.Margin(ThicknessHelper::FromLengths(0, 0, 0, 8));
+        for (Line& line : lines)
+        {
+            if (!line.text.empty())
+            {
+                TextBlock const text = Text(hstring(line.text), false);
+                if (!line.detail.empty()) ToolTipService::SetToolTip(text, box_value(line.text + L"\n" + line.detail));
+                panel.Children().Append(text);
+            }
+            if (line.label.empty()) continue;
+            Button button;
+            button.Content(box_value(line.label));
+            button.Click([action = std::move(line.action)](auto const&, auto const&) { action(); });
+            panel.Children().Append(button);
+        }
+        if (machines || elsewhere)
+        {
+            HyperlinkButton link; // opened by the user's click only
+            link.Content(box_value(Str(L"RentBarOpen")));
+            link.NavigateUri(Windows::Foundation::Uri(kInstancesPage));
+            link.Padding(ThicknessHelper::FromLengths(0, 2, 0, 2));
+            panel.Children().Append(link);
+        }
+        bar.Title(Str(watch && !machines ? L"RentBarWatchTitle" : L"RentBarTitle"));
+        bar.IsClosable(!watch && !machines);
+        bar.Content(panel);
+        bar.IsOpen(true);
+    }
+
+    // ---- closing the window ------------------------------------------------------------------------------------
+
+    CloseFacts MainWindow::RemoteCloseFacts() const
+    {
+        RunState const state = m_remote->State();
+        bool const writing = !m_remoteDone.empty() || m_remoteNow || (m_remoteRunning && !state.running);
+        bool const late = m_closeSince != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() - m_closeSince >= std::chrono::seconds(30);
+        return FactsOf(state, writing, UnsavedRented(), late);
+    }
+
+    // The X, or Alt+F4.
+    void MainWindow::RequestClose(Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args)
+    {
+        if (m_closeDecided || !m_remote) return;
+        if (m_closeAsking) // the question is open already
+        {
+            args.Cancel(true);
+            return;
+        }
+        CloseStep const step = m_remoteClose.Requested(RemoteCloseFacts());
+        if (step == CloseStep::Close)
+        {
+            m_closeDecided = true;
+            return;
+        }
+        args.Cancel(true);
+        TakeCloseStep(step);
+    }
+
+    // After every event, write and tick.
+    void MainWindow::RemoteCloseChanged()
+    {
+        if (m_closing || m_closeDecided || m_closeBox || !m_remote) return;
+        CloseStep const step = m_remoteClose.Changed(RemoteCloseFacts());
+        if (step != CloseStep::Wait) TakeCloseStep(step);
+    }
+
+    void MainWindow::TakeCloseStep(CloseStep step)
+    {
+        if (!m_remoteClose.Closing()) m_closeSince = {};
+        else if (m_closeSince == std::chrono::steady_clock::time_point{}) m_closeSince = std::chrono::steady_clock::now();
+        switch (step)
+        {
+        case CloseStep::Wait: break; // the status line says so
+        case CloseStep::AskStop:
+        case CloseStep::AskGiveUp:
+        case CloseStep::AskUnsaved:
+            HideCloseQuestion();
+            AskOnClose(step);
+            break;
+        case CloseStep::Shutdown:
+            HideCloseQuestion();
+            [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, std::shared_ptr<RemoteRun> remote) -> fire_and_forget {
+                co_await resume_background();
+                try
+                {
+                    remote->Shutdown();
+                }
+                catch (...) // the window closes all the same; the journal has the machine
+                {
+                }
+                remote.reset();
+                dispatcher.TryEnqueue([weak] {
+                    auto self = weak.get();
+                    if (!self || self->m_closing || !self->m_remote) return;
+                    self->m_remoteClose.ShutDown();
+                    self->OnRemoteEvents(); // results that arrived are saved; then the window closes
+                });
+            }(get_weak(), DispatcherQueue(), m_remote);
+            break;
+        case CloseStep::Close:
+            m_closeDecided = true;
+            HideCloseQuestion();
+            DispatcherQueue().TryEnqueue([weak = get_weak()] {
+                if (auto self = weak.get(); self && !self->m_closing) self->Close();
+            });
+            return;
+        }
+        UpdateRemoteUi();
+    }
+
+    void MainWindow::HideCloseQuestion()
+    {
+        ++m_closeQuestion; // its answer counts no more
+        m_closeAsking = false;
+        if (ContentDialog const open = std::exchange(m_closeDialog, nullptr)) open.Hide();
+    }
+
+    fire_and_forget MainWindow::AskOnClose(CloseStep question)
+    {
+        auto strong = get_strong();
+        uint64_t const mine = ++m_closeQuestion;
+        m_closeAsking = true;
+        bool const stop = question == CloseStep::AskStop, unsaved = question == CloseStep::AskUnsaved;
+        hstring const title = Str(stop ? L"RemoteCloseTitle" : unsaved ? L"RemoteUnsavedTitle" : L"RemoteGiveUpTitle");
+        hstring const text = Str(stop ? L"RemoteCloseText" : unsaved ? L"RemoteUnsavedText" : L"RemoteGiveUpText");
+        ContentDialogResult answer = ContentDialogResult::None;
+        bool failed = false;
+        try
+        {
+            ContentDialog const dialog = MakeRemoteDialog(title, text);
+            dialog.PrimaryButtonText(Str(stop ? L"RemoteCloseYes" : L"RemoteGiveUpYes"));
+            dialog.CloseButtonText(Str(stop ? L"RemoteCloseNo" : L"RemoteGiveUpNo"));
+            m_closeDialog = dialog;
+            answer = co_await dialog.ShowAsync();
+        }
+        catch (hresult_error const&)
+        {
+            failed = true; // another dialog is open
+        }
+        if (m_closing || mine != m_closeQuestion) co_return; // hidden: the window has moved on
+        m_closeDialog = nullptr;
+        bool yes = answer == ContentDialogResult::Primary;
+        if (failed)
+        {
+            m_closeBox = true; // it cannot be hidden: nothing moves on meanwhile (RemoteCloseChanged)
+            yes = MessageBoxW(m_hwnd, text.c_str(), title.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+            m_closeBox = false;
+        }
+        m_closeAsking = false;
+        if (m_closing || !m_remote) co_return;
+        CloseStep next = CloseStep::Wait;
+        if (!yes) m_remoteClose.Stay();
+        else if (stop)
+        {
+            m_remoteClose.Agreed();
+            m_remoteStopping = m_remoteRunning;
+            if (m_remotePlanStop) m_remotePlanStop->store(true);
+            m_remoteBatches.clear();
+            m_remote->Stop(true);
+            UpdateUpscaleUi();
+        }
+        else next = unsaved ? m_remoteClose.LoseUnsaved() : m_remoteClose.GiveUp(RemoteCloseFacts());
+        TakeCloseStep(next);
+        RemoteCloseChanged();
+    }
+}

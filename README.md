@@ -206,6 +206,17 @@ There is one window per copy of SR Upscale. Starting it again while it is open, 
 
 Supported formats are whatever Windows itself can open: JPEG, PNG, TIFF, BMP, GIF, WebP, JPEG XR and ICO out of the box; HEIC, AVIF and camera raw files once the matching image extension from the Microsoft Store is installed. Only the first frame or page of a multi-frame file is used. EXIF orientation is applied, and colour profiles (RGB, grey and CMYK) are converted to sRGB. The output is an 8-bit sRGB image without transparency: PNG by default, or JPEG or lossless WebP (Settings > Output).
 
+## Rented GPU
+
+Pictures can be upscaled on a GPU rented from [vast.ai](https://vast.ai) instead of the one in your PC: choose *Upscale on: Rented GPU* above the Upscale button. No model has to be downloaded here, the rented machine fetches its own. You need a vast.ai account with some credit, an API key with the permissions `instance_read`, `instance_write` and `misc` (enter it in Settings > Remote), and Windows' OpenSSH client.
+
+- **What it costs:** nothing is rented before you have seen the machine, its price per hour and an estimate for your pictures, and clicked *Rent and upscale*. vast.ai charges your account for the time the machine exists, starting up and downloading the model included, and for traffic. By default a machine costs at most $0.50 an hour and a run ends at $2.00, or after 4 hours; both amounts are in Settings > Remote. The estimate is only an estimate. If the chosen GPU is taken or does not work, another one may be used, within the limits the dialog names.
+- **The machine is destroyed** right after the last picture, when you click *Stop and destroy*, and when you close SR Upscale. If SR Upscale or the connection dies, the machine is set to destroy itself after 15 to 30 minutes without contact; SR Upscale warns you when a machine cannot do that. When destroying cannot be confirmed, a bar says so: leave SR Upscale open, or destroy the machine on vast.ai's own page. At the next start SR Upscale looks for machines that were left behind.
+- **What is sent:** to the rented machine, over SSH, the pixels of your pictures and the upscaling settings; to vast.ai, your key with each request. File names and photo details such as place and date are not sent. The machine belongs to someone else, who could look at your pictures: do not send what must stay private.
+- **Where the key is:** in Windows' Credential Manager, not in `SRUpscale.ini` or any other file of SR Upscale. *Remove* in Settings > Remote deletes it.
+- **Only on this PC:** videos, *Recover tones*, and *Restore colors* with a colorizer, restorer or colour adapter. With one of the last two switched on, SR Upscale asks whether to upscale without it this once.
+- **Limits:** the official INT8, BF16 and Flash models only, pictures up to 67 megapixels, results up to 268 megapixels. Machines you never want to rent can be listed in a text file of vast.ai machine numbers (Settings > Remote). Of two copies of SR Upscale open at once, only one can rent.
+
 ## The command-line tool
 
 `srupscale-cli.exe` sits next to the app and runs the same engine. It does one picture per call, or a whole batch with `--out-dir` (below), with no model search: you give it both model files. `--vae` takes the VAE or TAEF1 (Fast VAE above).
@@ -309,9 +320,9 @@ $sr = "D:\SR Upscale"
 
 - **Upscaling metadata:** the settings, the model files' names and fingerprints, the source file's name and its SHA-256. Every result carries it (a JPEG or WebP in its XMP metadata): the app always writes it; the command-line tool leaves it out with `--no-record`. Most editors drop it when they save the picture again.
 - **The source's metadata is copied** into the result: EXIF, XMP and text (a JPEG or WebP result gets the EXIF and XMP), which can include the camera, the date and the GPS location. The orientation is reset (it is already applied to the pixels) and the embedded thumbnail is dropped. Strip it before you share a result if that matters to you.
-- **Network:** only Hugging Face: model downloads when you click Download or first turn on Fast VAE, and the list of adapters when you open it. No telemetry, no update checks.
-- **Disk:** results go beside the images, into the output folder you set, or into a copy of the folder tree (with copies of the pictures' companion files, and `_sr-upscale-report.csv` in Auto (training buckets)); models go into the models folder; settings go into `SRUpscale.ini` beside the program. A pasted picture is kept in a temporary folder until the app closes. There are no logs, unless you turn on Crash log (Settings > Advanced): then `SRUpscale.log` beside the program holds what is known about crashes, and nothing else (see Crash log above).
-- **Removing it:** delete the folder.
+- **Network:** Hugging Face: model downloads when you click Download or first turn on Fast VAE, and the list of adapters when you open it. For a [rented GPU](#rented-gpu), vast.ai and the rented machine: when you save or test a key, when you upscale there, and at each start while a key is saved, to find machines left running. Without a key vast.ai is never contacted. No telemetry, no update checks.
+- **Disk:** results go beside the images, into the output folder you set, or into a copy of the folder tree (with copies of the pictures' companion files, and `_sr-upscale-report.csv` in Auto (training buckets)); models go into the models folder; settings go into `SRUpscale.ini` beside the program. A pasted picture is kept in a temporary folder until the app closes. There are no logs, unless you turn on Crash log (Settings > Advanced): then `SRUpscale.log` beside the program holds what is known about crashes, and nothing else (see Crash log above). A rented GPU adds notes of its rentals and, during a run, the keys of the connection, normally under `%LOCALAPPDATA%\SRUpscale`.
+- **Removing it:** delete the folder. If you used a rented GPU, first make sure that no machine is left on vast.ai and remove the key in Settings > Remote, then delete `%LOCALAPPDATA%\SRUpscale` too.
 
 ## Licence
 

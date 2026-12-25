@@ -15,6 +15,8 @@
 #include "ModelCatalog.h"
 #include "ModelPage.h"
 #include "ModelsHost.h"
+#include "RemotePlan.h"
+#include "RemoteRun.h"
 #include "Restore.h"
 #include "RunPipeline.h"
 #include "Queue.h"
@@ -30,6 +32,8 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <ShObjIdl_core.h>
 #include <map>
@@ -49,6 +53,36 @@ namespace winrt::SRUpscale::implementation
     };
     DroppedResult ReadDroppedResult(std::wstring const& path); // any thread
     bool HasResultRecord(std::wstring const& path);           // any thread
+
+    // The options of a picture upscaled on a rented GPU in place of the user's, while its result is saved or reported: saving
+    // reads the settings. Everything between the two ends runs through on the UI thread: it must not wait, nor open a window.
+    // `test`: with the stand-in for vast.ai; a made-up result gets a name of its own and never lands in a tree copy.
+    class WithOptions
+    {
+    public:
+        WithOptions(srup_app::Settings& settings, srup_app::UpscaleOptions const& options, bool test)
+            : m_settings(settings), m_options(settings.options), m_suffix(settings.suffix), m_location(settings.outputLocation)
+        {
+            settings.options = options;
+            if (!test) return;
+            settings.suffix += L"_TEST";
+            if (settings.outputLocation == srup_app::OutputLocation::TreeCopy) settings.outputLocation = srup_app::OutputLocation::BesideImage;
+        }
+        ~WithOptions()
+        {
+            m_settings.options = std::move(m_options);
+            m_settings.suffix = std::move(m_suffix);
+            m_settings.outputLocation = m_location;
+        }
+        WithOptions(WithOptions const&) = delete;
+        WithOptions& operator=(WithOptions const&) = delete;
+
+    private:
+        srup_app::Settings& m_settings;
+        srup_app::UpscaleOptions m_options;
+        std::wstring m_suffix;
+        srup_app::OutputLocation m_location;
+    };
 }
 
 namespace winrt::SRUpscale::implementation
@@ -65,8 +99,9 @@ namespace winrt::SRUpscale::implementation
         void OnEjectClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnThemeClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         Windows::Foundation::IAsyncAction OnSettingsClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
-        // Opens Settings; `downloads`: at Models, with the download choice focused ("Download models...").
-        winrt::fire_and_forget OpenSettings(bool downloads, bool video = false, std::optional<srup_app::PageGroup> wanted = {}); // `wanted`: the list of adapters opened there
+        // Opens Settings; `downloads`: at Models, with the download choice focused ("Download models..."); `remote`: at Remote.
+        winrt::fire_and_forget OpenSettings(bool downloads, bool video = false, std::optional<srup_app::PageGroup> wanted = {},
+                                            bool remote = false); // `wanted`: the list of adapters opened there
         void OnDownloadModelsClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&) { OpenSettings(true); }
 
         // Keyboard accelerators
@@ -112,6 +147,7 @@ namespace winrt::SRUpscale::implementation
         void OnParallelChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnResizeBackToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnSaveAutoToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnUpscaleOnChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void OnUpscaleClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
 
         // Viewer, messages, queue
@@ -307,6 +343,10 @@ namespace winrt::SRUpscale::implementation
             // and kept, with `overlayInput`, through every change that leaves the input as it is.
             std::map<std::string, srup_app::Engine::Fields> fields;
             std::set<std::string> passDeclined; // the passes that were cancelled or failed: not started by themselves again
+            bool rented = false; // its tiles came from a rented GPU: all of them. The engine does not go on with them here
+            // The colour choice (ColorChoice) that was left out of such a result, else empty. As long as it is the choice of the
+            // settings, OptionsFor says Never for this picture: the viewer shows what the file has.
+            std::string colorLeftOut;
         };
         struct ItemWork : Version // the version of the settings as they are, or were when it was made (`key`)
         {
@@ -342,14 +382,162 @@ namespace winrt::SRUpscale::implementation
             srup_app::BwMeasure bw;
             srup_app::PictureMeasures measures;
         };
+        // What PreparePicture makes of a picture. `job` is null when it was not asked for, or cannot be: `error`, or `automatic`, says why.
+        struct Prepared
+        {
+            srup_app::EngineImage source, input;
+            std::shared_ptr<srup_app::EngineJob> job;
+            srup_job_settings js{}; // the scale and the timestep are the picture's own
+            srup_app::EngineError error;
+            std::shared_ptr<AutoPrepared> automatic;
+            std::shared_ptr<srup_app::ColorEstimates> colors;
+            std::shared_ptr<ColorizePrepared> colorize;
+        };
+        struct StillRequest;
+        // All that PreparePicture needs: it reads no settings.
+        struct PrepareRequest
+        {
+            bool withJob = true; // false: only what a job would be made of, the colours included
+            std::wstring path;
+            srup_app::EngineImage source; // null: read from `path`
+            srup_job_settings js{};
+            srup_app::UpscaleOptions options;
+            std::shared_ptr<srup_app::ColorModels const> colorModels; // null: no estimates
+            int32_t colorThreads = 0;
+            std::shared_ptr<srup_app::Colorizers> colorizers;
+            std::string colorizeId;
+            int32_t colorizeDevice = -1;
+            std::string toneId;
+            std::shared_ptr<StillRequest> still;
+            std::wstring videoStillFailed; // for a video's still only: what to say when it cannot be made
+        };
         std::wstring JobKey() const { return JobKey(m_current); }
         std::wstring JobKey(uint64_t id) const; // id: the file it is for (a video's still has its frame in it)
         srup_attention JobAttention() const;
+        srup_job_settings JobSettingsNow() const;
+        static Prepared PreparePicture(PrepareRequest request); // any thread; blocking
         void PrepareJob(uint64_t id, std::function<void(bool)> then);
-        void OnJobPrepared(uint64_t id, std::wstring const& key, srup_app::EngineImage source, srup_app::EngineImage input,
-                           std::shared_ptr<srup_app::EngineJob> job, int64_t seed, srup_app::UpscaleOptions const& options, srup_app::EngineError const& error,
-                           std::shared_ptr<AutoPrepared const> automatic, std::shared_ptr<srup_app::ColorEstimates const> colors,
-                           std::shared_ptr<ColorizePrepared const> colorize);
+        void OnJobPrepared(uint64_t id, std::wstring const& key, srup_app::UpscaleOptions const& options, Prepared const& made);
+        void TakePrepared(ItemWork& w, uint64_t id, std::wstring const& key, srup_app::UpscaleOptions const& options, Prepared const& p);
+
+        // Upscaling pictures on a rented GPU (MainWindow.Remote.cpp). The controller is RemoteRun; here is what the window
+        // knows of the run, on the UI thread only.
+        bool PictureRun() const { return m_running || m_remoteRunning; }
+        bool OtherRun() const { return m_videoRunning || m_remoteRunning; }
+        struct RemoteSetup // the settings of a click or of an add, all read at once
+        {
+            srup_app::UpscaleOptions options; // as the user has them
+            srup_app::GpuSteps steps;         // of them: what they need this PC's card for
+            srup_job_settings js{};
+            srup_app::PictureChoices choices{};
+            std::wstring model;               // file, VAE, its precision, INT8 path: what the machine's model stands for
+            std::optional<srup_app::RemoteModel> remoteModel; // the selected one, when it is one of those a machine can load
+            bool anyModel = false;            // one is selected here
+            bool taef1 = false, int8Fused = true;
+            srup_app::VaePrecision vaePrecision = srup_app::VaePrecision::Fp16;
+            srup_app::VastLimits limits;
+            bool saveAutomatically = true;
+            std::shared_ptr<srup_app::ColorModels const> colorModels; // null: Restore colors is off
+            int32_t colorThreads = 0;
+            struct Picture
+            {
+                std::wstring path, key; // JobKey(id)
+                bool pasted = false;
+            };
+            std::map<uint64_t, Picture> pictures;
+        };
+        struct RemoteStash // filled by `pixels`, on a thread of the session. Without a job
+        {
+            std::mutex mutex;
+            Prepared made;
+        };
+        struct RemoteItem // one picture of the run
+        {
+            enum class Stage { Waiting, Uploading, Queued, Running, Downloading, Importing };
+            std::wstring key;
+            srup_app::UpscaleOptions options; // of its RemoteSetup, without the steps left out
+            srup_app::GpuSteps without;       // those
+            std::string colorLeftOut;         // Version::colorLeftOut
+            srup_app::PlannedPicture plan;
+            std::shared_ptr<RemoteStash> stash;
+            Stage stage = Stage::Waiting;
+            int64_t done = 0, total = 0;
+        };
+        // A result to save. Without `result`: one that is in m_work since before and is only written again, with an empty ticket.
+        struct RemoteDone
+        {
+            uint64_t id = 0;
+            srup_app::RunTicket ticket;
+            std::shared_ptr<srup_app::RemoteResult> result;
+            srup_app::UpscaleOptions options;
+            srup_app::GpuSteps without;
+            std::string colorLeftOut;
+        };
+        struct PlannedItem
+        {
+            srup_app::PlannedPicture picture;
+            std::shared_ptr<AutoPrepared> automatic; // of one that is too small
+        };
+        struct RemoteBatch // pictures added during the run, to be planned
+        {
+            std::shared_ptr<RemoteSetup const> setup;
+            std::vector<uint64_t> ids;
+        };
+        struct RemoteDialog; // the confirmation while it is open
+        static std::string ColorChoice(srup_app::UpscaleOptions const& o);
+        void SetupRemote();
+        void EnsureRemote();
+        void LookForLeftovers();
+        void OnRemoteTick();
+        void OnRemoteEvents();
+        void OnRemoteEvent(srup_app::RunEvent&& e);
+        std::shared_ptr<RemoteSetup const> ReadRemoteSetup(std::vector<uint64_t> const& ids);
+        static PlannedItem PlanRemotePicture(RemoteSetup const& setup, uint64_t id, std::wstring const& path); // any thread; blocking
+        // Plans the pictures of `ids` in the background. Both functions are called on the UI thread, unless `stop` is set, the
+        // window closes or the controller is gone.
+        void PlanRemotePictures(std::shared_ptr<RemoteSetup const> setup, std::vector<uint64_t> const& ids, std::shared_ptr<std::atomic<bool>> stop,
+                                std::function<void(size_t)> progress, std::function<void(std::vector<PlannedItem> const&)> planned);
+        Microsoft::UI::Xaml::Controls::ContentDialog MakeRemoteDialog(winrt::hstring const& title, winrt::hstring const& text);
+        winrt::fire_and_forget StartRemoteRun(std::vector<uint64_t> ids, std::wstring notice);
+        std::shared_ptr<RemoteDialog> OpenRemoteDialog(std::shared_ptr<RemoteSetup const> setup, std::vector<uint64_t> const& ids);
+        void SearchForDialog();
+        void OnRemoteQuote(srup_app::RunEvent&& e);
+        void UpdateRemoteDialog();
+        void BeginRemoteRun(RemoteDialog const& asked, RemoteSetup const& setup, std::wstring const& notice);
+        srup_app::RunPicture MakeRunPicture(srup_app::PlannedPicture const& plan, RemoteSetup const& setup, RemoteItem& item);
+        void RefusePictures(std::vector<PlannedItem> const& plans, RemoteSetup const& setup);
+        void JoinRemote(std::vector<uint64_t> const& added);
+        void PlanNextBatch();
+        void OnBatchPlanned(RemoteSetup const& setup, std::vector<PlannedItem> const& plans);
+        bool RemoteLetsGo(uint64_t id); // for Remove and Clear: false when the row has to stay
+        void ForgetRemoteItem(uint64_t id, bool cancelled); // cancelled: it was never of the run
+        void NextRemoteResult();
+        void OnRemoteImported(uint64_t id, Prepared const& made, srup_app::EngineError const& error);
+        void WriteRemoteResult();
+        void OnRemoteWritten(uint64_t id, srup_app::EngineError const& e);
+        void RemoteNotSaved();
+        void SaveKept(std::vector<uint64_t>& ids);
+        bool UnsavedRented(uint64_t id = 0) const; // a paid result that is only in memory (0: of any picture)
+        bool HoldsRented(uint64_t id) const;       // the same, or it is being written: its job is not given up
+        bool AnyRentedKept() const;                // the same, of any picture: the queue is added to, not replaced
+        static std::wstring GpuStepsText(srup_app::GpuSteps steps);
+        void StopRemoteRun();
+        void FinishRemoteRun();
+        void UpdateRemoteUi();
+        void UpdateRemoteStatus(srup_app::RunState const& state);
+        void SetRemoteStatus(std::wstring const& text, std::string const& detail);
+        void ClearRemoteStatus();
+        void UpdateRentBar(srup_app::RunState const& state);
+        void PaceRemoteTimer(srup_app::RunState const& state);
+        void ShowProblem(std::wstring const& text, Microsoft::UI::Xaml::Controls::InfoBarSeverity severity, srup_app::RunProblem const& problem);
+        void OpenRemoteSettings() { OpenSettings(false, false, {}, true); }
+        void RequestClose(Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args);
+        srup_app::CloseFacts RemoteCloseFacts() const;
+        void RemoteCloseChanged();
+        void TakeCloseStep(srup_app::CloseStep step);
+        winrt::fire_and_forget AskOnClose(srup_app::CloseStep question);
+        void HideCloseQuestion();
+
         // Restore colors: the colour models of res\color\ (loaded on the CPU once the engine is there), the group's
         // controls, the estimate of a prepared file made in the background when it is missing, and the operations
         // after the model for one file (its colour transform included).
@@ -799,6 +987,46 @@ namespace winrt::SRUpscale::implementation
         std::unordered_map<uint64_t, srup_app::PixelSize> m_sizeById; // displayed sizes read so far ({0,0}: unreadable)
         uint64_t m_current = 0;                   // the item shown in the viewer
         bool m_running = false;                   // a run is in progress (milestone 5); drops then append
+
+        // A run on a rented GPU (MainWindow.Remote.cpp).
+        std::shared_ptr<srup_app::RemoteRun> m_remote; // shared only with the thread that waits for its Shutdown
+        bool m_remoteRunning = false;   // from Start's Ok until Ended has come and the last result is saved
+        bool m_remoteAsking = false;    // from the click until the dialog is closed
+        bool m_remoteEnded = false;     // Ended came:
+        srup_app::RunProblem m_remoteEndProblem;
+        bool m_remoteEndConfirmed = false;
+        std::map<uint64_t, RemoteItem> m_remoteItems;
+        size_t m_remoteAll = 0, m_remoteGood = 0, m_remoteSkipped = 0; // pictures: taken and not cancelled, done, too small
+        int64_t m_remoteTiles = 0, m_remoteTilesDone = 0; // of m_remoteAll; done: of those that are over
+        std::deque<RemoteDone> m_remoteDone;
+        std::optional<RemoteDone> m_remoteNow; // one import and save at a time
+        uint64_t m_remoteWriting = 0;   // the picture whose WriteResult is `m_remoteNow`'s; 0 while it is imported
+        int m_remoteBad = 0;            // imports and writes that failed in a row
+        bool m_remoteNotWritten = false; // the run was stopped because of them
+        bool m_remoteStopping = false;  // Stop was asked for: the next click is "Destroy now"
+        srup_app::GpuSteps m_remoteWithout; // what the user agreed to leave out of this run
+        std::wstring m_remoteModel;     // RemoteSetup::model of this run
+        std::deque<RemoteBatch> m_remoteBatches; // the first is being planned while m_remotePlanning, and stays here until it is
+        bool m_remotePlanning = false;
+        std::shared_ptr<std::atomic<bool>> m_remotePlanStop;
+        std::shared_ptr<RemoteDialog> m_remoteDialog;
+        srup_app::VastLeftovers m_remoteLeft; // the last answer to a search for machines left, and its problem
+        srup_app::RunProblem m_remoteLeftProblem;
+        bool m_remoteNoted = false;     // a rental was noted on the disk then
+        uint64_t m_remoteLook = 0;      // the number of the last search
+        std::chrono::steady_clock::time_point m_remoteLookedAt{};
+        std::wstring m_rentBarKey;      // what the bar shows, to leave it alone when nothing changed
+        bool m_remoteStatusShown = false; // the status line and the progress bar are the remote run's
+        bool m_remoteAwake = false;     // it keeps the PC awake
+        std::wstring m_remoteTip;       // the status line's tooltip while it has vast.ai's words (empty: its own text)
+        Microsoft::UI::Dispatching::DispatcherQueueTimer m_remoteTimer{nullptr};
+        srup_app::RemoteClose m_remoteClose;
+        std::chrono::steady_clock::time_point m_closeSince{}; // since when the window waits to close
+        bool m_closeAsking = false, m_closeDecided = false;
+        bool m_closeBox = false;        // the question is a message box: it cannot be hidden
+        uint64_t m_closeQuestion = 0;   // the number of the question asked: an answer to an earlier one counts no more
+        Microsoft::UI::Xaml::Controls::ContentDialog m_closeDialog{nullptr};
+
         bool m_selectingRow = false;
         // The latest request to show the queue menu, kept to reopen or retry it (OnQueueMenuClosed)
         Microsoft::UI::Xaml::Controls::ListViewItem m_menuRow{nullptr};
