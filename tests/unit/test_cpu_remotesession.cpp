@@ -1018,6 +1018,16 @@ TEST(session_no_connection)
         o.add(kFew[0]);
         CHECK(o.run() && o.all_done() && t.worker.connections == 2 && t.clock.NowMs() < 3 * t.options.deadMs);
     }
+    // Why it does not work is told each time that changes, and only then.
+    {
+        Test t(200);
+        for (int i = 0; i < 6; ++i) t.worker.failures.push_back(i / 2 % 2 ? Failure::Rejected : Failure::NotReady);
+        t.Start();
+        std::vector<std::string> told;
+        RemoteEvent e;
+        while (t.session->Next(e, 20000) && e.kind == Kind::Trying) told.push_back(e.text);
+        CHECK(e.kind == Kind::Connected && (told == std::vector<std::string>{"nobody there", "Permission denied", "nobody there"}));
+    }
     // too early: both are tried again
     Test t(200);
     t.worker.failures = {Failure::NotReady, Failure::Rejected, Failure::NotReady};

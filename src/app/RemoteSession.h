@@ -158,6 +158,7 @@ namespace srup_app
             None,
             Connected,   // `machine`; the first time and again after Lost
             Lost,        // the connection; it is being made again. `text`: why
+            Trying,      // there is no connection yet, or again none, and it goes on trying. `text`: why, each time that changes
             Loading,     // `stage` (download, verify, load), `file`, `done` of `total` bytes
             Loaded,      // `binding`; again when the worker had to load it again
             // Of `picture`. After a restart of the worker these may begin again.

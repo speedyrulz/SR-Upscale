@@ -199,6 +199,7 @@
     <ClInclude Include="RemoteLink.h" />
     <ClInclude Include="RemoteSession.h" />
     <ClInclude Include="RemoteRun.h" />
+    <ClInclude Include="RunRecord.h" />
     <ClInclude Include="SshLink.h" />
     <ClInclude Include="RemotePlan.h" />
     <ClInclude Include="RemoteHost.h" />
@@ -248,6 +249,7 @@
     <ClCompile Include="VastWin.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RemoteSession.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RemoteRun.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RunRecord.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SshLink.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RemotePlan.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RemoteHost.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>

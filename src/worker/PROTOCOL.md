@@ -119,7 +119,9 @@ missing), `not_loaded`, `download`, `out_of_memory`, `device_lost`, `engine`.
 - **A picture that ends the worker.** When `boot` changes while a picture was running, that picture may be the cause: at most two attempts.
 - **Refusals.** Send a picture's parts only after its `state` reply, so that no late error is taken for a new attempt's.
 - **`device_lost`, or giving up:** first fetch the results that are `done`; they are still there.
-- **`watchdog`** other than `ok`: the machine cannot be relied on to destroy itself. The client must destroy it and check that it is gone.
+- **`watchdog`** `no_key` or `failing`: the machine cannot be relied on to destroy itself. The client must make sure that it destroys
+  the machine itself and checks that it is gone. The app warns and finishes the run first; the test client gives up at once.
+  null: unknown (the test client gives up on that too, unless it is run with `--no-watchdog-needed`).
 
 ## Contact file
 

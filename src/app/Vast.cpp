@@ -49,6 +49,7 @@ namespace srup_app
         constexpr int64_t kDeletedLooks = 2;    // without a machine that was not seen, after its DELETE was accepted
         constexpr int kRentTries = 3;
         constexpr int kInARow = 3;              // bad readings that count
+        constexpr int kGoneInARow = 2;          // "no such machine", of one that was there or should be by now
         constexpr char kProduct[] = "srup-";    // every machine of the application
 
         VastError Failed(Kind kind, std::string text = {}, int status = 0) { return {kind, status, std::move(text)}; }
@@ -1086,14 +1087,14 @@ namespace srup_app
         return Failed(Kind::Unclear);
     }
 
-    VastError VastClient::WaitUntilReady(VastStart const& request, VastRental& rental, VastOffer& offer, std::vector<VastSsh>& ssh,
-                                         VastStop const& cancel)
+    VastError VastClient::WaitUntilReady(VastStart const& request, VastRental& rental, VastStarted& started, VastStop const& cancel)
     {
+        VastOffer& offer = started.offer;
         int64_t const start = m_clock.NowMs();
         std::string const keyBody = "{\"ssh_key\":" + Quoted(Trimmed(request.sshPublicKey)) + "}";
         double const highest = request.confirmedPerHour + std::max(0.0005, request.confirmedPerHour * 0.005); // rounding
         bool attached = false;
-        int stopped = 0, failing = 0, keyless = 0, unattached = 0, indirect = 0;
+        int stopped = 0, failing = 0, keyless = 0, unattached = 0, indirect = 0, vanished = 0;
         std::string failingMessage;
         VastError last;
         for (;; Wait(kPollMs, cancel))
@@ -1105,6 +1106,7 @@ namespace srup_app
             Instance i;
             VastError error;
             Look const look = LookAt(rental.Id(), i, error, cancel);
+            vanished = look == Look::Gone ? vanished + 1 : 0;
             if (look == Look::Unreadable)
             {
                 last = error;
@@ -1115,7 +1117,9 @@ namespace srup_app
             keyless = 0;
             if (look == Look::Gone)
             {
-                if (rental.m_entry.seen || elapsed >= kShowMs) return Failed(Kind::StartFailed, "the machine is gone");
+                // One answer is no proof: a good machine would be destroyed for it.
+                if (vanished >= kGoneInARow && (rental.m_entry.seen || elapsed >= kShowMs))
+                    return Failed(Kind::StartFailed, "the machine is gone");
                 continue;
             }
             // A field that is not there yet is waited for; one that is wrong ends it.
@@ -1160,7 +1164,7 @@ namespace srup_app
             }
             if (!attached || !runs || i.ssh.empty() || i.machine == 0 || !i.perHour) continue;
             if (!i.direct && ++indirect <= kInARow) continue; // the direct way may show up a little later
-            ssh = i.ssh;
+            started.ssh = i.ssh, started.direct = i.direct;
             return cancel ? Failed(Kind::Cancelled) : VastError{};
         }
     }
@@ -1198,7 +1202,7 @@ namespace srup_app
             std::optional<VastRental> rental;
             VastError error = Rent(request, next, avoid, spent, rental, result.offer, cancel, abandon);
             if (rental && rental->Id() != 0) Tell(request, {VastEvent::Kind::Rented, result.offer, &*rental, rental->Since()});
-            if (!error) error = WaitUntilReady(request, *rental, result.offer, result.ssh, cancel);
+            if (!error) error = WaitUntilReady(request, *rental, result, cancel);
             if (!error)
             {
                 result.rental = rental;

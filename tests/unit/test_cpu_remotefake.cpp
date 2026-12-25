@@ -308,6 +308,16 @@ TEST(fake_reads_its_script)
     CHECK(some.taken && some.cut && some.slow && !some.nodestroy && !some.leftover && !some.failpicture);
     Script const others = RemoteFake::ReadScript("nodestroy,leftover,failpicture");
     CHECK(others.nodestroy && others.leftover && others.failpicture && !others.taken && !others.cut && !others.slow);
+    // Each word sets its own flag and no other.
+    constexpr std::pair<char const*, bool Script::*> words[] = {
+        {"taken", &Script::taken}, {"cut", &Script::cut}, {"nodestroy", &Script::nodestroy}, {"leftover", &Script::leftover},
+        {"slow", &Script::slow}, {"failpicture", &Script::failpicture}, {"nostart", &Script::nostart}, {"nomodel", &Script::nomodel},
+        {"nowatchdog", &Script::nowatchdog}, {"nocredit", &Script::nocredit}, {"unclear", &Script::unclear}, {"dead", &Script::dead}};
+    for (auto const& [word, flag] : words)
+    {
+        Script const one = RemoteFake::ReadScript(word);
+        for (auto const& [other, its] : words) CHECK(one.*its == (its == flag));
+    }
 }
 
 TEST(fake_taken)
@@ -338,6 +348,65 @@ TEST(fake_failpicture)
     Owner o(RemoteFake::ReadScript("failpicture"));
     CHECK(o.Start({{20, 20}, {30, 20}, {40, 20}}, o.Offers()) && o.Finish() && o.ended.problem.kind == RunError::None);
     CHECK(o.Count(Kind::Done) == 2 && o.Count(Kind::Failed) == 1 && o.problems[2].kind == RunError::PictureEngine && o.Clean());
+}
+
+TEST(fake_nostart)
+{
+    Owner o(RemoteFake::ReadScript("nostart"));
+    std::vector<VastOffer> const offers = o.Offers();
+    int64_t const begin = o.clock.NowMs();
+    CHECK(o.Start({{20, 20}, {30, 20}}, offers) && o.Finish() && o.ended.problem.kind == RunError::None && o.Count(Kind::Done) == 2 && o.Clean());
+    RunState const s = o.run.State();
+    CHECK(o.fake.Rented() == 2 && s.machines == 2 && s.offer.machine == offers[1].machine && o.clock.NowMs() - begin < 10 * 60000);
+    CHECK(s.firstFault.kind == RunError::StartFailed && s.firstFault.text == "TEST: it has exited" && s.firstOffer.machine == offers[0].machine);
+}
+
+TEST(fake_nomodel)
+{
+    Owner o(RemoteFake::ReadScript("nomodel"));
+    std::vector<VastOffer> const offers = o.Offers();
+    CHECK(o.Start({{20, 20}, {30, 20}}, offers) && o.Finish() && o.ended.problem.kind == RunError::None && o.Count(Kind::Done) == 2 && o.Clean());
+    RunState const s = o.run.State();
+    CHECK(o.fake.Rented() == 2 && s.firstFault.kind == RunError::ModelLoad && s.firstFault.code == "engine" && s.firstOffer.machine == offers[0].machine);
+}
+
+TEST(fake_nowatchdog)
+{
+    Owner o(RemoteFake::ReadScript("nowatchdog"), 20000);
+    CHECK(o.Start({{20, 20}}, o.Offers()) && o.Until([&] { return o.run.State().phase == RunPhase::Working || o.ended.kind == Kind::Ended; }));
+    CHECK(CannotDestroyItself(o.run.State()));
+    CHECK(o.Finish() && o.Count(Kind::Done) == 1 && o.seen[Kind::Watchdog] == 1 && o.Clean() && !CannotDestroyItself(o.run.State()));
+}
+
+TEST(fake_nocredit)
+{
+    Owner o(RemoteFake::ReadScript("nocredit"));
+    CHECK(o.Start({{20, 20}, {30, 20}}, o.Offers()) && o.Finish() && o.ended.problem.kind == RunError::NoCredit && o.ended.problem.status == 400);
+    CHECK(o.Count(Kind::NotDone) == 2 && o.fake.Rented() == 0 && o.Clean() && o.run.State().firstFault.kind == RunError::None);
+}
+
+TEST(fake_unclear)
+{
+    Owner o(RemoteFake::ReadScript("unclear"), 150, 5000);
+    CHECK(o.Start({{20, 20}}, o.Offers()) && o.Finish() && o.ended.problem.kind == RunError::RentUnclear && !o.ended.confirmed);
+    RunState const s = o.run.State();
+    CHECK(o.Count(Kind::NotDone) == 1 && s.rented && s.unsettled.size() == 1 && s.unsettled[0].id == 0 && o.fake.Rented() == 0 && o.folder->Rentals() == 1);
+    // Nothing else is rented until it is settled, and then everything is as before.
+    RunRequest more;
+    more.offers = {s.offer}, more.confirmedPerHour = more.confirmedTotal = 1;
+    more.pictures.push_back(o.Picture(9, {20, 20}));
+    CHECK(o.run.Start(std::move(more)) == RunStart::Unsettled);
+    CHECK(o.Until([&] { return o.run.State().unsettled.empty(); }) && o.folder->Rentals() == 0 && !o.run.State().rented);
+    CHECK(o.Start({{20, 20}}, o.Offers()) && o.Finish() && o.Count(Kind::Done) == 1 && o.Clean() && o.fake.Rented() == 1);
+}
+
+TEST(fake_dead)
+{
+    Owner o(RemoteFake::ReadScript("dead"), 20000);
+    CHECK(o.Start({{20, 20}, {30, 20}, {40, 20}}, o.Offers()));
+    CHECK(o.Until([&] { return o.lost > 0 || o.ended.kind == Kind::Ended; }) && !o.run.State().detail.empty());
+    CHECK(o.Finish() && o.ended.problem.kind == RunError::NoConnection && o.problems[2].kind == RunError::NoConnection);
+    CHECK(o.Count(Kind::Done) == 1 && o.Count(Kind::NotDone) == 2 && o.lost == 1 && o.fake.Rented() == 1 && o.Clean());
 }
 
 TEST(fake_slow)

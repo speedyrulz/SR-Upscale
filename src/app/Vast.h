@@ -334,6 +334,7 @@ namespace srup_app
         std::optional<VastRental> rental;
         VastOffer offer; // `perHour`: as offered, or what the machine says if that is more
         std::vector<VastSsh> ssh; // how to reach it, the direct way first
+        bool direct = false;      // there is a direct way, and not only vast.ai's proxy
         // The machines of this call that are gone again, and how long each cost money: they count for the run's limit.
         struct Earlier
         {
@@ -419,7 +420,7 @@ namespace srup_app
         VastError Rent(VastStart const& request, size_t& next, int64_t avoid, double spent, std::optional<VastRental>& rental, VastOffer& offer,
                        VastStop const& cancel, VastStop const& abandon);
         VastError FindUnclear(VastRental& rental, VastStop const& abandon);
-        VastError WaitUntilReady(VastStart const& request, VastRental& rental, VastOffer& offer, std::vector<VastSsh>& ssh, VastStop const& cancel);
+        VastError WaitUntilReady(VastStart const& request, VastRental& rental, VastStarted& started, VastStop const& cancel);
         VastDestroyed Remove(VastRental& rental, int64_t forMs, VastStop const& abandon);
         static Owner OwnerOf(Instance const& instance, VastEntry const& entry);
         void SetId(VastEntry& entry, int64_t id);

@@ -3,13 +3,19 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <new>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 
 #include "../../src/app/RemoteRun.h"
@@ -21,6 +27,7 @@ using namespace srup_app;
 using remote_test::FastClock;
 using remote_test::Sample;
 using vast_fake::Fault;
+namespace fs = std::filesystem;
 namespace wire = srup::wire;
 using wire::Json;
 using Kind = RunEvent::Kind;
@@ -104,6 +111,7 @@ namespace
     public:
         // What the tests change, before the machine is reached or with `m` held.
         Failure failure = Failure::None; // instead of a connection
+        std::string problem = "nobody there"; // with it
         std::string loadError, watchdog = "ok";
         int protocol = 1;
         bool holdLoad = false, holdWork = false, holdParts = false;
@@ -379,7 +387,11 @@ namespace
             std::lock_guard lock(m_worker->m);
             return m_worker->failure == Failure::None ? Failure::NotReady : m_worker->failure;
         }
-        std::string LastProblem() override { return "nobody there"; }
+        std::string LastProblem() override
+        {
+            std::lock_guard lock(m_worker->m);
+            return m_worker->problem;
+        }
 
     private:
         std::shared_ptr<Worker> m_worker;
@@ -422,6 +434,7 @@ namespace
         std::function<void(Worker&, int nth)> onRent;
         std::function<void(std::string const& method, std::string const& path)> onCall; // may throw
         double credit = 12.5;
+        bool secret = false;  // the key may not read the account
         bool offline = false; // no request leaves
         std::atomic<bool> hang{false}; // every request waits until it is told to stop, or for half a minute
         std::atomic<bool> busy{false};
@@ -443,6 +456,7 @@ namespace
             fake.ms = clock.NowMs();
             if (onCall) onCall(method, path);
             if (offline) return {VastReply::State::NotSent, 0, {}, "no route"};
+            if (secret && path.find("/users/") != std::string::npos) return {VastReply::State::Answered, 403, R"({"success":false,"error":"forbidden"})", {}};
             if (path.find("/users/") != std::string::npos) return {VastReply::State::Answered, 200, "{\"credit\":" + std::to_string(credit) + "}", {}};
             VastReply r = vast.Call(method, path, body, stop);
             Note();
@@ -980,6 +994,8 @@ TEST(run_ends_with_the_session)
         {"no answer", [](Worker& x) { x.failure = Failure::NotReady; }, RunError::NoConnection, 2},
         {"download", [](Worker& x) { x.loadError = "download"; }, RunError::ModelDownload, 2},
         {"load", [](Worker& x) { x.loadError = "engine"; }, RunError::ModelLoad, 2},
+        {"lost in the load", [](Worker& x) { x.loadError = "device_lost"; }, RunError::DeviceLost, 2},
+        {"memory for the load", [](Worker& x) { x.loadError = "out_of_memory"; }, RunError::ModelLoad, 2},
         {"version", [](Worker& x) { x.protocol = 2; }, RunError::WorkerVersion, 1},
         {"engine", [](Worker& x) { x.error = [](int) { return "engine"; }; }, RunError::EngineFailing, 1},
         {"memory", [](Worker& x) { x.error = [](int) { return "out_of_memory"; }; }, RunError::MachineOutOfMemory, 1},
@@ -995,6 +1011,8 @@ TEST(run_ends_with_the_session)
         if (!good) std::printf("  %s: end %d, %zu machines\n", c.name, static_cast<int>(o.End()), w.Rented());
         CHECK(good);
         if (c.machines == 2) CHECK(w.rentals[0].machine != w.rentals[1].machine);
+        RunState const s = o.run.State();
+        CHECK(s.firstFault.kind == (c.machines == 2 ? c.end : RunError::None) && s.firstOffer.machine == (c.machines == 2 ? 100 : 0));
         if (std::string(c.name) == "lost") CHECK(o.Count(Kind::Done) == 2);
         if (std::string(c.name) == "engine") CHECK(o.Count(Kind::Failed) == 3 && o.problems[1].kind == RunError::PictureEngine);
     }
@@ -1054,9 +1072,10 @@ TEST(run_second_machine)
 
 TEST(run_machine_goes_away)
 {
-    for (int why = 0; why < 3; ++why)
+    for (int why = 0; why < 4; ++why)
     {
         World w(200);
+        w.secret = why == 3; // the balance is not known, then
         w.onRent = [](Worker& x, int) { x.error = [&x](int n) { x.holdWork = n == 2; return ""; }; };
         Owner o(w);
         CHECK(o.run.Start(o.Request(6)) == RunStart::Ok && o.Until([&] { return o.Count(Kind::Done) == 2; }));
@@ -1067,13 +1086,303 @@ TEST(run_machine_goes_away)
             std::lock_guard lock(w.m);
             for (auto& [id, m] : w.vast.machines)
                 if (id != vast_fake::kForeignId) m.status = "exited", m.message = "stopped";
-            if (why == 2) w.credit = -0.01;
+            if (why >= 2) w.credit = -0.01;
             w.rentals[0].worker->Die();
         }
         CHECK(o.Finish() && o.Sound(400) && o.Count(Kind::Done) == 2 && o.Count(Kind::NotDone) == 4 && w.Running() == 0);
-        CHECK(o.End() == (why == 0 ? RunError::MachineGone : why == 1 ? RunError::MachineStopped : RunError::NoCredit));
+        CHECK(o.End() == (why == 0 ? RunError::MachineGone : why == 2 ? RunError::NoCredit : RunError::MachineStopped));
         CHECK(w.clock.NowMs() - at < 200000); // the session alone would wait 5 minutes
     }
+}
+
+// Neither machine ever runs: each has its ten minutes.
+TEST(run_machines_that_never_run)
+{
+    World w(5000);
+    w.vast.runDelay = 100 * 60000;
+    Owner o(w);
+    CHECK(o.run.Start(o.Request(2)) == RunStart::Ok && o.Finish() && o.Sound(2000) && o.End() == RunError::StartTimeout && o.ended[0].confirmed);
+    CHECK(w.Rented() == 2 && w.Running() == 0 && w.Stored().empty() && o.Count(Kind::NotDone) == 2);
+    if (w.Rented() != 2) return;
+    CHECK(w.rentals[0].machine != w.rentals[1].machine && w.rentals[0].to <= w.rentals[1].from);
+    for (World::Rental const& r : w.rentals) CHECK(r.to - r.from >= 9 * 60000 && r.to - r.from < 16 * 60000);
+    CHECK(o.run.State().firstFault.kind == RunError::StartTimeout && o.run.State().firstOffer.machine == w.rentals[0].machine);
+}
+
+// The connection is lost and never comes back, though vast.ai says that the machine runs.
+TEST(run_connection_is_lost_for_good)
+{
+    for (size_t const done : {size_t{2}, size_t{0}})
+    {
+        World w(1000);
+        w.onRent = [&](Worker& x, int n) {
+            if (n > 1) return;
+            x.holdWork = done == 0;
+            x.error = [&x](int k) { x.holdWork = k == 2; return ""; };
+        };
+        Owner o(w);
+        CHECK(o.run.Start(o.Request(6)) == RunStart::Ok && o.UntilPhase(RunPhase::Working));
+        CHECK(o.Until([&] { return o.Count(Kind::Done) == done; }));
+        {
+            auto const worker = w.Last();
+            std::lock_guard lock(worker->m);
+            worker->cut = true;
+            worker->Drop();
+        }
+        CHECK(o.Until([&] { return !o.run.State().connected; }));
+        CHECK(o.Finish() && o.Sound(1000) && w.Running() == 0 && o.ended[0].confirmed);
+        RunState const s = o.run.State();
+        if (done > 0) CHECK(o.End() == RunError::NoConnection && w.Rented() == 1 && o.Count(Kind::Done) == 2 && o.Count(Kind::NotDone) == 4 && !s.firstFault);
+        else CHECK(o.End() == RunError::None && w.Rented() == 2 && o.Count(Kind::Done) == 6 && s.firstFault.kind == RunError::NoConnection && s.firstOffer.machine == 100);
+    }
+}
+
+// Why the first machine was given up stays to be seen, whatever becomes of the second one.
+TEST(run_first_fault)
+{
+    for (int second = 0; second < 3; ++second)
+    {
+        World w;
+        w.onRent = [&](Worker& x, int n) {
+            if (n == 1) x.loadError = "download";
+            if (n == 2 && second == 1) x.holdWork = true;
+            if (n == 2 && second == 2) x.failure = Failure::HostKey;
+        };
+        Owner o(w);
+        CHECK(o.run.Start(o.Request(3)) == RunStart::Ok && !o.run.State().firstFault);
+        CHECK(o.Until([&] { return w.Rented() == 2 || !o.ended.empty(); }));
+        RunState s = o.run.State();
+        CHECK(s.running && s.firstFault.kind == RunError::ModelDownload && s.firstFault.code == "download" && s.firstFault.text == "because" && s.firstOffer.machine == 100);
+        if (second == 1)
+        {
+            CHECK(o.UntilPhase(RunPhase::Working));
+            o.run.Stop(true);
+        }
+        CHECK(o.Finish() && o.Sound() && o.End() == (second == 0 ? RunError::None : second == 1 ? RunError::Stopped : RunError::HostKey));
+        s = o.run.State();
+        CHECK(s.firstFault.kind == RunError::ModelDownload && s.firstFault.text == "because" && s.firstOffer.machine == 100 && s.offer.machine == 101);
+        CHECK(s.end.kind == o.End());
+        // Not of the next run.
+        {
+            std::lock_guard lock(w.m);
+            w.onRent = {};
+        }
+        o.last.clear(), o.samples.clear();
+        CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && !o.run.State().firstFault && o.run.State().firstOffer.machine == 0 && o.Finish(2));
+        CHECK(o.ended.back().problem.kind == RunError::None && !o.run.State().firstFault);
+    }
+}
+
+// What is wrong with the connection is there to be seen, and gone when it works.
+TEST(run_tells_why_there_is_no_connection)
+{
+    World w(100);
+    w.onRent = [](Worker& x, int) { x.failure = Failure::NotReady, x.holdWork = true; };
+    Owner o(w);
+    auto const shows = [&](char const* text) {
+        return o.Until([&] { return o.run.State().detail == text || !o.ended.empty(); }) && o.ended.empty();
+    };
+    auto const with = [&](auto const& change) {
+        auto const worker = w.Last();
+        std::lock_guard lock(worker->m);
+        change(*worker);
+    };
+    CHECK(o.run.Start(o.Request(2)) == RunStart::Ok && o.UntilPhase(RunPhase::Connecting));
+    CHECK(shows("nobody there") && o.run.State().phase == RunPhase::Connecting && !o.run.State().connected);
+    with([](Worker& x) { x.problem = "Connection refused"; });
+    CHECK(shows("Connection refused"));
+    with([](Worker& x) { x.failure = Failure::None; });
+    CHECK(o.UntilPhase(RunPhase::Working) && o.run.State().detail.empty());
+    with([](Worker& x) { x.cut = true, x.problem = "Connection timed out", x.Drop(); });
+    CHECK(shows("Connection timed out") && o.run.State().phase == RunPhase::Working);
+    with([](Worker& x) { x.cut = false; });
+    CHECK(o.Until([&] { return o.run.State().connected; }) && o.run.State().detail.empty());
+    // It stays while the end waits for results.
+    CHECK(o.Until([&] { return o.seen[Kind::Queued] >= 2; }));
+    with([](Worker& x) { x.cut = true, x.Drop(); });
+    CHECK(shows("Connection timed out"));
+    o.run.Stop();
+    CHECK(o.UntilPhase(RunPhase::Fetching));
+    RealSleep(60);
+    RunState const s = o.run.State();
+    CHECK(s.phase != RunPhase::Fetching || s.detail == "Connection timed out");
+    CHECK(o.Finish() && o.Sound() && o.End() == RunError::Stopped);
+}
+
+namespace
+{
+    struct Records
+    {
+        fs::path path = fs::temp_directory_path() / ("srup_run_records_" + std::to_string(std::random_device{}()));
+        Records() = default;
+        Records(Records const&) = delete;
+        Records& operator=(Records const&) = delete;
+        ~Records()
+        {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+        RunHost In(RunHost h) const
+        {
+            h.records = path, h.version = "9.8.7";
+            return h;
+        }
+        std::vector<fs::path> Files() const
+        {
+            std::vector<fs::path> files;
+            std::error_code ec;
+            for (fs::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) files.push_back(it->path());
+            return files;
+        }
+        std::string Text() const // of the only one
+        {
+            std::vector<fs::path> const files = Files();
+            if (files.size() != 1) return {};
+            std::ifstream in(files[0], std::ios::binary);
+            return {std::istreambuf_iterator<char>(in), {}};
+        }
+    };
+    // Whether the lines are there, in this order.
+    bool InOrder(std::string const& text, std::vector<char const*> const& lines)
+    {
+        size_t at = 0;
+        for (char const* line : lines)
+        {
+            at = text.find(line, at);
+            if (at == std::string::npos)
+            {
+                std::printf("  no '%s' in\n%s", line, text.c_str());
+                return false;
+            }
+            at += std::strlen(line);
+        }
+        return true;
+    }
+}
+
+TEST(run_record_of_a_run)
+{
+    World w(200);
+    w.offers[0].gpuName = "RTX 4090", w.offers[1].gpuName = "RTX 5090";
+    w.onRent = [](Worker& x, int n) {
+        if (n == 1)
+        {
+            x.failure = Failure::NotReady;
+            x.problem = "ssh: connect to host 203.0.113.7 port 40022: Connection refused";
+            x.loadError = "download";
+            return;
+        }
+        x.watchdog = "no_key";
+        x.error = [&x](int k) { x.holdWork = k == 2; return k == 1 ? "engine" : ""; };
+    };
+    Records records;
+    {
+        Owner o(w, records.In(Host(w)));
+        CHECK(o.run.Start(o.Request(4)) == RunStart::Ok && o.UntilPhase(RunPhase::Connecting));
+        CHECK(o.Until([&] { return !o.run.State().detail.empty(); }));
+        {
+            auto const worker = w.Last();
+            std::lock_guard lock(worker->m);
+            worker->failure = Failure::None;
+        }
+        CHECK(o.Until([&] { return o.Count(Kind::Done) == 1 || !o.ended.empty(); }));
+        // It is written while the run goes on.
+        CHECK(o.Until([&] { return records.Text().find("A picture failed") != std::string::npos; }));
+        {
+            auto const worker = w.Last();
+            std::lock_guard lock(worker->m);
+            worker->cut = true, worker->problem = "Load key \"C:\\Users\\Some Name\\AppData\\key\": bad permissions";
+            worker->Drop();
+        }
+        CHECK(o.Until([&] { return o.run.State().detail.starts_with("Load key"); }));
+        o.run.Stop();
+        o.run.Stop(true);
+        CHECK(o.Finish() && o.Sound() && o.End() == RunError::Stopped);
+    }
+    std::string const text = records.Text();
+    CHECK(InOrder(text, {"SR Upscale 9.8.7: a run on a rented machine\n", "4 pictures, at most $1.0000 and 80 minutes, 4 offers\n",
+                         "Asking for vast.ai machine 100: RTX 4090, $0.1000 per hour\n", "Rented: instance 1000, $0.1000 per hour\n", "The machine is starting\n",
+                         "direct address\n", "Connecting\n", "No connection: ssh: connect to host <address> port 40022: Connection refused\n", "Connected\n",
+                         "Loading the model\n", "Destroying the machine\n", "The machine is destroyed, and vast.ai confirms it\n",
+                         "This machine is given up for another one: ModelDownload, the worker's code download: because\n", "Preparing another machine\n",
+                         "Asking for vast.ai machine 101: RTX 5090", "Rented: instance 1001", "The machine cannot destroy itself: its watchdog has no key\n",
+                         "Connected\n", "Working\n", "A picture failed: PictureEngine, the worker's code engine\n", "The connection was lost: the line ended\n",
+                         "No connection: Load key \"<path>\": bad permissions\n", "Stop was asked for: only results on their way are waited for\n",
+                         "Stop was asked for, at once: no result is waited for\n", "The machine is destroyed, and vast.ai confirms it\n", "The run has ended: Stopped\n",
+                         "Pictures: 1 saved, 0 received and not saved yet, 1 failed, 2 not done\n", "2 machines, ", " seconds, about $0.0", "No machine of this run is left\n"}));
+    CHECK(text.ends_with("No machine of this run is left\n") && text.find("never connected") == std::string::npos);
+    for (char const* secret : {"203.0", "Some", "Name", "ssh-", "AAAA", "vast.ai/", "srup-", "ssh5", ".vast.ai"}) CHECK(text.find(secret) == std::string::npos);
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) CHECK(line.size() > 21 && line[4] == '-' && line[13] == ':' && line.substr(19, 2) == "  ");
+}
+
+// Stopped before there ever was a connection: what was wrong with it is not lost.
+TEST(run_record_of_a_connection_that_never_was)
+{
+    World w(200);
+    w.onRent = [](Worker& x, int) { x.failure = Failure::NotReady, x.problem = "Connection timed out"; };
+    Records records;
+    RunHost h = records.In(Host(w));
+    h.test = true;
+    {
+        Owner o(w, h);
+        CHECK(o.run.Start(o.Request(2)) == RunStart::Ok && o.Until([&] { return o.run.State().detail == "Connection timed out"; }));
+        o.run.Stop();
+        CHECK(o.Finish() && o.Sound() && o.End() == RunError::Stopped);
+    }
+    CHECK(InOrder(records.Text(), {"9.8.7: a TEST run, nothing is really rented\n", "No connection: Connection timed out\n", "Stop was asked for", "The run has ended: Stopped\n",
+                                   "The last machine was never connected. The last problem: Connection timed out\n", "0 saved, 0 received and not saved yet, 0 failed, 2 not done"}));
+}
+
+TEST(run_record_only_with_a_machine)
+{
+    Records records;
+    {
+        World w;
+        Owner o(w, records.In(Host(w)));
+        RunRequest r = o.Request(1);
+        r.image = "x";
+        CHECK(o.run.Start(std::move(r)) == RunStart::Ok && o.Finish() && o.End() == RunError::BadRequest);
+        CHECK(o.run.FindLeftovers() != 0 && o.Until([&] { return !o.others.empty(); }));
+    }
+    CHECK(!fs::exists(records.path));
+    // Refused each time: a machine was asked for, and none was there.
+    {
+        World w;
+        for (auto& [id, ask] : w.vast.asks) ask.taken = true;
+        Owner o(w, records.In(Host(w)));
+        CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish() && o.End() == RunError::OffersTaken);
+    }
+    CHECK(InOrder(records.Text(), {"Asking for vast.ai machine 100", "It was not rented\n", "Asking for vast.ai machine 101", "It was not rented\n", "The run has ended: OffersTaken",
+                                   "0 machines, about $0.0000\n", "No machine of this run is left\n"}));
+}
+
+TEST(run_record_of_a_late_confirmation)
+{
+    World w(1000);
+    std::atomic<bool> broken{true};
+    w.vast.fault = [&](std::string const& method, std::string const&) { return broken && method == "DELETE" ? Fault::ErrorBefore : Fault::None; };
+    Records records;
+    {
+        Owner o(w, records.In(Host(w)));
+        CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish() && !o.ended[0].confirmed);
+        broken = false;
+        CHECK(o.Until([&] { return o.run.State().unsettled.empty(); }) && w.Running() == 0);
+    }
+    std::string const text = records.Text();
+    CHECK(InOrder(text, {"The machine is NOT confirmed destroyed, and it is tried again: VastServer, HTTP 5", "The run has ended: everything is done\n",
+                         "A MACHINE MAY STILL BE RUNNING", "The machine is destroyed, and vast.ai confirms it\n"}));
+}
+
+// It cannot be written: nobody notices.
+TEST(run_record_that_cannot_be_written)
+{
+    Records records;
+    std::ofstream(records.path) << "a file where the folder should be";
+    World w;
+    Owner o(w, records.In(Host(w)));
+    CHECK(o.run.Start(o.Request(3)) == RunStart::Ok && o.Finish() && o.Sound() && o.End() == RunError::None && o.Count(Kind::Done) == 3);
+    CHECK(fs::is_regular_file(records.path));
 }
 
 TEST(run_connection_comes_back)
@@ -1788,6 +2097,7 @@ SRUP_NOT_INLINE void operator delete(void* p, size_t) noexcept { std::free(p); }
 TEST(run_out_of_memory)
 {
     int failed = 0, done = 0, notDone = 0;
+    Records records;
     for (unsigned seed = 1; seed <= 28; ++seed)
     {
         World w(1000);
@@ -1820,6 +2130,7 @@ TEST(run_out_of_memory)
             bool Close(std::string const& label) override { Spared const s; return Journal::Close(label); }
         };
         h.journal = std::make_shared<QuietJournal>(w);
+        if (seed % 8 < 4) h = records.In(std::move(h)); // it may lack lines, and must not do more harm
         Owner o(w, h);
         int const before = g_failed;
         g_failing = seed % 4 == 0 ? 10 : seed % 4 == 1 ? 40 : seed % 4 == 2 ? 200 : 1000;
@@ -1843,6 +2154,7 @@ TEST(run_random_faults)
     std::mutex m;
     std::map<RunError, int> ends;
     std::atomic<unsigned> last{0};
+    Records records; // several controllers write there at a time
     auto const round = [&] {
         unsigned const seed = ++last;
         ++rounds;
@@ -1864,8 +2176,7 @@ TEST(run_random_faults)
             if (breaks == 2) x.error = [](int k) { return k % 3 == 0 ? "engine" : ""; };
             x.tileMs = 1000;
         };
-        RunHost h = Host(w);
-        Owner o(w, h);
+        Owner o(w, records.In(Host(w)));
         std::set<uint64_t> unsaved;
         o.save = [&](uint64_t id) { unsaved.insert(id); };
         RunRequest r = o.Request(1 + pick(8));
@@ -1912,4 +2223,5 @@ TEST(run_random_faults)
     std::printf("  %d rounds, %d done, %d not, %d with two machines, %d not confirmed at first, %zu kinds of end\n", rounds.load(), done.load(), notDone.load(),
                 two.load(), open.load(), ends.size());
     CHECK(bad == 0 && done > 0 && ends.size() > 1);
+    CHECK(!records.Files().empty() && records.Files().size() < 30);
 }

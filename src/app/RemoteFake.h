@@ -26,6 +26,13 @@ namespace srup_app
             bool leftover = false;    // a machine of an earlier start is there
             bool slow = false;        // a tile takes 3 seconds
             bool failpicture = false; // the second picture of each machine fails
+            bool nostart = false;     // the first machine reports that it has exited: another one is rented
+            bool nomodel = false;     // the first machine cannot load the model: another one is rented
+            bool nowatchdog = false;  // no machine can destroy itself: they say that they have no key for it
+            bool nocredit = false;    // renting is refused for lack of credit
+            bool unclear = false;     // the reply to the first rental is lost, and its machine never shows up: an hour passes until
+                                      // that is certain
+            bool dead = false;        // the first machine loses the connection for good once its first picture is saved
         };
         static Script ReadScript(std::string_view words); // comma-separated, as in SRUP_REMOTE_FAKE; others mean nothing
 
