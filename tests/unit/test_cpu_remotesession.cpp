@@ -1240,6 +1240,31 @@ TEST(session_failures_while_away)
     }
 }
 
+// A result that was on its way before the connection was lost does not end a row of failures that came after it.
+TEST(session_failures_after_a_result)
+{
+    Test t(100);
+    t.worker.onRun = [&](StandIn::Picture const& p) { return p.w == 40 ? "" : "hold"; };
+    t.worker.onSend = [&](Json& h, std::vector<uint8_t>& data) { // its parts are lost with the first connection
+        if (t.worker.connections == 1 && Text(h, "type") == "result_part") h = Object({{"type", "pong"}, {"n", 0}}), data.clear();
+    };
+    Owner& o = t.Start();
+    for (int i = 0; i < 4; ++i) o.add({40 + i, 30, 1, 4, i});
+    CHECK(t.Running(3));
+    {
+        std::lock_guard lock(t.worker.m);
+        t.Fail(41, "out_of_memory");
+    }
+    CHECK(o.until([&] { return o.failed.size() == 1; }, 20000));
+    {
+        std::lock_guard lock(t.worker.m);
+        t.worker.Drop();
+        t.Fail(42, "out_of_memory");
+    }
+    CHECK(o.until([&] { return o.ended.kind == Kind::Ended; }, 20000));
+    CHECK(o.ended.end == RemoteEnd::OutOfMemory && o.done.size() == 1 && o.failed.size() == 2 && o.wrong == 0);
+}
+
 // The run ends while one picture is only being packed there: its result still comes. What the owner has not stored stays on
 // the machine, also over a new connection, and what is added now does not hold up the end.
 TEST(session_end_waits_for_the_packed)

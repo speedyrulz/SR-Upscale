@@ -1264,9 +1264,15 @@ namespace srup_app
                 auto const there = held.find(name);
                 return there != held.end() && TextOf(*there->second, "state") == "done";
             };
-            // First the results that can be fetched: a failure may be the end of the run, which keeps only these.
+            // First the results that can be fetched: a failure may be the end of the run, which keeps only these. The failures
+            // in a row are counted below, in the order the pictures were computed.
+            std::set<uint64_t> fresh; // done while there was no connection
+            for (uint64_t const id : mine)
+                if (m_pictures.at(id).stage < Stage::Downloading) fresh.insert(id);
+            int const outOfMemory = m_outOfMemory, engineErrors = m_engineErrors;
             for (uint64_t const id : mine)
                 if (auto const it = m_pictures.find(id); it != m_pictures.end() && isDone(it->second.name)) OnState(it, *held.at(it->second.name), true);
+            m_outOfMemory = outOfMemory, m_engineErrors = engineErrors;
             for (uint64_t const id : mine)
             {
                 if (m_over) return;
@@ -1274,7 +1280,10 @@ namespace srup_app
                 if (it == m_pictures.end()) continue; // gone with one before
                 Picture& p = it->second;
                 auto const there = held.find(p.name);
-                if (isDone(p.name)) m_outOfMemory = m_engineErrors = 0; // in the order they were computed: the row ends here
+                if (isDone(p.name))
+                {
+                    if (fresh.count(id)) m_outOfMemory = m_engineErrors = 0; // the row ends here
+                }
                 else if (m_ending && (there == held.end() || TextOf(*there->second, "state") == "receiving")) DropThere(p), Erase(it);
                 else if (there != held.end()) OnState(it, *there->second, true);
                 else if (p.stage >= Stage::Uploading) Forgotten(it);
