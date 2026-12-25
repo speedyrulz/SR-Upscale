@@ -1,6 +1,6 @@
 # Plan: upscale the queue on a rented vast.ai GPU
 
-Status: phases 0, 1 and 2 done except SSH from Windows, phase 3 built but not yet tried with a real rental (see their results).
+Status: phases 0, 1 and 2 done except SSH from Windows, and phase 3 done (see their results).
 Phases 4 and 5 are a proposal. Written 2026-12-24 against 0.4.0.
 
 ## Goal
@@ -217,8 +217,11 @@ Still open: SSH from Windows with a key per rental, a comparison with a Windows 
   error kinds to texts.
 - Two small things to tidy in phase 4: `Destroy` of an old copy of a rental that never had an ID searches for its whole time, and
   an old copy whose ID now has another label can bring a closed note back for an hour.
-- **Still open: one supervised rental and destroy.** It also shows how vast.ai answers a DELETE for a machine it does not know;
-  the notes of a machine that never shows up can only be closed when that is a 404.
+- **Supervised rental done** (RTX 5060 Ti, $0.135 per hour): running after 84 seconds, destroyed, and confirmed gone 5 seconds
+  later. Label, machine and price were right from the first look, and the SSH key was accepted before the machine ran. A second
+  DELETE for the machine answered 404. The test did not log in over SSH.
+- Phase 4: while loading, vast.ai shows the package installer's output. A package name such as `libgpg-error0` in it could be
+  taken for a failed start when it stays for several looks. Make that check stricter.
 
 ## What it might cost
 
