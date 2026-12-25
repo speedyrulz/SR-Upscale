@@ -98,6 +98,24 @@ namespace srup_app
     bool CannotDestroyItself(RunState const& s);
     RemoteLine LineOf(RunState const& s);
     double ProgressOf(RunState const& s, int64_t tilesDone, int64_t tilesAll); // 0..1; negative: not known
+
+    // Said in place of the line of LineOf; `detail` has the reason.
+    enum class RemoteTrouble
+    {
+        None,
+        NotYet, // the first connection has failed so far, and is tried again
+        Lost    // the machine was connected, and the connection is tried again
+    };
+    RemoteTrouble TroubleOf(RunState const& s);
+
+    // Which machines the end of a run is told of, by name and number.
+    struct EndMachines
+    {
+        bool first = false; // the first one was given up for another, which is not told by the reason of the end itself
+        bool last = false;  // the reason lies with the last one (RunState::offer), so another may do better
+    };
+    EndMachines EndMachinesOf(RunState const& s, RunError why);
+    bool CreditMayHelp(RunError e); // the way to vast.ai's billing page is offered
     std::wstring Money(double dollars); // "$0.07"; rounded up to the cent; never negative
 
     // ---- machines left -------------------------------------------------------------------------------------------

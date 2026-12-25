@@ -127,6 +127,7 @@ TEST(record_of_paths_and_names)
     // Cut by whoever passed it on.
     CHECK(Without("Load key \"C:\\\\Users\\\\Some Na", {"Some", "Na"}) && Without("Load key \"C:\\\\Us", {"Us"}));
     CHECK(Is("cannot open 'C:\\a b\\c.jpg': Access is denied.", "cannot open '<path>': Access is denied."));
+    CHECK(Is("cannot read the model: Input/output error", "cannot read the model: Input/output error"));
 }
 
 TEST(record_of_addresses_and_keys)
@@ -134,10 +135,12 @@ TEST(record_of_addresses_and_keys)
     for (char const* text : {"203.0.113.7", "203.0.113.7:40022", "(203.0.113.7)", "addr=203.0.113.7,port=1", "[::ffff:203.0.113.7]", "at 203.0.113.7.", "http://203.0.113.7/x",
                              "ip-203-0-113-7", "203.0.113", "x203.0.113.7", "203.0.113.7-1", "tcp:203.0.113.7:1"})
         CHECK(Without(text, {"203", "113"}));
-    for (char const* text : {"2001:db8::7", "2001:0db8:0000:0000:0000:ff00:0042:8329", "[2001:db8::7]:22", "fe80::db8%eth0", "2001:DB8::7."})
+    for (char const* text : {"2001:db8::7", "2001:0db8:0000:0000:0000:ff00:0042:8329", "[2001:db8::7]:22", "fe80::db8%eth0", "2001:DB8::7.", "2001:db8::", "2001:db8::: x", "ip:2001:db8::7", "addr:fe80::db8:23:7"})
         CHECK(Without(text, {"db8", "DB8", "8329", "eth0"}));
     for (char const* text : {"ssh5.vast.ai", "ssh5.vast.ai:12345", "https://ssh5.vast.ai/api/v0", "ssh5.vast.a", "SSH5.VAST.AI", "\"ssh5.vast.ai\"", "machine.ssh5.vast.ai."})
         CHECK(Without(text, {"ssh5", "SSH5", "vast"}));
+    for (char const* text : {"\"username\": \"some_name\"", "\"username\":\"some_name\"", "{'username': 'some_name', 'id': 123456}", "username: some_name"})
+        CHECK(Without(text, {"some", "_name"}));
     std::string const key = "AAAAC3NzaC1lZDI1NTE5AAAAIJ4bVv0example0example0example0example0ab";
     for (std::string const& text : std::vector<std::string>{"ssh-ed25519 " + key + " sr-upscale", key, "key=" + key, "'" + key + "'", "ssh-ed25519 AAAAC3Nz",
                                                             "Bearer AAAAC3Nz", "token: AAAAC3Nz", "api_key=AAAAC3Nz", key.substr(0, 20)})

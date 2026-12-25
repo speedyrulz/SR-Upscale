@@ -280,6 +280,10 @@
                 </Grid>
                 <TextBlock x:Name="RemoteIgnoredNote" x:Uid="RemoteIgnoredNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                            Margin="0,-8,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <!-- The text files about the runs (RunRecord.h) -->
+                <Button x:Name="RemoteRecordsButton" x:Uid="RemoteRecordsButton" Margin="0,8,0,0" Click="OnRemoteRecordsOpen" />
+                <TextBlock x:Name="RemoteRecordsNote" x:Uid="RemoteRecordsNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                           Margin="0,-8,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
         </ScrollViewer>
 

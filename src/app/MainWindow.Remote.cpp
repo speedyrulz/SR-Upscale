@@ -57,6 +57,7 @@ namespace winrt::SRUpscale::implementation
     namespace
     {
         constexpr wchar_t kInstancesPage[] = L"https://cloud.vast.ai/instances/";
+        constexpr wchar_t kBillingPage[] = L"https://cloud.vast.ai/billing/";
 
         std::wstring Duration(double seconds)
         {
@@ -78,6 +79,15 @@ namespace winrt::SRUpscale::implementation
             if (caption)
                 if (auto style = Application::Current().Resources().TryLookup(box_value(L"CaptionTextBlockStyle"))) block.Style(style.as<Microsoft::UI::Xaml::Style>());
             return block;
+        }
+
+        HyperlinkButton PageLink(hstring const& label, wchar_t const* page) // opened by the user's click only
+        {
+            HyperlinkButton link;
+            link.Content(box_value(label));
+            link.NavigateUri(Windows::Foundation::Uri(page));
+            link.Padding(ThicknessHelper::FromLengths(0, 2, 0, 2));
+            return link;
         }
 
         std::wstring OfferText(VastOffer const& o)
@@ -108,6 +118,20 @@ namespace winrt::SRUpscale::implementation
         }
 
         bool NeedsAnotherKey(RunError e) { return e == RunError::NoKey || e == RunError::KeyRejected; }
+
+        // `id`: a text with the GPU, vast.ai's number of the machine, and why the first one was given up.
+        std::wstring FirstGpuText(wchar_t const* id, RunState const& state)
+        {
+            return std::wstring(StrF(id, {Wide(state.firstOffer.gpuName), std::to_wstring(state.firstOffer.machine),
+                                          std::wstring(Str(ErrorTextId(state.firstFault.kind)))}));
+        }
+
+        void AddTo(std::wstring& text, std::wstring const& more, wchar_t const* between)
+        {
+            if (more.empty()) return;
+            if (!text.empty()) text += between;
+            text += more;
+        }
     }
 
     // ---- the controller ----------------------------------------------------------------------------------------
@@ -124,6 +148,13 @@ namespace winrt::SRUpscale::implementation
     // here talks to vast.ai.
     void MainWindow::SetupRemote()
     {
+        if (RemoteRealRentalNoted()) // this window looks for no real one: that is said, and vast.ai is not asked
+        {
+            ShowMessage(Str(L"RemoteRealNoted"), InfoBarSeverity::Warning);
+            HyperlinkButton const link = PageLink(Str(L"RentBarOpen"), kInstancesPage);
+            link.Margin(ThicknessHelper::FromLengths(0, 0, 0, 8));
+            MessageBar().Content(link);
+        }
         if (RemoteBackend() == RemoteMode::Refused) return;
         if (RemoteKey() != VastKeyState::Found && !RemoteJournalHasRentals()) return;
         EnsureRemote();
@@ -294,6 +325,7 @@ namespace winrt::SRUpscale::implementation
             if (!m_remoteItems.erase(e.picture)) break;
             if (QueueItem* item = m_queue.Find(e.picture))
             {
+                ++m_remoteUndone;
                 item->state = ItemState::Waiting;
                 item->tileDone = 0;
             }
@@ -584,7 +616,8 @@ namespace winrt::SRUpscale::implementation
         StackPanel panel;
         panel.Spacing(8);
         auto const add = [&panel](UIElement const& element) { panel.Children().Append(element); };
-        if (RemoteBackend() == RemoteMode::Test) add(Text(Str(L"RemoteTestMark"), false));
+        bool const test = RemoteBackend() == RemoteMode::Test;
+        add(Text(Str(test ? L"RemoteTestMark" : L"RemoteAskReal"), false));
         d->status = Text({}, false);
         add(d->status);
         d->again = HyperlinkButton();
@@ -635,9 +668,9 @@ namespace winrt::SRUpscale::implementation
         scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
         scroll.Content(panel);
 
-        d->dialog = MakeRemoteDialog(Str(L"RemoteAskTitle"), {});
+        d->dialog = MakeRemoteDialog(Str(test ? L"RemoteAskTestTitle" : L"RemoteAskTitle"), {});
         d->dialog.Content(scroll);
-        d->dialog.PrimaryButtonText(Str(L"RemoteAskGo"));
+        d->dialog.PrimaryButtonText(Str(test ? L"RemoteAskTestGo" : L"RemoteAskGo"));
         d->dialog.IsPrimaryButtonEnabled(false);
         m_remoteDialog = d;
         UpdateRemoteDialog();
@@ -791,7 +824,8 @@ namespace winrt::SRUpscale::implementation
         m_remoteBad = 0;
         m_remoteItems = std::move(items);
         m_remoteAll = m_remoteItems.size();
-        m_remoteGood = m_remoteSkipped = 0;
+        m_remoteGood = m_remoteSkipped = m_remoteUndone = 0;
+        m_remoteFirstTold = false;
         m_remoteTiles = m_remoteTilesDone = 0;
         m_remoteWithout = setup.steps;
         m_remoteModel = setup.model;
@@ -1278,11 +1312,18 @@ namespace winrt::SRUpscale::implementation
         RunState const state = m_remote->State();
         RunError const why = m_remoteEndProblem.kind;
 
+        EndMachines const machines = EndMachinesOf(state, why);
+        std::wstring reason; // with the machine, when it lies with that
+        if (why != RunError::None) reason = Str(ErrorTextId(why));
+        if (machines.last) AddTo(reason, std::wstring(StrF(L"RemoteEndMachine", {Wide(state.offer.gpuName), std::to_wstring(state.offer.machine)})), L" ");
+        std::wstring const first = machines.first ? FirstGpuText(L"RemoteEndFirst", state) : std::wstring();
+        std::wstring const waiting = m_remoteUndone && !m_remoteNotWritten ? std::wstring(Str(L"RemoteEndWaiting")) : std::wstring();
+
         std::wstring text;
-        auto const say = [&text](std::wstring const& sentence) { text += (text.empty() ? L"" : L" ") + sentence; };
+        auto const say = [&text](std::wstring const& sentence) { AddTo(text, sentence, L" "); };
         if (state.machines == 0)
         {
-            if (why != RunError::None) say(std::wstring(Str(ErrorTextId(why))));
+            say(reason);
             say(std::wstring(Str(L"RemoteEndNothing")));
         }
         else
@@ -1296,10 +1337,11 @@ namespace winrt::SRUpscale::implementation
                 done = std::wstring(StrF(L"RunStatusSkipped", {done, std::to_wstring(m_remoteSkipped)})) + L".";
             }
             say(done);
-            if (m_remoteNotWritten) say(std::wstring(Str(L"RemoteEndNotWritten")));
-            else if (why != RunError::None) say(std::wstring(Str(ErrorTextId(why))));
+            say(m_remoteNotWritten ? std::wstring(Str(L"RemoteEndNotWritten")) : reason);
             say(std::wstring(Str(m_remoteEndConfirmed ? L"RemoteEndGone" : L"RemoteEndNotGone")));
         }
+        say(waiting);
+        say(first);
 
         Ctx().Save();
         RefreshQueueRows();
@@ -1313,11 +1355,18 @@ namespace winrt::SRUpscale::implementation
             m_runNote = text;
             m_runNoteKey = std::to_wstring(m_current) + L"|" + JobKey(); // else the estimate takes its place at once
         }
-        if (m_remoteNotWritten) ShowMessage(Str(L"RemoteEndNotWritten"), InfoBarSeverity::Error);
-        else if (why != RunError::None && why != RunError::Stopped && why != RunError::Cancelled)
-            ShowProblem(std::wstring(Str(ErrorTextId(why))) + (late ? L" " + std::wstring(Str(L"RemoteLate")) : std::wstring()), InfoBarSeverity::Warning,
-                        m_remoteEndProblem);
-        else if (late) ShowMessage(Str(L"RemoteLate"), InfoBarSeverity::Informational);
+        // The message: only what went wrong. After a success or a Stop that is the first machine alone.
+        bool const failed = why != RunError::None && why != RunError::Stopped && why != RunError::Cancelled;
+        std::wstring message;
+        RunProblem details;
+        if (m_remoteNotWritten) message = Str(L"RemoteEndNotWritten");
+        else if (failed) message = reason, details = m_remoteEndProblem;
+        if (!message.empty() && !waiting.empty()) AddTo(message, waiting, L" ");
+        else if (late) AddTo(message, std::wstring(Str(L"RemoteLate")), L" ");
+        AddTo(message, first, L" ");
+        if (machines.first && !state.firstFault.text.empty()) details.text += (details.text.empty() ? "" : "\n") + state.firstFault.text;
+        if (!message.empty())
+            ShowProblem(message, m_remoteNotWritten ? InfoBarSeverity::Error : failed ? InfoBarSeverity::Warning : InfoBarSeverity::Informational, details);
         if (GetForegroundWindow() != m_hwnd)
         {
             FLASHWINFO flash{sizeof(flash), m_hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0};
@@ -1329,12 +1378,19 @@ namespace winrt::SRUpscale::implementation
 
     // ---- what is shown -----------------------------------------------------------------------------------------
 
-    // A message with the technical words in its tooltip; with a way to the settings where only another key helps.
+    // A message with the technical words in its tooltip; with a way to the settings where only another key helps, and to vast.ai's
+    // billing page where credit may be what is missing.
     void MainWindow::ShowProblem(std::wstring const& text, InfoBarSeverity severity, RunProblem const& problem)
     {
         if (NeedsAnotherKey(problem.kind))
             ShowMessageActions(hstring(text), severity, {{Str(L"RemoteNoKeyOpen"), [this] { OpenRemoteSettings(); }}});
         else ShowMessage(hstring(text), severity);
+        if (CreditMayHelp(problem.kind))
+        {
+            HyperlinkButton const link = PageLink(Str(L"RemoteBillingOpen"), kBillingPage);
+            link.Margin(ThicknessHelper::FromLengths(0, 0, 0, 8));
+            MessageBar().Content(link);
+        }
         if (!problem.text.empty()) ToolTipService::SetToolTip(MessageBar(), box_value(text + L"\n" + Wide(problem.text)));
     }
 
@@ -1345,6 +1401,13 @@ namespace winrt::SRUpscale::implementation
         UpdateRentBar(state);
         UpdateRemoteStatus(state);
         PaceRemoteTimer(state);
+        if (m_remoteRunning && state.running && state.firstFault && !m_remoteFirstTold && !m_remoteClose.Closing())
+        {
+            m_remoteFirstTold = true;
+            RunProblem details; // of no kind: the run goes on, so there is nothing to do about it
+            details.text = state.firstFault.text;
+            ShowProblem(FirstGpuText(L"RemoteFirstGpu", state), InfoBarSeverity::Informational, details);
+        }
         // The PC stays awake in the run, and while a machine is being destroyed or tried again. At each tick: the end of a run
         // here lets it sleep again.
         if (m_remoteRunning || KeepAwake(state))
@@ -1369,7 +1432,7 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         std::wstring const gpu = Wide(state.offer.gpuName);
-        std::wstring line;
+        std::wstring line, tip;
         double part = -1;
         if (closing)
             line = Str(!state.running && !state.rented && state.unsettled.empty() && state.phase != RunPhase::Destroying ? L"RemoteLineClosingSaving"
@@ -1401,13 +1464,24 @@ namespace winrt::SRUpscale::implementation
             case RemoteLine::Fetching: line = Str(L"RemoteLineFetching"); break;
             case RemoteLine::Destroying: line = Str(L"RemoteLineDestroying"); break;
             }
+            RemoteTrouble const trouble = TroubleOf(state);
+            if (trouble == RemoteTrouble::NotYet) line = StrF(L"RemoteLineNotYet", {gpu});
+            else if (trouble == RemoteTrouble::Lost) line = Str(L"RemoteLineLost");
             // The run is over and its machine too: only the last results are still saved.
             if (!state.running && state.phase != RunPhase::Destroying) line = Str(L"QueueStateSaving");
+            tip = Wide(state.detail);
+            if (state.running && state.firstFault)
+            {
+                AddTo(tip, FirstGpuText(L"RemoteFirstGpu", state), L"\n");
+                AddTo(tip, Wide(state.firstFault.text), L"\n");
+            }
+            // These lines are long, and the status line may cut them.
+            if (!tip.empty() && (trouble != RemoteTrouble::None || (state.running && state.firstFault))) tip = line + L"\n" + tip;
         }
         std::wstring second = RemoteBackend() == RemoteMode::Test ? std::wstring(Str(L"RemoteTestMark")) : std::wstring();
         if (m_remoteRunning && state.machines > 0)
             second += (second.empty() ? L"" : L" ") + std::wstring(StrF(L"RemoteLineCost", {Duration(state.seconds), Money(state.cost), Money(state.limit)}));
-        SetRemoteStatus(second.empty() ? line : line + L"\n" + second, closing ? std::string() : state.detail);
+        SetRemoteStatus(second.empty() ? line : line + L"\n" + second, tip);
         RunProgress().IsIndeterminate(part < 0);
         if (part >= 0) RunProgress().Value(part);
         if (auto tb = Taskbar())
@@ -1422,11 +1496,11 @@ namespace winrt::SRUpscale::implementation
         m_remoteStatusShown = true;
     }
 
-    // vast.ai's own words (`detail`) are only in the tooltip, which otherwise is the line itself (MainWindow.xaml).
-    void MainWindow::SetRemoteStatus(std::wstring const& text, std::string const& detail)
+    // The words of vast.ai and of the connection are only in the tooltip (`tip`), which otherwise is the line itself
+    // (MainWindow.xaml).
+    void MainWindow::SetRemoteStatus(std::wstring const& text, std::wstring const& tip)
     {
         RunStatusText().Text(text);
-        std::wstring const tip = Wide(detail);
         if (tip == m_remoteTip) return;
         m_remoteTip = tip;
         if (!tip.empty())
@@ -1566,14 +1640,8 @@ namespace winrt::SRUpscale::implementation
             button.Click([action = std::move(line.action)](auto const&, auto const&) { action(); });
             panel.Children().Append(button);
         }
-        if (machines || elsewhere)
-        {
-            HyperlinkButton link; // opened by the user's click only
-            link.Content(box_value(Str(L"RentBarOpen")));
-            link.NavigateUri(Windows::Foundation::Uri(kInstancesPage));
-            link.Padding(ThicknessHelper::FromLengths(0, 2, 0, 2));
-            panel.Children().Append(link);
-        }
+        if (machines || elsewhere) panel.Children().Append(PageLink(Str(L"RentBarOpen"), kInstancesPage));
+        bar.Severity(machines ? InfoBarSeverity::Error : InfoBarSeverity::Warning);
         bar.Title(Str(watch && !machines ? L"RentBarWatchTitle" : L"RentBarTitle"));
         bar.IsClosable(!watch && !machines);
         bar.Content(panel);

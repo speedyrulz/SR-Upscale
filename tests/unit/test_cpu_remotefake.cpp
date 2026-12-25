@@ -359,6 +359,7 @@ TEST(fake_nostart)
     RunState const s = o.run.State();
     CHECK(o.fake.Rented() == 2 && s.machines == 2 && s.offer.machine == offers[1].machine && o.clock.NowMs() - begin < 10 * 60000);
     CHECK(s.firstFault.kind == RunError::StartFailed && s.firstFault.text == "TEST: it has exited" && s.firstOffer.machine == offers[0].machine);
+    CHECK(EndMachinesOf(s, o.ended.problem.kind).first && !EndMachinesOf(s, o.ended.problem.kind).last);
 }
 
 TEST(fake_nomodel)
@@ -405,8 +406,10 @@ TEST(fake_dead)
     Owner o(RemoteFake::ReadScript("dead"), 20000);
     CHECK(o.Start({{20, 20}, {30, 20}, {40, 20}}, o.Offers()));
     CHECK(o.Until([&] { return o.lost > 0 || o.ended.kind == Kind::Ended; }) && !o.run.State().detail.empty());
+    CHECK(TroubleOf(o.run.State()) == RemoteTrouble::Lost);
     CHECK(o.Finish() && o.ended.problem.kind == RunError::NoConnection && o.problems[2].kind == RunError::NoConnection);
     CHECK(o.Count(Kind::Done) == 1 && o.Count(Kind::NotDone) == 2 && o.lost == 1 && o.fake.Rented() == 1 && o.Clean());
+    CHECK(TroubleOf(o.run.State()) == RemoteTrouble::None && EndMachinesOf(o.run.State(), o.ended.problem.kind).last);
 }
 
 TEST(fake_slow)

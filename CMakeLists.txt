@@ -71,7 +71,8 @@ if(SRUP_RELEASE_DIR)
         ${SRUP_COLORIZE_COPY}
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:srupscale>"
                 "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.md" "${CMAKE_SOURCE_DIR}/README.md"
-                "${CMAKE_SOURCE_DIR}/COLORIZE.md" "${CMAKE_SOURCE_DIR}/RESTORE.md" "${CMAKE_SOURCE_DIR}/TRAIN.md" "${CMAKE_SOURCE_DIR}/VIDEO.md" "${SRUP_RELEASE_DIR}"
+                "${CMAKE_SOURCE_DIR}/COLORIZE.md" "${CMAKE_SOURCE_DIR}/RESTORE.md" "${CMAKE_SOURCE_DIR}/TRAIN.md" "${CMAKE_SOURCE_DIR}/VIDEO.md"
+                "${CMAKE_SOURCE_DIR}/SR Upscale test mode.cmd" "${SRUP_RELEASE_DIR}"
         # the README's pictures, at the same relative path as in the repository
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_SOURCE_DIR}/img" "${SRUP_RELEASE_DIR}/img"
         DEPENDS srupscale srupengine

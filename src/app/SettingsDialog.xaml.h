@@ -75,6 +75,7 @@ namespace winrt::SRUpscale::implementation
         void OnRemotePerRunChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         Windows::Foundation::IAsyncAction OnBrowseRemoteIgnored(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnClearRemoteIgnored(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnRemoteRecordsOpen(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
 
     private:
         void LoadFromSettings();

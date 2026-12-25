@@ -123,7 +123,7 @@
   <data name="ContinueVideoTip" xml:space="preserve"><value>Continue the video from where it stopped</value></data>
   <data name="CopyStatus" xml:space="preserve"><value>Copying the result…</value></data>
   <data name="CrashLogFailed" xml:space="preserve"><value>The crash log stays off: SR Upscale cannot write to {0} ({1}). Move SR Upscale to a folder you can write to, such as Documents.</value></data>
-  <data name="CrashLogNote.Text" xml:space="preserve"><value>No logging by default. If the app crashes, turn this on, wait for the next crash, then post an issue on GitHub with SRUpscale.log (beside SRUpscale.exe). Turn it off when you no longer need it.</value></data>
+  <data name="CrashLogNote.Text" xml:space="preserve"><value>Off by default. If the app crashes, turn this on, wait for the next crash, then post an issue on GitHub with SRUpscale.log (beside SRUpscale.exe). Turn it off when you no longer need it.</value></data>
   <data name="CrashLogSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Crash log</value></data>
   <data name="CrashLogSwitch.Header" xml:space="preserve"><value>Crash log</value></data>
   <data name="CreateFolderFailedMessage" xml:space="preserve"><value>Cannot create the models folder {0}: {1}. Choose another folder, or move SR Upscale to a folder you can write to.</value></data>
@@ -807,8 +807,11 @@
   <data name="RemoteVideoLater" xml:space="preserve"><value>The video can go on when the pictures on the rented GPU are done.</value></data>
   <data name="RemoteUnsettledFirst" xml:space="preserve"><value>An earlier rented GPU may still be running. Nothing new is rented until it is gone.</value></data>
   <data name="RemoteStillDestroying" xml:space="preserve"><value>The last rented GPU is still being destroyed. Try again in a minute.</value></data>
-  <data name="RemoteBackendUnknown" xml:space="preserve"><value>SRUP_REMOTE_BACKEND has a value that SR Upscale does not know. Nothing is rented.</value></data>
+  <data name="RemoteBackendUnknown" xml:space="preserve"><value>The environment variable SRUP_REMOTE_BACKEND has a value that SR Upscale does not know, so nothing is rented. Remove the variable, or set it to fake to try this at no cost.</value></data>
+  <data name="RemoteRealNoted" xml:space="preserve"><value>A real rented GPU may be running and cost money: SR Upscale has noted one on this PC. This window does not check it. Start SR Upscale without the test mode (the environment variable SRUP_REMOTE_BACKEND), or look at vast.ai.</value></data>
   <data name="RemoteAskTitle" xml:space="preserve"><value>Rent a GPU?</value></data>
+  <data name="RemoteAskTestTitle" xml:space="preserve"><value>TEST: rent a GPU?</value></data>
+  <data name="RemoteAskReal" xml:space="preserve"><value>This rents a real GPU and costs money.</value></data>
   <data name="RemoteAskReading" xml:space="preserve"><value>Reading the pictures: {0} of {1}</value></data>
   <data name="RemoteAskSearching" xml:space="preserve"><value>Looking for a GPU...</value></data>
   <data name="RemoteAskMachine" xml:space="preserve"><value>GPU (choose another here)</value></data>
@@ -828,12 +831,15 @@
   <data name="RemoteAskPasted" xml:space="preserve"><value>Pasted pictures are not saved by themselves: their results stay in memory until you use Save as.</value></data>
   <data name="RemoteAskAgain" xml:space="preserve"><value>Search again</value></data>
   <data name="RemoteAskGo" xml:space="preserve"><value>Rent and upscale</value></data>
+  <data name="RemoteAskTestGo" xml:space="preserve"><value>Start the test</value></data>
   <data name="RemoteTooLarge" xml:space="preserve"><value>Too large for a rented GPU (at most 67 megapixels)</value></data>
   <data name="RemoteResultTooLarge" xml:space="preserve"><value>The result is too large for a rented GPU (at most 268 megapixels)</value></data>
   <data name="RemoteLinePreparing" xml:space="preserve"><value>Preparing the connection</value></data>
   <data name="RemoteLineRenting" xml:space="preserve"><value>Renting {0}</value></data>
   <data name="RemoteLineStarting" xml:space="preserve"><value>Waiting for the {0} to start</value></data>
   <data name="RemoteLineConnecting" xml:space="preserve"><value>Connecting to the {0}</value></data>
+  <data name="RemoteLineNotYet" xml:space="preserve"><value>No connection to the {0} yet, still trying</value></data>
+  <data name="RemoteLineLost" xml:space="preserve"><value>The connection is lost. Trying again; the GPU still costs money.</value></data>
   <data name="RemoteLineDownloading" xml:space="preserve"><value>The {0} is downloading the model: {1} %</value></data>
   <data name="RemoteLineLoading" xml:space="preserve"><value>The {0} is loading the model</value></data>
   <data name="RemoteLineWorking" xml:space="preserve"><value>{0}: {1} of {2} pictures done</value></data>
@@ -851,21 +857,26 @@
   <data name="RemoteKept" xml:space="preserve"><value>The result is there already and not saved. Use Save as.</value></data>
   <data name="RemoteLeftOutNote" xml:space="preserve"><value>without {0}</value></data>
   <data name="RemoteWatchdog" xml:space="preserve"><value>The rented GPU cannot destroy itself if the connection breaks. Keep SR Upscale open until the run has ended.</value></data>
+  <data name="RemoteFirstGpu" xml:space="preserve"><value>The first GPU ({0}, machine {1}) did not work. {2} SR Upscale tries another one.</value></data>
   <data name="RemoteImportFailed" xml:space="preserve"><value>The result could not be read: {0}</value></data>
   <data name="RemoteEndDone" xml:space="preserve"><value>{0} pictures done in {1} for about {2}.</value></data>
   <data name="RemoteEndSome" xml:space="preserve"><value>{0} of {1} pictures done in {2} for about {3}.</value></data>
-  <data name="RemoteEndNotWritten" xml:space="preserve"><value>The results could not be saved, so the run was ended. They are kept: click Upscale to save them again.</value></data>
+  <data name="RemoteEndNotWritten" xml:space="preserve"><value>The results could not be saved, so the run was ended. Those that could be read are kept while SR Upscale is open: click Upscale to save them. The others have to be upscaled again.</value></data>
   <data name="RemoteEndNothing" xml:space="preserve"><value>Nothing was rented.</value></data>
   <data name="RemoteEndGone" xml:space="preserve"><value>The GPU is destroyed.</value></data>
   <data name="RemoteEndNotGone" xml:space="preserve"><value>The GPU may still be running: see the message at the top.</value></data>
+  <data name="RemoteEndMachine" xml:space="preserve"><value>The GPU was the {0}, machine {1}. Another one may work.</value></data>
+  <data name="RemoteEndFirst" xml:space="preserve"><value>The first GPU ({0}, machine {1}) did not work, and the cost includes it. {2}</value></data>
+  <data name="RemoteEndWaiting" xml:space="preserve"><value>Pictures that are not done still wait: click Upscale to continue.</value></data>
+  <data name="RemoteBillingOpen" xml:space="preserve"><value>Open vast.ai's billing page</value></data>
   <data name="RentBarTitle" xml:space="preserve"><value>A rented GPU may still cost money</value></data>
-  <data name="RentBarUnsettled" xml:space="preserve"><value>Machine {0} ({1}) is not confirmed to be destroyed. SR Upscale keeps trying: leave it open and the PC on. You can also destroy it at vast.ai.</value></data>
+  <data name="RentBarUnsettled" xml:space="preserve"><value>vast.ai instance {0} ({1}) is not confirmed to be destroyed. SR Upscale keeps trying: leave it open and the PC on. You can also destroy it at vast.ai.</value></data>
   <data name="RentBarWatchTitle" xml:space="preserve"><value>Keep SR Upscale open</value></data>
-  <data name="RentBarNoId" xml:space="preserve"><value>A rental ({0}) was asked for and never confirmed. SR Upscale keeps looking for it. Until that is clear, which can take an hour, nothing new is rented.</value></data>
+  <data name="RentBarNoId" xml:space="preserve"><value>A rental ({0}) was asked for and never confirmed. SR Upscale keeps looking for it. Until that is clear, which takes at least an hour if it never shows up, nothing new is rented.</value></data>
   <data name="RentBarNoCheck" xml:space="preserve"><value>SR Upscale could not check whether an earlier rented GPU is still running. {0}</value></data>
-  <data name="RentBarLeft" xml:space="preserve"><value>From an earlier start: machine {0} ({1}), {2} an hour.</value></data>
-  <data name="RentBarElsewhere" xml:space="preserve"><value>Also in your account, from SR Upscale on another PC: {0}. If it is not in use, destroy it at vast.ai.</value></data>
-  <data name="RemoteLeftNoKey" xml:space="preserve"><value>A GPU was rented earlier and may still be running. Enter your vast.ai key in Settings &gt; Remote so that it can be destroyed.</value></data>
+  <data name="RentBarLeft" xml:space="preserve"><value>From an earlier start: vast.ai instance {0} ({1}), {2} an hour.</value></data>
+  <data name="RentBarElsewhere" xml:space="preserve"><value>Also in your account, from SR Upscale on another PC or Windows account, or from before its notes on this PC were lost: vast.ai instance {0}. If it is not in use, destroy it at vast.ai.</value></data>
+  <data name="RemoteLeftNoKey" xml:space="preserve"><value>A GPU was rented earlier and may still be running. Enter a key of the same vast.ai account in Settings &gt; Remote so that it can be destroyed, or destroy it at vast.ai.</value></data>
   <data name="RentBarTry" xml:space="preserve"><value>Try again</value></data>
   <data name="RentBarDestroy" xml:space="preserve"><value>Destroy</value></data>
   <data name="RentBarOpen" xml:space="preserve"><value>Open vast.ai</value></data>
@@ -874,32 +885,32 @@
   <data name="RemoteCloseYes" xml:space="preserve"><value>Destroy and close</value></data>
   <data name="RemoteCloseNo" xml:space="preserve"><value>Keep running</value></data>
   <data name="RemoteGiveUpTitle" xml:space="preserve"><value>The GPU is not confirmed to be destroyed</value></data>
-  <data name="RemoteGiveUpText" xml:space="preserve"><value>It may still cost money. SR Upscale has noted it and looks for it at the next start. You can also destroy it at vast.ai.</value></data>
+  <data name="RemoteGiveUpText" xml:space="preserve"><value>It may still cost money. SR Upscale has noted it; if it is still there at the next start, it is shown so that you can destroy it. You can also destroy it at vast.ai now.</value></data>
   <data name="RemoteUnsavedTitle" xml:space="preserve"><value>Results are not saved</value></data>
   <data name="RemoteUnsavedText" xml:space="preserve"><value>Results from the rented GPU are only in memory. They are lost if you close SR Upscale now.</value></data>
   <data name="RemoteGiveUpNo" xml:space="preserve"><value>Keep SR Upscale open</value></data>
   <data name="RemoteGiveUpYes" xml:space="preserve"><value>Close anyway</value></data>
   <data name="RemoteErrCancelled" xml:space="preserve"><value>Cancelled.</value></data>
   <data name="RemoteErrStopped" xml:space="preserve"><value>Stopped by you.</value></data>
-  <data name="RemoteErrCostLimit" xml:space="preserve"><value>The limit for one run is reached.</value></data>
+  <data name="RemoteErrCostLimit" xml:space="preserve"><value>The cost limit for one run is reached. It is set in Settings &gt; Remote.</value></data>
   <data name="RemoteErrTimeLimit" xml:space="preserve"><value>The time limit of the rented GPU is reached.</value></data>
-  <data name="RemoteErrNotSaved" xml:space="preserve"><value>A result could not be saved in time.</value></data>
+  <data name="RemoteErrNotSaved" xml:space="preserve"><value>A result could not be saved in time. Check the output folder and the free disk space.</value></data>
   <data name="RemoteErrNoKey" xml:space="preserve"><value>There is no vast.ai key. Enter it in Settings &gt; Remote.</value></data>
-  <data name="RemoteErrSshKeys" xml:space="preserve"><value>The keys for the connection could not be made.</value></data>
+  <data name="RemoteErrSshKeys" xml:space="preserve"><value>The keys for the connection could not be made. Check that Windows' OpenSSH client is installed (Windows Settings &gt; System &gt; Optional features).</value></data>
   <data name="RemoteErrMachineGone" xml:space="preserve"><value>The rented GPU is gone.</value></data>
   <data name="RemoteErrMachineStopped" xml:space="preserve"><value>The rented GPU stopped. Its owner may be offline, or your vast.ai credit is used up.</value></data>
-  <data name="RemoteErrInternal" xml:space="preserve"><value>Something went wrong in SR Upscale, or the PC is out of memory.</value></data>
+  <data name="RemoteErrInternal" xml:space="preserve"><value>Something went wrong in SR Upscale, or the PC is out of memory. Close other programs and try again.</value></data>
   <data name="RemoteErrBadRequest" xml:space="preserve"><value>The request makes no sense to SR Upscale. Check the limits in Settings &gt; Remote.</value></data>
-  <data name="RemoteErrNetwork" xml:space="preserve"><value>vast.ai cannot be reached. Check the internet connection.</value></data>
+  <data name="RemoteErrNetwork" xml:space="preserve"><value>vast.ai cannot be reached. Check the internet connection, and a firewall or VPN if there is one.</value></data>
   <data name="RemoteErrBusy" xml:space="preserve"><value>vast.ai is busy. Try again in a minute.</value></data>
-  <data name="RemoteErrKeyRejected" xml:space="preserve"><value>vast.ai does not accept the key, or the key lacks a permission.</value></data>
-  <data name="RemoteErrNoCredit" xml:space="preserve"><value>Your vast.ai credit is not enough.</value></data>
+  <data name="RemoteErrKeyRejected" xml:space="preserve"><value>vast.ai does not accept the key, or the key lacks a permission: it needs instance_read, instance_write and misc. The key is in Settings &gt; Remote.</value></data>
+  <data name="RemoteErrNoCredit" xml:space="preserve"><value>Your vast.ai credit is not enough. Add credit at vast.ai.</value></data>
   <data name="RemoteErrNotFound" xml:space="preserve"><value>vast.ai does not know what was asked for.</value></data>
   <data name="RemoteErrVastRejected" xml:space="preserve"><value>vast.ai refused the request.</value></data>
   <data name="RemoteErrVastServer" xml:space="preserve"><value>vast.ai has a problem. Try again later.</value></data>
-  <data name="RemoteErrVastBadReply" xml:space="preserve"><value>vast.ai gave an answer that SR Upscale does not understand.</value></data>
+  <data name="RemoteErrVastBadReply" xml:space="preserve"><value>vast.ai gave an answer that SR Upscale does not understand. A newer version of SR Upscale may help.</value></data>
   <data name="RemoteErrIgnoredList" xml:space="preserve"><value>The list of ignored machines cannot be read. Check it in Settings &gt; Remote.</value></data>
-  <data name="RemoteErrJournal" xml:space="preserve"><value>SR Upscale could not note the rental on this PC, so nothing was rented.</value></data>
+  <data name="RemoteErrJournal" xml:space="preserve"><value>SR Upscale could not note the rental on this PC, so nothing was rented. Check the free space on the Windows drive.</value></data>
   <data name="RemoteErrJournalInUse" xml:space="preserve"><value>Another copy of SR Upscale is open and keeps the list of rented GPUs. Close it first.</value></data>
   <data name="RemoteErrOpenRental" xml:space="preserve"><value>An earlier rented GPU may still be running.</value></data>
   <data name="RemoteErrNoOffer" xml:space="preserve"><value>No suitable GPU is free within your limits. Try again later, or raise the limit in Settings &gt; Remote.</value></data>
@@ -907,13 +918,13 @@
   <data name="RemoteErrRentUnclear" xml:space="preserve"><value>It is not clear whether the GPU was rented. SR Upscale looks for it.</value></data>
   <data name="RemoteErrStartTimeout" xml:space="preserve"><value>The rented GPU did not start in time.</value></data>
   <data name="RemoteErrStartFailed" xml:space="preserve"><value>The rented GPU did not start.</value></data>
-  <data name="RemoteErrWrongMachine" xml:space="preserve"><value>vast.ai gave another machine than the one asked for.</value></data>
+  <data name="RemoteErrWrongMachine" xml:space="preserve"><value>vast.ai gave another machine than the one asked for. Try again.</value></data>
   <data name="RemoteErrPriceChanged" xml:space="preserve"><value>The price went up, so it was not rented.</value></data>
   <data name="RemoteErrHostKey" xml:space="preserve"><value>The rented GPU changed its identity. The connection was ended to be safe.</value></data>
   <data name="RemoteErrNoSshProgram" xml:space="preserve"><value>Windows' OpenSSH client is missing. Add it in Windows Settings &gt; System &gt; Optional features.</value></data>
   <data name="RemoteErrSshRejected" xml:space="preserve"><value>The rented GPU did not accept the connection.</value></data>
-  <data name="RemoteErrNoConnection" xml:space="preserve"><value>The connection to the rented GPU was lost and did not come back.</value></data>
-  <data name="RemoteErrWorkerVersion" xml:space="preserve"><value>The program on the rented GPU does not fit this version of SR Upscale.</value></data>
+  <data name="RemoteErrNoConnection" xml:space="preserve"><value>The connection to the rented GPU could not be made, or was lost and did not come back. A firewall or VPN that blocks SSH can cause this.</value></data>
+  <data name="RemoteErrWorkerVersion" xml:space="preserve"><value>The program on the rented GPU does not fit this version of SR Upscale. A newer version of SR Upscale may help.</value></data>
   <data name="RemoteErrWorkerProtocol" xml:space="preserve"><value>The rented GPU sent answers that make no sense.</value></data>
   <data name="RemoteErrModelDownload" xml:space="preserve"><value>The rented GPU could not download the model.</value></data>
   <data name="RemoteErrModelLoad" xml:space="preserve"><value>The rented GPU could not load the model.</value></data>
@@ -942,6 +953,7 @@
   <data name="RemoteKeyRemoveButton.Content" xml:space="preserve"><value>Remove</value></data>
   <data name="RemoteKeyWorks" xml:space="preserve"><value>The key works. Your credit: {0}.</value></data>
   <data name="RemoteKeyWorksOnly" xml:space="preserve"><value>The key works.</value></data>
+  <data name="RemoteKeyTestAnswer" xml:space="preserve"><value>TEST, no real key was checked: {0}</value></data>
   <data name="RemoteKeyCannotPay" xml:space="preserve"><value>The key works, but the account cannot pay yet.</value></data>
   <data name="RemoteKeyTesting" xml:space="preserve"><value>Testing...</value></data>
   <data name="RemoteKeyWrong" xml:space="preserve"><value>This cannot be a key.</value></data>
@@ -955,12 +967,15 @@
   <data name="RemotePerHourBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Highest price for one hour, in dollars</value></data>
   <data name="RemotePerRunBox.Header" xml:space="preserve"><value>Highest cost of one run, in dollars</value></data>
   <data name="RemotePerRunBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Highest cost of one run, in dollars</value></data>
-  <data name="RemoteLimitNote.Text" xml:space="preserve"><value>A run ends when it reaches this cost, and the GPU is destroyed.</value></data>
+  <data name="RemoteLimitNote.Text" xml:space="preserve"><value>A run ends when SR Upscale counts this cost, and the GPU is destroyed. vast.ai's bill can differ.</value></data>
   <data name="RemoteIgnoredHeader.Header" xml:space="preserve"><value>Machines never to rent</value></data>
   <data name="RemoteIgnoredHeader.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Machines never to rent</value></data>
   <data name="RemoteIgnoredClear.Content" xml:space="preserve"><value>Clear</value></data>
-  <data name="RemoteIgnoredNote.Text" xml:space="preserve"><value>Any text file with vast.ai machine numbers.</value></data>
+  <data name="RemoteIgnoredNote.Text" xml:space="preserve"><value>A text file with vast.ai machine numbers. Every number in it counts, and up to 1,000 are sent to vast.ai with the search.</value></data>
   <data name="RemoteIgnoredCount" xml:space="preserve"><value>Numbers read from the file: {0}</value></data>
+  <data name="RemoteRecordsButton.Content" xml:space="preserve"><value>Open the run records</value></data>
+  <data name="RemoteRecordsNote.Text" xml:space="preserve"><value>SR Upscale keeps a small text file about each of the last 20 runs on a rented GPU, only on this PC: the times, the machine, the price and any errors, never picture names, pictures or keys.</value></data>
+  <data name="RemoteRecordsFailed" xml:space="preserve"><value>The folder with the run records could not be opened: {0}</value></data>
   <data name="RemoteTestKey" xml:space="preserve"><value>TEST: no key is used</value></data>
   <data name="RemoteTestTitle" xml:space="preserve"><value>SR Upscale - TEST, nothing is rented</value></data>
   <data name="RemoteTestMark" xml:space="preserve"><value>TEST, nothing is paid</value></data>

@@ -558,7 +558,7 @@ namespace winrt::SRUpscale::implementation
         void FinishRemoteRun();
         void UpdateRemoteUi();
         void UpdateRemoteStatus(srup_app::RunState const& state);
-        void SetRemoteStatus(std::wstring const& text, std::string const& detail);
+        void SetRemoteStatus(std::wstring const& text, std::wstring const& tip);
         void ClearRemoteStatus();
         void UpdateRentBar(srup_app::RunState const& state);
         void PaceRemoteTimer(srup_app::RunState const& state);
@@ -1040,6 +1040,8 @@ namespace winrt::SRUpscale::implementation
         bool m_remoteEndConfirmed = false;
         std::map<uint64_t, RemoteItem> m_remoteItems;
         size_t m_remoteAll = 0, m_remoteGood = 0, m_remoteSkipped = 0; // pictures: taken and not cancelled, done, too small
+        size_t m_remoteUndone = 0;      // pictures that the run gave back: they are Waiting again
+        bool m_remoteFirstTold = false; // that its first machine did not work
         int64_t m_remoteTiles = 0, m_remoteTilesDone = 0; // of m_remoteAll; done: of those that are over
         std::deque<RemoteDone> m_remoteDone;
         std::optional<RemoteDone> m_remoteNow; // one import and save at a time
@@ -1061,7 +1063,7 @@ namespace winrt::SRUpscale::implementation
         std::wstring m_rentBarKey;      // what the bar shows, to leave it alone when nothing changed
         bool m_remoteStatusShown = false; // the status line and the progress bar are the remote run's
         bool m_remoteAwake = false;     // it keeps the PC awake
-        std::wstring m_remoteTip;       // the status line's tooltip while it has vast.ai's words (empty: its own text)
+        std::wstring m_remoteTip;       // the status line's tooltip while it has details (empty: its own text)
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_remoteTimer{nullptr};
         srup_app::RemoteClose m_remoteClose;
         std::chrono::steady_clock::time_point m_closeSince{}; // since when the window waits to close

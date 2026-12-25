@@ -413,6 +413,60 @@ TEST(plan_status_line_and_progress_for_each_phase)
     }
 }
 
+TEST(plan_trouble_with_the_connection)
+{
+    auto const state = [](RunPhase phase, bool connected, char const* detail, bool running = true) {
+        RunState s = Phase(phase, detail);
+        s.connected = connected, s.running = running;
+        return s;
+    };
+    // Only once a try has failed: before that nothing is wrong.
+    CHECK(TroubleOf(state(RunPhase::Connecting, false, "")) == RemoteTrouble::None);
+    CHECK(TroubleOf(state(RunPhase::Connecting, false, "Connection refused")) == RemoteTrouble::NotYet);
+    for (RunPhase phase : {RunPhase::Loading, RunPhase::Working, RunPhase::Fetching})
+        for (char const* detail : {"", "Connection reset", "download model.safetensors"})
+        {
+            CHECK(TroubleOf(state(phase, false, detail)) == RemoteTrouble::Lost);
+            CHECK(TroubleOf(state(phase, true, detail)) == RemoteTrouble::None);
+            CHECK(TroubleOf(state(phase, false, detail, false)) == RemoteTrouble::None); // the run is over
+        }
+    // Without a connection because there is none yet, or none any more. What vast.ai says of the start is no trouble.
+    for (RunPhase phase : {RunPhase::Idle, RunPhase::Looking, RunPhase::Preparing, RunPhase::Renting, RunPhase::Starting, RunPhase::Destroying})
+        CHECK(TroubleOf(state(phase, false, "loading")) == RemoteTrouble::None);
+}
+
+TEST(plan_end_names_the_machines_that_did_not_work)
+{
+    RunState one;
+    one.machines = 1;
+    RunState two = one;
+    two.machines = 2;
+    two.firstFault.kind = RunError::NoConnection;
+
+    // The last machine, when the end lies with it, and never without one.
+    std::set<int> const its = {int(RunError::MachineGone), int(RunError::MachineStopped), int(RunError::StartTimeout), int(RunError::StartFailed),
+                               int(RunError::HostKey), int(RunError::SshRejected), int(RunError::NoConnection), int(RunError::WorkerProtocol),
+                               int(RunError::ModelDownload), int(RunError::ModelLoad), int(RunError::DeviceLost), int(RunError::MachineOutOfMemory),
+                               int(RunError::EngineFailing), int(RunError::NoProgress), int(RunError::WorkerRestarts)};
+    for (int i = 0; i <= kLastError; ++i)
+    {
+        RunError const why = static_cast<RunError>(i);
+        CHECK(EndMachinesOf(one, why).last == (its.count(i) != 0) && EndMachinesOf(two, why).last == (its.count(i) != 0));
+        CHECK(!EndMachinesOf(RunState{}, why).last && !EndMachinesOf(RunState{}, why).first);
+        // The first one of two is told of however the run ends: done, stopped, or for the same reason again.
+        CHECK(!EndMachinesOf(one, why).first && EndMachinesOf(two, why).first);
+    }
+    // No second one could be had: the run ends for the first one's reason, which is told once. After a Stop it is told.
+    RunState alone = one;
+    alone.firstFault.kind = RunError::NoConnection;
+    CHECK(!EndMachinesOf(alone, RunError::NoConnection).first && EndMachinesOf(alone, RunError::NoConnection).last);
+    CHECK(EndMachinesOf(alone, RunError::Stopped).first && !EndMachinesOf(alone, RunError::Stopped).last);
+    CHECK(EndMachinesOf(alone, RunError::RentUnclear).first);
+
+    for (int i = 0; i <= kLastError; ++i)
+        CHECK(CreditMayHelp(static_cast<RunError>(i)) == (i == int(RunError::NoCredit) || i == int(RunError::MachineStopped)));
+}
+
 TEST(plan_warns_of_a_machine_that_cannot_destroy_itself)
 {
     using Watchdog = RemoteMachine::Watchdog;

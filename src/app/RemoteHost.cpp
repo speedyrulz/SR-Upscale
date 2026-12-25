@@ -49,9 +49,8 @@ namespace srup_app
             VastError Open() override { return {VastError::Kind::Journal, 0, "there is no folder for it"}; }
         };
 
-        // Of this Windows user, for all copies of the application: two of them cannot rent at once. The stand-in has its own,
-        // so that nothing made up hides or replaces a real rental. Empty: Windows does not name it.
-        fs::path JournalFolder()
+        // A folder of this Windows user, for all copies of the application. Empty: Windows does not name the place.
+        fs::path LocalFolder(wchar_t const* name)
         {
             static fs::path const local = [] {
                 wchar_t* p = nullptr;
@@ -61,7 +60,27 @@ namespace srup_app
                 return folder;
             }();
             if (local.empty()) return {};
-            return local / L"SRUpscale" / (RemoteBackend() == RemoteMode::Test ? L"rentals-test" : L"rentals");
+            return local / L"SRUpscale" / name;
+        }
+
+        // One for all copies: two of them cannot rent at once. The stand-in has its own, so that nothing made up hides or
+        // replaces a real rental.
+        fs::path RealJournalFolder() { return LocalFolder(L"rentals"); }
+        fs::path JournalFolder() { return RemoteBackend() == RemoteMode::Test ? LocalFolder(L"rentals-test") : RealJournalFolder(); }
+
+        bool HasRentals(fs::path const& folder)
+        {
+            if (folder.empty()) return false; // nothing could be noted
+            // As VastJournal names them: "srup-", 16 digits of the install, "-" and 16 of the rental.
+            constexpr std::wstring_view kBefore = L"srup-", kAfter = L".json";
+            constexpr size_t kLength = 5 + 16 + 1 + 16 + 5;
+            std::error_code ec;
+            for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+            {
+                std::wstring const name = it->path().filename().native();
+                if (name.size() == kLength && name.starts_with(kBefore) && name.ends_with(kAfter)) return true;
+            }
+            return ec && ec != std::errc::no_such_file_or_directory;
         }
 
         RemoteFake::Script FakeScript()
@@ -131,21 +150,11 @@ namespace srup_app
         return VastKeyState::None;
     }
 
-    bool RemoteJournalHasRentals()
-    {
-        fs::path const folder = JournalFolder();
-        if (folder.empty()) return false; // nothing could be noted
-        // As VastJournal names them: "srup-", 16 digits of the install, "-" and 16 of the rental.
-        constexpr std::wstring_view kBefore = L"srup-", kAfter = L".json";
-        constexpr size_t kLength = 5 + 16 + 1 + 16 + 5;
-        std::error_code ec;
-        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
-        {
-            std::wstring const name = it->path().filename().native();
-            if (name.size() == kLength && name.starts_with(kBefore) && name.ends_with(kAfter)) return true;
-        }
-        return ec && ec != std::errc::no_such_file_or_directory;
-    }
+    bool RemoteJournalHasRentals() { return HasRentals(JournalFolder()); }
+
+    bool RemoteRealRentalNoted() { return RemoteBackend() != RemoteMode::Real && HasRentals(RealJournalFolder()); }
+
+    fs::path RemoteRecordsFolder() { return LocalFolder(RemoteBackend() == RemoteMode::Test ? L"runs-test" : L"runs"); }
 
     void CleanRemoteLeftovers()
     {
@@ -165,6 +174,12 @@ namespace srup_app
         case RemoteMode::Refused: break; // without a transport there is no key, and nothing is done
         }
         if (!host.journal) host.journal = std::make_shared<NoJournal>();
+        if (RemoteBackend() != RemoteMode::Refused)
+        {
+            host.records = RemoteRecordsFolder();
+            host.version = SRUP_VERSION_STRING;
+            host.test = RemoteBackend() == RemoteMode::Test;
+        }
         return host;
     }
 

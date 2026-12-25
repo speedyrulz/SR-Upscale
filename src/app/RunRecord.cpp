@@ -213,16 +213,18 @@ namespace srup_app
                 std::string_view word = whole;
                 while (!word.empty() && (word.back() == '.' || word.back() == ':')) word.remove_suffix(1);
                 std::string const plain = small.substr(0, word.size());
-                std::string const before = std::exchange(m_before, plain);
+                std::string const before = m_before;
+                if (!word.empty()) m_before = plain; // the ":" between two quotation marks is no word
                 char const* instead = nullptr;
                 if (word.empty())
                 {
                 }
                 else if (word.find('/') != std::string_view::npos)
                 {
-                    if (word.size() > 1 && !OneOf(plain, {"i/o", "n/a", "and/or", "tcp/ip", "read/write"})) instead = kAddress;
+                    if (word.size() > 1 && !OneOf(plain, {"i/o", "input/output", "n/a", "and/or", "tcp/ip", "read/write"})) instead = kAddress;
                 }
-                else if (word.find('@') != std::string_view::npos || IsIpV6(word) || HasDashedAddress(word)) instead = kAddress;
+                else if (word.find('@') != std::string_view::npos || IsIpV6(whole) || IsIpV6(whole.substr(std::min(whole.find(':'), whole.size() - 1) + 1)) || // also "ip:2001:db8::7"
+                         HasDashedAddress(word)) instead = kAddress;
                 else if (size_t const dots = static_cast<size_t>(std::count(word.begin(), word.end(), '.')); dots > 0)
                 {
                     // A computer, a file, or an address of digits. "8.1" is a version.
