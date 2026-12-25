@@ -197,6 +197,7 @@
     <ClInclude Include="VastWin.h" />
     <ClInclude Include="RemoteLink.h" />
     <ClInclude Include="RemoteSession.h" />
+    <ClInclude Include="RemoteRun.h" />
     <ClInclude Include="SshLink.h" />
     <ClInclude Include="ModelsHost.h" />
     <ClInclude Include="QueueRow.h"><DependentUpon>QueueRow.idl</DependentUpon></ClInclude>
@@ -240,6 +241,7 @@
     <ClCompile Include="Vast.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="VastWin.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RemoteSession.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RemoteRun.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SshLink.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <!-- The worker protocol, shared with src\worker, and the engine's SHA-256. -->
     <ClCompile Include="..\worker\wire_json.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>

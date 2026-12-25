@@ -56,6 +56,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/Vast.cpp
     ${SRUP_ROOT}/src/app/VastWin.cpp
     ${SRUP_ROOT}/src/app/RemoteSession.cpp
+    ${SRUP_ROOT}/src/app/RemoteRun.cpp
     ${SRUP_ROOT}/src/app/SshLink.cpp)
 target_include_directories(srup_unit_cpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SRUP_ROOT}/include ${SRUP_ROOT}/src/engine
                                                  ${SRUP_ROOT}/src/app)

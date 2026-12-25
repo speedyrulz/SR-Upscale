@@ -1,0 +1,266 @@
+// One run on a rented machine, from the confirmed offer to the destroyed machine: joins the vast.ai client (Vast.h), the
+// connection (RemoteLink.h) and the session (RemoteSession.h) for a user interface. Plain C++ without Windows or WinRT.
+//
+// Money and results:
+//   - From the moment a machine is asked for, every way out of a run leads through one function that destroys it and has the
+//     server confirm that. While it is not confirmed, State().unsettled names the machine, it is tried again every minute as
+//     long as the application runs, nothing else is rented, and the journal keeps it for the next start.
+//   - Every picture that was taken gets exactly one last event: Done, Failed or NotDone. A result that has arrived is told.
+//
+// Threads: every function may be called from any thread, the user interface's above all, and returns at once, except
+// Shutdown and the destructor. All waiting is done on threads of the controller. Nothing here is a text for the user:
+// RunProblem has the kind, and technical words for a detail line. Keys are not seen here at all.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "RemoteLink.h"
+#include "RemoteSession.h"
+#include "Vast.h"
+
+namespace srup_app
+{
+    // ---- errors --------------------------------------------------------------------------------------------------
+
+    enum class RunError
+    {
+        None,
+        // of the controller
+        Cancelled, // a search or a picture, on request
+        Stopped,   // the run, by Stop or Shutdown
+        CostLimit, // the rest does not fit into the confirmed total
+        TimeLimit, // or into the machine's time
+        NotSaved,  // the owner did not answer a Done in time
+        NoKey,     // no key for vast.ai
+        SshKeys,   // no key pair could be made; nothing was rented
+        MachineGone,    // vast.ai does not know the machine any more
+        MachineStopped, // it does not run any more: the host is offline, or the balance is used up
+        Internal,       // out of memory, or an error of the system
+        // VastError::Kind
+        BadRequest, Network, Busy, KeyRejected, NoCredit, NotFound, VastRejected, VastServer, VastBadReply, IgnoredList, Journal,
+        JournalInUse, OpenRental, NoOffer, OffersTaken, RentUnclear, StartTimeout, StartFailed, WrongMachine, PriceChanged,
+        // RemoteEnd
+        HostKey, NoSshProgram, SshRejected, NoConnection, WorkerVersion, WorkerProtocol, ModelDownload, ModelLoad, DeviceLost,
+        MachineOutOfMemory, EngineFailing, NoProgress, WorkerRestarts, WorkerRefused,
+        // RemoteFailure: of one picture
+        NoPixels, PictureSettings, PictureTooLarge, PictureOutOfMemory, PictureEngine, PictureDamaged, PictureEndsWorker, NoMemoryHere,
+        PictureRefused
+    };
+
+    struct RunProblem
+    {
+        RunError kind = RunError::None;
+        int status = 0;   // of vast.ai's HTTP answer
+        std::string code; // the worker's
+        std::string text; // technical, for details
+        explicit operator bool() const { return kind != RunError::None; }
+    };
+
+    // ---- what is given -------------------------------------------------------------------------------------------
+
+    // A key pair for one rental.
+    struct RunSsh
+    {
+        std::string publicKey;
+        // The connection to the machine with these addresses. It may outlive this struct and must keep the pair itself.
+        std::function<std::unique_ptr<RemoteLink>(std::vector<VastSsh> const& addresses)> link;
+    };
+
+    struct RunHost
+    {
+        // Called on a thread of the controller, for each operation, so that a new key is used at once. Null: there is no key.
+        std::function<std::unique_ptr<VastTransport>()> transport;
+        // The same, before each rental. Nothing: `problem` says why.
+        std::function<std::optional<RunSsh>(std::string& problem)> ssh;
+        std::shared_ptr<VastJournal> journal; // nothing else may use it
+        VastClock* clock = nullptr;           // null: the system's. Read from several threads; must outlive the controller
+        // An event waits after there was none: take them until Next returns false. Called from any thread, also from within the
+        // functions below, without a lock. It must not wait for anything.
+        std::function<void()> notify;
+        RemoteOptions session;
+        int64_t saveMs = 10 * 60000; // for the owner's answer to a Done, since its last answer
+        int64_t stopFetchMs = 30000; // after Stop, for results on their way. After a limit it is twice as long
+    };
+
+    struct RunPicture
+    {
+        uint64_t id = 0; // the owner's; not 0, and not one that the run still has
+        int64_t tiles = 0; // to foresee its time; 0: not known
+        RemotePicture picture;
+    };
+
+    struct RunRequest
+    {
+        std::vector<VastOffer> offers;     // from a Quote, the one to use first. Others stand in when it is gone or does not work
+        double confirmedPerHour = 0;       // what the user agreed to, each at most the limit. The estimate of an offer must fit into
+        double confirmedTotal = 0;         // the total, or it is not rented; a run that reaches the total ends
+        VastLimits limits;
+        std::string image;                 // with its digest
+        RemoteLoad load;
+        double modelBytes = 0;             // which the machine downloads
+        int maxMinutes = 0;                // then the machine destroys itself. 0: from the offers' estimates, 60 to 240
+        std::vector<RunPicture> pictures;
+    };
+
+    // ---- what comes back -----------------------------------------------------------------------------------------
+
+    enum class RunPhase
+    {
+        Idle,
+        Looking,    // the key test, the leftovers, the search
+        Preparing,  // the key pair
+        Renting,    // from here on it may cost money
+        Starting,   // `detail`: vast.ai's words
+        Connecting,
+        Loading,    // `detail`: the stage and the file; `done` of `total` bytes
+        Working,
+        Fetching,   // the run ends: only results on their way are waited for
+        Destroying
+    };
+
+    struct RunMachine
+    {
+        int64_t id = 0; // 0: not known; there may or may not be a machine
+        std::string label;
+        int64_t machine = 0;
+        double perHour = 0;
+        int64_t since = 0; // unix seconds; 0: not known
+        RunProblem last;   // why it is not confirmed gone
+    };
+
+    struct RunState
+    {
+        RunPhase phase = RunPhase::Idle;
+        bool running = false; // a run is under way, until its Ended
+        bool taking = false;  // Add would take a picture
+        std::string detail;
+        int64_t done = 0, total = 0;
+        // Of the run, or of the last one.
+        VastOffer offer;        // with the machine's real price
+        int64_t machineId = 0;  // 0: none, or not known
+        std::string label;
+        bool connected = false;
+        RemoteMachine::Watchdog watchdog = RemoteMachine::Watchdog::Unknown; // NoKey and Failing deserve a warning
+        double seconds = 0;     // since the first machine was asked for, until the last one was gone
+        double cost = 0;        // dollars, of all its machines, traffic included; rather too much than too little
+        double limit = 0;
+        int machines = 0;       // asked for
+        size_t waiting = 0, working = 0, unsaved = 0, finished = 0, failed = 0, notDone = 0; // pictures
+        RunProblem end;         // why it ended; None: everything is done
+        // Machines that should be gone and are not confirmed to be. They may cost money.
+        std::vector<RunMachine> unsettled;
+    };
+
+    struct RunEvent
+    {
+        enum class Kind
+        {
+            None,
+            Changed,    // State() has another phase, connection or list
+            // Answers. `request` is what the call returned; `problem`
+            KeyTested,  // `account`
+            Leftovers,  // `leftovers`. With a problem the search is not complete
+            Quote,      // `offers`, the cheapest estimate first; `ignored` machines were read from the list
+            Destroyed,  // `machine`; with a problem it is not confirmed and stays in State().unsettled. Also, with `request` 0, when an
+                        // unsettled one is gone at last
+            // Of `picture`
+            Uploading,  // `done` of `total` parts, `bytes`
+            Queued,
+            Running,    // `done` of `total` tiles
+            Downloading,
+            Done,       // `result`. Answer with Saved or SaveFailed
+            Failed,     // `problem`
+            NotDone,    // it goes back to waiting; `problem`: why the run ended, or Cancelled
+            // Of the run
+            Watchdog,   // `watchdog`: the machine cannot destroy itself; that is up to this application alone
+            // The last one of a run, and no `pixels` is called after it: `problem` (None: everything is done), `confirmed`
+            Ended
+        };
+        Kind kind = Kind::None;
+        uint64_t request = 0;
+        uint64_t picture = 0;
+        int64_t done = 0, total = 0, bytes = 0;
+        RemoteResult result;
+        RunProblem problem;
+        VastAccount account;
+        VastLeftovers leftovers;
+        std::vector<VastOffer> offers;
+        size_t ignored = 0;
+        RunMachine machine;
+        RemoteMachine::Watchdog watchdog = RemoteMachine::Watchdog::Unknown;
+        bool confirmed = false; // no machine of the run is left
+    };
+
+    enum class RunStart
+    {
+        Ok,
+        Busy,       // a run or a destruction is under way
+        Unsettled,  // a machine of before may still be running
+        BadRequest, // no offer, no picture, two with the same id, no price
+        Closing
+    };
+
+    enum class RunAdd
+    {
+        Taken,     // the run has it, and it will have its last event
+        NotTaken,  // there is no run, or it is ending: the picture is the caller's as before
+        Duplicate  // the run has one with this id, or it is 0
+    };
+
+    // ---- the controller ------------------------------------------------------------------------------------------
+
+    class RemoteRun
+    {
+    public:
+        explicit RemoteRun(RunHost host);
+        // Shutdown, and then waits for the threads: together at most about 20 seconds, if the connection keeps its promise to
+        // stop when told, and no call of `pixels`, `transport` or `ssh` takes longer.
+        ~RemoteRun();
+        RemoteRun(RemoteRun const&) = delete;
+        RemoteRun& operator=(RemoteRun const&) = delete;
+
+        // These four are done one after the other and answered by an event with the number returned. 0: not now, because of a
+        // run. A new one replaces one of the same kind that is not answered yet: that one ends as Cancelled.
+        uint64_t TestKey(std::shared_ptr<VastTransport> with = {}); // `with`: for a key that is not the host's yet
+        uint64_t FindLeftovers();                                   // for the application's start, and after OpenRental
+        uint64_t Search(VastNeeds needs, VastLimits limits);
+        // Machines of a Leftovers event that the user wants gone, running or possible. One event for each; never replaced.
+        uint64_t Destroy(std::vector<VastRental> machines);
+        // The unsettled ones again, now and for longer. False: there are none.
+        bool DestroyAgain();
+
+        // Rents and works. A second machine is tried when the first does not work, nothing was computed, and it is confirmed gone.
+        RunStart Start(RunRequest request);
+        RunAdd Add(RunPicture picture);
+        // False: the run does not have it any more, or its result is here already and Done comes, or has come.
+        bool Cancel(uint64_t picture);
+        // The answer to Done, either is final. When all pictures are done and answered, the machine is destroyed.
+        void Saved(uint64_t picture);
+        void SaveFailed(uint64_t picture);
+        // Ends the run and destroys the machine. Results on their way are waited for a little, unless `atOnce`, which may also
+        // follow later. A run that is trying to destroy its machine goes on with that.
+        void Stop(bool atOnce = false);
+
+        RunState State() const;
+        // The next event, waiting up to `waitMs` of real time for it. Progress not taken in time is replaced by the newer one.
+        bool Next(RunEvent& event, int64_t waitMs = 0);
+
+        // For the application's exit: stops at once, waits up to `waitMs` of real time until the machine is confirmed gone, then
+        // gives that up within seconds: the journal has the machine for the next start. Nothing is begun after it. Events can
+        // still be taken: results that arrived are among them. True: no machine is left.
+        bool Shutdown(int64_t waitMs = 12000);
+
+    private:
+        class Impl;
+        std::unique_ptr<Impl> m_impl;
+    };
+
+    // The time limit of a machine for a run that is estimated to take so long.
+    int RunMinutes(double estimatedSeconds);
+}
