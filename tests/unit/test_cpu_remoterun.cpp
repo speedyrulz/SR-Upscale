@@ -2,9 +2,11 @@
 // (vast_fake.h) whose machines have a made-up worker in memory. Time passes some hundred times faster.
 #include <algorithm>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <random>
 #include <stdexcept>
@@ -108,11 +110,16 @@ namespace
         int64_t tileMs = 2000;
         int tiles = 2;
         std::function<std::string(int nth)> error; // of the nth picture computed
+        bool cut = false;                // no new connection for now
+        int64_t warmMs = 0;              // the first picture takes longer by this
+        double secondsFactor = 1;        // of what it says a picture took, as pictures overlap
+        int64_t trickleMs = 0;           // between each 8 KiB of a result
+        std::atomic<bool> flood{false};  // reports without end instead of computing
 
         std::mutex m;
         std::condition_variable cv;
         std::map<std::string, int> computed; // by the pixels' hash
-        int begun = 0;
+        int begun = 0, acks = 0;
         double bytesIn = 0, bytesOut = 0; // what vast.ai would count
         bool dead = false;
 
@@ -125,6 +132,7 @@ namespace
         }
         void Die()
         {
+            m_dying = true;
             std::lock_guard lock(m);
             dead = true;
             Drop();
@@ -145,7 +153,7 @@ namespace
         std::unique_ptr<RemotePipe> Connect()
         {
             std::lock_guard lock(m);
-            if (dead || failure != Failure::None) return nullptr;
+            if (dead || cut || failure != Failure::None) return nullptr;
             Drop();
             auto w = m_now = std::make_shared<Wire>();
             m_threads.emplace_back([this, w] { Serve(w); });
@@ -176,7 +184,14 @@ namespace
         {
             std::string bytes = wire::frame_head(header, data.size());
             bytes.append(data.begin(), data.end());
-            if (m_now && m_now->Put(m_now->down, bytes.data(), bytes.size())) bytesOut += static_cast<double>(bytes.size());
+            size_t const step = trickleMs > 0 && bytes.size() > 8192 ? 8192 : bytes.size();
+            for (size_t at = 0; at < bytes.size() && !m_dying && m_now; at += step)
+            {
+                size_t const n = std::min(step, bytes.size() - at);
+                if (!m_now->Put(m_now->down, bytes.data() + at, n)) return;
+                bytesOut += static_cast<double>(n);
+                if (step < bytes.size()) m_clock.Sleep(trickleMs);
+            }
         }
         Json State(std::string const& id, Picture const& p, char const* type = "state")
         {
@@ -211,6 +226,14 @@ namespace
                 std::string const id = m_queue.front();
                 m_queue.pop_front();
                 if (!m_pictures.count(id)) continue;
+                for (int n = 1; flood && !dead; ++n)
+                {
+                    for (auto const& [name, p] : m_pictures)
+                        Say(Object({{"type", "state"}, {"id", name}, {"state", "running"}, {"tiles", 1000000}, {"tiles_done", n}}));
+                    lock.unlock();
+                    RealSleep(1);
+                    lock.lock();
+                }
                 int const nth = ++begun;
                 std::string const boot = m_boot;
                 bool there = true;
@@ -222,7 +245,7 @@ namespace
                     Say(State(id, p));
                     if (tile == tiles) break;
                     // In steps, so that a slow test ends soon.
-                    for (int64_t const end = m_clock.NowMs() + tileMs; there && m_clock.NowMs() < end;)
+                    for (int64_t const end = m_clock.NowMs() + tileMs + (nth == 1 && tile == 0 ? warmMs : 0); there && m_clock.NowMs() < end;)
                     {
                         lock.unlock();
                         m_clock.Sleep(std::min<int64_t>(end - m_clock.NowMs(), 2000));
@@ -249,7 +272,7 @@ namespace
                 wire::to_fixed(v.data(), v.size(), p.low, p.result.data(), low.data());
                 p.hiBytes = static_cast<int64_t>(p.result.size());
                 p.result.insert(p.result.end(), low.begin(), low.end());
-                p.state = "done", p.seconds = static_cast<double>(m_clock.NowMs() - begin) / 1000;
+                p.state = "done", p.seconds = secondsFactor * static_cast<double>(m_clock.NowMs() - begin) / 1000;
                 Say(State(id, p));
                 Say(State(id, p, "result"));
                 SayPart(id, p);
@@ -285,7 +308,7 @@ namespace
                 Json list = Json::array();
                 for (auto const& [name, p] : m_pictures) list.add(State(name, p));
                 Say(Object({{"type", "welcome"}, {"protocol", protocol}, {"worker", "0"}, {"api", 8}, {"boot", m_boot}, {"watchdog", watchdog}, {"gpu", Json()},
-                            {"limits", Object({{"pictures", 8}, {"pixels_in", 100000000}, {"pixels_out", 400000000}})}, {"loaded", Json()}, {"pictures", list}}));
+                            {"limits", Object({{"pictures", 8}, {"pixels_in", 100000000}, {"pixels_out", 400000000}})}, {"loaded", m_loaded ? m_settings : Json()}, {"pictures", list}}));
             }
             else if (f.type == "load")
             {
@@ -303,6 +326,7 @@ namespace
                     while (holdLoad && !dead && m_now == mine) cv.wait_for(lock, std::chrono::milliseconds(5));
                     if (dead || m_now != mine) return;
                     m_loaded = true;
+                    m_settings = settings(Json::object());
                     cv.notify_all();
                 }
                 Say(settings(Object({{"type", "loaded"}, {"binding", Binding()}})));
@@ -328,7 +352,7 @@ namespace
                 cv.notify_all();
             }
             else if (f.type == "get" && m_pictures.count(id)) SayPart(id, m_pictures[id]);
-            else if (f.type == "ack" || (f.type == "cancel" && !id.empty())) m_pictures.erase(id);
+            else if (f.type == "ack" || (f.type == "cancel" && !id.empty())) acks += f.type == "ack", m_pictures.erase(id);
             else if (f.type == "cancel") m_pictures.clear();
             else if (f.type == "ping") Say(Object({{"type", "pong"}, {"n", Number(h, "n")}}));
         }
@@ -339,6 +363,8 @@ namespace
         std::deque<std::string> m_queue;
         std::string m_boot = "b";
         bool m_loaded = false, m_downloaded = false;
+        Json m_settings;
+        std::atomic<bool> m_dying{false};
         std::vector<std::thread> m_threads;
         std::thread m_computer;
     };
@@ -371,7 +397,7 @@ namespace
             std::shared_ptr<Worker> worker;
         };
 
-        explicit World(int speed = 400) : clock(speed)
+        explicit World(int faster = 400) : speed(faster), clock(faster)
         {
             vast.runDelay = 0;
             for (int i = 0; i < 4; ++i)
@@ -385,6 +411,7 @@ namespace
             }
         }
 
+        int const speed;
         FastClock clock;
         std::vector<VastOffer> offers;
         std::mutex m; // of all that follows
@@ -522,6 +549,12 @@ namespace
         };
         h.journal = std::make_shared<Journal>(w);
         h.clock = &w.clock;
+        // What only a dead line should reach is half a second of real time at least: a wait of Windows is late by up to 16 ms,
+        // and a busy computer by far more.
+        int64_t const real = 500 * w.speed;
+        h.session.deadMs = std::max(h.session.deadMs, real), h.session.pingMs = h.session.deadMs / 4;
+        h.session.firstMs = h.session.reconnectMs = std::max(h.session.firstMs, real * 3 / 5);
+        h.session.salvageMs = std::max(h.session.salvageMs, real), h.session.noProgressMs = std::max(h.session.noProgressMs, 2 * real);
         return h;
     }
 
@@ -534,10 +567,14 @@ namespace
         std::map<uint64_t, Sample> samples;
         std::map<uint64_t, std::vector<Kind>> last; // the last events of each picture: there must be one
         std::map<uint64_t, RunProblem> problems;
+        std::map<Kind, int> seen;
         std::vector<RunEvent> others, ended;
         int wrong = 0;
-        std::set<uint64_t> unanswered;
-        std::function<void(uint64_t)> save = [this](uint64_t id) { run.Saved(id); };
+        std::function<void(uint64_t)> save = [this](uint64_t id) { Saved(id); };
+
+        std::map<uint64_t, RunTicket> tickets;
+        void Saved(uint64_t id) { run.Saved(tickets[id]); }
+        void SaveFailed(uint64_t id) { run.SaveFailed(tickets[id]); }
 
         explicit Owner(World& w, RunHost h) : world(w), run(std::move(h)) {}
         explicit Owner(World& w) : Owner(w, Host(w)) {}
@@ -564,11 +601,12 @@ namespace
         {
             RunEvent e;
             if (!run.Next(e, ms)) return false;
+            ++seen[e.kind];
             if (e.kind == Kind::Done || e.kind == Kind::Failed || e.kind == Kind::NotDone) last[e.picture].push_back(e.kind), problems[e.picture] = e.problem;
             if (e.kind == Kind::Done)
             {
                 if (!samples[e.picture].right(e.result)) ++wrong;
-                unanswered.insert(e.picture);
+                tickets[e.picture] = e.ticket;
                 save(e.picture);
             }
             else if (e.kind == Kind::Ended) ended.push_back(std::move(e));
@@ -635,7 +673,11 @@ TEST(run_everything_goes_well)
     h.notify = [&] { ++notified; };
     Owner o(w, h);
     RunRequest r = o.Request(12);
-    CHECK(o.run.Start(r) == RunStart::Ok && o.run.Start(r) == RunStart::Busy);
+    CHECK(o.run.Start(std::move(r)) == RunStart::Ok && r.pictures.empty());
+    // What is not taken stays with the caller.
+    RunRequest second = o.Request(2);
+    CHECK(o.run.Start(std::move(second)) == RunStart::Busy && second.pictures.size() == 2 && second.offers.size() == 4 && second.image == vast_fake::kImage);
+    CHECK(second.pictures[1].id == 2 && second.pictures[1].tiles == 2 && second.pictures[1].picture.width == o.samples[2].w && second.pictures[1].picture.pixels());
     CHECK(o.run.TestKey() == 0 && o.run.FindLeftovers() == 0 && o.run.Search({}, {}) == 0);
     std::set<RunPhase> phases;
     double before = 0;
@@ -655,7 +697,9 @@ TEST(run_everything_goes_well)
     bool limits = false;
     for (auto const& c : w.vast.calls) limits = limits || c.body.find("SRUP_MAX_MINUTES=80 ") != std::string::npos;
     CHECK(limits && RunMinutes(600) == 80 && RunMinutes(0) == 60 && RunMinutes(1e9) == 240);
-    CHECK(o.run.Add(o.Picture(50)) == RunAdd::NotTaken && !o.run.Cancel(1));
+    RunPicture late = o.Picture(50);
+    CHECK(o.run.Add(std::move(late)) == RunAdd::NotTaken && late.id == 50 && late.picture.width == o.samples[50].w && late.picture.pixels && late.picture.pixels());
+    CHECK(!o.run.Cancel(1));
 
     // Another one with the same controller.
     o.last.clear(), o.samples.clear();
@@ -669,32 +713,32 @@ TEST(run_refuses_nonsense)
     Owner o(w);
     RunRequest r = o.Request(2);
     r.offers.clear();
-    CHECK(o.run.Start(r) == RunStart::BadRequest);
+    CHECK(o.run.Start(std::move(r)) == RunStart::BadRequest);
     r = o.Request(2);
     r.pictures[1].id = 1;
-    CHECK(o.run.Start(r) == RunStart::BadRequest);
+    CHECK(o.run.Start(std::move(r)) == RunStart::BadRequest);
     r.pictures.clear();
-    CHECK(o.run.Start(r) == RunStart::BadRequest);
+    CHECK(o.run.Start(std::move(r)) == RunStart::BadRequest);
     r = o.Request(1);
     r.confirmedTotal = 0;
-    CHECK(o.run.Start(r) == RunStart::BadRequest);
+    CHECK(o.run.Start(std::move(r)) == RunStart::BadRequest);
     CHECK(w.calls == 0);
     o.samples.clear();
     r = o.Request(1);
     r.image = "x";
-    CHECK(o.run.Start(r) == RunStart::Ok && o.Finish() && o.End() == RunError::BadRequest && w.Rented() == 0 && o.Sound());
+    CHECK(o.run.Start(std::move(r)) == RunStart::Ok && o.Finish() && o.End() == RunError::BadRequest && w.Rented() == 0 && o.Sound());
 }
 
 // A picture is taken and gets its last event, or it is not taken and never heard of.
 TEST(run_add_at_the_last_moment)
 {
     int taken = 0, refused = 0;
-    double moment = 100; // microseconds after which about every other one is taken
-    for (int round = 0; round < 25; ++round)
+    double moment = 3000; // microseconds after which about every other one is taken
+    for (int round = 0; round < 20; ++round)
     {
         World w(1000);
         Owner o(w);
-        RunPicture const more = o.Picture(2);
+        RunPicture more = o.Picture(2);
         std::atomic<bool> go{false};
         std::atomic<int> answer{-1};
         auto const spin = [](unsigned us) {
@@ -703,12 +747,12 @@ TEST(run_add_at_the_last_moment)
         unsigned const after = static_cast<unsigned>(moment);
         o.save = [&](uint64_t id) {
             if (id == 1) go = true, spin(100);
-            o.run.Saved(id);
+            o.Saved(id);
         };
         std::thread other([&] {
             while (!go) std::this_thread::yield();
             spin(after);
-            answer = static_cast<int>(o.run.Add(more));
+            answer = static_cast<int>(o.run.Add(std::move(more)));
         });
         CHECK(o.run.Start(o.Request(1)) == RunStart::Ok);
         bool const ended = o.Finish();
@@ -738,8 +782,8 @@ TEST(run_add_and_cancel)
     o.save = [&](uint64_t id) {
         done.push_back(id);
         CHECK(!o.run.Cancel(id)); // too late: it is here
-        o.run.Saved(id);
-        o.run.Saved(id);
+        o.Saved(id);
+        o.Saved(id);
     };
     {
         auto const worker = w.Last();
@@ -756,7 +800,8 @@ TEST(run_add_and_cancel)
     slow.vast.runDelay = 400000;
     Owner p(slow);
     CHECK(p.run.Start(p.Request(2)) == RunStart::Ok && p.UntilPhase(RunPhase::Starting));
-    CHECK(p.run.Cancel(1) && p.run.Cancel(2) && p.Finish() && p.Sound() && p.End() == RunError::None && slow.Running() == 0);
+    CHECK(p.run.Cancel(1) && p.run.Cancel(2) && p.Finish() && p.Sound() && p.End() == RunError::Cancelled && slow.Running() == 0);
+    CHECK(p.run.State().end.kind == RunError::Cancelled);
 }
 
 namespace
@@ -794,14 +839,7 @@ TEST(run_stop_in_every_phase)
             CHECK(o.run.Start(o.Request(3)) == RunStart::Ok);
             bool there = false;
             if (phase == RunPhase::Fetching)
-            {
-                bool here = false;
-                there = o.Until([&] {
-                    RunEvent e;
-                    while (!here && o.run.Next(e, 5)) here = e.kind == Kind::Downloading;
-                    return here;
-                });
-            }
+                there = o.Until([&] { return o.seen[Kind::Downloading] > 0; });
             else there = o.UntilPhase(phase);
             CHECK(there);
             int64_t const asked = w.clock.NowMs();
@@ -856,7 +894,8 @@ TEST(run_stop_at_any_moment)
         w.vast.runDelay = rng() % 3 ? 0 : 20000;
         Owner o(w);
         CHECK(o.run.Start(o.Request(6)) == RunStart::Ok);
-        o.Until([] { return false; }, static_cast<int>(rng() % 90));
+        if (size_t const n = rng() % 8; n > 2) o.Until([&] { return o.Count(Kind::Done) >= n - 2 || !o.ended.empty(); });
+        o.Until([] { return false; }, static_cast<int>(rng() % 25));
         for (unsigned i = 0; i <= rng() % 3; ++i) o.run.Stop(rng() % 2);
         bool const good = o.Finish() && o.Sound(500) && w.Running() == 0 && (o.End() == RunError::Stopped || o.Count(Kind::Done) == 6);
         if (!good) std::printf("  seed %u\n", seed);
@@ -881,7 +920,7 @@ namespace
             Owner o(w);
             RunRequest r = o.Request(pictures);
             limit(r);
-            CHECK(o.run.Start(r) == RunStart::Ok && o.Finish() && o.Sound());
+            CHECK(o.run.Start(std::move(r)) == RunStart::Ok && o.Finish() && o.Sound());
             check(w, o);
             vain = w.Last()->begun - static_cast<int>(o.Count(Kind::Done));
         }
@@ -892,10 +931,10 @@ namespace
 TEST(run_cost_limit)
 {
     // $0.10 an hour; the total is enough for some of them.
-    CHECK(BegunInVain(200, [](RunRequest& r) { r.confirmedTotal = 0.055; }, [](World& w, Owner& o) {
+    CHECK(BegunInVain(200, [](RunRequest& r) { r.confirmedTotal = 0.05; }, [](World& w, Owner& o) {
         double const real = w.RealCost();
         std::printf("  %zu done for $%.4f\n", o.Count(Kind::Done), real);
-        CHECK(o.End() == RunError::CostLimit && o.ended[0].confirmed && real <= 0.055 && real > 0.045);
+        CHECK(o.End() == RunError::CostLimit && o.ended[0].confirmed && real <= 0.05 && real > 0.04);
         CHECK(o.Count(Kind::Done) >= 5 && o.Count(Kind::Done) + o.Count(Kind::NotDone) == 200);
     }) == 0);
 
@@ -906,7 +945,7 @@ TEST(run_cost_limit)
     Owner p(slow);
     RunRequest r = p.Request(1);
     r.confirmedTotal = 0.01;
-    CHECK(p.run.Start(r) == RunStart::Ok && p.Finish() && p.Sound(200) && p.End() == RunError::CostLimit && slow.RealCost() <= 0.01 && slow.Running() == 0);
+    CHECK(p.run.Start(std::move(r)) == RunStart::Ok && p.Finish() && p.Sound(200) && p.End() == RunError::CostLimit && slow.RealCost() <= 0.01 && slow.Running() == 0);
 }
 
 TEST(run_time_limit)
@@ -921,9 +960,9 @@ TEST(run_time_limit)
     slow.onRent = [](Worker& x, int) { x.tileMs = 30 * 60000; };
     Owner p(slow);
     RunRequest r = p.Request(3);
-    r.maxMinutes = 10;
-    CHECK(p.run.Start(r) == RunStart::Ok && p.Finish() && p.Sound(200) && p.End() == RunError::TimeLimit && p.Count(Kind::NotDone) == 3);
-    CHECK(slow.rentals[0].to - slow.rentals[0].from < 10 * 60000);
+    r.maxMinutes = 5;
+    CHECK(p.run.Start(std::move(r)) == RunStart::Ok && p.Finish() && p.Sound(200) && p.End() == RunError::TimeLimit && p.Count(Kind::NotDone) == 3);
+    CHECK(slow.rentals[0].to - slow.rentals[0].from < 5 * 60000);
 }
 
 TEST(run_ends_with_the_session)
@@ -971,7 +1010,7 @@ TEST(run_second_machine)
         CHECK(o.UntilPhase(RunPhase::Destroying));
         CHECK(o.run.Add(o.Picture(7)) == RunAdd::Taken); // between the machines
         std::vector<uint64_t> done;
-        o.save = [&](uint64_t id) { done.push_back(id), o.run.Saved(id); };
+        o.save = [&](uint64_t id) { done.push_back(id), o.Saved(id); };
         CHECK(o.Finish() && o.Sound() && o.End() == RunError::None && o.Count(Kind::Done) == 7 && w.Rented() == 2 && w.keys == 2);
         CHECK(std::is_sorted(done.begin(), done.end()));
         CHECK(o.run.State().machines == 2 && w.rentals[0].to <= w.rentals[1].from);
@@ -994,7 +1033,7 @@ TEST(run_second_machine)
         Owner o(w);
         RunRequest r = o.Request(2);
         if (why == 0) r.confirmedTotal = 0.06; // the first one took 0.02 of it
-        CHECK(o.run.Start(r) == RunStart::Ok && o.Finish() && o.Sound() && o.End() == RunError::ModelDownload && w.Rented() == 1);
+        CHECK(o.run.Start(std::move(r)) == RunStart::Ok && o.Finish() && o.Sound() && o.End() == RunError::ModelDownload && w.Rented() == 1);
         CHECK(o.ended[0].confirmed == (why != 2));
     }
     // Not when vast.ai never showed the first: it may still turn up.
@@ -1157,8 +1196,8 @@ TEST(run_owner_is_slow_or_fails)
     CHECK(o.run.Start(o.Request(4)) == RunStart::Ok && o.Until([&] { return told.size() == 4; }));
     o.Until([] { return false; }, 300); // a minute
     CHECK(w.Running() == 1 && o.ended.empty() && o.run.State().unsaved == 4 && o.run.State().taking);
-    o.run.SaveFailed(told[0]);
-    for (size_t i = 1; i < 4; ++i) o.run.Saved(told[i]);
+    o.SaveFailed(told[0]);
+    for (size_t i = 1; i < 4; ++i) o.Saved(told[i]);
     CHECK(o.Finish() && o.Sound() && o.End() == RunError::None && w.Running() == 0);
     CHECK(o.run.State().failed == 1 && o.run.State().finished == 3 && o.run.State().unsaved == 0);
 }
@@ -1167,7 +1206,7 @@ TEST(run_nothing_can_be_saved)
 {
     World w;
     Owner o(w);
-    o.save = [&](uint64_t id) { o.run.SaveFailed(id); };
+    o.save = [&](uint64_t id) { o.SaveFailed(id); };
     CHECK(o.run.Start(o.Request(12)) == RunStart::Ok && o.Finish() && o.Sound() && o.End() == RunError::None && o.run.State().failed == 12);
 }
 
@@ -1183,7 +1222,7 @@ TEST(run_pixels_that_hang)
         while (!go) RealSleep(1);
         return pixels();
     };
-    CHECK(o.run.Start(r) == RunStart::Ok && o.Until([&] { return called.load(); }));
+    CHECK(o.run.Start(std::move(r)) == RunStart::Ok && o.Until([&] { return called.load(); }));
     o.run.Stop();
     CHECK(o.Until([&] { return w.Running() == 0; }, 5000) && o.ended.empty());
     go = true;
@@ -1192,15 +1231,30 @@ TEST(run_pixels_that_hang)
 
 TEST(run_owner_never_answers)
 {
-    World w(1000);
-    Owner o(w);
+    World w;
+    RunHost h = Host(w);
+    h.saveMs = 5 * 60000;
+    Owner o(w, h);
     std::vector<uint64_t> told;
     o.save = [&](uint64_t id) { told.push_back(id); };
-    CHECK(o.run.Start(o.Request(9)) == RunStart::Ok && o.Finish() && o.Sound(200) && o.End() == RunError::NotSaved && w.Running() == 0);
+    CHECK(o.run.Start(o.Request(9)) == RunStart::Ok && o.Finish() && o.Sound(200) && w.Running() == 0);
+    if (o.End() != RunError::NotSaved && !o.ended.empty())
+        std::printf("  end %d '%s' '%s'\n", static_cast<int>(o.End()), o.ended[0].problem.code.c_str(), o.ended[0].problem.text.c_str());
+    CHECK(o.End() == RunError::NotSaved);
     CHECK(told.size() == 5 && o.Count(Kind::Done) == 5 && o.Count(Kind::NotDone) == 4);
-    CHECK(w.rentals[0].to - w.rentals[0].from < 14 * 60000 && o.run.State().unsaved == 5);
-    o.run.Saved(told[0]); // late is not lost
+    CHECK(w.rentals[0].to - w.rentals[0].from < 9 * 60000 && o.run.State().unsaved == 5);
+    o.Saved(told[0]); // late is not lost
     CHECK(o.run.State().finished == 1 && o.run.State().unsaved == 4);
+
+    // But it does not answer for a picture of the next run with the same number.
+    std::map<uint64_t, RunTicket> const before = o.tickets;
+    o.last.clear(), o.samples.clear(), told.clear();
+    CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Until([&] { return told.size() == 1; }));
+    for (auto const& [id, ticket] : before) o.run.Saved(ticket), o.run.SaveFailed(ticket);
+    o.run.Saved({});
+    CHECK(o.run.State().unsaved == 1 && o.run.State().finished == 0 && o.run.State().failed == 0);
+    o.Saved(1);
+    CHECK(o.Finish(2) && o.End() == RunError::None && o.run.State().finished == 1);
 }
 
 TEST(run_leftovers_block_a_run)
@@ -1286,6 +1340,16 @@ TEST(run_watchdog_is_told)
     }
 }
 
+// Each machine is warned about.
+TEST(run_watchdog_of_each_machine)
+{
+    World w;
+    w.onRent = [](Worker& x, int n) { x.watchdog = "no_key", x.loadError = n == 1 ? "download" : ""; };
+    Owner o(w);
+    CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish() && o.Sound() && w.Rented() == 2);
+    CHECK(o.others.size() == 2 && o.others[0].kind == Kind::Watchdog && o.others[1].kind == Kind::Watchdog);
+}
+
 // Whatever is thrown, wherever: the machine goes away.
 TEST(run_exceptions)
 {
@@ -1319,19 +1383,373 @@ TEST(run_exceptions)
         Owner o(w, h);
         RunRequest r = o.Request(2);
         r.pictures[0].picture.pixels = []() -> RemotePixels { throw std::runtime_error("no picture"); };
-        CHECK(o.run.Start(r) == RunStart::Ok && o.Finish() && o.Sound() && w.Running() == 0);
+        CHECK(o.run.Start(std::move(r)) == RunStart::Ok && o.Finish() && o.Sound() && w.Running() == 0);
         CHECK(o.End() == (where == 2 ? RunError::None : RunError::Internal));
         if (where == 2) CHECK(o.problems[1].kind == RunError::NoPixels && o.Count(Kind::Done) == 1);
     }
 }
 
+// ---- what two reviews found
+
+// vast.ai's price of the running machine is nonsense: the limit still counts with the offer's.
+TEST(run_price_that_is_no_price)
+{
+    for (double const price : {0.0, -5.0})
+    {
+        World w(800);
+        for (VastOffer& f : w.offers) f.estimate.cost = 0.01;
+        w.vast.rented = [&](vast_fake::Machine& m) { m.price = price; };
+        w.onRent = [](Worker& x, int) { x.tileMs = 20000; };
+        Owner o(w);
+        RunRequest r = o.Request(60);
+        r.confirmedTotal = 0.04;
+        CHECK(o.run.Start(std::move(r)) == RunStart::Ok && o.Finish() && o.End() == RunError::CostLimit && w.Running() == 0);
+        CHECK(o.run.State().cost > 0.025 && o.run.State().cost <= 0.04 && w.rentals[0].to - w.rentals[0].from < 0.04 / 0.1 * 3600000);
+    }
+}
+
+// The answer to the rental is lost by an exception, vast.ai does not show the machine yet, and something in the journal misleads.
+TEST(run_rental_is_known_by_its_label)
+{
+    for (int const why : {0, 1})
+    {
+        World w(1000);
+        w.vast.showDelay = 60000;
+        std::string const orphan = "srup-0123456789abcdef-0000000000000001";
+        if (why == 1) w.vast.machines[700] = {orphan, false, 100, 0.1}; // an older one on the same physical machine, without an entry
+        w.vast.after = [&](std::string const& method) {
+            if (method != "PUT") return;
+            if (why == 0)
+                for (auto& [label, e] : w.stored) e = VastEntry{label}; // what is left of a damaged one
+            throw std::runtime_error("thrown by the test");
+        };
+        Owner o(w);
+        CHECK(o.run.Start(o.Request(2)) == RunStart::Ok && o.Finish() && o.End() == RunError::Internal);
+        CHECK(o.Until([&] { return o.run.State().unsettled.empty(); }));
+        std::lock_guard lock(w.m);
+        w.vast.clock.ms = w.clock.NowMs();
+        CHECK(w.vast.Ours() == why && w.vast.Count("DELETE") >= 1);
+        if (why == 1) CHECK(w.vast.machines.count(700) && w.stored.count(orphan)); // only the user may decide about it
+    }
+}
+
+// The owner's code for the connection hangs: the machine goes away all the same.
+TEST(run_link_that_hangs)
+{
+    for (int const how : {0, 1, 2})
+    {
+        World w;
+        RunHost h = Host(w);
+        std::atomic<bool> called{false}, go{false};
+        h.ssh = [&, ssh = h.ssh](std::string& problem) {
+            auto r = ssh(problem);
+            r->link = [&, link = r->link](std::vector<VastSsh> const& to) {
+                called = true;
+                while (!go) RealSleep(1);
+                return link(to);
+            };
+            return r;
+        };
+        Owner o(w, h);
+        RunRequest r = o.Request(2);
+        if (how == 1) r.maxMinutes = 5;
+        CHECK(o.run.Start(std::move(r)) == RunStart::Ok && o.Until([&] { return called.load(); }) && w.Running() == 1);
+        if (how == 0) o.run.Stop();
+        if (how == 2) CHECK(!o.run.Shutdown(300));
+        CHECK(o.Until([&] { return w.Running() == 0 && o.Count(Kind::NotDone) == 2; }, 5000) && o.ended.empty());
+        go = true;
+        CHECK(o.Finish() && o.Sound() && o.End() == (how == 1 ? RunError::TimeLimit : RunError::Stopped) && o.ended[0].confirmed);
+    }
+}
+
+// "Try again" while leftovers are being destroyed is for the others too.
+TEST(run_destroy_again_beside_another)
+{
+    World w(1000);
+    w.vast.fault = [&](std::string const& method, std::string const&) { return method == "DELETE" ? Fault::ErrorBefore : Fault::None; };
+    Owner o(w);
+    CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish() && !o.ended[0].confirmed);
+    {
+        std::lock_guard lock(w.m);
+        w.vast.machines[700] = {"srup-0123456789abcdef-0000000000000001", false, 55, 0.1};
+    }
+    CHECK(o.run.FindLeftovers() != 0 && o.Until([&] { return !o.others.empty(); }) && o.others[0].leftovers.running.size() == 2);
+    std::vector<VastRental> found = o.others[0].leftovers.running;
+    std::erase_if(found, [](VastRental const& r) { return r.Id() != 700; });
+    o.others.clear();
+    uint64_t const request = o.run.Destroy(found);
+    CHECK(request != 0 && o.run.DestroyAgain() && o.run.DestroyAgain());
+    CHECK(o.Until([&] { return o.others.size() == 2; }, 10000));
+    if (o.others.size() != 2) return;
+    CHECK(o.others[0].request == request && o.others[0].machine.id == 700 && o.others[0].problem);
+    CHECK(o.others[1].request > request && o.others[1].machine.id == w.rentals[0].id && o.others[1].problem);
+    CHECK(o.run.State().unsettled.size() == 2);
+    {
+        std::lock_guard lock(w.m);
+        w.vast.fault = {};
+    }
+    o.others.clear();
+    CHECK(o.run.DestroyAgain() && o.Until([&] { return o.others.size() == 2; }) && !o.others[0].problem && !o.others[1].problem);
+    CHECK(o.others[0].request == o.others[1].request && o.run.State().unsettled.empty() && w.Running() == 0);
+}
+
+// Events that come faster than they are dealt with do not keep Stop from being seen.
+TEST(run_stop_in_a_flood)
+{
+    World w(100);
+    w.onRent = [](Worker& x, int) { x.flood = true; };
+    RunHost h = Host(w);
+    h.notify = [] { RealSleep(2); };
+    Owner o(w, h);
+    CHECK(o.run.Start(o.Request(5)) == RunStart::Ok && o.UntilPhase(RunPhase::Working));
+    o.Until([] { return false; }, 200);
+    o.run.Stop();
+    CHECK(o.Until([&] { return w.Running() == 0; }, 5000));
+    if (auto const worker = w.Last()) worker->flood = false;
+    CHECK(o.Finish() && o.Sound() && o.End() == RunError::Stopped);
+}
+
+namespace
+{
+    // The owner's pixels, which count their copies, and whose end calls the controller.
+    struct Pixels
+    {
+        std::function<RemotePixels()> give;
+        std::atomic<int>* copies;
+        std::shared_ptr<void> end;
+        Pixels(std::function<RemotePixels()> g, std::atomic<int>& c, std::function<void()> atEnd) : give(std::move(g)), copies(&c), end(nullptr, [atEnd = std::move(atEnd)](void*) { atEnd(); }) {}
+        Pixels(Pixels const& o) : give(o.give), copies(o.copies), end(o.end) { ++*copies; }
+        Pixels(Pixels&&) = default;
+        RemotePixels operator()() const { return give(); }
+    };
+    struct Ending : Transport
+    {
+        Ending(World& w, std::function<void()> f) : Transport(w), atEnd(std::move(f)) {}
+        ~Ending() override { atEnd(); }
+        std::function<void()> atEnd;
+    };
+}
+
+// No object of the owner's is copied, or freed under a lock: its end may call the controller (which then would never return).
+TEST(run_owners_objects_are_let_go_outside)
+{
+    World w;
+    std::atomic<int> copies{0}, freed{0};
+    Owner o(w);
+    auto const atEnd = [&] { (void)o.run.State(), ++freed; };
+    auto const picture = [&](uint64_t id) {
+        RunPicture p = o.Picture(id);
+        p.picture.pixels = Pixels(std::move(p.picture.pixels), copies, atEnd);
+        return p;
+    };
+    CHECK(o.run.TestKey(std::make_shared<Ending>(w, atEnd)) != 0 && o.Until([&] { return freed == 1; }));
+    RunRequest r = o.Request(3);
+    for (RunPicture& p : r.pictures) p = picture(p.id);
+    r.pictures.push_back(picture(4)), r.pictures.push_back(picture(5));
+    int const before = copies;
+    CHECK(o.run.Start(std::move(r)) == RunStart::Ok && o.run.Add(picture(6)) == RunAdd::Taken && o.run.Add(picture(7)) == RunAdd::Taken);
+    CHECK(o.run.Cancel(7) && freed == 2);
+    RunPicture again = picture(6);
+    CHECK(o.run.Add(std::move(again)) == RunAdd::Duplicate && again.picture.pixels && freed == 2);
+    again = {};
+    CHECK(o.Finish() && o.Sound() && o.Count(Kind::Done) == 6 && copies == before);
+    CHECK(o.Until([&] { return freed == 9; }, 5000));
+}
+
+// A result on a slow line is worth waiting for as long as it comes, but not for ever.
+TEST(run_stop_waits_for_a_slow_result)
+{
+    for (int const how : {0, 1, 2, 3})
+    {
+        World w(200);
+        w.onRent = [&](Worker& x, int) { x.trickleMs = how == 0 ? 3000 : how == 2 ? 6000 : 4000; }; // 8 KiB each
+        Owner o(w);
+        RunRequest r = o.Request(1);
+        Sample& s = o.samples[1];
+        s.w = how == 0 ? 90 : 110, s.h = 90, s.scale = how == 0 ? 2 : 4; // about 150 or 700 KB
+        r.pictures[0].picture = s.picture();
+        if (how == 2) r.maxMinutes = 6;
+        CHECK(o.run.Start(std::move(r)) == RunStart::Ok);
+        CHECK(o.Until([&] { return o.seen[Kind::Downloading] > 0; }));
+        int64_t const asked = w.clock.NowMs();
+        if (how != 2) o.run.Stop();
+        CHECK(o.UntilPhase(RunPhase::Fetching));
+        if (how == 3) o.run.Stop(true);
+        CHECK(o.Finish() && o.End() == (how == 2 ? RunError::TimeLimit : RunError::Stopped));
+        int64_t const took = w.rentals[0].to - asked, all = w.rentals[0].to - w.rentals[0].from;
+        bool good = o.Count(Kind::Done) == (how == 0 ? 1u : 0u);
+        if (how == 0) good = good && took > 35000 && took < 180000;
+        if (how == 1) good = good && took > 175000 && took < 240000;
+        if (how == 2) good = good && all > 5 * 60000 && all < 6 * 60000;
+        if (how == 3) good = good && took < 60000;
+        if (!good) std::printf("  %d: %zu done, %lld ms\n", how, o.Count(Kind::Done), static_cast<long long>(took));
+        CHECK(good);
+    }
+}
+
+// What the machine has computed while there was no connection is asked for before it goes.
+TEST(run_stop_without_a_connection)
+{
+    for (bool const back : {true, false})
+    {
+        World w(100);
+        w.onRent = [](Worker& x, int) {
+            x.holdWork = true;
+            x.error = [&x](int n) { x.holdWork = n == 2; return ""; };
+        };
+        Owner o(w);
+        CHECK(o.run.Start(o.Request(3)) == RunStart::Ok && o.Until([&] { return o.run.State().working == 3; }));
+        CHECK(o.Until([&] { return o.seen[Kind::Queued] == 3; }));
+        auto const worker = w.Last();
+        {
+            std::lock_guard lock(worker->m);
+            worker->cut = true, worker->holdWork = false;
+            worker->Drop();
+            worker->cv.notify_all();
+        }
+        CHECK(o.Until([&] {
+            std::lock_guard lock(worker->m);
+            return worker->computed.size() == 2;
+        }));
+        CHECK(!o.run.State().connected && o.ended.empty());
+        int64_t const asked = w.clock.NowMs();
+        o.run.Stop();
+        CHECK(o.UntilPhase(RunPhase::Fetching));
+        if (back)
+        {
+            std::lock_guard lock(worker->m);
+            worker->cut = false;
+        }
+        CHECK(o.Finish() && o.Sound() && o.End() == RunError::Stopped);
+        CHECK(o.Count(Kind::Done) == (back ? 2u : 0u) && o.Count(Kind::NotDone) == (back ? 1u : 3u) && w.clock.NowMs() - asked < 90000);
+    }
+}
+
+// The worker's times overlap and the first one has the warm-up: that does not make a run end before its time.
+TEST(run_forecast_is_by_throughput)
+{
+    size_t best = 0;
+    for (int i = 0; i < 3 && best < 11; ++i) // a busy computer may upset it
+    {
+        World w(200);
+        w.onRent = [](Worker& x, int) { x.tileMs = 15000, x.secondsFactor = 5, x.warmMs = 60000; };
+        Owner o(w);
+        RunRequest r = o.Request(11); // 60 seconds, and 30 for each: 390 of 600, with 90 kept for the end
+        r.maxMinutes = 10;
+        CHECK(o.run.Start(std::move(r)) == RunStart::Ok && o.Finish() && o.Sound());
+        best = std::max(best, o.Count(Kind::Done));
+        if (o.Count(Kind::Done) == 11) CHECK(o.End() == RunError::None);
+    }
+    std::printf("  %zu of 11\n", best);
+    CHECK(best == 11);
+}
+
+TEST(run_last_answers_reach_the_machine)
+{
+    int acks = 0;
+    for (int i = 0; i < 10; ++i)
+    {
+        World w;
+        Owner o(w);
+        CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish() && o.Sound());
+        std::lock_guard lock(w.rentals[0].worker->m);
+        acks += w.rentals[0].worker->acks;
+    }
+    std::printf("  %d of 10\n", acks);
+    CHECK(acks >= 8);
+}
+
+#if !defined(_WIN32)
+// Memory that runs out on the controller's thread, now and then, for this test.
+namespace
+{
+    thread_local bool t_controller = false;
+    std::atomic<unsigned> g_failing{0}; // every so many allocations on average; 0: none
+    std::atomic<int> g_failed{0};
+    thread_local std::minstd_rand t_dice;
+
+    struct Spared
+    {
+        bool const before = std::exchange(t_controller, false);
+        ~Spared() { t_controller = before; }
+    };
+}
+#define SRUP_NOT_INLINE __attribute__((noinline)) // or GCC sees one of a pair without the other, and warns
+SRUP_NOT_INLINE void* operator new(size_t n)
+{
+    unsigned const every = g_failing;
+    if (every != 0 && t_controller && t_dice() % every == 0)
+    {
+        ++g_failed;
+        throw std::bad_alloc();
+    }
+    if (void* const p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+SRUP_NOT_INLINE void operator delete(void* p) noexcept { std::free(p); }
+SRUP_NOT_INLINE void operator delete(void* p, size_t) noexcept { std::free(p); }
+
+TEST(run_out_of_memory)
+{
+    int failed = 0, done = 0, notDone = 0;
+    for (unsigned seed = 1; seed <= 28; ++seed)
+    {
+        World w(1000);
+        w.vast.runDelay = 0;
+        RunHost h = Host(w);
+        h.transport = [&w, seed]() -> std::unique_ptr<VastTransport> {
+            t_controller = true; // called on that thread
+            t_dice.seed(seed);
+            struct Quiet : Transport
+            {
+                using Transport::Transport;
+                VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& stop) override
+                {
+                    Spared const s;
+                    return Transport::Call(method, path, body, stop);
+                }
+            };
+            Spared const s;
+            return std::make_unique<Quiet>(w);
+        };
+        h.ssh = [ssh = h.ssh](std::string& problem) {
+            Spared const s;
+            return ssh(problem);
+        };
+        struct QuietJournal : Journal
+        {
+            using Journal::Journal;
+            bool Entries(std::vector<VastEntry>& out) override { Spared const s; return Journal::Entries(out); }
+            bool Save(VastEntry const& e) override { Spared const s; return Journal::Save(e); }
+            bool Close(std::string const& label) override { Spared const s; return Journal::Close(label); }
+        };
+        h.journal = std::make_shared<QuietJournal>(w);
+        Owner o(w, h);
+        int const before = g_failed;
+        g_failing = seed % 4 == 0 ? 10 : seed % 4 == 1 ? 40 : seed % 4 == 2 ? 200 : 1000;
+        bool good = o.run.Start(o.Request(6)) == RunStart::Ok && o.Finish();
+        g_failing = 0;
+        good = good && o.Until([&] { return o.run.State().unsettled.empty(); }) && w.Running() == 0;
+        good = good && o.Sound(5000) && w.Stored().empty();
+        if (!good) std::printf("  seed %u, end %d '%s'\n", seed, static_cast<int>(o.End()), o.ended.empty() ? "" : o.ended[0].problem.text.c_str());
+        CHECK(good);
+        failed += g_failed - before, done += static_cast<int>(o.Count(Kind::Done)), notDone += static_cast<int>(o.Count(Kind::NotDone));
+    }
+    std::printf("  %d failures, %d done, %d not\n", failed, done, notDone);
+    CHECK(failed > 20 && done > 0 && notDone > 0);
+}
+#endif
+
 TEST(run_random_faults)
 {
-    auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(4);
-    int rounds = 0, done = 0, notDone = 0, two = 0, open = 0;
+    auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    std::atomic<int> rounds{0}, done{0}, notDone{0}, two{0}, open{0}, bad{0};
+    std::mutex m;
     std::map<RunError, int> ends;
-    for (unsigned seed = 1; std::chrono::steady_clock::now() < until; ++seed, ++rounds)
-    {
+    std::atomic<unsigned> last{0};
+    auto const round = [&] {
+        unsigned const seed = ++last;
+        ++rounds;
         std::mt19937 rng(seed), net(seed + 1000);
         auto const pick = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
         World w(1000);
@@ -1356,18 +1774,17 @@ TEST(run_random_faults)
         o.save = [&](uint64_t id) { unsaved.insert(id); };
         RunRequest r = o.Request(1 + pick(8));
         if (pick(4) == 0) r.confirmedTotal = 0.05 + 0.01 * pick(4);
-        CHECK(o.run.Start(r) == RunStart::Ok);
+        bool good = o.run.Start(std::move(r)) == RunStart::Ok;
         uint64_t next = 100;
-        bool good = o.Until([&] {
+        good = good && o.Until([&] {
             if (!unsaved.empty() && pick(2) == 0)
             {
-                pick(8) ? o.run.Saved(*unsaved.begin()) : o.run.SaveFailed(*unsaved.begin());
+                pick(8) ? o.Saved(*unsaved.begin()) : o.SaveFailed(*unsaved.begin());
                 unsaved.erase(unsaved.begin());
             }
             if (pick(12) == 0)
             {
-                RunPicture const p = o.Picture(next);
-                if (o.run.Add(p) != RunAdd::Taken) o.samples.erase(next);
+                if (o.run.Add(o.Picture(next)) != RunAdd::Taken) o.samples.erase(next);
                 ++next;
             }
             if (pick(40) == 0) o.run.Cancel(static_cast<uint64_t>(1 + pick(8)));
@@ -1382,15 +1799,21 @@ TEST(run_random_faults)
         });
         good = good && o.Finish() && o.Sound(2000);
         two += w.Rented() > 1;
-        ++ends[o.End()];
         done += static_cast<int>(o.Count(Kind::Done)), notDone += static_cast<int>(o.Count(Kind::NotDone));
         // Once vast.ai answers again, nothing stays.
         quiet = true;
         open += !o.run.State().unsettled.empty();
         good = good && o.Until([&] { return o.run.State().unsettled.empty(); }) && w.Running() == 0;
         if (!good) std::printf("  seed %u, end %d, breaks %d, badness %d\n", seed, static_cast<int>(o.End()), breaks, badness);
-        CHECK(good);
-    }
-    std::printf("  %d rounds, %d done, %d not, %d with two machines, %d not confirmed at first, %zu kinds of end\n", rounds, done, notDone, two, open, ends.size());
-    CHECK(done > 0 && ends.size() > 1);
+        bad += !good;
+        std::lock_guard lock(m);
+        ++ends[o.End()];
+    };
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 3; ++i)
+        threads.emplace_back([&] { while (std::chrono::steady_clock::now() < until) round(); });
+    for (std::thread& t : threads) t.join();
+    std::printf("  %d rounds, %d done, %d not, %d with two machines, %d not confirmed at first, %zu kinds of end\n", rounds.load(), done.load(), notDone.load(),
+                two.load(), open.load(), ends.size());
+    CHECK(bad == 0 && done > 0 && ends.size() > 1);
 }

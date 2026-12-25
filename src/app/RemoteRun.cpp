@@ -29,9 +29,31 @@ namespace srup_app
         constexpr double kDestroyS = 30, kFetchS = 60;   // of the limits, kept for the end and for results on their way
         constexpr double kImageBytes = 0.22e9;       // the container image, as in Vast.cpp
         constexpr double kSshShare = 1.05;           // bytes on the line for one of the protocol
+        constexpr int kEventsAtOnce = 64;            // of the session, before the limits and Stop are looked at again
+        constexpr uint64_t kFetchBytes = 32768;      // so many received are progress of a result: more than pings and reports
+        constexpr std::chrono::milliseconds kWelcomeMs{200}; // real time: from Connected until the session has told what is done
         constexpr double kUpPerPixel = 3, kDownPerPixel = 4; // bytes of a picture and a result, to foresee their price
 
         RunProblem Problem(RunError kind, std::string text = {}) { return {kind, 0, {}, std::move(text)}; }
+
+        // Of the exception being handled.
+        RunProblem Caught() noexcept
+        {
+            RunProblem p;
+            p.kind = RunError::Internal;
+            try
+            {
+                throw;
+            }
+            catch (std::exception const& e)
+            {
+                try { p.text = e.what(); } catch (std::exception const&) {}
+            }
+            catch (...)
+            {
+            }
+            return p;
+        }
 
         RunError Map(VastError::Kind kind)
         {
@@ -210,23 +232,26 @@ namespace srup_app
             for (std::shared_ptr<Op> const& o : m_ops)
                 if (o->what == op->what) o->cancel = true;
             if (m_current && m_current->what == op->what) m_current->cancel = true;
-            return Enqueue(std::move(op));
+            return Enqueue(op);
         }
 
         uint64_t Destroy(std::vector<VastRental> const& machines)
         {
-            Lock lock(*this);
-            if (m_closing || m_run.active || machines.empty()) return 0;
             auto op = std::make_shared<Op>();
             op->what = Op::What::Destroy;
-            uint64_t const number = Enqueue(std::move(op));
-            for (VastRental const& r : machines)
+            std::vector<Debt> debts(machines.size());
+            for (size_t i = 0; i < debts.size(); ++i) debts[i].rental = machines[i], debts[i].machine = machines[i].Machine();
+            Lock lock(*this);
+            if (m_closing || m_run.active || machines.empty()) return 0;
+            m_debts.reserve(m_debts.size() + debts.size());
+            uint64_t const number = Enqueue(op);
+            for (Debt& d : debts)
             {
-                auto it = std::find_if(m_debts.begin(), m_debts.end(), [&](Debt const& d) { return d.rental && d.rental->Label() == r.Label(); });
+                auto it = std::find_if(m_debts.begin(), m_debts.end(), [&](Debt const& o) { return o.rental->Label() == d.rental->Label(); });
                 if (it == m_debts.end())
                 {
-                    it = m_debts.emplace(m_debts.end());
-                    it->number = ++m_lastDebt, it->rental = r, it->machine = r.Machine();
+                    d.number = ++m_lastDebt;
+                    it = m_debts.insert(it, std::move(d));
                 }
                 it->request = number;
             }
@@ -235,28 +260,48 @@ namespace srup_app
 
         bool DestroyAgain()
         {
-            Lock lock(*this);
-            if (m_closing || m_run.active || m_debts.empty()) return false;
-            if (m_destroying) return true;
             auto op = std::make_shared<Op>();
             op->what = Op::What::Destroy;
-            uint64_t const number = Enqueue(std::move(op));
-            for (Debt& d : m_debts) d.request = number;
+            Lock lock(*this);
+            if (m_closing || m_run.active || m_debts.empty()) return false;
+            // Another one may wait or be under way: what it is for keeps its number, and so its event.
+            if (std::none_of(m_debts.begin(), m_debts.end(), [](Debt const& d) { return d.request == 0; })) return true;
+            uint64_t const number = Enqueue(op);
+            for (Debt& d : m_debts)
+                if (d.request == 0) d.request = number;
             return true;
         }
 
-        RunStart Start(RunRequest request)
+        // Moves from `request` only for Ok.
+        RunStart Start(RunRequest& request)
         {
+            std::set<uint64_t> ids;
+            for (RunPicture const& p : request.pictures)
+                if (p.id == 0 || !ids.insert(p.id).second) return RunStart::BadRequest;
+            if (request.offers.empty() || ids.empty() || !(request.confirmedPerHour > 0) || !(request.confirmedTotal > 0)) return RunStart::BadRequest;
+            auto const op = std::make_shared<Op>();
+            op->what = Op::What::Run;
+            std::vector<RunPicture> empty; // freed, as the run before, without the lock
             Run run;
+            struct Taking
+            {
+                std::vector<RunPicture>& from;
+                Pictures& to;
+                bool taken = false;
+                ~Taking()
+                {
+                    if (taken) return;
+                    for (RunPicture& p : from)
+                        if (auto const it = to.find(p.id); it != to.end() && it->second.order != 0) Unwrap(it->second, p);
+                }
+            } taking{request.pictures, run.pictures};
             for (RunPicture& p : request.pictures)
             {
                 run.waiting.push_back(p.id);
-                Picture picture;
-                picture.order = ++run.lastOrder, picture.want = std::move(p);
-                if (run.waiting.back() == 0 || !run.pictures.emplace(run.waiting.back(), std::move(picture)).second) return RunStart::BadRequest;
+                Picture& to = run.pictures[p.id];
+                Wrap(p, to);
+                to.order = ++run.lastOrder;
             }
-            request.pictures.clear();
-            if (request.offers.empty() || run.pictures.empty() || !(request.confirmedPerHour > 0) || !(request.confirmedTotal > 0)) return RunStart::BadRequest;
             run.limit = std::min(request.confirmedTotal, request.limits.maxPerRun);
             run.minutes = std::min(request.maxMinutes, 10080);
             if (run.minutes <= 0)
@@ -265,7 +310,6 @@ namespace srup_app
                 for (VastOffer const& o : request.offers) longest = std::max(longest, o.estimate.seconds);
                 run.minutes = RunMinutes(longest);
             }
-            run.request = std::move(request);
             run.active = run.accepting = true;
 
             Lock lock(*this);
@@ -275,25 +319,33 @@ namespace srup_app
             for (std::shared_ptr<Op> const& o : m_ops) // what it would show is decided
                 if (o->what == Op::What::Search) o->cancel = true;
             if (m_current && m_current->what == Op::What::Search) m_current->cancel = true;
-            auto op = std::make_shared<Op>();
-            op->what = Op::What::Run;
-            Enqueue(std::move(op));
-            std::swap(m_run, run); // the old one is freed without the lock: `run` is older than `lock`
+            Enqueue(op);
+            taking.taken = true;
+            empty.swap(request.pictures);
+            run.request = std::move(request);
+            std::swap(m_run, run);
             Changed();
             return RunStart::Ok;
         }
 
+        // Moves from `picture` only for Taken.
         RunAdd Add(RunPicture& picture)
         {
-            Lock lock(*this);
-            if (!m_run.active || !m_run.accepting) return RunAdd::NotTaken;
-            uint64_t const id = picture.id;
-            if (id == 0 || m_run.pictures.count(id)) return RunAdd::Duplicate;
-            m_run.waiting.push_back(id);
-            Picture p;
-            p.order = ++m_run.lastOrder, p.want = std::move(picture);
-            m_run.pictures.emplace(id, std::move(p));
-            return RunAdd::Taken;
+            Pictures one;
+            Picture& p = one[picture.id];
+            Wrap(picture, p);
+            RunAdd answer = RunAdd::NotTaken;
+            try
+            {
+                answer = Take(one);
+            }
+            catch (...)
+            {
+                Unwrap(p, picture);
+                throw;
+            }
+            if (answer != RunAdd::Taken) Unwrap(p, picture);
+            return answer;
         }
 
         bool Cancel(uint64_t id)
@@ -305,16 +357,16 @@ namespace srup_app
             return true;
         }
 
-        void Answer(uint64_t id, bool saved)
+        void Answer(RunTicket const& done, bool saved)
         {
             Lock lock(*this);
-            auto const it = m_run.pictures.find(id);
-            if (it == m_run.pictures.end() || it->second.stage != Stage::Told) return;
+            auto const it = m_run.pictures.find(done.picture);
+            if (it == m_run.pictures.end() || it->second.stage != Stage::Told || it->second.ticket != done.number) return;
+            lock.trash.reserve(1);
+            m_run.commands.push_back({it->second.session, true});
             ++(saved ? m_run.finished : m_run.failed);
             m_run.answeredMs = m_clock.NowMs();
-            m_run.commands.push_back({it->second.session, true});
-            lock.trash.push_back(std::move(it->second));
-            m_run.pictures.erase(it);
+            lock.trash.push_back(m_run.pictures.extract(it));
         }
 
         void Stop(bool atOnce)
@@ -379,14 +431,25 @@ namespace srup_app
             Given, // to the session
             Told   // Done, without an answer yet
         };
+        struct Progress // with this machine
+        {
+            int64_t tilesDone = 0;
+            double up = 0, down = 0;   // the parts of its bytes that are in the traffic already
+            bool there = false;        // the machine has all of it
+            bool arriving = false;     // computed: only its result is to come
+            int64_t parts = -1;        // of the result, here
+            int64_t beganMs = -1;      // its first tile, if that was seen on this connection
+            int64_t tookMs = 0;        // from the end of the one before to its own; 0: not known
+        };
         struct Picture
         {
-            RunPicture want;
+            RunPicture want; // its `pixels` only calls the owner's: it may be copied under the lock
+            std::shared_ptr<std::function<RemotePixels()>> pixels;
             uint64_t order = 0;
             Stage stage = Stage::Waiting;
             uint64_t session = 0; // its number there
-            int64_t tilesDone = 0;
-            bool arriving = false; // computed: only its result is to come
+            Progress at;
+            uint64_t ticket = 0;
             int64_t toldMs = 0;
         };
         using Pictures = std::map<uint64_t, Picture>;
@@ -430,12 +493,17 @@ namespace srup_app
 
             std::vector<Machine> machines;
             bool open = false;                // the last of them may exist
-            std::optional<VastRental> rental; // it, if known
+            std::optional<VastRental> rental; // it, with its label at least, once one was asked for
             std::set<int64_t> tried;          // the numbers of all that were asked for
             bool connected = false;
             bool computed = false;            // a machine has worked on a picture
             bool last = false;                // no other machine may follow
-            double seconds = 0, tiles = 0;    // of the results so far
+            struct Pace
+            {
+                double seconds = 0, tiles = 0;
+            } first, pace;                    // of the results so far. The first one has the warm-up in it
+            int64_t computedMs = -1;          // the last end of a picture's tiles that was seen as it happened
+            std::chrono::steady_clock::time_point connectedAt{};
             RemoteMachine::Watchdog watchdog = RemoteMachine::Watchdog::Unknown;
         };
 
@@ -443,7 +511,7 @@ namespace srup_app
         struct Debt
         {
             uint64_t number = 0, request = 0;
-            std::optional<VastRental> rental; // nothing: only its number at vast.ai is known
+            std::optional<VastRental> rental; // always there: with its label at least
             int64_t machine = 0;
             bool ofRun = false;
             bool byList = false; // its ID is not to be trusted
@@ -471,23 +539,24 @@ namespace srup_app
             }
             Lock(Lock const&) = delete;
             Lock& operator=(Lock const&) = delete;
-            std::vector<Picture> trash;
+            std::vector<Pictures::node_type> trash;
             Impl& impl;
             std::unique_lock<std::mutex> lock;
         };
 
         // ---- with the lock held
 
-        uint64_t Enqueue(std::shared_ptr<Op> op)
+        uint64_t Enqueue(std::shared_ptr<Op> const& op)
         {
+            m_ops.push_back(op);
             op->number = ++m_lastRequest;
             m_yield = true; // a retry in the background gives way
             m_destroying = m_destroying || op->what == Op::What::Destroy;
-            m_ops.push_back(std::move(op));
             return m_lastRequest;
         }
 
-        void Push(RunEvent event)
+        // Without memory it throws, and `event` is as it was.
+        void Push(RunEvent&& event)
         {
             bool const progress = event.kind == Kind::Uploading || event.kind == Kind::Running || event.kind == Kind::Downloading;
             if (event.kind == Kind::Changed || progress)
@@ -501,19 +570,26 @@ namespace srup_app
                     return;
                 }
             }
-            m_news = m_news || m_events.empty();
-            m_events.push_back(std::move(event));
+            m_events.emplace_back();
+            m_events.back() = std::move(event);
+            m_news = m_news || m_events.size() == 1;
             m_told.notify_all();
         }
 
-        void Changed()
+        void Changed() noexcept
         {
-            RunEvent e;
-            e.kind = Kind::Changed;
-            Push(std::move(e));
+            try
+            {
+                RunEvent e;
+                e.kind = Kind::Changed;
+                Push(std::move(e));
+            }
+            catch (std::exception const&) // no memory: State() says it all the same
+            {
+            }
         }
 
-        void SetPhase(RunPhase phase, std::string detail = {}, int64_t done = 0, int64_t total = 0)
+        void SetPhase(RunPhase phase, std::string detail = {}, int64_t done = 0, int64_t total = 0) noexcept
         {
             bool const news = m_phase != phase;
             m_phase = phase, m_detail = std::move(detail), m_done = done, m_total = total;
@@ -550,28 +626,85 @@ namespace srup_app
             return {};
         }
 
-        // The last event of a picture that goes back to the owner. Returns the next one.
-        Pictures::iterator GiveBack(Lock& lock, Pictures::iterator it, RunProblem why)
+        // `one` holds a picture, wrapped: the only allocation left is that of `waiting`.
+        RunAdd Take(Pictures& one)
         {
-            RunEvent e;
-            e.kind = Kind::NotDone, e.picture = it->first, e.problem = std::move(why);
-            Push(std::move(e));
-            ++m_run.notDone;
-            if (it->second.stage == Stage::Waiting) std::erase(m_run.waiting, it->first);
-            else m_run.commands.push_back({it->second.session, false}), m_run.bySession.erase(it->second.session);
-            lock.trash.push_back(std::move(it->second));
-            return m_run.pictures.erase(it);
+            Lock lock(*this);
+            uint64_t const id = one.begin()->first;
+            if (!m_run.active || !m_run.accepting) return RunAdd::NotTaken;
+            if (id == 0 || m_run.pictures.count(id)) return RunAdd::Duplicate;
+            m_run.waiting.push_back(id);
+            one.begin()->second.order = ++m_run.lastOrder;
+            m_run.pictures.insert(one.extract(one.begin()));
+            return RunAdd::Taken;
         }
 
-        // The run takes nothing any more. All pictures go back but those whose results are here, or `arrive`.
+        // The last event of a picture that goes back to the owner. Returns the next one. Throws before anything is changed.
+        Pictures::iterator GiveBack(Lock& lock, Pictures::iterator it, RunProblem const& why)
+        {
+            bool const waits = it->second.stage == Stage::Waiting;
+            RunEvent e;
+            e.kind = Kind::NotDone, e.picture = it->first, e.problem = why;
+            lock.trash.reserve(lock.trash.size() + 1);
+            if (!waits) m_run.commands.reserve(m_run.commands.size() + 1);
+            Push(std::move(e));
+            ++m_run.notDone;
+            if (waits) std::erase(m_run.waiting, it->first);
+            else m_run.commands.push_back({it->second.session, false}), m_run.bySession.erase(it->second.session);
+            auto const next = std::next(it);
+            lock.trash.push_back(m_run.pictures.extract(it));
+            return next;
+        }
+
+        // The run takes nothing any more. All pictures go back but those whose results are here, or, with `arrive`, may still come:
+        // they are on their way, or the machine had them and has not said yet, since the connection was lost, whether they are done.
         void EndPictures(Lock& lock, RunProblem const& why, bool arrive)
         {
             m_run.accepting = false;
             m_run.waiting.clear();
+            lock.trash.reserve(m_run.pictures.size());
+            bool const told = m_run.connected && std::chrono::steady_clock::now() - m_run.connectedAt >= kWelcomeMs;
             for (auto it = m_run.pictures.begin(); it != m_run.pictures.end();)
             {
-                bool const keep = it->second.stage == Stage::Told || (arrive && it->second.stage == Stage::Given && it->second.arriving);
-                it = keep ? std::next(it) : GiveBack(lock, it, why);
+                Picture const& p = it->second;
+                bool const comes = arrive && p.stage == Stage::Given && (p.at.arriving || (p.at.there && !told));
+                it = p.stage == Stage::Told || comes ? std::next(it) : GiveBack(lock, it, why);
+            }
+        }
+
+        // ---- without the lock
+
+        // The owner's function may be costly to copy, and it does what it likes: it gets a place of its own here.
+        static void Wrap(RunPicture& from, Picture& to)
+        {
+            using Pixels = std::function<RemotePixels()>;
+            auto own = from.picture.pixels ? std::make_shared<Pixels>() : nullptr;
+            Pixels call;
+            if (own) call = [own] { return (*own)(); };
+            to.want = std::move(from); // from here on nothing throws
+            if (own) own->swap(to.want.picture.pixels), to.want.picture.pixels = std::move(call);
+            to.pixels = std::move(own);
+        }
+        static void Unwrap(Picture& from, RunPicture& to) noexcept
+        {
+            if (from.pixels) from.want.picture.pixels = std::exchange(*from.pixels, nullptr);
+            to = std::move(from.want);
+        }
+
+        // For what must be done, in memory alone: there will be some again.
+        template <typename F>
+        void Insist(F const& f) noexcept
+        {
+            for (int late = 0; late < 5; late += m_abandon ? 1 : 0)
+            {
+                try
+                {
+                    return f();
+                }
+                catch (...)
+                {
+                }
+                m_clock.Sleep(200);
             }
         }
 
@@ -579,7 +712,7 @@ namespace srup_app
         {
             RunMachine m;
             m.machine = d.machine, m.last = d.last;
-            if (d.rental) m.id = d.rental->Id(), m.label = d.rental->Label(), m.perHour = d.rental->PerHour(), m.since = d.rental->Since();
+            m.id = d.rental->Id(), m.label = d.rental->Label(), m.perHour = d.rental->PerHour(), m.since = d.rental->Since();
             return m;
         }
 
@@ -591,8 +724,9 @@ namespace srup_app
             {
                 std::shared_ptr<Op> op;
                 {
+                    std::shared_ptr<Op> old; // may hold a transport of the owner's: freed without the lock
                     Lock lock(*this);
-                    m_current.reset();
+                    old.swap(m_current);
                     m_destroying = std::any_of(m_ops.begin(), m_ops.end(), [](auto const& o) { return o->what == Op::What::Destroy; });
                     if (m_ops.empty()) SetPhase(RunPhase::Idle);
                 }
@@ -620,8 +754,12 @@ namespace srup_app
                     else if (op->what == Op::What::Destroy) Settle(kDestroyMs, op->number, m_abandon);
                     else DoLook(*op);
                 }
-                catch (...) // no memory for an event: there is nobody to tell
+                catch (...) // no memory: the retry has what is left
                 {
+                    m_retryAt = m_clock.NowMs() + kRetryPauseMs;
+                    std::lock_guard lock(m_mutex);
+                    for (Debt& d : m_debts)
+                        if (op && d.request == op->number) d.request = 0;
                 }
             }
             std::lock_guard lock(m_mutex);
@@ -663,23 +801,21 @@ namespace srup_app
                     }
                 }
             }
-            catch (std::exception const& x)
-            {
-                e.problem = Problem(RunError::Internal, x.what());
-            }
             catch (...)
             {
-                e.problem = Problem(RunError::Internal);
+                e.problem = Caught();
             }
-            Lock lock(*this);
-            Push(std::move(e));
+            Insist([&] {
+                Lock lock(*this);
+                Push(std::move(e));
+            });
         }
 
         std::shared_ptr<VastTransport> Transport() { return m_host.transport ? m_host.transport() : nullptr; }
 
         // ---- destroying: the only way for every machine
 
-        // Tries each debt, or those of the request, for `forMs`. True: none of them is left.
+        // Tries the debts of the request (0: all) for `forMs` each. True: none of them is left.
         bool Settle(int64_t forMs, uint64_t request, std::atomic<bool> const& stop, VastTransport* with = nullptr)
         {
             std::shared_ptr<VastTransport> own;
@@ -689,7 +825,8 @@ namespace srup_app
                 Debt debt;
                 {
                     Lock lock(*this);
-                    auto const it = std::find_if(m_debts.begin(), m_debts.end(), [&](Debt const& d) { return d.number > last && d.request >= request; });
+                    auto const mine = [&](Debt const& d) { return d.number > last && (request == 0 || d.request == request); };
+                    auto const it = std::find_if(m_debts.begin(), m_debts.end(), mine);
                     if (it == m_debts.end()) break;
                     debt = *it;
                     SetPhase(RunPhase::Destroying);
@@ -705,14 +842,9 @@ namespace srup_app
                         else debt.last = Problem(RunError::NoKey);
                         break;
                     }
-                    catch (std::exception const& e)
-                    {
-                        debt.last.kind = RunError::Internal;
-                        try { debt.last.text = e.what(); } catch (std::exception const&) {}
-                    }
                     catch (...)
                     {
-                        debt.last.kind = RunError::Internal;
+                        debt.last = Caught();
                     }
                     if (stop || m_clock.NowMs() - begin >= forMs) break;
                     m_clock.Sleep(1000);
@@ -722,16 +854,17 @@ namespace srup_app
                 auto const it = std::find_if(m_debts.begin(), m_debts.end(), [&](Debt const& d) { return d.number == debt.number; });
                 if (debt.ofRun && gone && !m_run.machines.empty()) m_run.machines.back().goneMs = m_clock.NowMs(), m_run.open = false;
                 // The first try for a run's machine is told by the run's Ended.
-                if (!with && (gone || request != 0))
-                {
+                auto const tell = [&](uint64_t number) {
                     RunEvent e;
-                    e.kind = Kind::Destroyed, e.request = it->request, e.machine = Describe(debt);
+                    e.kind = Kind::Destroyed, e.request = number, e.machine = Describe(debt);
                     if (!gone) e.problem = debt.last ? debt.last : Problem(RunError::RentUnclear);
                     Push(std::move(e));
-                }
-                uint64_t const next = it->request != debt.request ? it->request : 0; // asked for meanwhile
+                };
+                uint64_t const now = it->request; // asked for meanwhile, perhaps
+                if (request != 0 && (!gone || now != request)) tell(request);
+                if (gone && !with) tell(now);
                 if (gone) m_debts.erase(it);
-                else debt.request = next, debt.tried = true, *it = debt;
+                else debt.request = now == request ? 0 : now, debt.tried = true, *it = std::move(debt);
                 Changed();
             }
             m_retryAt = m_clock.NowMs() + kRetryPauseMs;
@@ -742,10 +875,11 @@ namespace srup_app
         bool TryDestroy(VastTransport& transport, Debt& debt, int64_t forMs, std::atomic<bool> const& stop)
         {
             VastClient client(transport, m_clock, *m_host.journal);
-            if (!debt.rental || debt.rental->Id() == 0 || debt.byList)
+            if (debt.rental->Id() == 0 || debt.byList)
             {
+                // Only by its label: another one of ours may be on the same physical machine, and a damaged entry has nothing else.
                 VastLeftovers const l = client.FindLeftovers(stop);
-                auto const ours = [&](VastRental const& r) { return debt.rental ? r.Label() == debt.rental->Label() : r.Machine() == debt.machine; };
+                auto const ours = [&](VastRental const& r) { return r.Label() == debt.rental->Label(); };
                 auto const running = std::find_if(l.running.begin(), l.running.end(), ours), possible = std::find_if(l.possible.begin(), l.possible.end(), ours);
                 bool const found = running != l.running.end() || possible != l.possible.end();
                 debt.last = l.error ? Map(l.error) : Problem(RunError::RentUnclear);
@@ -776,13 +910,16 @@ namespace srup_app
                 End(end);
                 confirmed = Release(nullptr);
             }
-            Lock lock(*this);
-            m_run.active = m_run.connected = false;
-            m_run.end = end;
-            RunEvent e;
-            e.kind = Kind::Ended, e.problem = std::move(end), e.confirmed = confirmed;
-            Push(std::move(e));
-            SetPhase(RunPhase::Idle);
+            Insist([&] {
+                Lock lock(*this);
+                EndPictures(lock, end, false); // those that End had no memory for
+                m_run.end = end;
+                RunEvent e;
+                e.kind = Kind::Ended, e.problem = end, e.confirmed = confirmed;
+                SetPhase(RunPhase::Idle);
+                Push(std::move(e));
+                m_run.active = m_run.connected = false;
+            });
         }
 
         // One after the other, until the run is over. True: none is left.
@@ -793,21 +930,17 @@ namespace srup_app
             bool confirmed = true;
             for (int n = 1;; ++n)
             {
+                Making making; // waits for the owner's call too, after the machine
                 std::unique_ptr<RemoteLink> link;
                 std::unique_ptr<RemoteSession> session; // before the link, and after the machine: it may wait for a call of the owner's
                 try
                 {
                     if (!transport) transport = Transport();
-                    end = transport ? RentAndWork(*transport, link, session) : Problem(RunError::NoKey);
-                }
-                catch (std::exception const& e)
-                {
-                    end.kind = RunError::Internal;
-                    try { end.text = e.what(); } catch (std::exception const&) {}
+                    end = transport ? RentAndWork(*transport, making, link, session) : Problem(RunError::NoKey);
                 }
                 catch (...)
                 {
-                    end.kind = RunError::Internal;
+                    end = Caught();
                 }
                 if (session) session->Close();
                 if (n > 1 && (end.kind == RunError::NoOffer || end.kind == RunError::OffersTaken)) end = first;
@@ -827,7 +960,7 @@ namespace srup_app
                 m_run.bySession.clear();
                 m_run.waiting.clear();
                 std::vector<std::pair<uint64_t, uint64_t>> order;
-                for (auto& [id, p] : m_run.pictures) p.stage = Stage::Waiting, p.arriving = false, p.tilesDone = 0, order.emplace_back(p.order, id);
+                for (auto& [id, p] : m_run.pictures) p.stage = Stage::Waiting, p.at = {}, order.emplace_back(p.order, id);
                 std::sort(order.begin(), order.end());
                 for (auto const& [number, id] : order) m_run.waiting.push_back(id);
             }
@@ -847,7 +980,7 @@ namespace srup_app
             return confirmed;
         }
 
-        // Nothing it does may keep the machine from being destroyed.
+        // Nothing it does may keep the machine from being destroyed: what it has no memory for is done at the very end.
         void End(RunProblem const& why) noexcept
         {
             try
@@ -921,7 +1054,7 @@ namespace srup_app
                 given = given || p.stage == Stage::Given;
                 if (p.stage == Stage::Told) oldest = std::min(oldest, p.toldMs);
             }
-            if (m_run.pictures.empty()) end = RunProblem{};
+            if (m_run.pictures.empty()) end = Problem(m_run.finished + m_run.failed > 0 ? RunError::None : RunError::Cancelled);
             else if (m_run.stop) end = Problem(RunError::Stopped);
             else if (oldest != INT64_MAX && now - std::max(oldest, m_run.answeredMs) > m_host.saveMs) end = Problem(RunError::NotSaved);
             else end = Beyond(now, kDestroyS + (given ? kFetchS : 0));
@@ -929,7 +1062,16 @@ namespace srup_app
             return end;
         }
 
-        RunProblem RentAndWork(VastTransport& transport, std::unique_ptr<RemoteLink>& link, std::unique_ptr<RemoteSession>& session)
+        struct Making // of the link, by the owner's code: it may hang
+        {
+            RunSsh ssh;
+            std::vector<VastSsh> to;
+            std::unique_ptr<RemoteLink> link;
+            std::atomic<bool> stop{false};
+            std::optional<Background> call; // the last one: it uses the others
+        };
+
+        RunProblem RentAndWork(VastTransport& transport, Making& making, std::unique_ptr<RemoteLink>& link, std::unique_ptr<RemoteSession>& session)
         {
             VastStart request;
             {
@@ -947,23 +1089,34 @@ namespace srup_app
             if (request.candidates.empty()) return Problem(RunError::NoOffer);
             if (auto const end = WantsToEnd()) return *end;
             std::string problem;
-            std::optional<RunSsh> const ssh = m_host.ssh ? m_host.ssh(problem) : std::nullopt;
+            std::optional<RunSsh> ssh = m_host.ssh ? m_host.ssh(problem) : std::nullopt;
             if (!ssh || !ssh->link) return Problem(RunError::SshKeys, problem);
-            request.sshPublicKey = ssh->publicKey;
+            making.ssh = std::move(*ssh);
+            request.sshPublicKey = making.ssh.publicKey;
             if (auto const end = WantsToEnd()) return *end;
 
             VastClient client(transport, m_clock, *m_host.journal);
             size_t const before = m_run.machines.size(); // only this thread and Start's change it
-            request.events = [&](VastEvent const& e) { OnRenting(e, before); };
+            std::atomic<bool> cancel{false};
+            bool unnoted = false, rented = false;
+            request.events = [&](VastEvent const& e) {
+                try
+                {
+                    OnRenting(e, before);
+                }
+                catch (std::exception const&) // no memory: what is not noted here must not be rented
+                {
+                    if (e.kind == VastEvent::Kind::Renting) unnoted = cancel = true;
+                }
+            };
             VastStarted started;
             std::optional<RunProblem> end;
             {
-                std::atomic<bool> cancel{false};
                 Background call(cancel, [&] {
                     started = client.Start(request, cancel, &m_abandon);
                     std::lock_guard lock(m_mutex);
-                    m_run.rental = started.rental;
-                    m_run.open = started.rental.has_value();
+                    m_run.open = rented = started.rental.has_value();
+                    m_run.rental = std::move(started.rental);
                 });
                 while (!call.Wait(kTickMs))
                     if (!end && (end = WantsToEnd())) cancel = true;
@@ -974,7 +1127,7 @@ namespace srup_app
                 if (m_run.machines.size() > before)
                 {
                     Machine& m = m_run.machines.back();
-                    if (started.rental) m.offer = started.offer;
+                    if (rented) m.offer = started.offer;
                     else if (!started.earlier.empty()) m.goneMs = m_clock.NowMs();
                     else m_run.machines.pop_back(); // refused
                 }
@@ -983,17 +1136,25 @@ namespace srup_app
                 m_run.last = m_run.last || !seen;
             }
             if (end) return *end;
+            if (unnoted) return Problem(RunError::Internal);
             if (started.error) return Map(started.error);
 
-            link = ssh->link(started.ssh);
-            if (!link) return Problem(RunError::Internal, "no connection could be prepared");
             RemoteLoad load;
             {
                 Lock lock(*this);
                 SetPhase(RunPhase::Connecting);
                 m_run.commands.clear(); // of a session before
+                m_run.watchdog = RemoteMachine::Watchdog::Unknown; // of a machine before
+                m_run.computedMs = -1;
                 load = m_run.request.load;
             }
+            making.to = std::move(started.ssh);
+            making.call.emplace(making.stop, [&making] { making.link = making.ssh.link(making.to); });
+            while (!making.call->Wait(kTickMs))
+                if (auto const why = WantsToEnd()) return *why;
+            making.call->Finish();
+            link = std::move(making.link);
+            if (!link) return Problem(RunError::Internal, "no connection could be prepared");
             session = std::make_unique<RemoteSession>(*link, load, m_host.session, &m_clock);
             return Work(client, *session);
         }
@@ -1004,12 +1165,15 @@ namespace srup_app
             Lock lock(*this);
             if (e.kind == VastEvent::Kind::Renting)
             {
-                if (m_run.machines.size() > before) m_run.machines.pop_back(); // the one before was refused
                 Machine m;
-                m.offer = e.offer, m.askedMs = m_clock.NowMs();
-                m_run.machines.push_back(std::move(m));
+                m.offer = e.offer, m.askedMs = m_clock.NowMs(), m.label = e.rental->Label();
+                std::optional<VastRental> rental = *e.rental;
                 m_run.tried.insert(e.offer.machine);
-                m_run.rental.reset();
+                m_run.machines.reserve(before + 1);
+                // Nothing throws from here on.
+                if (m_run.machines.size() > before) m_run.machines.pop_back(); // the one before was refused
+                m_run.machines.push_back(std::move(m));
+                m_run.rental = std::move(rental);
                 m_run.open = true;
                 SetPhase(RunPhase::Renting);
                 return;
@@ -1033,9 +1197,34 @@ namespace srup_app
         // From the connection until nothing more is wanted of the machine.
         RunProblem Work(VastClient& client, RemoteSession& session)
         {
-            std::optional<RunProblem> end;
-            int64_t fetchUntil = 0;
+            RunProblem end = Watch(client, session);
+            // The last answers too. What is closed at once sends nothing any more.
+            if (HandOver(session)) std::this_thread::sleep_for(std::chrono::milliseconds(kTickMs));
+            return end;
+        }
+
+        // Tells the session what was answered and cancelled. True: an answer was among it.
+        bool HandOver(RemoteSession& session)
+        {
+            std::vector<Command> commands;
+            {
+                std::lock_guard lock(m_mutex);
+                commands.swap(m_run.commands);
+            }
+            for (Command const& c : commands) c.stored ? session.Stored(c.session) : session.Cancel(c.session);
+            return std::any_of(commands.begin(), commands.end(), [](Command const& c) { return c.stored; });
+        }
+
+        RunProblem Watch(VastClient& client, RemoteSession& session)
+        {
+            RemoteEvent event;
+            bool held = false; // there was no memory for it yet
             int silent = 0;
+
+            // Once it ends: results on their way are waited for until the first of these.
+            std::optional<RunProblem> end;
+            int64_t pause = 0, fetchUntil = 0, fetchMost = INT64_MAX;
+            uint64_t counted = 0; // of the bytes received
 
             // While there is no connection: is the machine still there?
             std::optional<int64_t> checkAt;
@@ -1046,29 +1235,32 @@ namespace srup_app
 
             for (;;)
             {
-                std::vector<Command> commands;
-                {
-                    std::lock_guard lock(m_mutex);
-                    commands.swap(m_run.commands);
-                }
-                for (Command const& c : commands) c.stored ? session.Stored(c.session) : session.Cancel(c.session);
-
-                RemoteEvent event;
+                HandOver(session);
                 auto const asked = std::chrono::steady_clock::now();
-                bool more = session.Next(event, kTickMs);
+                bool more = held || session.Next(event, kTickMs), arrived = false;
                 // At once and with nothing: the session is over, and could not even say so.
                 silent = !more && std::chrono::steady_clock::now() - asked < std::chrono::milliseconds(kTickMs / 2) ? silent + 1 : 0;
                 if (silent >= 3) return end ? *end : Problem(RunError::Internal, "the session ended without a word");
-                for (; more; more = session.Next(event, 0))
+                for (int n = 1; more; more = n++ < kEventsAtOnce && session.Next(event, 0))
                 {
                     if (event.kind == RemoteEvent::Kind::Ended)
                     {
                         CountTraffic(session);
                         return end ? *end : RunProblem{Map(event.end), 0, event.code, event.text};
                     }
-                    OnSession(event);
+                    held = true;
+                    try
+                    {
+                        arrived = OnSession(event) || arrived;
+                    }
+                    catch (std::bad_alloc const&)
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(kTickMs));
+                        break;
+                    }
+                    held = false;
                 }
-                CountTraffic(session);
+                uint64_t const received = CountTraffic(session);
 
                 if (!end)
                 {
@@ -1076,18 +1268,20 @@ namespace srup_app
                     if (!end) end = Feed(session);
                     if (end)
                     {
-                        Lock lock(*this);
-                        EndPictures(lock, *end, !m_run.atOnce);
-                        fetchUntil = m_clock.NowMs() + (end->kind == RunError::Stopped ? 1 : 2) * m_host.stopFetchMs;
-                        if (end->kind != RunError::None) SetPhase(RunPhase::Fetching);
+                        pause = (end->kind == RunError::Stopped ? 1 : 2) * m_host.stopFetchMs;
+                        fetchUntil = m_clock.NowMs() + pause;
+                        counted = received;
                     }
                 }
                 if (end)
                 {
-                    std::lock_guard lock(m_mutex);
-                    bool const arriving = std::any_of(m_run.pictures.begin(), m_run.pictures.end(), [](auto const& p) { return p.second.stage == Stage::Given; });
+                    Lock lock(*this);
                     int64_t const now = m_clock.NowMs();
-                    if (!arriving || m_run.atOnce || now >= fetchUntil || Beyond(now, kDestroyS)) return *end;
+                    if (m_run.stop) fetchMost = std::min(fetchMost, now + m_host.stopFetchMostMs);
+                    if (arrived || received - counted >= kFetchBytes) fetchUntil = now + pause, counted = received;
+                    EndPictures(lock, *end, !m_run.atOnce && now < std::min(fetchUntil, fetchMost) && !Beyond(now, kDestroyS));
+                    if (std::none_of(m_run.pictures.begin(), m_run.pictures.end(), [](auto const& p) { return p.second.stage == Stage::Given; })) return *end;
+                    SetPhase(RunPhase::Fetching);
                     continue;
                 }
 
@@ -1122,10 +1316,12 @@ namespace srup_app
             }
         }
 
-        void CountTraffic(RemoteSession const& session)
+        uint64_t CountTraffic(RemoteSession const& session) // received so far
         {
+            RemoteTraffic const t = session.Traffic();
             std::lock_guard lock(m_mutex);
-            m_run.machines.back().traffic = session.Traffic();
+            m_run.machines.back().traffic = t;
+            return t.received;
         }
 
         // Gives the session as many pictures as it works on at a time, so that one is begun only when it can be finished.
@@ -1133,14 +1329,16 @@ namespace srup_app
         {
             Lock lock(*this);
             Machine const& machine = m_run.machines.back();
-            double const perTile = m_run.tiles > 0 ? m_run.seconds / m_run.tiles : machine.offer.estimate.tileSeconds;
+            Run::Pace const& pace = m_run.pace.tiles > 0 ? m_run.pace : m_run.first;
+            double const perTile = pace.tiles > 0 ? pace.seconds / pace.tiles : machine.offer.estimate.tileSeconds;
             size_t held = 0, given = 0;
             double seconds = 0, in = 0, out = 0;
             auto const count = [&](Picture const& p) {
                 RemotePicture const& w = p.want.picture;
                 double const pixels = static_cast<double>(w.width) * w.height;
-                if (!p.arriving) seconds += static_cast<double>(std::max<int64_t>(p.want.tiles - p.tilesDone, 0)) * perTile, in += kUpPerPixel * pixels;
-                out += kDownPerPixel * pixels * w.scale * w.scale;
+                if (!p.at.arriving) seconds += static_cast<double>(std::max<int64_t>(p.want.tiles - p.at.tilesDone, 0)) * perTile;
+                in += kUpPerPixel * pixels * (1 - p.at.up);
+                out += kDownPerPixel * pixels * w.scale * w.scale * (1 - p.at.down);
             };
             for (auto const& [id, p] : m_run.pictures)
             {
@@ -1168,7 +1366,19 @@ namespace srup_app
             return {};
         }
 
-        void OnSession(RemoteEvent& event)
+        // Its tiles are done. Pictures overlap on the machine, so what one takes is the time since the end of the one before, if both
+        // ends were seen as they happened and not told after a reconnect.
+        void Computed(Progress& p)
+        {
+            int64_t const now = m_clock.NowMs();
+            bool const seen = p.beganMs >= 0;
+            if (seen && m_run.computedMs >= 0) p.tookMs = now - m_run.computedMs;
+            m_run.computedMs = seen ? now : -1;
+            p.arriving = true;
+        }
+
+        // True: a piece of a result has arrived. Without memory it throws, and the event can be told again.
+        bool OnSession(RemoteEvent& event)
         {
             using K = RemoteEvent::Kind;
             Lock lock(*this);
@@ -1177,20 +1387,24 @@ namespace srup_app
             switch (event.kind)
             {
             case K::Connected:
-                m_run.connected = machine.loads = true;
-                if (m_phase == RunPhase::Connecting) SetPhase(RunPhase::Loading);
-                else Changed();
-                if (std::exchange(m_run.watchdog, event.machine.watchdog) != event.machine.watchdog &&
-                    (m_run.watchdog == RemoteMachine::Watchdog::NoKey || m_run.watchdog == RemoteMachine::Watchdog::Failing))
+                if (event.machine.watchdog != m_run.watchdog &&
+                    (event.machine.watchdog == RemoteMachine::Watchdog::NoKey || event.machine.watchdog == RemoteMachine::Watchdog::Failing))
                 {
-                    e.kind = Kind::Watchdog, e.watchdog = m_run.watchdog;
+                    e.kind = Kind::Watchdog, e.watchdog = event.machine.watchdog;
                     Push(std::move(e));
                 }
-                return;
+                m_run.watchdog = event.machine.watchdog;
+                m_run.connected = machine.loads = true;
+                m_run.connectedAt = std::chrono::steady_clock::now();
+                if (m_phase == RunPhase::Connecting) SetPhase(RunPhase::Loading);
+                else Changed();
+                return false;
             case K::Lost:
                 m_run.connected = false;
+                m_run.computedMs = -1;
+                for (auto& [id, p] : m_run.pictures) p.at.beganMs = -1;
                 Changed();
-                return;
+                return false;
             case K::Loading:
                 if (event.stage == "download")
                 {
@@ -1199,45 +1413,83 @@ namespace srup_app
                     f.done = event.done, f.total = event.total;
                 }
                 if (m_phase != RunPhase::Fetching) SetPhase(RunPhase::Loading, event.stage + " " + event.file, event.done, event.total);
-                return;
+                return false;
             case K::Loaded:
                 if (m_phase != RunPhase::Fetching) SetPhase(RunPhase::Working);
-                return;
+                return false;
             default: break;
             }
 
             auto const known = m_run.bySession.find(event.picture);
-            if (known == m_run.bySession.end()) return; // given back meanwhile, and Cancel is on its way
+            if (known == m_run.bySession.end()) return false; // given back meanwhile, and Cancel is on its way
             auto const it = m_run.pictures.find(known->second);
             Picture& p = it->second;
+            Progress& at = p.at;
+            double const part = event.total > 0 ? static_cast<double>(std::clamp<int64_t>(event.done, 0, event.total)) / static_cast<double>(event.total) : 0;
+            bool arrived = false;
             e.picture = it->first, e.done = event.done, e.total = event.total, e.bytes = event.bytes;
             switch (event.kind)
             {
-            case K::Uploading: e.kind = Kind::Uploading, p.arriving = false, p.tilesDone = 0; break;
-            case K::Queued: e.kind = Kind::Queued, p.arriving = false, p.tilesDone = 0; break;
+            case K::Uploading:
+                e.kind = Kind::Uploading;
+                at = {}, at.up = part, at.there = part >= 1;
+                break;
+            case K::Queued:
+                e.kind = Kind::Queued;
+                at = {}, at.up = 1, at.there = true;
+                break;
             case K::Running:
                 e.kind = Kind::Running;
-                p.tilesDone = event.done, p.arriving = event.total > 0 && event.done >= event.total;
+                at.tilesDone = event.done, at.up = 1, at.there = true;
+                if (event.done == 0) at.beganMs = m_clock.NowMs();
+                if (part < 1) at.arriving = false;
+                else if (!at.arriving) Computed(at);
                 m_run.computed = m_run.computed || event.done > 0;
                 break;
-            case K::Downloading: e.kind = Kind::Downloading, p.arriving = m_run.computed = true; break;
+            case K::Downloading:
+                e.kind = Kind::Downloading;
+                if (!at.arriving) Computed(at);
+                arrived = event.done > at.parts;
+                at.up = 1, at.there = m_run.computed = true;
+                at.down = std::max(at.down, part), at.parts = std::max(at.parts, event.done);
+                break;
             case K::Done:
-                e.kind = Kind::Done, e.result = std::move(event.result);
-                p.stage = Stage::Told, p.toldMs = m_clock.NowMs();
-                if (p.want.tiles > 0) m_run.seconds += e.result.seconds, m_run.tiles += static_cast<double>(p.want.tiles);
+            {
+                e.kind = Kind::Done, e.ticket = {it->first, ++m_lastTicket};
+                double seconds = event.result.seconds;
+                e.result = std::move(event.result);
+                try
+                {
+                    Push(std::move(e));
+                }
+                catch (...)
+                {
+                    event.result = std::move(e.result);
+                    throw;
+                }
+                p.stage = Stage::Told, p.toldMs = m_clock.NowMs(), p.ticket = m_lastTicket;
+                if (at.tookMs > 0) seconds = std::min(seconds, static_cast<double>(at.tookMs) / 1000);
+                if (p.want.tiles > 0 && seconds > 0)
+                {
+                    Run::Pace& pace = m_run.first.tiles > 0 ? m_run.pace : m_run.first;
+                    pace.seconds += seconds, pace.tiles += static_cast<double>(p.want.tiles);
+                }
                 m_run.computed = true;
                 m_run.bySession.erase(known);
-                break;
+                return true;
+            }
             case K::Failed:
                 e.kind = Kind::Failed, e.problem = {Map(event.failure), 0, event.code, event.text};
+                lock.trash.reserve(1);
+                Push(std::move(e));
                 ++m_run.failed;
                 m_run.bySession.erase(known);
-                lock.trash.push_back(std::move(p));
-                m_run.pictures.erase(it);
-                break;
-            default: return;
+                lock.trash.push_back(m_run.pictures.extract(it));
+                return false;
+            default: return false;
             }
             Push(std::move(e));
+            return arrived;
         }
 
         RunHost const m_host;
@@ -1252,7 +1504,7 @@ namespace srup_app
         std::shared_ptr<Op> m_current;
         bool m_destroying = false; // a Destroy waits or is under way
         bool m_finished = false, m_news = false;
-        uint64_t m_lastRequest = 0, m_lastDebt = 0;
+        uint64_t m_lastRequest = 0, m_lastDebt = 0, m_lastTicket = 0;
         std::deque<RunEvent> m_events;
         std::vector<Debt> m_debts;
         Run m_run;
@@ -1288,11 +1540,11 @@ namespace srup_app
     }
     uint64_t RemoteRun::Destroy(std::vector<VastRental> machines) { return m_impl->Destroy(machines); }
     bool RemoteRun::DestroyAgain() { return m_impl->DestroyAgain(); }
-    RunStart RemoteRun::Start(RunRequest request) { return m_impl->Start(std::move(request)); }
-    RunAdd RemoteRun::Add(RunPicture picture) { return m_impl->Add(picture); }
+    RunStart RemoteRun::Start(RunRequest&& request) { return m_impl->Start(request); }
+    RunAdd RemoteRun::Add(RunPicture&& picture) { return m_impl->Add(picture); }
     bool RemoteRun::Cancel(uint64_t picture) { return m_impl->Cancel(picture); }
-    void RemoteRun::Saved(uint64_t picture) { m_impl->Answer(picture, true); }
-    void RemoteRun::SaveFailed(uint64_t picture) { m_impl->Answer(picture, false); }
+    void RemoteRun::Saved(RunTicket done) { m_impl->Answer(done, true); }
+    void RemoteRun::SaveFailed(RunTicket done) { m_impl->Answer(done, false); }
     void RemoteRun::Stop(bool atOnce) { m_impl->Stop(atOnce); }
     RunState RemoteRun::State() const { return m_impl->State(); }
     bool RemoteRun::Next(RunEvent& event, int64_t waitMs) { return m_impl->Next(event, waitMs); }

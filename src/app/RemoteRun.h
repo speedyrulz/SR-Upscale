@@ -8,7 +8,8 @@
 //   - Every picture that was taken gets exactly one last event: Done, Failed or NotDone. A result that has arrived is told.
 //
 // Threads: every function may be called from any thread, the user interface's above all, and returns at once, except
-// Shutdown and the destructor. All waiting is done on threads of the controller. Nothing here is a text for the user:
+// Shutdown and the destructor. Those two must not be called from `notify` or another callback: they wait for them. No callback
+// is called, copied or freed with a lock held. All waiting is done on threads of the controller. Nothing here is a text for the user:
 // RunProblem has the kind, and technical words for a detail line. Keys are not seen here at all.
 #pragma once
 
@@ -32,7 +33,7 @@ namespace srup_app
     {
         None,
         // of the controller
-        Cancelled, // a search or a picture, on request
+        Cancelled, // a search or a picture, on request; a run of which all pictures were
         Stopped,   // the run, by Stop or Shutdown
         CostLimit, // the rest does not fit into the confirmed total
         TimeLimit, // or into the machine's time
@@ -68,7 +69,8 @@ namespace srup_app
     struct RunSsh
     {
         std::string publicKey;
-        // The connection to the machine with these addresses. It may outlive this struct and must keep the pair itself.
+        // The connection to the machine with these addresses. It may outlive this struct and must keep the pair itself. Called
+        // on a thread of its own: while it does not return, the machine is watched and destroyed all the same.
         std::function<std::unique_ptr<RemoteLink>(std::vector<VastSsh> const& addresses)> link;
     };
 
@@ -81,11 +83,13 @@ namespace srup_app
         std::shared_ptr<VastJournal> journal; // nothing else may use it
         VastClock* clock = nullptr;           // null: the system's. Read from several threads; must outlive the controller
         // An event waits after there was none: take them until Next returns false. Called from any thread, also from within the
-        // functions below, without a lock. It must not wait for anything.
+        // functions below and until the destructor has returned: what it uses must live that long. It must not wait for anything.
         std::function<void()> notify;
         RemoteOptions session;
         int64_t saveMs = 10 * 60000; // for the owner's answer to a Done, since its last answer
-        int64_t stopFetchMs = 30000; // after Stop, for results on their way. After a limit it is twice as long
+        // After Stop, for results on their way: so long without a piece of one, and in all. After a limit the first is twice as
+        // long, and the limit itself, less what the end takes, is the other.
+        int64_t stopFetchMs = 30000, stopFetchMostMs = 3 * 60000;
     };
 
     struct RunPicture
@@ -142,7 +146,7 @@ namespace srup_app
         std::string detail;
         int64_t done = 0, total = 0;
         // Of the run, or of the last one.
-        VastOffer offer;        // with the machine's real price
+        VastOffer offer;        // with the machine's own price if that is higher
         int64_t machineId = 0;  // 0: none, or not known
         std::string label;
         bool connected = false;
@@ -152,9 +156,21 @@ namespace srup_app
         double limit = 0;
         int machines = 0;       // asked for
         size_t waiting = 0, working = 0, unsaved = 0, finished = 0, failed = 0, notDone = 0; // pictures
-        RunProblem end;         // why it ended; None: everything is done
+        RunProblem end;         // why it ended, as in Ended
         // Machines that should be gone and are not confirmed to be. They may cost money.
         std::vector<RunMachine> unsettled;
+    };
+
+    // Names one Done, of one run: only the controller makes them.
+    class RunTicket
+    {
+    public:
+        RunTicket() = default; // of nothing
+
+    private:
+        friend class RemoteRun;
+        RunTicket(uint64_t p, uint64_t n) : picture(p), number(n) {}
+        uint64_t picture = 0, number = 0;
     };
 
     struct RunEvent
@@ -174,12 +190,13 @@ namespace srup_app
             Queued,
             Running,    // `done` of `total` tiles
             Downloading,
-            Done,       // `result`. Answer with Saved or SaveFailed
+            Done,       // `result`. Answer with Saved or SaveFailed, and `ticket`
             Failed,     // `problem`
             NotDone,    // it goes back to waiting; `problem`: why the run ended, or Cancelled
             // Of the run
             Watchdog,   // `watchdog`: the machine cannot destroy itself; that is up to this application alone
-            // The last one of a run, and no `pixels` is called after it: `problem` (None: everything is done), `confirmed`
+            // The last one of a run, and no `pixels` is called after it: `problem`, `confirmed`. None: every picture is done or
+            // has failed, but for those that were cancelled; Cancelled: they all were
             Ended
         };
         Kind kind = Kind::None;
@@ -187,6 +204,7 @@ namespace srup_app
         uint64_t picture = 0;
         int64_t done = 0, total = 0, bytes = 0;
         RemoteResult result;
+        RunTicket ticket;
         RunProblem problem;
         VastAccount account;
         VastLeftovers leftovers;
@@ -209,7 +227,7 @@ namespace srup_app
     enum class RunAdd
     {
         Taken,     // the run has it, and it will have its last event
-        NotTaken,  // there is no run, or it is ending: the picture is the caller's as before
+        NotTaken,  // there is no run, or it is ending. In the second case Start still says Busy: keep the picture until Ended
         Duplicate  // the run has one with this id, or it is 0
     };
 
@@ -220,7 +238,7 @@ namespace srup_app
     public:
         explicit RemoteRun(RunHost host);
         // Shutdown, and then waits for the threads: together at most about 20 seconds, if the connection keeps its promise to
-        // stop when told, and no call of `pixels`, `transport` or `ssh` takes longer.
+        // stop when told, and no call of `pixels`, `transport`, `ssh` or `link` takes longer.
         ~RemoteRun();
         RemoteRun(RemoteRun const&) = delete;
         RemoteRun& operator=(RemoteRun const&) = delete;
@@ -230,21 +248,27 @@ namespace srup_app
         uint64_t TestKey(std::shared_ptr<VastTransport> with = {}); // `with`: for a key that is not the host's yet
         uint64_t FindLeftovers();                                   // for the application's start, and after OpenRental
         uint64_t Search(VastNeeds needs, VastLimits limits);
-        // Machines of a Leftovers event that the user wants gone, running or possible. One event for each; never replaced.
+        // Machines of a Leftovers event that the user wants gone, running or possible. One event for each; never replaced,
+        // but a machine asked for twice is answered with the later number only, if it was not dealt with before.
         uint64_t Destroy(std::vector<VastRental> machines);
-        // The unsettled ones again, now and for longer. False: there are none.
+        // The unsettled ones again, now and for longer, each with its event. Those that a Destroy is to try yet, or tries, are
+        // left to it. False: there are none.
         bool DestroyAgain();
 
         // Rents and works. A second machine is tried when the first does not work, nothing was computed, and it is confirmed gone.
-        RunStart Start(RunRequest request);
-        RunAdd Add(RunPicture picture);
+        // What is not taken stays as it was: only Ok moves from `request`, and only Taken from `picture`.
+        RunStart Start(RunRequest&& request);
+        RunAdd Add(RunPicture&& picture);
         // False: the run does not have it any more, or its result is here already and Done comes, or has come.
         bool Cancel(uint64_t picture);
-        // The answer to Done, either is final. When all pictures are done and answered, the machine is destroyed.
-        void Saved(uint64_t picture);
-        void SaveFailed(uint64_t picture);
-        // Ends the run and destroys the machine. Results on their way are waited for a little, unless `atOnce`, which may also
-        // follow later. A run that is trying to destroy its machine goes on with that.
+        // The answer to Done, either is final: SaveFailed gives the result up for good, on the machine too. When all pictures are
+        // done and answered, the machine is destroyed. After Ended an answer is not needed: it only moves the picture from
+        // `unsaved` to `finished` or `failed` in State. Once the next run has begun, those of the one before do nothing.
+        void Saved(RunTicket done);
+        void SaveFailed(RunTicket done);
+        // Ends the run and destroys the machine. Results on their way are waited for as RunHost says, unless `atOnce`, which may
+        // also follow later. Without a connection it may come back in that time: the machine then tells what it has done.
+        // A run that is trying to destroy its machine goes on with that.
         void Stop(bool atOnce = false);
 
         RunState State() const;

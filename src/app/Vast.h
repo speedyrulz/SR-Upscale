@@ -287,7 +287,7 @@ namespace srup_app
     {
         enum class Kind
         {
-            Renting,      // asks for `offer`
+            Renting,      // asks for `offer` next. `rental` has the label that the machine will have, and no ID
             Rented,       // `rental` costs money, since `time`
             Waiting,      // `text`: vast.ai's status of the machine
             Destroying,   // `rental`
@@ -332,7 +332,7 @@ namespace srup_app
         VastError error;
         // Without an error: the machine. With one: a machine that may still be running, or nothing when none is.
         std::optional<VastRental> rental;
-        VastOffer offer;
+        VastOffer offer; // `perHour`: as offered, or what the machine says if that is more
         std::vector<VastSsh> ssh; // how to reach it, the direct way first
         // The machines of this call that are gone again, and how long each cost money: they count for the run's limit.
         struct Earlier

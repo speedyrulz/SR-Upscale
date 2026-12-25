@@ -620,6 +620,13 @@ TEST(vast_start_checks_what_it_got)
     Bench b; // a rounding difference
     b.vast.rented = [](Machine& m) { m.price = 0.2004; };
     CHECK(!b.Go().error);
+    for (double const price : {0.0, -0.1, 0.05, 0.15}) // the limits on cost count with it: never less than was offered
+    {
+        Bench p;
+        p.vast.rented = [&](Machine& m) { m.price = price; };
+        VastStarted const s = p.Go();
+        CHECK(!s.error && s.offer.perHour == std::max(p.start.candidates[0].perHour, price));
+    }
 
     // The ID in the answer is another machine: it is left alone, and the label stays noted.
     Bench c;
@@ -1293,11 +1300,17 @@ TEST(vast_start_tells_what_it_does)
     };
     std::vector<Event> seen;
     int64_t since = 0;
+    std::string label;
     b.start.events = [&](VastEvent const& e) {
         if (e.kind != Event::Waiting || seen.empty() || seen.back() != Event::Waiting) seen.push_back(e.kind);
+        if (e.kind == Event::Renting)
+        {
+            CHECK(e.rental && e.rental->Id() == 0 && e.rental->Machine() == e.offer.machine);
+            if (e.rental) label = e.rental->Label();
+        }
         if (e.kind == Event::Rented)
         {
-            CHECK(e.rental && e.rental->Id() != 0 && e.offer.machine == e.rental->Machine() && e.time == e.rental->Since());
+            CHECK(e.rental && e.rental->Id() != 0 && e.rental->Label() == label && e.offer.machine == e.rental->Machine() && e.time == e.rental->Since());
             since = e.time;
         }
         if (e.kind == Event::Waiting) CHECK(!e.text.empty());
