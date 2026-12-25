@@ -399,7 +399,7 @@ project repositories or installation directories.
 
 ## libwebp
 
-Source: https://github.com/webmproject/libwebp (submodule `third_party/libwebp`, release v1.6.0). Used to write lossless WebP results; built from the submodule unmodified and linked statically into the engine (`srupengine.dll` and `srupscale-cli.exe`).
+Source: https://github.com/webmproject/libwebp (submodule `third_party/libwebp`, release v1.6.0). Used to write lossless WebP results, and by the application to pack pictures for a rented machine; built from the submodule unmodified and linked statically into the engine (`srupengine.dll` and `srupscale-cli.exe`) and the application (`SRUpscale.App.exe`).
 
 ```
 Copyright (c) 2010, Google Inc. All rights reserved.

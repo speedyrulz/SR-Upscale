@@ -89,6 +89,7 @@
     <IntDir>$(MSBuildThisFileDirectory)..\..\build\app\obj\$(Configuration)\</IntDir>
     <GeneratedFilesDir>$(IntDir)Generated Files\</GeneratedFilesDir>
     <XamlGeneratedOutputPath>$(GeneratedFilesDir)</XamlGeneratedOutputPath>
+    <SrupWebpDir>$(MSBuildThisFileDirectory)..\..\third_party\libwebp\</SrupWebpDir>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -194,6 +195,9 @@
     <ClInclude Include="ModelPage.h" />
     <ClInclude Include="Vast.h" />
     <ClInclude Include="VastWin.h" />
+    <ClInclude Include="RemoteLink.h" />
+    <ClInclude Include="RemoteSession.h" />
+    <ClInclude Include="SshLink.h" />
     <ClInclude Include="ModelsHost.h" />
     <ClInclude Include="QueueRow.h"><DependentUpon>QueueRow.idl</DependentUpon></ClInclude>
   </ItemGroup>
@@ -235,6 +239,25 @@
     <ClCompile Include="ModelPage.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Vast.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="VastWin.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RemoteSession.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="SshLink.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <!-- The worker protocol, shared with src\worker, and the engine's SHA-256. -->
+    <ClCompile Include="..\worker\wire_json.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\worker\wire_frame.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\worker\wire_parts.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalIncludeDirectories>$(SrupWebpDir)src;$(MSBuildThisFileDirectory)..\engine;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClCompile Include="..\engine\hash.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <!-- libwebp for the parts of pictures on their way: its encoder and decoder, which are one library upstream too. The
+         compiler builds the SSE and AVX files without switches, and libwebp looks at the processor before it uses them; the
+         files for other processors are left out. The code is not ours, so its warnings are off. -->
+    <ClCompile Include="$(SrupWebpDir)src\dec\*.c;$(SrupWebpDir)src\dsp\*.c;$(SrupWebpDir)src\enc\*.c;$(SrupWebpDir)src\utils\*.c;$(SrupWebpDir)sharpyuv\*.c" Exclude="$(SrupWebpDir)src\dsp\*_neon.c;$(SrupWebpDir)src\dsp\*_msa.c;$(SrupWebpDir)src\dsp\*_mips32.c;$(SrupWebpDir)src\dsp\*_mips_dsp_r2.c;$(SrupWebpDir)sharpyuv\*_neon.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <TreatWarningAsError>false</TreatWarningAsError>
+      <AdditionalIncludeDirectories>$(SrupWebpDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
     <ClCompile Include="..\engine\json.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SettingsDialog.xaml.cpp"><DependentUpon>SettingsDialog.xaml</DependentUpon></ClCompile>
     <ClCompile Include="AppContext.cpp" />
@@ -350,6 +373,9 @@
     </ItemGroup>
     <Copy SourceFiles="@(SrupFFmpegFile)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <Copy Condition="Exists('$(SrupFFmpegBinDir)..\LICENSE.txt')" SourceFiles="$(SrupFFmpegBinDir)..\LICENSE.txt" DestinationFiles="$(OutDir)licenses\FFmpeg-LICENSE.txt" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="SrupCheckWebp" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(SrupWebpDir)src\webp\encode.h')" Text="libwebp not found. Run: git submodule update --init third_party/libwebp" />
   </Target>
   <Target Name="SrupReportVideoModule" BeforeTargets="ClCompile">
     <Message Importance="high" Condition="'$(SrupHaveVideoModule)' != 'true'" Text="SRUpscale: no video module in $(SrupVideoBuildDir) or no FFmpeg in $(SrupFFmpegBinDir); run build.cmd. Video items will use the test backend." />

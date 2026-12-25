@@ -12,6 +12,10 @@ on:
       - 'include/**'
       - 'src/engine/json.cpp' # compiled into the application
       - 'src/engine/json.h'
+      - 'src/engine/hash.cpp' # these, too: the worker protocol
+      - 'src/engine/hash.h'
+      - 'src/worker/wire_*'
+      - 'third_party/libwebp'
       - 'assets/**'
       - '.github/workflows/app.yml'
   push:
@@ -22,6 +26,10 @@ on:
       - 'include/**'
       - 'src/engine/json.cpp' # compiled into the application
       - 'src/engine/json.h'
+      - 'src/engine/hash.cpp' # these, too: the worker protocol
+      - 'src/engine/hash.h'
+      - 'src/worker/wire_*'
+      - 'third_party/libwebp'
       - 'assets/**'
       - '.github/workflows/app.yml'
   workflow_dispatch:
@@ -44,6 +52,9 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Check out libwebp # the only submodule the application compiles; the others are large
+        run: git submodule update --init --depth 1 third_party/libwebp
 
       - name: Build the desktop application and its launcher
         shell: cmd
