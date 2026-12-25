@@ -993,7 +993,7 @@ namespace srup_app
             std::string const body = "{\"image\":" + Quoted(request.image) + ",\"disk\":" + std::to_string(offer.diskGb) +
                                      ",\"runtype\":\"ssh_direct\",\"onstart\":" + Quoted(script) + ",\"label\":" + Quoted(asked.Label()) +
                                      ",\"target_state\":\"running\",\"cancel_unavail\":true}";
-            Tell(request, {VastEvent::Kind::Renting, offer});
+            Tell(request, {VastEvent::Kind::Renting, offer, &asked});
             VastReply r;
             bool sent = false;
             for (int64_t pause = kPollMs;; pause *= 2)
@@ -1131,7 +1131,7 @@ namespace srup_app
             }
             Tell(request, {VastEvent::Kind::Waiting, offer, &rental, m_clock.UnixSeconds(), i.message.empty() ? i.status : i.message});
             if (!i.label) continue;
-            if (i.perHour) offer.perHour = *i.perHour; // what it really costs
+            if (i.perHour) offer.perHour = std::max(offer.perHour, *i.perHour); // the cost limit counts with it: never less than offered
             if (i.machine != 0 && i.machine != rental.Machine()) return Failed(Kind::WrongMachine, "machine");
             if (i.perHour && !(*i.perHour <= highest)) return Failed(Kind::PriceChanged, Number(*i.perHour));
             bool const runs = i.status == "running";
