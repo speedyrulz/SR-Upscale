@@ -25,6 +25,15 @@ if not defined MSBUILD (
     exit /b 1
 )
 
+if not exist "%APPDIR%..\..\third_party\libwebp\src\webp\encode.h" (
+    echo Fetching libwebp...
+    git -C "%APPDIR%..\.." submodule update --init third_party/libwebp
+    if errorlevel 1 (
+        echo libwebp is missing. In the repository, run: git submodule update --init third_party/libwebp
+        exit /b 1
+    )
+)
+
 echo Restoring NuGet packages...
 "%MSBUILD%" "%APPDIR%SRUpscale.vcxproj" -t:restore -p:RestorePackagesConfig=true -p:Configuration=%CONFIG% -p:Platform=x64 -nologo -v:m
 if errorlevel 1 exit /b 1

@@ -11,7 +11,7 @@
 cmake_minimum_required(VERSION 3.26)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(srup_unit LANGUAGES CXX)
+    project(srup_unit LANGUAGES C CXX) # C: libwebp
     set(CMAKE_CXX_STANDARD 20)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -19,6 +19,10 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 
 set(SRUP_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+if(NOT TARGET webp) # the main build has it already
+    set(SRUP_THIRD_PARTY ${SRUP_ROOT}/third_party)
+    include(${SRUP_ROOT}/cmake/libwebp.cmake)
+endif()
 
 file(GLOB SRUP_CPU_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test_cpu_*.cpp)
 add_executable(srup_unit_cpu
@@ -29,6 +33,11 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/engine/record_json.cpp
     ${SRUP_ROOT}/src/engine/metadata.cpp
     ${SRUP_ROOT}/src/engine/record_xmp.cpp
+    ${SRUP_ROOT}/src/engine/hash.cpp
+    # the worker protocol, shared with the application
+    ${SRUP_ROOT}/src/worker/wire_json.cpp
+    ${SRUP_ROOT}/src/worker/wire_frame.cpp
+    ${SRUP_ROOT}/src/worker/wire_parts.cpp
     # app sources that need no WinRT (compiled the way SRUpscale.vcxproj compiles them)
     ${SRUP_ROOT}/src/app/Settings.cpp
     ${SRUP_ROOT}/src/app/Engine.cpp
@@ -45,12 +54,14 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/TreeCopy.cpp
     ${SRUP_ROOT}/src/app/Downloader.cpp
     ${SRUP_ROOT}/src/app/Vast.cpp
-    ${SRUP_ROOT}/src/app/VastWin.cpp)
+    ${SRUP_ROOT}/src/app/VastWin.cpp
+    ${SRUP_ROOT}/src/app/RemoteSession.cpp
+    ${SRUP_ROOT}/src/app/SshLink.cpp)
 target_include_directories(srup_unit_cpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SRUP_ROOT}/include ${SRUP_ROOT}/src/engine
                                                  ${SRUP_ROOT}/src/app)
 target_compile_definitions(srup_unit_cpu PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 target_compile_options(srup_unit_cpu PRIVATE /utf-8 /permissive- /W3)
-target_link_libraries(srup_unit_cpu PRIVATE bcrypt shlwapi winhttp advapi32 ws2_32)
+target_link_libraries(srup_unit_cpu PRIVATE webp bcrypt shlwapi winhttp advapi32 ws2_32)
 add_test(NAME srup_unit_cpu COMMAND srup_unit_cpu)
 
 if(TARGET srup_engine)

@@ -31,6 +31,15 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Check out libwebp # the only submodule these tests compile; the others are large
+        run: git submodule update --init --depth 1 third_party/libwebp
+
       - name: Build and run the unit tests
         shell: cmd
         run: tests\unit\run.cmd
+
+      # ctest shows nothing of a test that passed: whether Windows' own ssh and sshd were there to test with, and how fast
+      # the connection was, is only seen here.
+      - name: The SSH connection with Windows' own OpenSSH
+        shell: cmd
+        run: build\unit\srup_unit_cpu.exe SshLinkReal

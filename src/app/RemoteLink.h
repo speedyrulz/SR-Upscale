@@ -47,5 +47,7 @@ namespace srup_app
         virtual std::unique_ptr<RemotePipe> Connect(VastStop const& stop) = 0;
         // Of the latest connection: why it could not be made, or ended before a byte arrived.
         virtual Failure LastFailure() = 0;
+        // The text to it (UTF-8, technical), or empty.
+        virtual std::string LastProblem() = 0;
     };
 }
