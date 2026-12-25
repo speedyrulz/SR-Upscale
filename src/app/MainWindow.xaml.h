@@ -549,6 +549,7 @@ namespace winrt::SRUpscale::implementation
         void OnRemoteWritten(uint64_t id, srup_app::EngineError const& e);
         void RemoteNotSaved();
         void SaveKept(std::vector<uint64_t>& ids);
+        void TakeColorChoice(uint64_t id);
         bool UnsavedRented(uint64_t id = 0) const; // a paid result that is only in memory (0: of any picture)
         bool HoldsRented(uint64_t id) const;       // the same, or it is being written: its job is not given up
         bool AnyRentedKept() const;                // the same, of any picture: the queue is added to, not replaced

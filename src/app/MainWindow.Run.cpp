@@ -1755,6 +1755,7 @@ namespace winrt::SRUpscale::implementation
         QueueItem* item = m_queue.Find(id);
         ItemWork& w = m_work[id];
         if (!item || !w.job) return;
+        if (saveAs) TakeColorChoice(id); // of a rented GPU's result
         Adapters::Entry const* const adapter = AdapterFor(id);
         bool const uncoloured = w.greyed && !(adapter && w.chroma.count(ColorKey(id, adapter->info.id))); // of a photo in colour
         if (NeedsPass(id) || uncoloured)
@@ -1965,6 +1966,7 @@ namespace winrt::SRUpscale::implementation
             {
                 item->state = ItemState::Saved;
                 item->outputPath = path;
+                item->resultKey = key;
                 item->error.clear(); // of a remote result that could not be written before
                 RefreshRow(id);
             }

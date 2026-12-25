@@ -1020,6 +1020,18 @@ namespace winrt::SRUpscale::implementation
     // One that is being written has the state Saving, and is only in memory as long as that has not worked.
     bool MainWindow::AnyRentedKept() const { return m_remoteNow.has_value() || !m_remoteDone.empty() || UnsavedRented(); }
 
+    // Before an unsaved result is saved with the settings as they are: from then on it is the job of their choice of colours, which
+    // JobKey overlooks only until it is saved.
+    void MainWindow::TakeColorChoice(uint64_t id)
+    {
+        auto const it = m_work.find(id);
+        if (it == m_work.end() || id == m_remoteWriting || !UnsavedRented(id) || it->second.key != JobKey(id)) return;
+        it->second.rented = false; // as if made here, for the key alone
+        std::wstring key = JobKey(id);
+        it->second.rented = true;
+        it->second.key = std::move(key);
+    }
+
     // At a click on Upscale: results of a rented GPU that could not be written are written from memory, with either choice of
     // "Upscale on". They leave `ids`: nothing is upscaled again, or rented, for them.
     void MainWindow::SaveKept(std::vector<uint64_t>& ids)
@@ -1031,6 +1043,7 @@ namespace winrt::SRUpscale::implementation
             if (!UnsavedRented(id)) return false;
             ItemWork const& w = m_work[id];
             if (w.key != JobKey(id) || w.job->TilesDone() != w.job->Grid().tile_count) return false; // for other settings: it is upscaled anew
+            TakeColorChoice(id);
             auto const& s = Ctx().settings;
             QueueItem* const item = m_queue.Find(id);
             if (!s.saveAutomatically || item->pasted)
