@@ -19,6 +19,22 @@ Rests on SR-Upscale at `4b00b9f` (branch `claude/vast-app`). Paths without a fol
 - The worker image `0.4.0` is used as published. The app needs `srupengine.dll`, but no model and no NVIDIA card (cudart is
   linked statically: `src/engine/CMakeLists.txt:165`).
 
+## 0.1 State of the build (this section wins over the others)
+
+- All tasks are built and merged in PR 35. Not done yet: section 6.2, on a Windows PC.
+- A start with `SRUP_REMOTE_BACKEND` set has a window of its own (`InstanceKey` in `SingleInstance.h`). It shares `SRUpscale.ini` with the normal one.
+- From the reviews: `GiveUp` asks for unsaved results first. A Destroy that waits shows as Destroying. A PNG or WebP with an EXIF block is
+  planned with the size the engine sees (`HasExifChunk`).
+- The two addresses at vast.ai are in its public documentation (checked 2026-12-25).
+- Task A: RemotePlan, Settings, all texts (with `RemoteTestTitle`, `RemoteTestMark`), project file, test lists.
+- The user has answered section 9: yes to both.
+- `PictureChoices` has no creativity. `ChosenFirst` holds the chosen offer to the same rules; an index out of range gives nothing.
+- Resource keys. x:Uid with `.Text`: UpscaleOnLabel, RemoteSection, RemoteKeyNote, RemoteLimitNote, RemoteIgnoredNote (code reads `Str(L"RemoteIgnoredNote/Text")`).
+  `.Content`: UpscaleOnThisPc, UpscaleOnRented, RemoteKeySaveButton, RemoteKeyTestButton, RemoteKeyRemoveButton, RemoteKeyLink (HyperlinkButton),
+  RemoteIgnoredClear. `.Header` and AutomationProperties.Name: RemoteKeyBox, RemotePerHourBox, RemotePerRunBox, RemoteIgnoredHeader (x:Uid of the path TextBox).
+  UpscaleOnCombo: AutomationProperties.Name and ToolTip only. Every other id is a plain key for `Str`/`StrF`. A wrong property fails when the XAML is loaded.
+- The Browse button of the Remote page takes only its content from `Str(L"ModelsFolderBrowse/Content")`, not the x:Uid (its name says "models folder").
+
 ## 1. Files
 
 | File | New | What goes in | Task |
@@ -75,7 +91,7 @@ struct PlannedPicture
 };
 PictureRefusal CheckSize(int width, int height, int scale); // 8192 x 8192 in, 16384 x 16384 out, as areas; a side <= 65536
 int LowBitsFor(UpscaleOptions const& o);      // 8 with any operation on, else 0
-struct PictureChoices { int creativity; double overlap; srup_attention attention; Tiling tiling; bool tilePipeline; int64_t seed; };
+struct PictureChoices { double overlap; srup_attention attention; Tiling tiling; bool tilePipeline; int64_t seed; };
 RemotePicture PictureFor(PlannedPicture const& p, PictureChoices const& c, UpscaleOptions const& o); // without `pixels`
 
 // ---- the offer
@@ -111,7 +127,7 @@ class RemoteClose
 public:
     CloseStep Requested(CloseFacts const& f);  // the X, Alt+F4
     void Agreed();                             // Yes to AskStop
-    CloseStep GiveUp();                        // Yes to AskGiveUp
+    CloseStep GiveUp(CloseFacts const& f);     // Yes to AskGiveUp
     CloseStep LoseUnsaved();                   // Yes to AskUnsaved
     void Stay();                               // No to any of the three
     CloseStep Changed(CloseFacts const& f);    // after every event, write and tick; never AskStop
@@ -157,7 +173,7 @@ In each cell the first rule that fits counts.
 | Stopping | Changed | `run`, `writing` or `destroying`: Wait. `unsettled`: AskGiveUp, Trying. `unsaved`: AskUnsaved, Leaving. Else Shutdown, ShuttingDown |
 | Stopping | Requested | `unsettled`, or `run` or `destroying` with `late`: AskGiveUp, Trying. Else Wait |
 | Trying | Changed | Any of `run`, `writing`, `destroying`, `unsettled`: Wait. `unsaved`: AskUnsaved, Leaving. Else Shutdown, ShuttingDown: it is gone after all |
-| Trying | GiveUp | Shutdown, ShuttingDown |
+| Trying | GiveUp | `unsaved` or `writing`: AskUnsaved, Leaving. Else Shutdown, ShuttingDown |
 | Leaving | LoseUnsaved | Shutdown, ShuttingDown |
 | Trying, Leaving | Stay | Open: the app stays open; what destroys goes on |
 | Trying, Leaving | Requested; Leaving: Changed | Wait: the question is on the screen |
@@ -499,7 +515,7 @@ The facts come from `FactsOf(m_remote->State(), writing, UnsavedRented(), late)`
 | --- | --- |
 | Close | nothing: the window closes |
 | AskStop | `args.Cancel(true)`; dialog `RemoteClose*`. Yes: `Agreed()`, `Stop(true)`, `RemoteCloseChanged()`. No: `Stay()` |
-| AskGiveUp | `args.Cancel(true)`; dialog `RemoteGiveUp*`. "Keep SR Upscale open": `Stay()`. "Close anyway": `GiveUp()` |
+| AskGiveUp | `args.Cancel(true)`; dialog `RemoteGiveUp*`. "Keep SR Upscale open": `Stay()`. "Close anyway": `GiveUp(facts)` |
 | AskUnsaved | `args.Cancel(true)`; dialog `RemoteUnsaved*`. "Keep SR Upscale open": `Stay()`. "Close anyway": `LoseUnsaved()` |
 | Wait | `args.Cancel(true)`; status text only: `RemoteLineClosing`, or `RemoteLineClosingSaving` when only `writing` is set |
 | Shutdown | an open question is hidden; background thread: `m_remote->Shutdown()`; then UI thread: `ShutDown()`, `OnRemoteEvents()` (results that arrived are saved) |

@@ -1,7 +1,7 @@
 # Plan: upscale the queue on a rented vast.ai GPU
 
-Status: phases 0, 1 and 2 done except SSH from Windows, and phase 3 done (see their results).
-Phases 4 and 5 are a proposal. Written 2026-12-24 against 0.4.0.
+Status: phases 0 to 4 are built and merged (see their results). Not yet tried: the app in use on a Windows PC, SSH from
+Windows, and a real rental from the app. Phase 5 is a proposal. Written 2026-12-24 against 0.4.0.
 
 ## Goal
 
@@ -222,6 +222,23 @@ Still open: SSH from Windows with a key per rental, a comparison with a Windows 
   DELETE for the machine answered 404. The test did not log in over SSH.
 - Phase 4: while loading, vast.ai shows the package installer's output. A package name such as `libgpg-error0` in it could be
   taken for a failed start when it stays for several looks. Make that check stricter.
+
+### Phase 4 results, 2026-12-25
+
+Merged in PR 33 (connection), PR 34 (run controller) and PR 35 (interface). The design of the interface is in
+[design-remote-interface.md](design-remote-interface.md).
+
+- **Speed of the connection on a rented machine:** 151 and 104 Mbit/s up, 1352 and 857 Mbit/s down.
+- **Decided:** the machine is destroyed right after the last picture. With Recover tones or a GPU colour step on, the app asks
+  before it rents. The model is the one selected on the PC, else the user picks one.
+- **Decided:** another GPU may stand in without a new question, at most 25 % more per hour and never above the hourly limit. The
+  first click on Stop and destroy still fetches finished results, the second destroys at once.
+- Every run ends after 4 hours at the latest. The PC stays awake while a machine is not confirmed gone.
+- `SRUP_REMOTE_BACKEND=fake` runs the whole flow with a made-up vast.ai, in a window of its own. Steps: design, section 6.2.
+- Tests run on Linux and Windows for everything but the window itself, which has none. All reviewers were Claude: an outside
+  review is still worth it.
+- Building the app and the unit tests now also needs the submodule `third_party/libwebp`.
+- Still open: the check for a failed start can mistake a package name such as `libgpg-error0` for an error.
 
 ## What it might cost
 
