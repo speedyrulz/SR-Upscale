@@ -1,7 +1,7 @@
 # Plan: upscale the queue on a rented vast.ai GPU
 
-Status: phases 0 to 4 are built and merged (see their results). Not yet tried: the app in use on a Windows PC, SSH from
-Windows, and a real rental from the app. Phase 5 is a proposal. Written 2026-12-24 against 0.4.0.
+Status: phases 0 to 4 are built and merged, and the user has upscaled pictures on a real rental from the app (2026-12-25).
+Phase 5 is built in pull request 37 (see its results). Written 2026-12-24 against 0.4.0.
 
 ## Goal
 
@@ -109,8 +109,8 @@ app works on a PC without the model or a supported card.
 ### 6. Interface
 
 - **Options pane:** "Upscale on", beside the Upscale button.
-- **Settings > Remote (new section):** API key with Test, maximum price per hour, maximum spend per run, minimum
-  reliability, datacenter hosts only, ignored machine IDs, idle minutes before the machine is destroyed.
+- **Settings > Remote (new section):** API key with Test, maximum price per hour, maximum spend per run, the file of ignored
+  machine IDs, the run records. Built as constants, not settings: reliability, all kinds of hosts, idle minutes.
 - **Confirmation before every rental:** GPU, location, price per hour, estimated time and total, the spending limit, and
   that the host could technically see the pictures.
 - **During a run:** status, elapsed time, cost so far, and **Stop and destroy**, always visible while a machine exists.
@@ -126,7 +126,7 @@ vast.ai has no documented expiry option at rental, so this needs several indepen
    is gone.
 2. A label is chosen and saved **before** the rental request, so a machine is findable even if the app dies before the reply.
 3. At every start, the app looks for machines with its label and offers to destroy them. It never touches others.
-4. A watchdog on the machine destroys it after 10 minutes without contact from the app, or at the run's time limit. It uses
+4. A watchdog on the machine destroys it after 15 minutes without contact from the app (30 when it was never reached), or at the run's time limit. It uses
    the restricted key vast.ai puts in each container and is separate from the worker, so a worker crash cannot stop it.
 5. If a destroy cannot be confirmed, the app keeps a red message with a link to the vast.ai console.
 
@@ -140,7 +140,7 @@ Machines are destroyed, not stopped: a stopped one still costs storage.
 | Startup is stuck or too slow (10 minutes) | Destroy, try one other machine, then stop |
 | Connection drops | Reconnect for 5 minutes, then destroy; unfinished pictures go back to Waiting |
 | One picture fails | Mark it Failed and continue, as today |
-| GPU out of memory or lost | Destroy and stop with the reason |
+| GPU out of memory or lost | Destroy and stop with the reason; before anything is computed, one other GPU is tried first |
 | Balance runs out | Stop, keep finished results, link to billing |
 | App closed during a run | Ask, then destroy; finished results are already saved |
 
@@ -238,7 +238,21 @@ Merged in PR 33 (connection), PR 34 (run controller) and PR 35 (interface). The 
 - Tests run on Linux and Windows for everything but the window itself, which has none. All reviewers were Claude: an outside
   review is still worth it.
 - Building the app and the unit tests now also needs the submodule `third_party/libwebp`.
-- Still open: the check for a failed start can mistake a package name such as `libgpg-error0` for an error.
+- Done since: only the last line of the status text counts as a failed start, so a package name such as `libgpg-error0` does not.
+
+### Phase 5 results, 2026-12-26
+
+In pull request 37. The audit found no way in the code that leaves a machine running without a warning, but these gaps, now closed:
+
+- The reason why a first machine was given up was thrown away. It is now shown, during the run and at its end.
+- Every rented run writes a small text file, the last 20 kept, without picture names, pictures, keys or addresses.
+- One "no such machine" answer ended a start. Now two in a row do.
+- `SR Upscale test mode.cmd` starts the TEST window: `set` in PowerShell sets no environment variable, and that led to a real rental.
+- The stand-in can force six more failures (`nostart`, `nomodel`, `nowatchdog`, `nocredit`, `unclear`, `dead`).
+- Credit used up now links to vast.ai's billing page.
+
+Still open: one real rental in which the app is killed, to see the machine destroy itself with the app's own settings; whether the
+restricted key can read the credit; the manual steps on a Windows PC; a review by someone other than Claude.
 
 ## What it might cost
 
