@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <system_error>
 #include <thread>
 
 // Strengths and radii below are first choices, to be judged by eye (UI design 3.3, "Open, on Sharpen": the amount
@@ -379,7 +380,14 @@ namespace srup_app
         {
             int32_t const a = int32_t(t) * per, b = std::min(n, a + per);
             if (a >= b) break;
-            workers.emplace_back([&fn, a, b] { fn(a, b); });
+            try
+            {
+                workers.emplace_back([&fn, a, b] { fn(a, b); });
+            }
+            catch (std::system_error const&) // no more threads to be had: done here, then
+            {
+                fn(a, b);
+            }
         }
         for (auto& w : workers) w.join();
     }
