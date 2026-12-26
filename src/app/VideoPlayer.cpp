@@ -8,6 +8,7 @@ namespace srup_app
     namespace
     {
         constexpr size_t kAhead = 8; // frames read ahead while playing (about a third of a second at 25 fps)
+        constexpr double kAheadBytes = 256.0 * 1024 * 1024; // no more than this holds, but at least two
     }
 
     VideoPlayer::VideoPlayer(std::shared_ptr<FrameSource> before, std::shared_ptr<FrameSource> after)
@@ -15,6 +16,8 @@ namespace srup_app
     {
         m_info = m_before->Info();
         if (m_after) m_afterInfo = m_after->Info();
+        double const pair = 4.0 * (double(m_info.width) * m_info.height + double(m_afterInfo.width) * m_afterInfo.height);
+        m_aheadMost = size_t(std::clamp(kAheadBytes / std::max(1.0, pair), 2.0, double(kAhead)));
         m_cmds.push_back({CmdKind::Seek, m_info.startPts, 0});
         m_worker = std::thread([this] { WorkerMain(); });
     }
@@ -317,7 +320,7 @@ namespace srup_app
         for (;;)
         {
             m_wake.wait_for(lock, std::chrono::milliseconds(50), [this] {
-                return m_stop || !m_cmds.empty() || (m_fill && !m_playEnd && m_ahead.size() < kAhead);
+                return m_stop || !m_cmds.empty() || (m_fill && !m_playEnd && m_ahead.size() < m_aheadMost);
             });
             if (m_stop) return;
             if (!m_cmds.empty())
@@ -331,7 +334,7 @@ namespace srup_app
                 m_working = false;
                 continue;
             }
-            if (!(m_fill && !m_playEnd && m_ahead.size() < kAhead)) continue;
+            if (!(m_fill && !m_playEnd && m_ahead.size() < m_aheadMost)) continue;
             uint64_t const gen = m_playGen;
             int64_t const from = m_shownPts;
             lock.unlock();

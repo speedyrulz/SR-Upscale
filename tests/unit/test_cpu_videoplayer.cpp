@@ -220,3 +220,18 @@ TEST(player_goes_on_where_the_output_ended_before)
           }) == 19);
     CHECK(without == 0);
 }
+
+TEST(player_reads_ahead_less_for_large_frames)
+{
+    auto ahead = [](int32_t width, int32_t height, int most) {
+        auto video = Steady(100, 1920, 1080);
+        VideoPlayer p(video, Steady(100, width, height));
+        Settle(p);
+        CHECK(p.Play(1e9)); // no frame is due
+        CHECK(Within10s([&] { return video->nexts >= most; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+        return int(video->nexts);
+    };
+    CHECK(ahead(1920, 1080, 8) == 8);
+    CHECK(ahead(7680, 4320, 2) == 2);
+}

@@ -89,6 +89,7 @@ namespace srup_app
 
         std::shared_ptr<FrameSource> m_before, m_after;
         FrameSourceInfo m_info, m_afterInfo;
+        size_t m_aheadMost = 0; // pairs read ahead while playing
 
         // Worker thread only.
         int64_t m_readerLast = kNoPts; // the last before frame the reader handed out
