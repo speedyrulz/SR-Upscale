@@ -237,10 +237,9 @@ namespace srup_app
         return it != m_items.end() && it->id == id ? &*it : nullptr;
     }
 
-    std::vector<uint64_t> Queue::Append(std::vector<QueueItem>&& files)
+    namespace
     {
-        // The paths already queued, ordered the way SamePath compares them, so each new path is looked up instead of
-        // compared with every item.
+        // Paths in the order SamePath compares them, so that each new one is looked up instead of compared with every item.
         struct PathLess
         {
             bool operator()(std::wstring const& a, std::wstring const& b) const
@@ -248,6 +247,10 @@ namespace srup_app
                 return CompareStringOrdinal(a.c_str(), static_cast<int>(a.size()), b.c_str(), static_cast<int>(b.size()), TRUE) == CSTR_LESS_THAN;
             }
         };
+    }
+
+    std::vector<uint64_t> Queue::Append(std::vector<QueueItem>&& files)
+    {
         std::set<std::wstring, PathLess> known;
         for (auto const& q : m_items) known.insert(q.path);
         std::vector<uint64_t> added;
@@ -278,12 +281,12 @@ namespace srup_app
                           m_items.end());
             m_skipped.clear();
         }
+        std::set<std::wstring, PathLess> known;
+        if (!plan.skipped.empty())
+            for (auto const* list : {&m_skipped, &m_items})
+                for (auto const& q : *list) known.insert(q.path);
         for (auto& s : plan.skipped)
-        {
-            bool dup = std::any_of(m_skipped.begin(), m_skipped.end(), [&](QueueItem const& q) { return SamePath(q.path, s.path); }) ||
-                       std::any_of(m_items.begin(), m_items.end(), [&](QueueItem const& q) { return SamePath(q.path, s.path); });
-            if (!dup) m_skipped.push_back(std::move(s));
-        }
+            if (known.insert(s.path).second) m_skipped.push_back(std::move(s));
         return Append(std::move(plan.files));
     }
 
