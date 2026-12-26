@@ -164,6 +164,7 @@ namespace
             if (dead || cut || failure != Failure::None) return nullptr;
             Drop();
             auto w = m_now = std::make_shared<Wire>();
+            m_greeted = false;
             m_threads.emplace_back([this, w] { Serve(w); });
             return std::make_unique<WirePipe>(w);
         }
@@ -188,8 +189,10 @@ namespace
                            {"vae", Object({{"name", "v"}, {"fingerprint", print}, {"bytes", 6}, {"layout", "bfl"}, {"precision", "fp16"}})},
                            {"int8_path", "fused"}, {"timestep", 0.25}, {"attention", "flash2"}});
         }
+        // Nothing before the answer to `hello`, as the real worker: a picture's state would come before `welcome`, which tells it.
         void Say(Json const& header, std::vector<uint8_t> const& data = {})
         {
+            if (!m_greeted) return;
             std::string bytes = wire::frame_head(header, data.size());
             bytes.append(data.begin(), data.end());
             size_t const step = trickleMs > 0 && bytes.size() > 8192 ? 8192 : bytes.size();
@@ -313,6 +316,7 @@ namespace
             std::string const id = Text(h, "id");
             if (f.type == "hello")
             {
+                m_greeted = true;
                 Json list = Json::array();
                 for (auto const& [name, p] : m_pictures) list.add(State(name, p));
                 Say(Object({{"type", "welcome"}, {"protocol", protocol}, {"worker", "0"}, {"api", 8}, {"boot", m_boot}, {"watchdog", watchdog}, {"gpu", Json()},
@@ -370,6 +374,7 @@ namespace
         std::map<std::string, Picture> m_pictures;
         std::deque<std::string> m_queue;
         std::string m_boot = "b";
+        bool m_greeted = false; // on this line
         bool m_loaded = false, m_downloaded = false;
         Json m_settings;
         std::atomic<bool> m_dying{false};
