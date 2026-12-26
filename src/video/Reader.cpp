@@ -250,6 +250,10 @@ namespace srup_video
                 int64_t target = 0;
                 int64_t keyPts = kNoTimestamp;
                 int before = 0; // decoded frames from the key frame on, before the target
+                bool fresh = true;     // no video packet has come yet
+                bool cutStart = false; // the first one was no keyframe: the rest of the picture before the seek point
+                bool untimed = false;  // one had no timestamp
+                bool skipped = false;  // the first group of pictures was left out (NextDecoded)
             };
 
             Status OpenStreams();
@@ -540,6 +544,9 @@ namespace srup_video
                 int si = pkt_->stream_index;
                 if (si == st_->index)
                 {
+                    if (gate_.fresh) gate_.cutStart = (pkt_->flags & AV_PKT_FLAG_KEY) == 0;
+                    gate_.fresh = false;
+                    if (pkt_->pts == AV_NOPTS_VALUE) gate_.untimed = true;
                     r = avcodec_send_packet(dec_, pkt_);
                     // A damaged packet is skipped (FFmpeg logs it); decoding goes on with the next one.
                     (void)r;
@@ -600,6 +607,15 @@ namespace srup_video
                             av_frame_unref(f);
                             if (pts >= gate_.target) return Pull::Retry;
                             continue; // shown before the keyframe: may refer to pictures before the seek point
+                        }
+                        // A DVD can have timestamps on its keyframes only. The rest of a cut picture before the keyframe then
+                        // takes the keyframe's, and the group's times are wrong: decoding starts at the next one.
+                        if (gate_.cutStart && gate_.untimed && !gate_.skipped && std::strcmp(demux_.fmt->iformat->name, "mpeg") == 0)
+                        {
+                            gate_.skipped = true;
+                            av_frame_unref(f);
+                            if (pts >= gate_.target) return Pull::Retry;
+                            continue;
                         }
                         gate_.waitKey = false;
                         gate_.keyPts = pts;
