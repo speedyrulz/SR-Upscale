@@ -1120,7 +1120,7 @@ TEST(run_machine_goes_away)
 // Neither machine ever runs: each has its ten minutes.
 TEST(run_machines_that_never_run)
 {
-    World w(5000);
+    World w(1000); // any faster, and the looks at a machine are minutes apart on Windows, as when the PC slept
     w.vast.runDelay = 100 * 60000;
     Owner o(w);
     CHECK(o.run.Start(o.Request(2)) == RunStart::Ok && o.Finish() && o.Sound(2000) && o.End() == RunError::StartTimeout && o.ended[0].confirmed);
@@ -1434,6 +1434,58 @@ TEST(run_connection_comes_back)
         else worker->Drop();
     }
     CHECK(o.Finish() && o.Sound() && o.End() == RunError::None && o.Count(Kind::Done) == 12 && w.Rented() == 1);
+}
+
+// The PC sleeps while the machine starts, loads or works, while a result is saved, and without a connection. That time says
+// nothing about the machine or the owner.
+TEST(run_pc_sleeps)
+{
+    enum When { Starts, Loads, Works, Saves, Lost };
+    for (When const when : {Starts, Loads, Works, Saves, Lost})
+    {
+        World w(when == Lost ? 100 : 200);
+        if (when == Starts) w.vast.runDelay = 60000;
+        w.onRent = [&](Worker& x, int) { x.holdLoad = when == Loads, x.tileMs = 10000; };
+        Owner o(w);
+        std::vector<uint64_t> unsaved;
+        if (when == Saves) o.save = [&](uint64_t id) { unsaved.push_back(id); };
+        CHECK(o.run.Start(o.Request(4)) == RunStart::Ok);
+        CHECK(when == Starts || when == Loads ? o.UntilPhase(when == Starts ? RunPhase::Starting : RunPhase::Loading) : o.Until([&] { return !o.last.empty(); }));
+        auto const worker = w.Last();
+        if (when == Lost)
+        {
+            {
+                std::lock_guard lock(worker->m);
+                worker->cut = true, worker->Drop();
+            }
+            CHECK(o.Until([&] { return !o.run.State().connected; }));
+        }
+        RealSleep(40);
+        {
+            std::lock_guard lock(worker->m); // after it wakes, nothing arrives for a while
+            w.clock.Jump((when == Lost ? 6 : 12) * 60000);
+            RealSleep(60);
+            worker->holdLoad = worker->cut = false, worker->Drop();
+        }
+        o.save = [&](uint64_t id) { o.Saved(id); };
+        for (uint64_t id : unsaved) o.Saved(id);
+        bool const good = o.Finish() && o.Sound() && o.End() == RunError::None && o.Count(Kind::Done) == 4 && w.Rented() == 1 && !o.run.State().firstFault;
+        if (!good) std::printf("  when %d: %zu done, %zu machines, end %s, first %s\n", when, o.Count(Kind::Done), w.Rented(), RunErrorName(o.End()), RunErrorName(o.run.State().firstFault.kind));
+        CHECK(good);
+    }
+    // The machine is not there any more: that it cannot be reached is why the run ends, and no time without progress.
+    World w(400);
+    w.onRent = [](Worker& x, int) { x.tileMs = 120000; };
+    Owner o(w);
+    CHECK(o.run.Start(o.Request(4)) == RunStart::Ok && o.Until([&] { return !o.last.empty(); }));
+    RealSleep(40);
+    {
+        auto const worker = w.Last();
+        std::lock_guard lock(worker->m);
+        w.clock.Jump(60 * 60000);
+        worker->cut = true, worker->Drop();
+    }
+    CHECK(o.Finish() && o.Sound() && o.End() == RunError::NoConnection);
 }
 
 TEST(run_not_confirmed_and_tried_again)

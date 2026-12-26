@@ -41,6 +41,7 @@ namespace srup_app
         constexpr int kPagesMost = 200;
         constexpr int64_t kPollMs = 5000;       // vast.ai refuses calls less than about 4.5 s apart
         constexpr int64_t kStartMs = 10 * 60000;
+        constexpr int64_t kAwayMs = 3 * 60000;  // without a look at a machine that starts: the PC slept
         constexpr int64_t kCleanUpMs = 5 * 60000;
         constexpr int64_t kShowMs = 60000;      // until then a new machine is expected to show up
         constexpr int64_t kSettleS = 600;       // but it may be this late: only then does "no such machine" count for it
@@ -1131,7 +1132,7 @@ namespace srup_app
     VastError VastClient::WaitUntilReady(VastStart const& request, VastRental& rental, VastStarted& started, VastStop const& cancel)
     {
         VastOffer& offer = started.offer;
-        int64_t const start = m_clock.NowMs();
+        int64_t start = m_clock.NowMs(), looked = start;
         std::string const keyBody = "{\"ssh_key\":" + Quoted(Trimmed(request.sshPublicKey)) + "}";
         double const highest = request.confirmedPerHour + std::max(0.0005, request.confirmedPerHour * 0.005); // rounding
         bool attached = false;
@@ -1141,7 +1142,9 @@ namespace srup_app
         for (;; Wait(kPollMs, cancel))
         {
             if (cancel) return Failed(Kind::Cancelled);
-            int64_t const elapsed = m_clock.NowMs() - start;
+            int64_t const now = m_clock.NowMs(), away = now - std::exchange(looked, now);
+            if (away > kAwayMs) start += away;
+            int64_t const elapsed = now - start;
             if (elapsed >= kStartMs) return Failed(Kind::StartTimeout, last.text, last.status);
 
             Instance i;

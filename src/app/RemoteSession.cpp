@@ -655,7 +655,7 @@ namespace srup_app
         {
             try
             {
-                m_lostAt = m_progressAt = m_nextTry = Now();
+                m_lostAt = m_progressAt = m_nextTry = m_tickAt = Now();
                 while (!m_closing && !m_over) Step();
             }
             catch (std::exception const& e)
@@ -760,6 +760,13 @@ namespace srup_app
         void Tick()
         {
             int64_t const now = Now();
+            // The PC slept: that time says nothing about the machine or the line. What came since it woke has set them anew.
+            if (int64_t const away = now - std::exchange(m_tickAt, now); away > 3 * m_options.deadMs)
+            {
+                m_progressAt = std::min(m_progressAt + away, now);
+                m_lostAt = std::min(m_lostAt + away, now);
+                m_endBy = std::min(m_endBy + away, now + m_options.salvageMs);
+            }
             if (m_ending && now > m_endBy)
             {
                 Finish();
@@ -1653,7 +1660,7 @@ namespace srup_app
         std::string m_failure;                     // and the text of the last one
         int m_blankRestarts = 0;
 
-        int64_t m_progressAt = 0, m_creditFrom = 0;
+        int64_t m_progressAt = 0, m_creditFrom = 0, m_tickAt = 0;
         int m_credits = 0, m_creditsBest = 0; // on this connection; on any since the last real step
 
         struct Ending
