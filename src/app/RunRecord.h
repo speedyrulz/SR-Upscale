@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -21,6 +22,16 @@ namespace srup_app
     // like a key. It rather takes out too much, but the words of the usual errors stay. At most `most` bytes, cut between
     // characters.
     std::string Redacted(std::string_view text, size_t most = 300);
+
+    // A run that is under way has a mark beside its record, "open-run.json": one that is still there at the next start was cut off.
+    struct OpenRun
+    {
+        int64_t since = 0;            // unix seconds; 0: not known, and then nothing else is
+        std::optional<int64_t> saved; // results on the disk; nothing: not known
+    };
+    // Reads the mark in the folder and deletes it. Nothing: there is none. It uses the disk at once, on the caller's thread: only
+    // for one that knows that no run is under way, here or in another copy of the application.
+    std::optional<OpenRun> TakeOpenRun(std::filesystem::path const& folder) noexcept;
 
     class RunRecord
     {
@@ -40,12 +51,16 @@ namespace srup_app
         void Begin(int64_t time) noexcept;
         // Another line, on the disk soon after. `last`: it belongs to the end of the run and is written even if the file is full.
         void Write(int64_t time, std::string_view line, bool last = false) noexcept;
+        // After Begin: makes the mark, or replaces it. Without `saved` it does not say how many. Unmark deletes it.
+        void Mark(OpenRun const& run) noexcept;
+        void Unmark() noexcept;
 
         // Waits until everything is written or given up. False: not within that time.
         bool Wait(int64_t ms) noexcept;
 
     private:
         struct State;
+        void PutMark(std::string text) noexcept;
         std::shared_ptr<State> m_state; // its thread's too, which may be left behind when the disk does not answer
     };
 }

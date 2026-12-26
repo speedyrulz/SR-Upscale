@@ -56,6 +56,8 @@ namespace srup_app
                                    {990000000002, 990000000102, "TEST RTX 5090", 0.45, 32607, 1200, 198.8},
                                    {990000000003, 990000000103, "TEST RTX 3090", 0.18, 24576, 860, 41.0}};
         constexpr int64_t kEarlierMachine = 990000000104;
+        constexpr int64_t kOtherKeysMachine = 990000000105, kOtherKeysId = 990;
+        constexpr char kKeyMark[] = "7e57000000000001", kOtherKeyMark[] = "7e57000000000002";
 
         Json Object(std::initializer_list<std::pair<char const*, Json>> fields)
         {
@@ -187,7 +189,7 @@ namespace srup_app
             struct Plan
             {
                 int64_t tileMs = 150;
-                bool cut = false, failSecond = false, noModel = false, noKey = false, dead = false;
+                bool cut = false, failSecond = false, noModel = false, noKey = false, silent = false, dead = false;
                 std::string gpu;
                 int64_t memory = 0;
             };
@@ -594,7 +596,7 @@ namespace srup_app
                 Json pictures = Json::array();
                 for (auto const& [id, p] : m_pictures) pictures.add(StateOf(*p));
                 Say(Object({{"type", "welcome"}, {"protocol", wire::kProtocol}, {"worker", "TEST"}, {"api", SRUP_API_VERSION},
-                            {"boot", "TEST"}, {"watchdog", m_plan.noKey ? "no_key" : "ok"},
+                            {"boot", "TEST"}, {"watchdog", m_plan.silent ? Json() : Json(m_plan.noKey ? "no_key" : "ok")},
                             {"gpu", Object({{"name", m_plan.gpu}, {"memory", m_plan.memory}, {"compute", "TEST"}, {"driver", "TEST"}})},
                             {"limits", Object({{"pictures", 8}, {"pixels_in", kPixelsIn}, {"pixels_out", kPixelsOut}, {"result_bytes", int64_t{4} << 30}})},
                             {"loaded", m_loaded ? m_load : Json()}, {"pictures", std::move(pictures)}}));
@@ -847,6 +849,7 @@ namespace srup_app
             bool const first = m_rented == 0;
             m.exited = m_script.nostart && first;
             plan.noModel = m_script.nomodel && first, plan.dead = m_script.dead && first, plan.noKey = m_script.nowatchdog;
+            plan.silent = m_script.mutewatchdog;
             plan.gpu = c->name, plan.memory = int64_t{c->ram} << 20;
             m.worker = std::make_shared<Worker>(m_clock, std::move(plan));
             int64_t const id = m_nextId++;
@@ -891,6 +894,7 @@ namespace srup_app
         {
             return m_account->Call(method, path, body, stop);
         }
+        std::string KeyMark() const override { return kKeyMark; }
 
     private:
         std::shared_ptr<Account> const m_account;
@@ -907,9 +911,18 @@ namespace srup_app
             m_opened = true;
             std::vector<VastEntry> noted;
             Entries(noted);
+            bool others = false; // those of another key are in no account that this one shows
             for (VastEntry const& e : noted)
-                if (e.id != 0) m_account->Restore(e.id, e.label, e.machine, e.perHour);
+                if (e.key == kOtherKeyMark) others = true;
+                else if (e.id != 0) m_account->Restore(e.id, e.label, e.machine, e.perHour);
             if (m_account->m_script.leftover) m_account->Restore(0, NewLabel(), kEarlierMachine, 0.25);
+            if (m_account->m_script.otherkey && !others)
+            {
+                int64_t const now = VastSystemClock().UnixSeconds();
+                VastEntry e{NewLabel(), 0, kOtherKeysMachine, 0.25, now, kOtherKeysId, now, true};
+                e.key = kOtherKeyMark;
+                Save(e);
+            }
             return error;
         }
 
@@ -942,6 +955,8 @@ namespace srup_app
             s.nocredit = s.nocredit || word == "nocredit";
             s.unclear = s.unclear || word == "unclear";
             s.dead = s.dead || word == "dead";
+            s.otherkey = s.otherkey || word == "otherkey";
+            s.mutewatchdog = s.mutewatchdog || word == "mutewatchdog";
         }
         return s;
     }

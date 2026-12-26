@@ -1101,9 +1101,10 @@ namespace winrt::SRUpscale::implementation
         UpdateRemoteKeyUi();
     }
 
-    // What may be done with the key now. Without it a rented machine cannot be destroyed, and with a key of another account
-    // the machine is not in the list, counts as gone and is forgotten although it runs. So a run keeps the key as it is, and
-    // while a rental is noted it cannot be removed, and a new one is saved only on a second click.
+    // What may be done with the key now. Without it a rented machine cannot be destroyed, nor with a key of another account, which
+    // does not show the machine: its note stays, and nothing new is rented until the earlier key is back or the user says that it
+    // is gone (MainWindow::AskToForget). So a run keeps the key as it is, and while a rental is noted it cannot be removed, and a
+    // new one is saved only on a second click.
     bool SettingsDialog::UpdateRemoteKeyUi()
     {
         RemoteMode const mode = RemoteBackend();

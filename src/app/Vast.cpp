@@ -684,6 +684,8 @@ namespace srup_app
                     e.deleted = deleted != 0;
                     e.tried = tried != 0;
                     e.foreign = foreign != 0;
+                    // Optional. One that is there but no text is no key of ours: then the machine is not given up for its absence.
+                    if (Json const* key = json->find("key")) e.key = key->is_string() ? key->str() : "?";
                 }
                 else SetAside(file); // the name is enough to look for the machine
             }
@@ -702,7 +704,7 @@ namespace srup_app
                             "{\"label\": " + Quoted(e.label) + number("offer", e.offer) + number("machine", e.machine) + ", \"price\": " + Number(e.perHour) +
                                 number("time", e.time) + number("instance", e.id) + number("instance_time", e.idTime) + number("seen", e.seen) +
                                 number("deleted", e.deleted) + number("looks", e.looks) + number("missing_since", e.missingSince) +
-                                number("tried", e.tried) + number("foreign", e.foreign) + "}\n");
+                                number("tried", e.tried) + number("foreign", e.foreign) + (e.key.empty() ? "" : ", \"key\": " + Quoted(e.key)) + "}\n");
     }
 
     bool VastJournal::Close(std::string const& label)
@@ -916,6 +918,42 @@ namespace srup_app
         if (!Closed(rental.Label())) m_journal.Save(rental.m_entry);
     }
 
+    bool VastClient::OtherKey(VastEntry const& e) const
+    {
+        std::string const mine = m_transport.KeyMark();
+        return !e.key.empty() && !mine.empty() && e.key != mine;
+    }
+
+    // This key has shown the machine under our label, so it is of the same account, and its absence counts from now on. True:
+    // the entry has changed.
+    bool VastClient::Adopt(VastEntry& e) const
+    {
+        std::string mine = m_transport.KeyMark();
+        if (mine.empty() || e.key == mine) return false;
+        e.key = std::move(mine);
+        return true;
+    }
+
+    // For a rental of another key, the only thing that is done: a look for its label. Shown, it is a rental like any other from
+    // here on. If not, nothing is changed, in the journal either: that would count against the machine once its key is back.
+    // `error`: the list could not be read whole.
+    bool VastClient::ShownAfterAll(VastEntry& e, VastError& error, VastStop const& stop)
+    {
+        std::vector<Instance> all;
+        error = List(all, stop);
+        Instance i;
+        VastError other; // this key may not be allowed to read the machine: that is no trouble
+        auto const ours = std::find_if(all.begin(), all.end(), [&](Instance const& x) { return x.label == e.label; });
+        if (ours != all.end()) i = *ours;
+        else if (e.id == 0 || LookAt(e.id, i, other, stop) != Look::Present || i.label != e.label) return false;
+        SetId(e, i.id);
+        e.seen = true;
+        e.looks = e.missingSince = 0;
+        Adopt(e);
+        m_journal.Save(e);
+        return true;
+    }
+
     // Whether the rental was surely gone and has no entry since. One that showed up again has an entry, and that counts.
     bool VastClient::Closed(std::string const& label)
     {
@@ -945,6 +983,7 @@ namespace srup_app
             rental.m_ownReply = rental.m_ownReply && e->id == mine.id;
             mine = *e;
         }
+        else if (!e->key.empty()) mine.key = e->key;
         mine.unreadable = e->unreadable;
         m_journal.Save(mine);
         return {};
@@ -991,6 +1030,7 @@ namespace srup_app
                 !(offer.perHour > 0) || !(offer.perHour <= request.confirmedPerHour) || !(spent + offer.estimate.cost <= request.confirmedTotal))
                 continue;
             VastRental asked(VastEntry{m_journal.NewLabel(), offer.id, offer.machine, request.confirmedPerHour, m_clock.UnixSeconds()});
+            asked.m_entry.key = m_transport.KeyMark();
             std::string const body = "{\"image\":" + Quoted(request.image) + ",\"disk\":" + std::to_string(offer.diskGb) +
                                      ",\"runtype\":\"ssh_direct\",\"onstart\":" + Quoted(script) + ",\"label\":" + Quoted(asked.Label()) +
                                      ",\"target_state\":\"running\",\"cancel_unavail\":true}";
@@ -1241,12 +1281,32 @@ namespace srup_app
         return Remove(rental, forMs, {abandon, nullptr});
     }
 
+    VastError VastClient::Forget(std::string const& label, VastRental const* copy)
+    {
+        std::vector<VastEntry> entries;
+        if (VastError const e = m_journal.Open()) return e;
+        if (!m_journal.Entries(entries)) return Failed(Kind::Journal);
+        auto const e = std::find_if(entries.begin(), entries.end(), [&](VastEntry const& x) { return x.label == label; });
+        if (e == entries.end()) return !copy || OtherKey(*copy) ? VastError{} : Failed(Kind::OpenRental);
+        if (e->unreadable) return Failed(Kind::Journal);
+        if (!OtherKey(*e)) return Failed(Kind::OpenRental);
+        return m_journal.CloseGone(label) ? VastError{} : Failed(Kind::Journal);
+    }
+
     VastDestroyed VastClient::Remove(VastRental& rental, int64_t forMs, VastStop const& stop)
     {
         VastDestroyed result;
         VastEntry& entry = rental.m_entry;
         int64_t const start = m_clock.NowMs();
         bool ownerRead = false; // the server has shown that the machine with this ID is ours
+
+        // Before anything else: no answer to another key says that the machine is gone, and nothing is to be asked of it.
+        if (VastError e; OtherKey(entry) && !ShownAfterAll(entry, e, stop))
+        {
+            result.last = Failed(Kind::OtherKey, e.text, e.status);
+            result.looked = !e;
+            return result;
+        }
 
         // The only place that destroys. The server has said that the machine with this ID is ours, or cannot be read and
         // the ID is from our own request, or it has never shown the machine: then the ID can be from nowhere else.
@@ -1296,8 +1356,9 @@ namespace srup_app
                     ownerRead = owner == Owner::Ours;
                     if (owner != Owner::Foreign)
                     {
+                        bool const adopted = i.label && Adopt(entry);
                         // Also when its entry was closed: it is there after all, and must be known until it is gone again.
-                        if (!entry.seen || Closed(entry.label))
+                        if (!entry.seen || adopted || Closed(entry.label))
                         {
                             entry.seen = true;
                             m_journal.Save(entry);
@@ -1324,6 +1385,7 @@ namespace srup_app
             {
                 SetId(entry, ours->id);
                 entry.seen = ownerRead = true;
+                Adopt(entry);
                 m_journal.Save(entry);
                 destroy();
                 continue;
@@ -1353,7 +1415,9 @@ namespace srup_app
         Instance i;
         if (rental.m_entry.foreign) result.error = Failed(Kind::WrongMachine, "label");
         else if (rental.Id() == 0) result.error = Failed(Kind::Unclear);
-        else if (Look const look = LookAt(rental.Id(), i, result.error, cancel); look == Look::Gone)
+        else if (Look const look = LookAt(rental.Id(), i, result.error, cancel);
+                 OtherKey(rental) && !(look == Look::Present && i.label == rental.Label())) result.error = Failed(Kind::OtherKey);
+        else if (look == Look::Gone)
         {
             if (rental.m_entry.seen) result.state = VastCheck::State::Gone;
             else result.error = Failed(Kind::NotFound); // perhaps not yet there
@@ -1405,6 +1469,7 @@ namespace srup_app
             SetId(r.m_entry, i.id);
             r.m_entry.seen = true;
             r.m_entry.looks = r.m_entry.missingSince = 0;
+            Adopt(r.m_entry);
             // Without an entry too: the next Start must know of it.
             // Not when the entries could not be read: one of them may know more.
             if (!journal && !m_journal.Save(r.m_entry) && !r.m_entry.unreadable && !result.error) result.error = Failed(Kind::Journal);
@@ -1416,6 +1481,22 @@ namespace srup_app
         {
             int64_t const known = m_clock.NowMs() - m_journal.KnownSince(e.label, m_clock.NowMs());
             if (std::any_of(all.begin(), all.end(), [&](Instance const& i) { return i.label == e.label; })) continue;
+            if (OtherKey(e))
+            {
+                // Nothing is wrong with the search, and the list says nothing about this one: it stays as it is noted.
+                Instance i;
+                VastError error;
+                if (complete && e.id != 0 && LookAt(e.id, i, error, cancel) == Look::Present && i.label == e.label)
+                {
+                    e.seen = true;
+                    e.looks = e.missingSince = 0;
+                    Adopt(e);
+                    m_journal.Save(e);
+                    result.running.push_back(VastRental(e));
+                }
+                else result.possible.push_back(VastRental(e, true));
+                continue;
+            }
             bool close = false;
             if (complete && !e.unreadable)
             {
@@ -1439,6 +1520,7 @@ namespace srup_app
                     {
                         e.seen = true;
                         e.looks = 0;
+                        if (i.label) Adopt(e);
                         m_journal.Save(e);
                         (owner == Owner::Ours ? result.running : result.possible).push_back(VastRental(e));
                         continue;

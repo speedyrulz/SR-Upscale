@@ -13,9 +13,12 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
+#include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -23,6 +26,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "../engine/json.h"
 
 namespace fs = std::filesystem;
 
@@ -305,6 +310,8 @@ namespace srup_app
         constexpr size_t kLastBytes = 8 << 10; // for the last lines of a full file
         constexpr int kTries = 5;              // to write a line: a virus scanner may have the file for a moment
         constexpr std::chrono::milliseconds kPause{200};
+        constexpr char kMark[] = "open-run.json";
+        constexpr int64_t kLastTime = 253402300799; // the end of the year 9999
 
         struct Moment
         {
@@ -313,7 +320,7 @@ namespace srup_app
         Moment Utc(int64_t time)
         {
             using namespace std::chrono;
-            sys_seconds const t{seconds(std::clamp<int64_t>(time, 0, 253402300799))}; // the year 9999
+            sys_seconds const t{seconds(std::clamp<int64_t>(time, 0, kLastTime))};
             sys_days const d = floor<days>(t);
             year_month_day const ymd(d);
             hh_mm_ss const hms(t - d);
@@ -353,16 +360,23 @@ namespace srup_app
             return true;
         }
 
-        // A new file, or the end of one that is there. Others may read it, and rename or delete it between two lines.
-        int OpenFile(fs::path const& path, bool create, int& error)
+        enum class Place
+        {
+            New,
+            End,    // of a file that is there
+            Instead // of what is in it, if it is there
+        };
+        // Others may read it, and rename or delete it between two lines.
+        int OpenFile(fs::path const& path, Place place, int& error)
         {
             error = 0;
             int file = -1;
 #ifdef _WIN32
-            int const flags = _O_WRONLY | _O_BINARY | _O_NOINHERIT | _O_APPEND | (create ? _O_CREAT | _O_EXCL : 0);
-            error = _wsopen_s(&file, path.c_str(), flags, _SH_DENYWR, _S_IREAD | _S_IWRITE);
+            int const how = place == Place::New ? _O_APPEND | _O_CREAT | _O_EXCL : place == Place::End ? _O_APPEND : _O_CREAT | _O_TRUNC;
+            error = _wsopen_s(&file, path.c_str(), _O_WRONLY | _O_BINARY | _O_NOINHERIT | how, _SH_DENYWR, _S_IREAD | _S_IWRITE);
 #else
-            file = open(path.c_str(), O_WRONLY | O_APPEND | O_CLOEXEC | (create ? O_CREAT | O_EXCL : 0), 0600);
+            int const how = place == Place::New ? O_APPEND | O_CREAT | O_EXCL : place == Place::End ? O_APPEND : O_CREAT | O_TRUNC;
+            file = open(path.c_str(), O_WRONLY | O_CLOEXEC | how, 0600);
             if (file < 0) error = errno;
 #endif
             return file;
@@ -379,6 +393,52 @@ namespace srup_app
             close(file);
 #endif
         }
+
+        // A whole number from 0. Nothing: it is not there, or is none.
+        std::optional<int64_t> CountIn(srup::Json const& j, char const* key)
+        {
+            srup::Json const* v = j.find(key);
+            if (!v || !v->is_number() || !(v->number() >= 0) || v->number() > 1e15 || v->number() != std::floor(v->number())) return {};
+            return static_cast<int64_t>(v->number());
+        }
+    }
+
+    std::optional<OpenRun> TakeOpenRun(fs::path const& folder) noexcept
+    {
+        try
+        {
+            fs::path const path = folder / kMark;
+            std::error_code ec;
+            if (folder.empty() || !fs::exists(fs::symlink_status(path, ec))) return {};
+            std::string text;
+            for (int tries = 1; tries <= kTries; ++tries)
+            {
+                std::ifstream in(path, std::ios::binary);
+                if (in)
+                {
+                    char buffer[1024];
+                    in.read(buffer, sizeof(buffer));
+                    text.assign(buffer, static_cast<size_t>(in.gcount()));
+                    break;
+                }
+                if (tries < kTries) std::this_thread::sleep_for(kPause);
+            }
+            OpenRun run;
+            try
+            {
+                srup::Json const j = srup::Json::parse(text);
+                if (std::optional<int64_t> const since = CountIn(j, "time"); since && *since > 0 && *since <= kLastTime) run = {*since, CountIn(j, "saved")};
+            }
+            catch (std::exception const&) // damaged: a run was cut off all the same
+            {
+            }
+            for (int tries = 1; !fs::remove(path, ec) && ec && tries < kTries; ++tries) std::this_thread::sleep_for(kPause);
+            return run;
+        }
+        catch (...)
+        {
+            return {};
+        }
     }
 
     struct RunRecord::State
@@ -387,6 +447,7 @@ namespace srup_app
         {
             std::optional<int64_t> begin; // a new file
             std::string text;             // for the file before it
+            bool mark = false;            // `text` is that of the mark; empty: it goes
         };
 
         fs::path folder;
@@ -412,7 +473,7 @@ namespace srup_app
                 for (int i = 0; i < 6; ++i) number += "0123456789abcdef"[random() & 15];
                 fs::path const path = folder / (name + number + ".txt");
                 int error = 0;
-                int const f = OpenFile(path, true, error);
+                int const f = OpenFile(path, Place::New, error);
                 if (f < 0) continue;
                 WriteAndClose(f, {});
                 file = path;
@@ -441,8 +502,23 @@ namespace srup_app
         {
             if (file.empty() || text.empty()) return true;
             int error = 0;
-            int const f = OpenFile(file, false, error);
+            int const f = OpenFile(file, Place::End, error);
             if (f < 0) return error == ENOENT; // somebody has deleted it
+            WriteAndClose(f, text);
+            return true;
+        }
+
+        bool PutMark(std::string const& text) const // the same
+        {
+            if (text.empty())
+            {
+                std::error_code ec;
+                fs::remove(folder / kMark, ec);
+                return !ec;
+            }
+            int error = 0;
+            int const f = OpenFile(folder / kMark, Place::Instead, error);
+            if (f < 0) return error == ENOENT; // there is no folder
             WriteAndClose(f, text);
             return true;
         }
@@ -459,12 +535,12 @@ namespace srup_app
                 working = true;
                 Job job = std::move(jobs.front());
                 jobs.pop_front();
-                for (; !job.begin && !jobs.empty() && !jobs.front().begin; jobs.pop_front()) job.text += jobs.front().text;
+                for (; !job.begin && !job.mark && !jobs.empty() && !jobs.front().begin && !jobs.front().mark; jobs.pop_front()) job.text += jobs.front().text;
                 lock.unlock();
                 try
                 {
                     if (job.begin) Begin(*job.begin);
-                    for (int tries = 1; !Append(job.text) && tries < kTries; ++tries) std::this_thread::sleep_for(kPause);
+                    for (int tries = 1; !(job.mark ? PutMark(job.text) : Append(job.text)) && tries < kTries; ++tries) std::this_thread::sleep_for(kPause);
                 }
                 catch (std::exception const&)
                 {
@@ -498,7 +574,7 @@ namespace srup_app
         try
         {
             std::lock_guard lock(m_state->mutex);
-            m_state->jobs.push_back({time, {}});
+            m_state->jobs.push_back({time, {}, false});
             m_state->bytes = 0, m_state->full = false;
             if (!m_state->begun)
             {
@@ -541,9 +617,37 @@ namespace srup_app
             }
             else if (last && s.bytes + text.size() > kBytes + kLastBytes) return;
             size_t const size = text.size();
-            s.jobs.push_back({std::nullopt, std::move(text)});
+            s.jobs.push_back({std::nullopt, std::move(text), false});
             s.bytes += size;
             s.wake.notify_all();
+        }
+        catch (...)
+        {
+        }
+    }
+
+    void RunRecord::Mark(OpenRun const& run) noexcept
+    {
+        try
+        {
+            PutMark("{\"time\": " + std::to_string(run.since) + (run.saved ? ", \"saved\": " + std::to_string(*run.saved) : std::string()) + "}\n");
+        }
+        catch (...) // no memory
+        {
+        }
+    }
+
+    void RunRecord::Unmark() noexcept { PutMark({}); }
+
+    void RunRecord::PutMark(std::string text) noexcept
+    {
+        if (!m_state) return;
+        try
+        {
+            std::lock_guard lock(m_state->mutex);
+            if (!m_state->begun) return;
+            m_state->jobs.push_back({std::nullopt, std::move(text), true});
+            m_state->wake.notify_all();
         }
         catch (...)
         {

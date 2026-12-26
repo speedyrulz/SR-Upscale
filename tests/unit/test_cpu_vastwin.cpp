@@ -212,6 +212,17 @@ TEST(vastwin_stops_waiting)
     cancel = true;
 }
 
+// The notes on the users' disks hold these: another one for the same key would make every one of them of another key.
+TEST(vastwin_mark_of_the_key)
+{
+    std::string const mark = VastWinHttp(kKey, {}).KeyMark();
+    CHECK(mark == "5bce117dad7da97e");
+    CHECK(VastWinHttp(std::string("  ") + kKey + "\r\n", {}).KeyMark() == mark);
+    std::string const other = VastWinHttp(std::string(kKey) + "0", {}).KeyMark();
+    CHECK(other.size() == 16 && other != mark && other.find_first_not_of("0123456789abcdef") == std::string::npos);
+    CHECK(VastWinHttp("", {}).KeyMark().empty() && VastWinHttp("two\nlines", {}).KeyMark().empty());
+}
+
 TEST(vastwin_journal_has_one_owner)
 {
     wchar_t temp[MAX_PATH];

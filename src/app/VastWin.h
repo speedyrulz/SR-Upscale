@@ -16,6 +16,7 @@ namespace srup_app
         VastWinHttp& operator=(VastWinHttp const&) = delete;
 
         VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& stop) override;
+        std::string KeyMark() const override { return m_mark; } // empty without a usable key: then no call is made either
 
         // For the tests only: plain HTTP to 127.0.0.1.
         struct Loopback
@@ -27,7 +28,7 @@ namespace srup_app
         VastWinHttp(std::string key, Loopback test);
 
     private:
-        std::string m_key;
+        std::string m_key, m_mark;
         Loopback m_test;
         void* m_session = nullptr; // HINTERNET
     };

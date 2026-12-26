@@ -128,6 +128,8 @@ namespace vast_fake
         std::vector<Sent> calls;
         int foreignDeletes = 0, second = 0, maxOurs = 0;
         std::vector<int64_t> rentedMachines;
+        std::string mark; // of the key; empty as in all that was written before there was one
+        std::string KeyMark() const override { return mark; }
 
         int Count(std::string const& method) const
         {

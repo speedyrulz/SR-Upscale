@@ -56,15 +56,7 @@ namespace winrt::SRUpscale::implementation
             dispatcher.TryEnqueue([weak] {
                 auto self = weak.get();
                 if (!self || self->m_closing) return;
-                std::wstring const log = CrashLogPath();
-                self->ShowMessageActions(Str(L"MsgCrashedLastTime"), InfoBarSeverity::Warning,
-                                         {{Str(L"ShowLogButton"), [log] {
-                                               if (PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(log.c_str()))
-                                               {
-                                                   SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
-                                                   ILFree(pidl);
-                                               }
-                                           }}});
+                self->ShowStartNote(std::wstring(Str(L"MsgCrashedLastTime")), true);
             });
         }(get_weak(), DispatcherQueue());
 
@@ -202,6 +194,7 @@ namespace winrt::SRUpscale::implementation
         // A dropped result that came in during the scan: its settings, and the model it names, now (before loading,
         // so that a different recorded model is not loaded first and then replaced).
         if (uint64_t const id = std::exchange(m_restoreAfterScan, 0); id != 0) ApplyDroppedSettings(id);
+        if (std::exchange(m_loadAfterScan, false) && !m_running) loadAfter = true; // a run has seen to its model itself
         if (loadAfter && !m_ejected && LoadsByItself()) LoadSelectedModel();
         else LoadForFiles(); // those that came in during the scan
         // TAEF1 found (its download done) or gone with Fast VAE on: the tiles made with the other VAE are not used again.
@@ -246,7 +239,11 @@ namespace winrt::SRUpscale::implementation
         SwitchVersion(m_current); // what the model chosen now had made of the picture is there again
         // Switching is an unload and a load (UI design 10.1).
         if (!m_ejected && LoadsByItself()) LoadSelectedModel();
-        else UpdateModelUi();
+        else
+        {
+            if (m_modelState == ModelState::Failed) m_modelState = ModelState::NotLoaded; // that was the model chosen before
+            UpdateModelUi();
+        }
         SyncAfter();
         UpdateRunEstimate();
         NoteStep();
@@ -273,16 +270,20 @@ namespace winrt::SRUpscale::implementation
     // ---- loading -----------------------------------------------------------------------------------------------
 
     // Whether the model is loaded without being asked for (Upscale and Eject ask). With Settings > Advanced > "Load the
-    // model on demand" only once there is a file in the list, or for one that is on the graphics card already.
+    // model on demand" only once there is a file in the list, or for one that is on the graphics card already. While upscaling is
+    // on a rented GPU this PC's card is left alone: only for one that is on it already, so that it is always the one chosen, and for
+    // videos, which run here.
     bool MainWindow::LoadsByItself() const
     {
-        return !Ctx().settings.loadOnDemand || !m_queue.Items().empty() || m_modelState == ModelState::Loaded || m_modelState == ModelState::Loading;
+        if (m_modelState == ModelState::Loaded || m_modelState == ModelState::Loading) return true;
+        if (Ctx().settings.remote.upscaleOn == UpscaleOn::RentedGpu) return m_videoRunning && m_videoBackend && m_videoBackend->NeedsModel();
+        return !Ctx().settings.loadOnDemand || !m_queue.Items().empty();
     }
 
     // Files have come into the list: the model that waited for them. During a scan of the models OnModelsScanned does it.
     void MainWindow::LoadForFiles()
     {
-        if (Ctx().settings.loadOnDemand && m_modelState == ModelState::NotLoaded && !m_ejected && !m_scanPending && !m_queue.Items().empty())
+        if (Ctx().settings.loadOnDemand && m_modelState == ModelState::NotLoaded && !m_ejected && !m_scanPending && !m_queue.Items().empty() && LoadsByItself())
             LoadSelectedModel();
     }
 
@@ -567,6 +568,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::UpdateModelStatus()
     {
         hstring text;
+        bool const rented = Ctx().settings.remote.upscaleOn == UpscaleOn::RentedGpu;
         switch (m_modelState)
         {
         case ModelState::NoEngine: text = Str(L"ModelStatusNoEngine"); break;
@@ -585,14 +587,14 @@ namespace winrt::SRUpscale::implementation
                 text = StrF(m_catalog.createError.empty() ? L"ModelStatusFolderMissing" : L"ModelStatusCannotCreate", {m_catalog.modelsFolder});
             else if (m_catalog.transformers.empty()) text = Str(L"ModelStatusNone");
             else if (m_catalog.vae.path.empty()) text = Str(L"ModelStatusNoVae");
-            else text = Str(LoadsByItself() ? L"ModelStatusNotLoaded" : L"ModelStatusOnDemand");
+            else text = Str(rented ? L"ModelStatusRented" : LoadsByItself() ? L"ModelStatusNotLoaded" : L"ModelStatusOnDemand");
             break;
         }
         if (!m_scaleNote.empty()) text = text + L" " + m_scaleNote;
         if (!m_gpuNote.empty() && m_modelState != ModelState::NoEngine) text = text + L" " + m_gpuNote;
         UpdateDownloadUi();
-        // Before a load: the checkpoint's estimate against the card's free memory (advisory, UI design 9).
-        if ((m_modelState == ModelState::NotLoaded || m_modelState == ModelState::Ejected) && m_engine && !m_catalog.vae.path.empty())
+        // Before a load: the checkpoint's estimate against the card's free memory (advisory, UI design 9). None is to come with a rented GPU.
+        if (!rented && (m_modelState == ModelState::NotLoaded || m_modelState == ModelState::Ejected) && m_engine && !m_catalog.vae.path.empty())
             if (ModelFile const* m = SelectedModel())
             {
                 // Every card holds a whole copy of the models: each chosen card is checked, and the one that is short is named.

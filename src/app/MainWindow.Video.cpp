@@ -447,8 +447,9 @@ namespace winrt::SRUpscale::implementation
             if (!keepMessage) MessageBar().IsOpen(false);
             SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED); // the PC stays awake during a run (UI design 9)
         }
-        // Unloaded by a lost graphics device: loaded again first, on the engine's thread ahead of the video's frames.
-        if (m_modelState == ModelState::NotLoaded && !m_ejected && SelectedModel() && m_videoBackend->NeedsModel()) LoadSelectedModel();
+        // Unloaded by a lost graphics device, not loaded because upscaling is on a rented GPU (LoadsByItself), or it failed then, when
+        // the card was full: loaded first, on the engine's thread ahead of the video's frames.
+        if ((m_modelState == ModelState::NotLoaded || m_modelState == ModelState::Failed) && !m_ejected && SelectedModel() && m_videoBackend->NeedsModel()) LoadSelectedModel();
         RunNextVideo(prefer);
     }
 

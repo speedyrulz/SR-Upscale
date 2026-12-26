@@ -204,6 +204,7 @@ namespace srup_app
         case RunError::StartFailed: return L"RemoteErrStartFailed";
         case RunError::WrongMachine: return L"RemoteErrWrongMachine";
         case RunError::PriceChanged: return L"RemoteErrPriceChanged";
+        case RunError::OtherKey: return L"RemoteErrOtherKey";
         case RunError::HostKey: return L"RemoteErrHostKey";
         case RunError::NoSshProgram: return L"RemoteErrNoSshProgram";
         case RunError::SshRejected: return L"RemoteErrSshRejected";
@@ -280,6 +281,7 @@ namespace srup_app
             case RunError::RentUnclear:
             case RunError::WrongMachine:
             case RunError::PriceChanged:
+            case RunError::OtherKey:
             case RunError::NoSshProgram:
             case RunError::WorkerVersion:
             case RunError::WorkerRefused:
@@ -304,7 +306,8 @@ namespace srup_app
 
     bool CannotDestroyItself(RunState const& s)
     {
-        return s.rented && (s.watchdog == RemoteMachine::Watchdog::NoKey || s.watchdog == RemoteMachine::Watchdog::Failing);
+        bool const silent = s.watchdog == RemoteMachine::Watchdog::Unknown && s.welcomed; // before that it could not say anything
+        return s.rented && (s.watchdog == RemoteMachine::Watchdog::NoKey || s.watchdog == RemoteMachine::Watchdog::Failing || silent);
     }
 
     RemoteLine LineOf(RunState const& s)
@@ -371,17 +374,29 @@ namespace srup_app
 
     // ---- machines left -------------------------------------------------------------------------------------------
 
+    bool OnlyAnotherKeyHelps(RunError e) { return e == RunError::NoKey || e == RunError::KeyRejected || e == RunError::OtherKey; }
+
     bool LookAgain(RunError problem, VastLeftovers const& last)
     {
-        if (problem == RunError::NoKey || problem == RunError::KeyRejected) return false; // only another key helps
-        return problem != RunError::None || !last.running.empty() || !last.possible.empty();
+        if (OnlyAnotherKeyHelps(problem)) return false;
+        return problem != RunError::None || !last.running.empty() ||
+               std::any_of(last.possible.begin(), last.possible.end(), [](VastRental const& r) { return !r.OtherKey(); });
+    }
+
+    bool LeftoverShown(RunState const& s, bool run, RunError problem, VastLeftovers const& last, bool noted)
+    {
+        if (run || problem == RunError::JournalInUse) return false; // else they are the other copy's
+        if (noted && problem != RunError::None && problem != RunError::Cancelled) return true; // it could not be looked for
+        auto const shown = [&](VastRental const& r) {
+            return std::none_of(s.unsettled.begin(), s.unsettled.end(), [&](RunMachine const& m) { return m.label == r.Label(); });
+        };
+        return std::any_of(last.running.begin(), last.running.end(), shown) || std::any_of(last.possible.begin(), last.possible.end(), shown);
     }
 
     bool KeepAwake(RunState const& s)
     {
-        return s.phase == RunPhase::Destroying || std::any_of(s.unsettled.begin(), s.unsettled.end(), [](RunMachine const& m) {
-                   return m.last.kind != RunError::NoKey && m.last.kind != RunError::KeyRejected;
-               });
+        return s.phase == RunPhase::Destroying ||
+               std::any_of(s.unsettled.begin(), s.unsettled.end(), [](RunMachine const& m) { return !OnlyAnotherKeyHelps(m.last.kind); });
     }
 
     bool HasExifChunk(std::istream& file)
@@ -404,7 +419,7 @@ namespace srup_app
 
     // ---- closing the window --------------------------------------------------------------------------------------
 
-    CloseFacts FactsOf(RunState const& s, bool writing, bool unsaved, bool late)
+    CloseFacts FactsOf(RunState const& s, bool writing, bool unsaved, bool late, bool left)
     {
         CloseFacts f;
         f.run = s.running;
@@ -414,13 +429,15 @@ namespace srup_app
         f.destroying = !s.running && s.unsettled.empty() && (s.rented || s.phase == RunPhase::Destroying);
         f.unsaved = unsaved;
         f.late = late;
+        f.left = left;
         return f;
     }
 
-    CloseStep RemoteClose::GiveUpMachine()
+    // One question in one closing, whichever of the two comes first: from Trying no way leads back to Stopping.
+    CloseStep RemoteClose::GiveUpMachine(CloseStep question)
     {
         m_state = State::Trying;
-        return CloseStep::AskGiveUp;
+        return question;
     }
 
     CloseStep RemoteClose::AskForUnsaved()
@@ -440,15 +457,16 @@ namespace srup_app
         if (m_state == State::Open)
         {
             if (f.run) return CloseStep::AskStop;
-            if (f.unsettled) return GiveUpMachine();
+            if (f.unsettled) return GiveUpMachine(CloseStep::AskGiveUp);
             if (f.destroying || f.writing)
             {
                 m_state = State::Stopping;
                 return CloseStep::Wait;
             }
+            if (f.left) return GiveUpMachine(CloseStep::AskLeft);
             return f.unsaved ? AskForUnsaved() : CloseStep::Close;
         }
-        if (m_state == State::Stopping && (f.unsettled || ((f.run || f.destroying) && f.late))) return GiveUpMachine();
+        if (m_state == State::Stopping && (f.unsettled || ((f.run || f.destroying) && f.late))) return GiveUpMachine(CloseStep::AskGiveUp);
         return CloseStep::Wait;
     }
 
@@ -478,10 +496,11 @@ namespace srup_app
         {
         case State::Stopping:
             if (busy) break;
-            if (f.unsettled) return GiveUpMachine();
+            if (f.unsettled) return GiveUpMachine(CloseStep::AskGiveUp);
+            if (f.left) return GiveUpMachine(CloseStep::AskLeft);
             return f.unsaved ? AskForUnsaved() : Shut();
         case State::Trying:
-            if (busy || f.unsettled) break;
+            if (busy || f.unsettled || f.left) break;
             return f.unsaved ? AskForUnsaved() : Shut(); // it is gone after all
         case State::ShuttingDown:
             if (!m_shutDown || f.writing) break;

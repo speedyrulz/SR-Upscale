@@ -547,7 +547,7 @@ namespace winrt::SRUpscale::implementation
         void NextRemoteResult();
         void OnRemoteImported(uint64_t id, Prepared const& made, srup_app::EngineError const& error);
         void WriteRemoteResult();
-        void OnRemoteWritten(uint64_t id, srup_app::EngineError const& e);
+        void OnRemoteWritten(uint64_t id, srup_app::EngineError const& e, bool onDisk = true); // without `onDisk` it is only in memory
         void RemoteNotSaved();
         void SaveKept(std::vector<uint64_t>& ids);
         void TakeColorChoice(uint64_t id);
@@ -562,7 +562,9 @@ namespace winrt::SRUpscale::implementation
         void SetRemoteStatus(std::wstring const& text, std::wstring const& tip);
         void ClearRemoteStatus();
         void UpdateRentBar(srup_app::RunState const& state);
+        winrt::fire_and_forget AskToForget(int64_t id, std::string label); // `id` 0: not known
         void PaceRemoteTimer(srup_app::RunState const& state);
+        void ShowStartNote(std::wstring text, bool crash);
         void ShowProblem(std::wstring const& text, Microsoft::UI::Xaml::Controls::InfoBarSeverity severity, srup_app::RunProblem const& problem);
         void OpenRemoteSettings() { OpenSettings(false, false, {}, true); }
         void RequestClose(Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args);
@@ -886,6 +888,7 @@ namespace winrt::SRUpscale::implementation
         std::shared_ptr<srup_app::IdentifyCache> m_identify = std::make_shared<srup_app::IdentifyCache>();
         srup_app::ModelCatalog m_catalog;
         bool m_scanPending = false;
+        bool m_loadAfterScan = false; // "Upscale on" went back to this PC during the scan: the model loads after it
         std::unique_ptr<srup_app::Downloader> m_downloader; // made at the first download
         srup_app::PageView m_page;                          // the project's page of colour and tone files
         std::shared_ptr<srup_app::ModelPage> m_pageReader;  // made when it is first asked for
@@ -1058,6 +1061,8 @@ namespace winrt::SRUpscale::implementation
         std::shared_ptr<RemoteDialog> m_remoteDialog;
         srup_app::VastLeftovers m_remoteLeft; // the last answer to a search for machines left, and its problem
         srup_app::RunProblem m_remoteLeftProblem;
+        std::wstring m_startNote;       // ShowStartNote's text
+        bool m_startNoteCrash = false;
         bool m_remoteNoted = false;     // a rental was noted on the disk then
         bool m_remoteRealNoted = false; // this window does not rent for real, and a real rental is noted on the disk
         std::chrono::steady_clock::time_point m_remoteRealLookedAt{};
