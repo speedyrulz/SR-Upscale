@@ -893,6 +893,7 @@ namespace winrt::SRUpscale::implementation
                                 std::vector<std::pair<winrt::hstring, std::function<void()>>> actions);
         bool CurrentViewOnly() const;
         void ShowMessage(winrt::hstring const& text, Microsoft::UI::Xaml::Controls::InfoBarSeverity severity);
+        void SaveSettingsOrSay();
 
         // Files and queue (milestone 2)
         // A drop or an Open replaces the queue when nothing runs; with `append` (files another start handed over) and
