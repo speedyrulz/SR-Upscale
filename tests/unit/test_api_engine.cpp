@@ -736,12 +736,13 @@ std::unique_ptr<uint16_t[]> flat_tile(const srup::Job& job, int i, float value) 
     return t;
 }
 
-std::vector<float> blend_f32(const srup::Job& job, srup_blend_mode mode, srup_rect region) {
+std::vector<float> blend_f32(const srup::Job& job, srup_blend_mode mode, srup_rect region, srup_layer layer = SRUP_LAYER_MODEL) {
     std::vector<float> out(static_cast<size_t>(region.width) * region.height * 3, -1.0f);
     srup_blend_options o;
     srup_blend_options_init(&o);
     o.region = region;
     o.mode = mode;
+    o.layer = layer;
     o.format = SRUP_FORMAT_RGB_F32;
     o.pixels = out.data();
     o.stride = static_cast<size_t>(region.width) * 12;
@@ -784,6 +785,45 @@ TEST(blend_has_no_dark_spots_where_tiles_meet_at_a_small_overlap) {
 
 TEST(partial_blend_has_no_dark_corner_next_to_missing_tiles) {
     CHECK(flat_blend_error(1500, 1500, 0.25, true) < 1e-3f);
+}
+
+// ---- the bicubic layer --------------------------------------------------------------------------------------------
+
+#include "upscaler.h"
+
+TEST(the_bicubic_layer_is_the_enlargement_of_each_tile) {
+    const int W = 700, H = 512;
+    std::vector<uint8_t> px(static_cast<size_t>(W) * H * 3);
+    for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint8_t>(i * i / 7 + i / 300);
+    for (const auto& [tiling, scale] : {std::pair{SRUP_TILING_GRID1024, 2}, std::pair{SRUP_TILING_FITTED, 2},
+                                        std::pair{SRUP_TILING_AREA, 2}, std::pair{SRUP_TILING_AREA, 1}}) {
+        srup_job_settings s;
+        srup_job_settings_init(&s);
+        s.scale = scale;
+        s.tiling = tiling;
+        const srup::Job job(px.data(), W, H, s);
+        const srup::Grid& g = job.grid();
+        const srup_rect all{0, 0, g.outW, g.outH};
+        const std::vector<float> whole = blend_f32(job, SRUP_BLEND_FINAL, all, SRUP_LAYER_BICUBIC);
+        // a part is the same part of the whole
+        const srup_rect part{g.outW / 3, g.outH / 2, g.outW / 2, 37};
+        const std::vector<float> cut = blend_f32(job, SRUP_BLEND_FINAL, part, SRUP_LAYER_BICUBIC);
+        for (int y = 0; y < part.height; ++y)
+            CHECK(std::equal(cut.begin() + 3 * y * part.width, cut.begin() + 3 * (y + 1) * part.width,
+                             whole.begin() + 3 * (static_cast<size_t>(part.y + y) * g.outW + part.x)));
+        // where one tile lies alone, its own enlargement
+        const srup::Rect in = g.input_rect(0), out = g.output_rect(0);
+        std::vector<float> tile(3 * g.pixels(0));
+        srup::bicubic_tile(job.padded().data(), g.Hp, g.Wp, in.y, in.x, in.w, in.h, out.w, out.h, tile.data());
+        float worst = 0.0f;
+        for (int y = 100; y < 150; ++y)
+            for (int x = 100; x < 150; ++x)
+                for (int c = 0; c < 3; ++c)
+                    worst = std::max(worst, std::fabs(whole[3 * (static_cast<size_t>(y) * g.outW + x) + c] -
+                                                      tile[(static_cast<size_t>(c) * out.h + y - out.y) * out.w + x - out.x]));
+        std::printf("  tiling %d, x%d: %d tiles, largest difference %g\n", static_cast<int>(tiling), scale, g.count(), worst);
+        CHECK(worst < 1e-5f);
+    }
 }
 
 // ---- a partial blend with every tile present equals the final blend -----------------------------------------------

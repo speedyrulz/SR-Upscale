@@ -62,6 +62,9 @@ struct CubicTaps {
     float w[4];
 };
 std::vector<CubicTaps> cubic_taps(int in, int out);
+// One row of bicubic_tile, n pixels of it: img at the crop's corner, taps_x from the first pixel on, taps_y the row's
+// (cubic_taps of the crop's sides). dst: planar [3, n], the planes `stride` apart.
+void bicubic_row(const float* img, int Hp, int Wp, const CubicTaps* taps_x, const CubicTaps& taps_y, int n, float* dst, size_t stride);
 
 class Upscaler {
 public:

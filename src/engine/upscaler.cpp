@@ -117,6 +117,28 @@ std::vector<float> pad_mirror(std::vector<float>&& img, int H, int W, int top, i
     return out;
 }
 
+void bicubic_row(const float* img, int Hp, int Wp, const CubicTaps* taps_x, const CubicTaps& ty, int n, float* dst, size_t stride) {
+    auto clamp01 = [](float v) { return std::min(std::max(v, 0.0f), 1.0f); };
+    for (int c = 0; c < 3; ++c) {
+        const float* plane = img + static_cast<size_t>(c) * Hp * Wp;
+        float* drow = dst + c * stride;
+        for (int x = 0; x < n; ++x) {
+            const CubicTaps& tx = taps_x[x];
+            float acc = 0.0f;
+            for (int i = 0; i < 4; ++i) {
+                const float* row = plane + static_cast<size_t>(ty.idx[i]) * Wp;
+                float s = row[tx.idx[0]] * tx.w[0];
+                s += row[tx.idx[1]] * tx.w[1];
+                s += row[tx.idx[2]] * tx.w[2];
+                s += row[tx.idx[3]] * tx.w[3];
+                if (i == 0) acc = s * ty.w[0];
+                else acc += s * ty.w[i];
+            }
+            drow[x] = clamp01(acc);
+        }
+    }
+}
+
 void bicubic_tile(const float* img, int Hp, int Wp, int top, int left, int lq_w, int lq_h, int out_w, int out_h,
                   float* dst) {
     auto clamp01 = [](float v) { return std::min(std::max(v, 0.0f), 1.0f); };
@@ -131,25 +153,7 @@ void bicubic_tile(const float* img, int Hp, int Wp, int top, int left, int lq_w,
     const std::vector<CubicTaps> taps_y = cubic_taps(lq_h, out_h);
     const std::vector<CubicTaps> taps_x = out_w == out_h && lq_w == lq_h ? taps_y : cubic_taps(lq_w, out_w);
     parallel_rows(out_h, [&](int y) {
-        const CubicTaps& ty = taps_y[y];
-        for (int c = 0; c < 3; ++c) {
-            const float* plane = img + static_cast<size_t>(c) * Hp * Wp;
-            float* drow = dst + (static_cast<size_t>(c) * out_h + y) * out_w;
-            for (int x = 0; x < out_w; ++x) {
-                const CubicTaps& tx = taps_x[x];
-                float acc = 0.0f;
-                for (int i = 0; i < 4; ++i) {
-                    const float* row = plane + static_cast<size_t>(top + ty.idx[i]) * Wp + left;
-                    float s = row[tx.idx[0]] * tx.w[0];
-                    s += row[tx.idx[1]] * tx.w[1];
-                    s += row[tx.idx[2]] * tx.w[2];
-                    s += row[tx.idx[3]] * tx.w[3];
-                    if (i == 0) acc = s * ty.w[0];
-                    else acc += s * ty.w[i];
-                }
-                drow[x] = clamp01(acc);
-            }
-        }
+        bicubic_row(img + static_cast<size_t>(top) * Wp + left, Hp, Wp, taps_x.data(), taps_y[y], out_w, dst + static_cast<size_t>(y) * out_w, static_cast<size_t>(out_h) * out_w);
     });
 }
 
