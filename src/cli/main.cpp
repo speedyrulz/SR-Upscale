@@ -1723,6 +1723,18 @@ std::string duration_text(double s) {
     return buf;
 }
 
+// Refuses an output that cannot be made (its name or path too long, its folder read-only or gone) before the picture is
+// computed: makes the file and removes it again. A file that exists is left as it is.
+void probe_output(const fs::path& out) {
+    const HANDLE h = CreateFileW(out.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    const DWORD e = GetLastError();
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    else if (e != ERROR_FILE_EXISTS && e != ERROR_ALREADY_EXISTS)
+        throw std::runtime_error("cannot write " + utf8_from_wide(out.wstring()) + ": " +
+                                 std::system_category().message(static_cast<int>(e)));
+}
+
 // upscale <file or folder> [...] --out-dir <folder>: every picture into the output folder, the models loaded once.
 // An existing result is left alone (so a stopped batch continues where it ended) unless --overwrite; a picture that
 // fails is reported and the batch goes on; Ctrl+C or a lost GPU stops it.
@@ -1816,6 +1828,7 @@ int cmd_upscale_batch(const Opts& o) {
         try {
             std::error_code ec;
             fs::create_directories(it.out.parent_path(), ec);
+            probe_output(it.out);
             Prepared p = prepare_picture(in, s.js, out_type, name + ": ");
             const UpscaleResult r = upscale_picture(o, le.eng.get(), s.auto_tiling, p, in, out, out_type, none, no_adapter, no_adapter, no_colorize);
             ++done;
@@ -1870,6 +1883,7 @@ int cmd_upscale(const std::vector<std::string>& args) {
         throw UsageError("the output folder " + o.positional[1].substr(0, o.positional[1].find_last_of("\\/")) +
                              " does not exist",
                          false);
+    probe_output(upath(o.positional[1]));
     api_check(srup_cancel_create(&g_ctrl_c), "cancel token");
     SetConsoleCtrlHandler(on_ctrl_c, TRUE);
     UpscaleSetup s = upscale_setup(o);
