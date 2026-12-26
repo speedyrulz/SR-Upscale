@@ -1147,6 +1147,12 @@ struct UpscaleSetup {
     srup_vae_precision vae_precision = SRUP_VAE_FP16;
 };
 
+std::string int8_option(const Opts& o) {
+    const std::string v = o.get("int8", have_w8a8() ? "fused" : "dequant");
+    if (v != "fused" && v != "dequant") throw UsageError("unknown INT8 path " + v + " (fused|dequant)", false);
+    return v;
+}
+
 UpscaleSetup upscale_setup(const Opts& o) {
     UpscaleSetup s;
     srup_job_settings_init(&s.js);
@@ -1167,8 +1173,7 @@ UpscaleSetup upscale_setup(const Opts& o) {
         else if (tl == "whole") s.js.tiling = SRUP_TILING_WHOLE;
         else throw UsageError("--tiling takes auto, area, fitted, grid1024 or whole", false);
     }
-    s.int8 = o.get("int8", have_w8a8() ? "fused" : "dequant");
-    if (s.int8 != "fused" && s.int8 != "dequant") throw UsageError("unknown INT8 path " + s.int8 + " (fused|dequant)", false);
+    s.int8 = int8_option(o);
     s.vae_precision = vae_precision_opt(o) == VaePrecision::Bf16 ? SRUP_VAE_BF16 : SRUP_VAE_FP16;
     tile_pipeline_opt(o);  // read for each picture's run; a wrong value is refused here, before the models load
     return s;
@@ -2317,7 +2322,7 @@ int heal_picture(const Opts& o, PhotoAdapter& a) {
     api_check(srup_cancel_create(&g_ctrl_c), "cancel token");
     SetConsoleCtrlHandler(on_ctrl_c, TRUE);
     UpscaleSetup s = upscale_setup(Opts{});
-    s.int8 = o.get("int8", s.int8);
+    s.int8 = int8_option(o);
     s.gpus = {static_cast<int>(int_opt(o, "gpu", 0, 0, 63))};
     const LoadedEngine le = load_engine(o, s);
     SafeTensorsWriter dump;
@@ -2478,7 +2483,7 @@ int colorize_with_adapter(const Opts& o, SourceChroma& c, const srup_image* img)
     api_check(srup_cancel_create(&g_ctrl_c), "cancel token");
     SetConsoleCtrlHandler(on_ctrl_c, TRUE);
     UpscaleSetup s = upscale_setup(Opts{});
-    s.int8 = o.get("int8", s.int8);
+    s.int8 = int8_option(o);
     s.gpus = {static_cast<int>(int_opt(o, "gpu", 0, 0, 63))};
     const LoadedEngine le = load_engine(o, s);
     const uint8_t* src = srup_image_rgb8(img);
