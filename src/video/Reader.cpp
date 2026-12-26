@@ -763,7 +763,7 @@ namespace srup_video
                                         SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT | SWS_FULL_CHR_H_INP, nullptr, nullptr, nullptr);
             if (!sws_) return Status::Error(Code::Internal, "The picture cannot be converted.");
             // When the file does not say: BT.601 below 720 lines, BT.709 from 720 lines; limited range.
-            int matrix = f->colorspace;
+            int matrix = f->colorspace != AVCOL_SPC_UNSPECIFIED ? int(f->colorspace) : info_.color.matrix; // the container's
             if (matrix == AVCOL_SPC_UNSPECIFIED || matrix == AVCOL_SPC_RESERVED || matrix <= 0 || matrix >= AVCOL_SPC_NB)
                 matrix = f->height >= 720 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
             int coefficients = matrix == AVCOL_SPC_BT2020_CL ? AVCOL_SPC_BT2020_NCL : matrix;
