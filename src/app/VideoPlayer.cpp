@@ -112,8 +112,10 @@ namespace srup_app
     {
         if (m_playing) return true;
         if (Busy() || m_current.before.Empty() || !m_current.processed || !InProcessed(m_current.before.pts)) return false;
+        if (PositionSeconds() + 1.5 * FrameSeconds() > ProcessedSeconds()) return false; // the last frame
         {
             std::lock_guard lock(m_mutex);
+            if (m_current.before.pts == m_lastPts) return false; // a file can be longer than its video
             m_playing = true;
             m_fill = true;
             ++m_playGen;
@@ -337,9 +339,11 @@ namespace srup_app
                 positionedGen = gen;
             }
             Pair p;
-            bool end = false;
+            bool end = false, last = false;
             VideoFrame b;
-            if (m_before->Next(b) != ReadResult::Ok) end = true;
+            ReadResult const r = m_before->Next(b);
+            last = r == ReadResult::EndOfStream;
+            if (r != ReadResult::Ok) end = true;
             else
             {
                 m_readerLast = b.pts;
@@ -353,6 +357,7 @@ namespace srup_app
             }
             lock.lock();
             if (gen != m_playGen) continue; // paused or restarted meanwhile
+            if (last) m_lastPts = m_readerLast;
             if (end) m_playEnd = true;
             else m_ahead.push_back(std::move(p));
         }

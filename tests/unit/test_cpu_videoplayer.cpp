@@ -146,3 +146,28 @@ TEST(player_steps_back_end_when_the_user_goes_elsewhere)
     CHECK(p.Current().before.pts == 75);
     CHECK(video->seeks == before + 2);
 }
+
+TEST(player_play_at_the_end_says_there_is_nothing_to_play)
+{
+    auto after = Steady(10);
+    after->readable = 4;
+    VideoPlayer p(Steady(10), after);
+    Settle(p);
+    CHECK(PlayOn(p) == 4);
+    CHECK(p.Current().before.pts == 4);
+    CHECK(!p.Play(0)); // the window then goes back to the start (MainWindow::TogglePlay)
+    after->readable = 9; // the job has made more
+    CHECK(PlayOn(p) == 5);
+    CHECK(!p.Play(0));
+    p.Seek(0);
+    Settle(p);
+    CHECK(PlayOn(p) == 9);
+
+    // Sound longer than the picture: the file's length is not the last frame's end.
+    auto longer = Steady(10);
+    longer->info.durationPts = 20;
+    VideoPlayer q(longer, Steady(10));
+    Settle(q);
+    CHECK(PlayOn(q) == 9);
+    CHECK(!q.Play(0));
+}

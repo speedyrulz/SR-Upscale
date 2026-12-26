@@ -106,6 +106,7 @@ namespace srup_app
         bool m_fill = false;         // the worker reads ahead for playback
         std::deque<Pair> m_ahead;    // read ahead, in order
         bool m_playEnd = false;      // the next frame is beyond the processed range or the video's end
+        int64_t m_lastPts = kNoPts;  // the video's last frame, once playback has come to it
 
         // UI thread only.
         Pair m_current;
