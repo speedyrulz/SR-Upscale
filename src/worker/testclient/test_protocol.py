@@ -693,6 +693,11 @@ class Pictures(Base):
         conn.sync()
         self.assertEqual(self.held()[1], {})
         conn = self.hello()
+        for tiling in ("area", "fitted", "grid1024"):
+            with self.subTest(tiling):
+                pic = Pic(4, 4, tiling, tiling=tiling, overlap=0.1)
+                conn.upload(pic)
+                conn.result(pic)
         long_id = Pic(4, 4, "Az09_-" + "a" * 58)
         conn.upload(long_id)
         conn.result(long_id)

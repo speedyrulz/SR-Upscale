@@ -24,7 +24,8 @@ namespace srup_app
         GpuSteps steps;
         steps.tone = o.tone && (o.toneHighlights > 0 || o.toneShadows > 0);
         steps.color = o.colorRestore != ColorRestoreMode::Never &&
-                      (kind == RemoteColor::Colorizer || kind == RemoteColor::Adapter || kind == RemoteColor::Restorer);
+                      (kind == RemoteColor::Colorizer || kind == RemoteColor::Adapter || kind == RemoteColor::Restorer ||
+                       kind == RemoteColor::Painter);
         return steps;
     }
 
@@ -33,6 +34,13 @@ namespace srup_app
         if (steps.tone) o.tone = false;
         if (steps.color) o.colorRestore = ColorRestoreMode::Never;
         return o;
+    }
+
+    bool WithoutSkin(UpscaleOptions& o, int32_t device)
+    {
+        if (device >= 0 || o.skinTones == SkinTones::Off) return false;
+        o.skinTones = SkinTones::Off;
+        return true;
     }
 
     // ---- the model on the machine --------------------------------------------------------------------------------
@@ -79,10 +87,20 @@ namespace srup_app
 
     int LowBitsFor(UpscaleOptions const& o)
     {
-        bool const after = o.fidelity > 0 || o.sharpen > 0 || o.colorFix != ColorFix::None ||
+        bool const after = o.fidelity > 0 || o.sharpen > 0 || o.colorFix != ColorFix::None || o.skinTones != SkinTones::Off ||
                            o.colorRestore != ColorRestoreMode::Never || o.resizeBack || o.resize.mode == ResizeMode::Auto;
         return after ? 8 : 0;
     }
+
+    char const* WireTiling(srup_tiling tiling)
+    {
+        return tiling == SRUP_TILING_AREA       ? "area"
+               : tiling == SRUP_TILING_FITTED   ? "fitted"
+               : tiling == SRUP_TILING_GRID1024 ? "grid1024"
+                                                : nullptr;
+    }
+
+    bool WorkerTakes(srup_tiling tiling, bool takesArea) { return WireTiling(tiling) && (tiling != SRUP_TILING_AREA || takesArea); }
 
     RemotePicture PictureFor(PlannedPicture const& p, PictureChoices const& c, UpscaleOptions const& o)
     {
@@ -97,10 +115,18 @@ namespace srup_app
                             : c.attention == SRUP_ATTENTION_INT8 ? "int8"
                                                                  : "default";
         picture.seed = c.seed;
-        picture.tiling = c.tiling == Tiling::Grid1024 ? "grid1024" : "fitted";
+        char const* const tiling = WireTiling(c.tiling);
+        picture.tiling = tiling ? tiling : ""; // refused before it comes to this; the worker would refuse it too
         picture.tilePipeline = c.tilePipeline;
         picture.lowBits = LowBitsFor(o);
         return picture;
+    }
+
+    bool SameButColors(std::wstring_view held, std::wstring_view key)
+    {
+        if (!held.starts_with(key)) return false;
+        std::wstring_view const rest = held.substr(key.size());
+        return rest.empty() || rest == L"|grey" || rest == L"|grey?" || rest.starts_with(L"|paint ");
     }
 
     // ---- the offer -----------------------------------------------------------------------------------------------
@@ -114,7 +140,7 @@ namespace srup_app
         return limits;
     }
 
-    VastNeeds NeedsFor(RemoteModel model, RemoteLoad const& load, std::vector<PlannedPicture> const& pictures)
+    VastNeeds NeedsFor(RemoteModel model, RemoteLoad const& load, std::vector<PlannedPicture> const& pictures, int lowBits)
     {
         VastNeeds needs;
         needs.gpuRamMiB = GpuRamMiB(model);
@@ -131,7 +157,7 @@ namespace srup_app
             ++needs.job.pictures;
             tiles += static_cast<double>(p.tiles) * p.tileArea;
             needs.job.bytesUp += 3 * in;
-            needs.job.bytesDown += 4 * in * p.scale * p.scale;
+            needs.job.bytesDown += (lowBits > 0 ? 6 : 4) * in * p.scale * p.scale; // the low bits do not shrink
         }
         needs.job.tiles = static_cast<int64_t>(std::ceil(tiles));
         return needs;

@@ -230,8 +230,6 @@
                                SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
                                ValueChanged="OnOverlapBoxChanged" />
                 </Grid>
-                <NumberBox x:Name="TileCapBox" x:Uid="TileCapBox" Minimum="1" Maximum="256" SmallChange="1" LargeChange="4" Width="220"
-                           HorizontalAlignment="Left" SpinButtonPlacementMode="Inline" ValueChanged="OnTileCapChanged" />
                 <!-- Graphics cards: one check box per CUDA device, made in code (SettingsDialog::BuildGpuList) -->
                 <StackPanel Spacing="4" Margin="0,8,0,0">
                     <TextBlock x:Uid="GpuHeader" Style="{StaticResource BodyStrongTextBlockStyle}" />
@@ -291,8 +289,11 @@
         <ScrollViewer x:Name="AdvancedPanel" Grid.Row="1" Visibility="Collapsed">
             <StackPanel Spacing="12" MaxWidth="640" HorizontalAlignment="Left">
                 <ComboBox x:Name="TilingCombo" x:Uid="TilingCombo" Width="300" HorizontalAlignment="Left" SelectionChanged="OnTilingChanged">
-                    <ComboBoxItem x:Uid="TilingFitted" />
-                    <ComboBoxItem x:Uid="TilingGrid1024" />
+                    <!-- Tag: the setting's name (TilingName). The last one is there only while it is in use. -->
+                    <ComboBoxItem x:Uid="TilingFitted" Tag="fitted" />
+                    <ComboBoxItem x:Uid="TilingFittedTiles" Tag="fitted_tiles" />
+                    <ComboBoxItem x:Uid="TilingGrid1024" Tag="grid1024" />
+                    <ComboBoxItem x:Uid="TilingFitted896" Tag="fitted_896" />
                 </ComboBox>
                 <TextBlock x:Uid="TilingNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -313,6 +314,11 @@
                 <!-- The model waits for the first file (Settings.h: loadOnDemand); the main window sees to it when the dialog closes -->
                 <ToggleSwitch x:Name="LoadOnDemandSwitch" x:Uid="LoadOnDemandSwitch" Toggled="OnLoadOnDemandToggled" />
                 <TextBlock x:Uid="LoadOnDemandNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <!-- The colours of photos painted from their own ones (Settings.h: recolorStrength) -->
+                <NumberBox x:Name="RecolorStrengthBox" x:Uid="RecolorStrengthBox" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" Width="220"
+                           HorizontalAlignment="Left" SpinButtonPlacementMode="Inline" ValueChanged="OnRecolorStrengthChanged" />
+                <TextBlock x:Uid="RecolorStrengthNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 <!-- The Fidelity slider of the options pane (Settings.h: showFidelity); hidden, Fidelity is 0 -->
                 <ToggleSwitch x:Name="ShowFidelitySwitch" x:Uid="ShowFidelitySwitch" Toggled="OnShowFidelityToggled" />

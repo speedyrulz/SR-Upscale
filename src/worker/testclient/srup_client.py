@@ -827,7 +827,7 @@ def main(argv=None):
     p.add_argument("--attention", choices=["default", "flash2", "mea", "int8"], default="default")
     p.add_argument("--exact-input", action="store_true")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--tiling", choices=["fitted", "grid1024", "whole"], default="fitted")
+    p.add_argument("--tiling", choices=["area", "fitted", "grid1024", "whole"], default="fitted")
     p.add_argument("--tile-pipeline", action="store_true")
     p.add_argument("--low-bits", type=int, choices=[0, 4, 8], default=PICTURE_DEFAULTS["low_bits"])
     p.add_argument("--codec", choices=["raw", "webp"], default=PICTURE_DEFAULTS["codec"], help="of the results")

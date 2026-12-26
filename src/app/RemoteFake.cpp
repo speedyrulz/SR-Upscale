@@ -14,12 +14,14 @@
 #include <new>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include "../engine/area_plan.h"
 #include "../worker/wire_frame.h"
 #include "../worker/wire_json.h"
 #include "../worker/wire_parts.h"
@@ -174,6 +176,23 @@ namespace srup_app
                 step = std::max<int64_t>(1, tile - (shared + scale - 1) / scale);
             }
             return 1 + (length - tile + step - 1) / step;
+        }
+
+        // The tiles of a picture, by their name in the protocol; `overlap` as it came. 0: the engine makes no such plan.
+        int64_t TilesOf(std::string const& tiling, int64_t width, int64_t height, int64_t scale, double overlap)
+        {
+            if (tiling == "whole") return 1;
+            if (tiling != "area") return TilesAlong(width, scale, overlap, tiling == "fitted") * TilesAlong(height, scale, overlap, tiling == "fitted");
+            try
+            {
+                int64_t count = 0;
+                for (srup::AreaStrip const& s : srup::plan_area(width * scale, height * scale, std::max(overlap, srup::kAreaMinOverlap)).strips) count += s.count;
+                return count;
+            }
+            catch (std::invalid_argument const&)
+            {
+                return 0;
+            }
         }
 
         bool OneOf(std::string const& name, std::initializer_list<char const*> names)
@@ -631,9 +650,11 @@ namespace srup_app
                 in.boolean("exact_input"), in.boolean("tile_pipeline"), in.integer("seed");
                 float const preset = PresetTimestep(scale, creativity);
                 if (!in.ok() || id.empty() || width < 1 || height < 1 || preset <= 0 || !wire::valid_low_bits(low) || !(timestep >= 0) || !(overlap > 0 && overlap < 1) ||
-                    !OneOf(attention, {"default", "flash2", "mea", "int8"}) || !OneOf(tiling, {"fitted", "grid1024", "whole"}) || !codec || !wire::is_sha256_hex(sha))
+                    !OneOf(attention, {"default", "flash2", "mea", "int8"}) || !OneOf(tiling, {"area", "fitted", "grid1024", "whole"}) || !codec || !wire::is_sha256_hex(sha))
                     return Refuse("invalid", id);
                 if (width > 65536 || height > 65536 || width * height > kPixelsIn || width * height * scale * scale > kPixelsOut) return Refuse("too_large", id);
+                int64_t const tiles = TilesOf(tiling, width, height, scale, overlap);
+                if (tiles < 1) return Refuse("invalid", id);
                 auto const p = std::make_shared<Picture>();
                 p->asked = h, p->id = id, p->sha = sha, p->codec = *codec;
                 p->attention = attention == "default" ? "flash2" : attention;
@@ -641,7 +662,7 @@ namespace srup_app
                 p->out = {static_cast<int>(width * scale), static_cast<int>(height * scale)};
                 p->scale = static_cast<int>(scale), p->low = static_cast<int>(low);
                 p->timestep = timestep > 0 ? static_cast<float>(timestep) : preset;
-                if (tiling != "whole") p->tiles = TilesAlong(width, scale, overlap, tiling == "fitted") * TilesAlong(height, scale, overlap, tiling == "fitted");
+                p->tiles = tiles;
                 p->have.assign(static_cast<size_t>(p->in.count()), false);
                 p->rgb.resize(size_t{3} * static_cast<size_t>(width) * static_cast<size_t>(height));
                 m_pictures[id] = p;

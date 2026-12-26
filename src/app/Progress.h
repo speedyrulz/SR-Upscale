@@ -1,4 +1,4 @@
-// The run's progress bar and time left, counted from the files of the run (plain C++, unit tested).
+// The progress bar and time left of a run, counted from its files, and of the preview (plain C++, unit tested).
 #pragma once
 
 #include <cstdint>
@@ -34,6 +34,14 @@ namespace srup_app
     };
 
     ProgressCount CountProgress(std::vector<ProgressFile> const& files, bool sizesPending);
+
+    // The preview, counted as a file of a run is: the tiles in view, `leftOut` of them not to be made for want of memory, and of 16x
+    // (`first`) every tile of the first pass before them.
+    ProgressFile PreviewProgress(int64_t first, int64_t firstDone, int64_t inView, int64_t inViewDone, int64_t leftOut);
+
+    // How many tiles the preview may add with `free` bytes of memory, of which `reserve` stay for other programs. 64 (half a
+    // gigabyte at most) in any case.
+    int64_t PreviewRoom(uint64_t free, uint64_t reserve, uint64_t tileBytes);
 
     // The time left in seconds: the weighed tiles left at the measured seconds per 1024 x 1024 tile, plus one write when one is ahead (the
     // writes of earlier files run while later files are upscaled, so only the last one adds to the time). A write time

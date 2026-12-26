@@ -461,7 +461,23 @@
                                                SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
                                                ValueChanged="OnValueBoxChanged" />
                                 </Grid>
-                                <TextBlock x:Name="ColorRestoreNoModel" x:Uid="ColorRestoreNoModel" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+
+                                <Grid x:Uid="SkinTonesRow" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="SkinTonesLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ComboBox x:Name="SkinTonesCombo" x:Uid="SkinTonesCombo" Grid.Column="1" HorizontalAlignment="Stretch"
+                                              SelectionChanged="OnComboChanged">
+                                        <ComboBoxItem x:Uid="SkinTonesOff" />
+                                        <ComboBoxItem x:Uid="SkinTonesAuto" />
+                                        <ComboBoxItem x:Uid="SkinTonesLow" />
+                                        <ComboBoxItem x:Uid="SkinTonesMedium" />
+                                        <ComboBoxItem x:Uid="SkinTonesHigh" />
+                                    </ComboBox>
+                                </Grid>
+                                <TextBlock x:Name="SkinTonesNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                                            Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
 
                                 <Grid x:Uid="SharpenRow" ColumnSpacing="8">

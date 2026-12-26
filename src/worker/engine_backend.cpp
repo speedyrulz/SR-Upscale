@@ -74,7 +74,10 @@ wire::Json binding_json(const ModelBinding& b) {
 }
 
 srup_tiling tiling_of(const std::string& s) {
-    return s == "grid1024" ? SRUP_TILING_GRID1024 : s == "whole" ? SRUP_TILING_WHOLE : SRUP_TILING_FITTED;
+    return s == "area"       ? SRUP_TILING_AREA
+           : s == "grid1024" ? SRUP_TILING_GRID1024
+           : s == "whole"    ? SRUP_TILING_WHOLE
+                             : SRUP_TILING_FITTED;
 }
 
 struct JobDeleter {
@@ -124,8 +127,7 @@ public:
         g.size = sizeof g;
         const srup_status st = srup_grid_compute_ex(s.width, s.height, s.scale, s.overlap, tiling_of(s.tiling), &g);
         if (st != SRUP_OK) return engine_status(st);
-        if (static_cast<uint64_t>(g.tile_width) * static_cast<uint64_t>(g.tile_height) * 6 >
-            kMaxTileBytes / static_cast<uint64_t>(g.tile_count))
+        if (static_cast<uint64_t>(g.tile_pixels) * 6 > kMaxTileBytes)
             return {"too_large", "too many tiles; lower the overlap"};
         *tiles = g.tile_count;
         return {};

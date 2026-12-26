@@ -1,12 +1,18 @@
-// Adapter files: low-rank additions (LoRA) to the linear layers of the 4B transformer, with the recipe they are run
-// by. An adapter runs beside the weights, never merged into them, so a pass can use it and the next one not
-// (Transformer::set_adapter, Transformer::predict): y = W x + b + strength * (alpha / rank) * B (A x).
+// Adapter files: small additions to the 4B transformer, with the recipe they are run by. An adapter runs beside the
+// weights, never merged into them, so a pass can use it and the next one not (Transformer::set_adapter,
+// Transformer::predict). It has one of two forms:
+//   Lora    low-rank additions to the linear layers: y = W x + b + strength * (alpha / rank) * B (A x);
+//   Signal  additions to two tables the model reads its strength from, the blocks' modulation and their
+//           cross-attention bias: table[timestep] + strength * signal, the same whatever the timestep.
+// A LoRA that paints the whole photo ("paint-photo") is what the application calls a style. LoRAs of every other recipe belong
+// to the earlier colour methods and are refused by a build without those (old_color.h).
 #pragma once
 
 #include <cstdint>
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "safetensors.h"
 
@@ -22,7 +28,13 @@ namespace srup {
 //   Guided    "colorize-guided": as Colorize, but the first pass sees the photo in its own colours, however faded or tinted,
 //             and is guided by them (adapter_pass.h). From there on the photo is black-and-white: so it is upscaled, and the
 //             tiles go over that. If wanted, its tones take the contrast the first pass proposes, by one curve.
-enum class AdapterKind { Colorize = 0, Tone = 1, Restore = 2, Guided = 3 };
+//   Paint     "paint-photo": one pass over the whole photo, in its own colours or without them, paints its colours; they are
+//             laid on the photo before its upscale, whose tiles fit them to the borders of things. No pass after that.
+//   Upscale   "upscale-painted": runs in the tiles of the upscale of a photo painted that way. The broad colour is then taken
+//             from the paint again (color_hold.h).
+enum class AdapterKind { Colorize = 0, Tone = 1, Restore = 2, Guided = 3, Paint = 4, Upscale = 5 };
+
+enum class AdapterForm { Lora = 0, Signal = 1 };
 
 // The numbers of "tone-fields".
 struct ToneNumbers {
@@ -46,36 +58,45 @@ struct AdapterRecipe {
     AdapterKind kind = AdapterKind::Colorize;
     int version = 0;
     float strength = 1.0f;
-    float first_t = 0.0f;       // timestep of the first pass (of Tone and Restore: the only one)
+    float first_t = 0.0f;       // timestep of the first pass (of Tone, Restore and Paint: the only one; Upscale has none)
     int first_long_side = 0;    // pixels
     // Colorize and Guided only:
     float tile_t = 0.0f;        // timestep of the tiles
     int tile_side = 0, tile_overlap = 0;
     int min_long_side = 0;      // smaller pictures are enlarged to this for the tiles
-    double keep_sigma = 0.0, keep_gain = 0.0;  // what is broader than sigma (pixels) comes from the first pass
-    int curve_steps = 0;        // Guided: of the tone curve
+    // Upscale too: what is broader than sigma (pixels) comes from the first pass
+    double keep_sigma = 0.0, keep_gain = 0.0;
+    int curve_steps = 0;        // Guided and Paint: of the tone curve
+    bool grey_only = false;     // Paint: taught with black-and-white photos only, so its pass never sees a photo's colours
+    std::vector<int> scales;    // Upscale: the scales it was made for
     ToneNumbers tone;
     RestoreNumbers restore;
 
     bool two_passes() const { return kind == AdapterKind::Colorize || kind == AdapterKind::Guided; }
+    bool whole_photo() const { return kind != AdapterKind::Upscale; }  // it has a pass over the whole photo
 };
 
 struct AdapterInfo {
     std::string id, name, description, base_model, license;
-    std::map<std::string, double> alphas;  // layer name -> alpha
+    AdapterForm form = AdapterForm::Lora;
+    std::map<std::string, double> alphas;  // Lora: layer name -> alpha
     AdapterRecipe recipe;
 };
 
-// The file is an adapter of a format, base model or recipe this version does not know (a file that is not an adapter,
+// The file is an adapter of a format, base model or recipe this version does not know or run (a file that is not an adapter,
 // or a damaged one, gives a plain std::runtime_error).
 class AdapterUnsupported : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
 
-// Reads and checks the header: the kind, the format, the base model, the recipe with every number in it, and that the
-// tensors are exactly the two halves of each layer in `alphas`. Shapes are checked against the transformer when the
-// adapter is put beside it.
+// The two tensors of a signal, a row for each block.
+inline constexpr const char* kSignalModulation = "visual_modulation_table";
+inline constexpr const char* kSignalBias = "xattn_bias_table";
+
+// Reads and checks the header: the form, the format, the base model, the recipe with every number in it, and that the
+// tensors are exactly the two halves of each layer in `alphas`, or a signal's two. Shapes are checked against the
+// transformer when the adapter is put beside it.
 AdapterInfo read_adapter_info(const SafeTensors& st);
 
 }  // namespace srup

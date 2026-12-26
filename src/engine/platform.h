@@ -13,11 +13,18 @@ std::string env_value(const char* name);
 // True when the variable is set to something (test switches).
 bool env_present(const wchar_t* name);
 void sleep_ms(unsigned ms);
+uint64_t tick_ms();                 // milliseconds since some moment before the process (the system's start)
 unsigned long current_thread_id();  // never 0
 // Committable memory left and in all. False where the system has no commit limit to run into.
 bool commit_memory(uint64_t* available, uint64_t* total);
 // The current CUDA device's memory budget minus this process's usage, signed. False where the system cannot say.
 bool memory_budget_slack(long long* slack);
+
+// The driver's NVML library, open until the process ends; null where there is none. And a function of it by its name, null
+// when it has no such one.
+void* open_nvml();
+using LibraryFunction = void (*)();
+LibraryFunction library_function(void* library, const char* name);
 
 // A thread for background releases; on Windows it keeps this module loaded while it runs.
 // Null if it could not be started (the caller then does the work itself).

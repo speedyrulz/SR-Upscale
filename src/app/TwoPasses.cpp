@@ -119,6 +119,7 @@ namespace srup_app
             if (!error.Ok()) return {};
             js.scale = 4;
             js.creativity = 0;
+            js.upscale_adapter[0] = 0; // a painted photo has its colours by now
             js.timestep = SecondTimestep(api, transformer);
             int32_t const w = first->Grid().output_width, h = first->Grid().output_height;
             std::vector<uint8_t> rgb;
@@ -128,7 +129,7 @@ namespace srup_app
             rgb = BlurRgb8(rgb, w, h, kBetweenBlur);
             EngineImage const input = EngineImageFromPixels(api, w, h, SRUP_FORMAT_RGB8, rgb.data(), size_t(w) * 3, error);
             rgb = {};
-            return input ? EngineJob::Create(api, input, js, error, first) : nullptr;
+            return input ? EngineJob::Create(api, input, js, error, first, first->Chooser()) : nullptr;
         }
         catch (std::bad_alloc const&)
         {

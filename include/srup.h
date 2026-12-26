@@ -30,14 +30,25 @@ extern "C" {
 #define SRUP_API __declspec(dllimport)
 #endif
 
-#define SRUP_API_VERSION 9 /* 2: engines on several devices, colour restoration, image writing (PNG, JPEG, WebP);
+#define SRUP_API_VERSION 11 /* 2: engines on several devices, colour restoration, image writing (PNG, JPEG, WebP);
                               3: whole pictures through Flash (SRUP_TILING_WHOLE, srup_engine_choose_tiling);
                               4: the tile pipeline (srup_run_options.tile_pipeline);
                               5: colour adapters (srup_adapter_identify, srup_engine_colorize);
                               6: tone and restoration adapters (srup_engine_adapter_pass);
                               7: a colour run that goes on (srup_adapter_progress);
                               8: guided colourisers (SRUP_ADAPTER_GUIDED);
-                              9: a model layer computed on another machine (srup_job_import_layer) */
+                              9: signals; photos painted before their upscale (SRUP_ADAPTER_PAINT, SRUP_ADAPTER_UPSCALE,
+                                 srup_engine_set_upscale_adapter, srup_job_hold_colors, srup_contrast_apply);
+                              10: tiles fitted by area (SRUP_TILING_AREA), the default of srup_job_settings_init together with
+                                 an overlap of 0.10: a caller that needs an older plan names it, and the overlap with it;
+                                 LoRA adapters that paint (srup_adapter_info.variant, .pass_input);
+                              11: skin tones (srup_skin_model_load, srup_skin_find, srup_skin_measure, srup_skin_apply) */
+/* The number this engine reports: 100 + upstream's, for upstream's interface plus srup_job_import_layer (a model layer
+   computed on another machine). So 111 is upstream's 11, and no build of upstream's is ever taken for this one. (9 of
+   this fork, up to its version 0.5.0, was upstream's 8 and the import.) */
+enum { SRUP_UPSTREAM_API_VERSION = SRUP_API_VERSION };
+#undef SRUP_API_VERSION
+#define SRUP_API_VERSION (100 + SRUP_UPSTREAM_API_VERSION)
 
 /* Most devices one engine can use (srup_engine_options.devices). */
 #define SRUP_MAX_DEVICES 8
@@ -173,10 +184,11 @@ SRUP_API srup_status srup_get_timesteps(const wchar_t* path, int32_t list, float
 
 /* How a picture is cut into tiles. */
 typedef enum srup_tiling {
-    /* The default: tiles fitted to the picture. One tile size per job, width and height chosen separately from 896
-       to 1152 output pixels in steps of 32; the fewest tiles that cover the picture with neighbours overlapping by at
-       least overlap * 1024 output pixels (256 at the default 0.25); the last tile of a row or column flush with the
-       picture's edge; a picture smaller than 896 pixels on a side padded (replicate) up to 896 on that side. */
+    /* The fitted tiles of version 0.4.0 and earlier, to make their results again byte for byte (with their overlap, 0.25
+       unless it was changed). One tile size per job, width and height chosen separately from 896 to 1152 output pixels in
+       steps of 32; the fewest tiles that cover the picture with neighbours overlapping by at least overlap * 1024 output
+       pixels; the last tile of a row or column flush with the picture's edge; a picture smaller than 896 pixels on a side
+       padded (replicate) up to 896 on that side. */
     SRUP_TILING_FITTED = 0,
     /* The reference's grid of 1024 x 1024 tiles with the overlap a fraction of the tile, as earlier versions (to
        reproduce their results bit for bit). */
@@ -185,11 +197,21 @@ typedef enum srup_tiling {
        at most 1024 pixels blended in latent and pixel space, one transformer pass over the whole latent, the colour
        fix on the whole picture). Flash only, within its published limits: input sides up to 2048 pixels, result
        sides up to 8192. Faster than tiles and closer to the reference, but its working memory grows with the
-       picture (about 15 GiB for an 8192 x 8192 result). srup_engine_choose_tiling picks it for SRUP_TILING_FITTED
+       picture (about 15 GiB for an 8192 x 8192 result). srup_engine_choose_tiling picks it for fitted tiles
        when the card is large enough; asked for directly, srup_engine_run refuses it for the 4B model
        (SRUP_E_UNSUPPORTED_SETTING) and for a picture beyond the limits. The grid has one tile: input the picture,
        output the result, no padding. The record names the plan ("whole"). */
-    SRUP_TILING_WHOLE = 2
+    SRUP_TILING_WHOLE = 2,
+    /* The default: tiles fitted to the picture by their area, 896 x 896 to 1152 x 1152 output pixels in any shape with
+       sides that are multiples of 16 and at most 1456. The picture is cut into strips, rows or columns; the tiles of a
+       strip are equal, and strips may differ in thickness, tile length and number of tiles. The cheapest such plan whose
+       neighbours overlap by at least overlap * 1024 output pixels, to the nearest 16 (96 at the default 0.10, and at any
+       smaller overlap). The plan is centred: two or more tiles in a row reach up to 16 output pixels past each edge of the
+       picture, and what they are longer still goes into wider overlaps; a single one reaches past both edges alike. What
+       lies there is the picture mirrored, for the first 16 output pixels; from there on the last of them is repeated. Two
+       neighbours are blended over 64 pixels in the middle of their overlap, and the fine detail there is given the
+       strength it has in the tiles, which a plain blend softens. */
+    SRUP_TILING_AREA = 3
 } srup_tiling;
 
 typedef struct srup_grid {
@@ -197,16 +219,20 @@ typedef struct srup_grid {
     int32_t width, height;               /* input size (after any pre-resize) */
     int32_t scale;                       /* 1, 2 or 4 */
     double overlap;                      /* (0, 1) */
-    int32_t tile;                        /* output tile edge: the larger of tile_width and tile_height */
+    int32_t tile;                        /* the larger of tile_width and tile_height */
     int32_t input_tile;                  /* tile / scale */
-    int32_t stride;                      /* input pixels between tile origins (grid1024; fitted: the larger of the
-                                            column and row strides) */
-    int32_t padded_width, padded_height; /* input after replicate padding to at least one tile */
+    int32_t stride;                      /* input pixels between tile origins (grid1024; fitted: the largest step
+                                            across or down) */
+    int32_t padded_width, padded_height; /* input after padding to hold every tile (SRUP_TILING_AREA: on all sides) */
     int32_t output_width, output_height; /* width * scale, height * scale: the result */
-    int32_t rows, cols, tile_count;      /* tile index = row * cols + col */
+    /* Tile index = row * cols + col, except with SRUP_TILING_AREA: there rows is the number of strips and cols the
+       most tiles of one, tiles are numbered strip by strip, and tile_count is less than rows * cols when strips differ. */
+    int32_t rows, cols, tile_count;
     /* Added with fitted tiles (a caller with an older, shorter struct gets them cut off and fitted tiling): */
-    int32_t tile_width, tile_height; /* output tile size; 1024 x 1024 with grid1024 */
+    int32_t tile_width, tile_height; /* output size of the tile with the largest area (every tile's, but for
+                                        SRUP_TILING_AREA: srup_grid_tile); 1024 x 1024 with grid1024 */
     srup_tiling tiling;              /* the plan; srup_grid_tile and srup_grid_order_nearest recompute it from here */
+    int64_t tile_pixels;             /* output pixels of all tiles together: the work (API version 10) */
 } srup_grid;
 
 #define SRUP_BORDER_TOP 0x1u
@@ -216,11 +242,11 @@ typedef struct srup_grid {
 
 typedef struct srup_tile_info {
     uint32_t size;
-    int32_t index, row, col;
-    srup_rect input;   /* crop of the padded input (tile_width / scale x tile_height / scale) */
-    srup_rect output;  /* the tile in output pixels (tile_width x tile_height; may reach into the padding) */
+    int32_t index, row, col; /* SRUP_TILING_AREA: row is the strip, which may stand, and col the place in it */
+    srup_rect input;   /* crop of the padded input */
+    srup_rect output;  /* the tile in output pixels (may reach into the padding; SRUP_TILING_AREA: x and y may be negative) */
     srup_rect visible; /* output clipped to the result */
-    uint32_t border;   /* SRUP_BORDER_*: sides on the image edge, where the window is flat */
+    uint32_t border;   /* SRUP_BORDER_*: sides on the image edge, where the blend weight is flat */
     uint64_t seed;     /* derived from the job seed and (row, col); reserved for per-tile noise */
 } srup_tile_info;
 
@@ -237,8 +263,8 @@ SRUP_API srup_status srup_grid_order_nearest(const srup_grid* grid, int32_t x, i
 typedef struct srup_memory_estimate {
     uint32_t size;
     uint64_t device_weights; /* transformer + VAE as held on the GPU */
-    uint64_t device_scratch; /* shared arena, per-tile buffers, workspaces: for the grid's tile size, or for the
-                                largest fitted tile (1152 x 1152) without a grid; one stage at a time (the tile
+    uint64_t device_scratch; /* shared arena, per-tile buffers, workspaces: for the grid's largest tile, or for the
+                                largest of any plan (1152 x 1152) without a grid; one stage at a time (the tile
                                 pipeline, srup_run_options.tile_pipeline, takes more where it is free) */
     uint64_t device_runtime; /* CUDA context and kernels (measured constant, approximate) */
     uint64_t device_total;   /* the three above plus the 256 MiB margin the engine keeps free (see below) */
@@ -305,11 +331,15 @@ typedef struct srup_job_settings {
     int32_t scale;            /* 1, 2 or 4; default 2 */
     int32_t creativity;       /* 0..8, the reference's presets; default 4 */
     float timestep;           /* > 0: explicit timestep (must be baked in the file; test aid); default 0 */
-    double overlap;           /* (0, 1), above 0 so that tiles overlap; default 0.25 */
+    double overlap;           /* (0, 1), above 0 so that tiles overlap; default 0.10, which is also the least that
+                                 SRUP_TILING_AREA takes (a smaller one counts as 0.10, in the grid and in the record too) */
     srup_attention attention; /* default SRUP_ATTENTION_DEFAULT */
     int32_t exact_input;      /* "exact input" encoder; default 0 */
     int64_t seed;             /* recorded; per-tile seeds derive from it; no effect on pixels today */
-    srup_tiling tiling;       /* default SRUP_TILING_FITTED; a caller with an older, shorter struct gets fitted */
+    srup_tiling tiling;       /* default SRUP_TILING_AREA; a caller with an older, shorter struct gets SRUP_TILING_FITTED */
+    /* The id of the adapter the tiles run with (API version 9): the engine must hold it then
+       (srup_engine_set_upscale_adapter). Default "": without, whatever the engine holds. */
+    char upscale_adapter[64];
 } srup_job_settings;
 SRUP_API void srup_job_settings_init(srup_job_settings* s);
 
@@ -321,7 +351,7 @@ SRUP_API srup_status srup_job_get_grid(const srup_job* job, srup_grid* out);
 SRUP_API srup_status srup_job_get_settings(const srup_job* job, srup_job_settings* out);
 SRUP_API int32_t srup_job_tile_done(const srup_job* job, int32_t index);
 SRUP_API int32_t srup_job_tiles_done(const srup_job* job);
-/* One computed tile's pixels: the full tile (tile_width x tile_height of the grid), row 0 = tile top. SRUP_E_TILES_MISSING if the
+/* One computed tile's pixels: the full tile (srup_tile_info.output), row 0 = tile top. SRUP_E_TILES_MISSING if the
    tile is not computed, or came with an imported layer (srup_job_import_layer), which has no single tiles. Any
    thread, also inside the tile callback. */
 SRUP_API srup_status srup_job_tile_pixels(const srup_job* job, int32_t index, srup_pixel_format format,
@@ -353,8 +383,27 @@ SRUP_API void srup_blend_options_init(srup_blend_options* o);
    the first present covering tile's own value is written; pixels covered by no present tile are left untouched
    (coverage 0). Where all covering tiles are present the result equals SRUP_BLEND_FINAL. The final blend of a
    tiled Flash job ends with a colour correction that reads up to 31 pixels around the region: partial mode applies
-   it when every tile covering those pixels is present, and leaves it out of the whole region otherwise. */
+   it when every tile covering those pixels is present, and leaves it out of the whole region otherwise. In the same way
+   the seams of SRUP_TILING_AREA have their fine detail strengthened only where every tile it takes is present: it reads
+   up to 20 pixels (20 more than the 31 of Flash), so a tile can change pixels up to 4 pixels outside its rectangle. */
 SRUP_API srup_status srup_job_blend(const srup_job* job, const srup_blend_options* o, srup_cancel* cancel);
+
+/* For the job of a photo that was painted (SRUP_ADAPTER_PAINT; API version 9): the model fits the paint to the borders of
+   things, but its tiles come out a little paler than it, each in its own way. With this, whatever is broader than `sigma`
+   pixels of the result has the paint's colour again, and the tiles' colours count `gain` times:
+   ab = gain * ab + blur(paint - gain * ab), in CIELAB; the lightness stays the tiles'. */
+typedef struct srup_color_hold {
+    uint32_t size;
+    const float* ab; /* the a* plane, then the b* plane, width x height each, over the whole result; copied */
+    int32_t width, height;
+    float sigma, gain; /* the upscale adapter's: srup_adapter_info.numbers[0] and [1]; default 128 and 1.1 */
+} srup_color_hold;
+SRUP_API void srup_color_hold_init(srup_color_hold* h);
+/* From now on every blend of the job's model layer is held (NULL: no longer). In partial mode the colours near missing
+   tiles are not final: a region's are once every tile within 2.5 * sigma + 32 pixels of it is there. With all tiles the
+   result does not depend on their order. SRUP_E_BUSY while a run or a blend uses the job, SRUP_E_UNSUPPORTED_SETTING with
+   an imported layer (srup_job_import_layer). */
+SRUP_API srup_status srup_job_hold_colors(srup_job* job, const srup_color_hold* hold);
 
 /* ---- engine (GPU) ---------------------------------------------------------------------------------------------- */
 
@@ -434,8 +483,9 @@ SRUP_API srup_status srup_engine_get_device_memory(const srup_engine* e, int32_t
                                                    srup_engine_memory* out);
 SRUP_API srup_status srup_engine_reset_peak(srup_engine* e);
 /* The plan this engine would use for a picture of width x height at this scale when asked for `requested`, to put
-   in srup_job_settings.tiling before srup_job_create. SRUP_TILING_FITTED becomes SRUP_TILING_WHOLE when the engine's
-   transformer is Flash, the picture is within the model's published limits, and the whole picture's working memory
+   in srup_job_settings.tiling before srup_job_create. Fitted tiles (SRUP_TILING_AREA or SRUP_TILING_FITTED) become SRUP_TILING_WHOLE when the engine's
+   transformer is Flash, the picture is within the model's published limits (and, for SRUP_TILING_AREA, needs two tiles
+   or more: one that fits in a single tile has no seams, and the tile is faster), and the whole picture's working memory
    fits on every device of the engine by its total memory: weights, runtime and that working memory, plus the
    memory checks' margin, 384 MiB and 5% of the card. The choice is by total memory, not the memory free at the
    moment, so that the same picture gets the same plan (and result) on the same card; another program holding
@@ -443,6 +493,12 @@ SRUP_API srup_status srup_engine_reset_peak(srup_engine* e);
    Other values are returned unchanged. */
 SRUP_API srup_status srup_engine_choose_tiling(const srup_engine* e, int32_t width, int32_t height, int32_t scale,
                                                srup_tiling requested, srup_tiling* out);
+/* Whether SRUP_TILING_WHOLE would find its working memory free at the moment, on every device of the engine: *fits is 0
+   when other programs hold too much of it. On Windows srup_engine_run seldom refuses then: Windows makes room by moving
+   their memory out, and all of them crawl. 1 also when the driver does not say (NVML). The figures are at most half a
+   second old, so this can be asked for every picture of a list. Added with API version 10. */
+SRUP_API srup_status srup_engine_whole_fits_now(const srup_engine* e, int32_t width, int32_t height, int32_t scale,
+                                                int32_t* fits);
 
 typedef struct srup_tile_result {
     uint32_t size;
@@ -490,7 +546,7 @@ SRUP_API void srup_run_options_init(srup_run_options* o);
    different devices can differ slightly in their pixels (other kernels per GPU architecture). */
 SRUP_API srup_status srup_engine_run(srup_engine* e, srup_job* job, const srup_run_options* o, srup_cancel* cancel);
 
-/* ---- a model layer from another machine (API version 9) ---------------------------------------------------------- */
+/* ---- a model layer from another machine (not in upstream's interface: SRUP_API_VERSION above 100) ------------------- */
 
 /* The model that computed an imported layer: what srup_job_record writes. Texts are UTF-8 and copied. */
 typedef struct srup_layer_source {
@@ -511,14 +567,17 @@ SRUP_API void srup_layer_source_init(srup_layer_source* s); /* everything 0 */
 /* Puts the finished model layer of a job with the same image and settings, computed by an engine on another machine,
    into this job. Then every tile counts as done, srup_job_blend returns these pixels for SRUP_LAYER_MODEL (nothing is
    blended or corrected again) and srup_job_record names their model; srup_engine_run with that model has nothing to do,
-   with another it returns SRUP_E_MISMATCH. Only srup_job_tile_pixels has nothing to give: SRUP_E_TILES_MISSING.
+   with another it returns SRUP_E_MISMATCH. Only srup_job_tile_pixels has nothing to give: SRUP_E_TILES_MISSING. Both
+   layers are whole: a partial blend covers everything and is the final one.
    pixels: the whole result (output_width x output_height of the grid), interleaved RGB, a uint16 each. The high byte is
    floor(v * 255), the value of the 8-bit formats; the next low_bits (0, 4 or 8) bits of v * 255 are at the top of the
    low byte, the rest of which is 0 (else SRUP_E_INVALID_ARGUMENT). The 8-bit formats give the other machine's bytes
    again; SRUP_FORMAT_RGB_F32 gives the middle of each step (without low bits: the high byte / 255).
    The pixels are copied (6 bytes of host memory each; SRUP_E_HOST_OUT_OF_MEMORY). SRUP_E_EXISTS when the job has a tile
-   or a layer already, SRUP_E_BUSY while a run uses it, SRUP_E_MISMATCH for a timestep that is not the job's. After a
-   failure or a cancel the job is as it was. Other threads may read the job meanwhile. */
+   or a layer already, SRUP_E_BUSY while a run uses it, SRUP_E_MISMATCH for a timestep that is not the job's,
+   SRUP_E_UNSUPPORTED_SETTING for a job of a painted photo (it names an upscale_adapter, or its colours are held:
+   srup_job_hold_colors), which only this machine's engine computes. After a failure or a cancel the job is as it was.
+   Other threads may read the job meanwhile. */
 SRUP_API srup_status srup_job_import_layer(srup_job* job, const srup_layer_source* source, const uint16_t* pixels,
                                            size_t stride_bytes, int32_t low_bits, srup_cancel* cancel);
 
@@ -694,8 +753,9 @@ SRUP_API srup_status srup_colorize_apply(const float* ab, int32_t ab_width, int3
                                          int32_t height);
 
 /* ---- colour adapters (API version 5) --------------------------------------------------------------------------- */
-/* A colour adapter is a small addition to the 4B upscaler itself (low-rank weights that run beside the model's own,
-   never merged into them) with the recipe it is run by. It colours a finished picture, normally an upscale's result,
+/* An adapter is a small addition to the 4B upscaler itself, never merged into it, with the recipe it is run by. It has one
+   of two forms (srup_adapter_form): low-rank weights that run beside the model's own (LoRA), or a signal, a change of the
+   two tables the model reads its strength from, of two megabytes instead of three hundred. A colour adapter colours a finished picture, normally an upscale's result,
    at its own size: the model looks at the whole picture small and chooses the colours, then goes over it in tiles at
    the full size and fits them to the borders of things. Like the colouriser above it returns only CIELAB a* and b*,
    for srup_colorize_apply; the lightness stays the picture's. An upscale never uses the adapter: its result is the
@@ -706,14 +766,35 @@ SRUP_API srup_status srup_colorize_apply(const float* ab, int32_t ab_width, int3
    colour and srup_adapter_make_fields, which gives the first pass's a* and b* and a tone curve; the upscale of the photo
    without its colours (every pixel the mean of its red, green and blue); srup_engine_colorize on that upscale with
    srup_adapter_run_options.first_ab; srup_colorize_apply on the same, where the curve gives the picture the contrast the
-   first pass proposes, as far as is asked for. A black-and-white photo is coloured the same way. */
+   first pass proposes, as far as is asked for. A black-and-white photo is coloured the same way.
+
+   Or the photo is painted before its upscale (API version 9), and nothing comes after it. The order:
+   srup_engine_adapter_pass with an adapter of the kind SRUP_ADAPTER_PAINT on the photo (grey = 1 for a black-and-white or
+   toned one) and srup_adapter_make_fields, which gives a*, b* and a tone curve as a guided colouriser's; the photo without
+   its colours (the mean of red, green and blue) with these laid on by srup_colorize_apply, without the curve; the upscale of
+   that, with an adapter of the kind SRUP_ADAPTER_UPSCALE in its tiles (srup_engine_set_upscale_adapter,
+   srup_job_settings.upscale_adapter), which fits the paint to the borders of things, and srup_job_hold_colors with the same
+   a* and b*; srup_contrast_apply on the result. The first pass of a guided colouriser (as above) or of a colour adapter
+   (srup_engine_colorize_first) can paint the photo as well. */
+
+typedef enum srup_adapter_form {
+    SRUP_ADAPTER_LORA = 0,
+    SRUP_ADAPTER_SIGNAL = 1 /* API version 9 */
+} srup_adapter_form;
 
 typedef enum srup_adapter_kind {
     SRUP_ADAPTER_COLORIZE = 0, /* "colorize-two-pass": srup_engine_colorize */
     SRUP_ADAPTER_TONE = 1,     /* "tone-fields": srup_engine_adapter_pass, then srup_tone_apply */
     SRUP_ADAPTER_RESTORE = 2,  /* "restore-guided": srup_engine_adapter_pass, then srup_restore_apply */
-    SRUP_ADAPTER_GUIDED = 3    /* "colorize-guided": srup_engine_adapter_pass, then srup_engine_colorize (API version 8) */
+    SRUP_ADAPTER_GUIDED = 3,   /* "colorize-guided": srup_engine_adapter_pass, then srup_engine_colorize (API version 8) */
+    SRUP_ADAPTER_PAINT = 4,    /* "paint-photo": srup_engine_adapter_pass, before the upscale (API version 9) */
+    SRUP_ADAPTER_UPSCALE = 5   /* "upscale-painted": srup_engine_set_upscale_adapter (API version 9) */
 } srup_adapter_kind;
+
+typedef enum srup_pass_input {
+    SRUP_PASS_INPUT_ANY = 0, /* the photo in its own colours, or without them (black-and-white and toned ones) */
+    SRUP_PASS_INPUT_GREY = 1 /* always without its colours: taught with black-and-white photos only */
+} srup_pass_input;
 
 typedef struct srup_adapter_info {
     uint32_t size;
@@ -729,15 +810,20 @@ typedef struct srup_adapter_info {
     int32_t first_long_side, tile_side, tile_overlap, min_long_side;
     /* What the adapter is for (srup_adapter_kind, told by its recipe) and the recipe's other numbers, for
        srup_adapter_make_fields (API version 6). SRUP_ADAPTER_TONE: changes.from, .to, .radius, lay.radius, color.from,
-       color.to; SRUP_ADAPTER_RESTORE: curve.steps, guide.radius, .eps, .remainder, saturation; SRUP_ADAPTER_GUIDED:
-       curve.steps; the rest 0. */
+       color.to; SRUP_ADAPTER_RESTORE: curve.steps, guide.radius, .eps, .remainder, saturation; SRUP_ADAPTER_GUIDED and
+       SRUP_ADAPTER_PAINT: curve.steps; SRUP_ADAPTER_UPSCALE: keep_broad.sigma, .gain, for srup_job_hold_colors; the
+       rest 0. */
     int32_t kind;
     float numbers[8];
+    int32_t form;    /* srup_adapter_form (API version 9) */
+    uint32_t scales; /* SRUP_ADAPTER_UPSCALE: the scales it was made for (SRUP_SCALE_X1, ...), else 0 (API version 9) */
+    int32_t variant;    /* srup_variant: the model it was made for, SRUP_VARIANT_4B so far (API version 10) */
+    int32_t pass_input; /* srup_pass_input: what its pass over the photo must see (API version 10) */
 } srup_adapter_info;
 SRUP_API void srup_adapter_info_init(srup_adapter_info* info);
 /* Reads and checks the file's header; no GPU, no weights. SRUP_E_UNSUPPORTED_FILE: not an adapter, or a damaged one;
    SRUP_E_UNSUPPORTED_SETTING: an adapter whose format, model or recipe this version does not know (never run by a
-   recipe that is only partly understood). */
+   recipe that is only partly understood), or a LoRA of the earlier color methods in a build without them. */
 SRUP_API srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out);
 /* How many steps srup_engine_colorize takes for a picture of this size: the first pass (a guided colouriser's too, though
    it is made before) and every tile; 1 for the kinds with one pass. A step costs about what a tile of an upscale does. */
@@ -776,6 +862,14 @@ typedef struct srup_adapter_colors {
     srup_rect rect;
     const float *a, *b; /* CIELAB a* and b*, rows of rect.width; valid during the call */
 } srup_adapter_colors;
+
+/* The same for the adapter of the upscale's tiles (SRUP_ADAPTER_UPSCALE; API version 9), which has a place of its own and
+   goes on every device of the engine. Only the jobs that name it (srup_job_settings.upscale_adapter) run with it; all others
+   have the result they have without it, byte for byte. It may be a signal or a LoRA; a LoRA takes memory of its own beside
+   the tiles' (srup_estimate_adapter_memory) and makes each tile a little slower. path NULL: takes it away. SRUP_E_MISMATCH:
+   an adapter for whole photos, or a model other than the 4B one. After a failure the engine has none. No VAE is needed for
+   it. */
+SRUP_API srup_status srup_engine_set_upscale_adapter(srup_engine* e, const wchar_t* path, srup_cancel* cancel);
 
 /* What a colour run has made so far. A run that is given one leaves there the first pass and every tile it finished, so
    that after a cancel the next run with it, for the same picture, does only the rest; the result is the same. It is empty
@@ -838,12 +932,12 @@ SRUP_API srup_status srup_engine_colorize_first(srup_engine* e, const float* rgb
    srup_tone_apply, best on the photo before its upscale: the upscaler then draws the detail that was too dark or too bright
    to see, while tones laid on a finished upscale stay flat there. Only the pass needs a GPU. */
 
-/* What the pass shows the model: the picture at srup_adapter_first_size, in its own colours, or greyed (grey = 1: a
-   tone adapter with a black-and-white or toned photo; refused for the others). No GPU; srup_engine_adapter_pass does this
+/* What the pass shows the model: the picture at srup_adapter_first_size, in its own colours, or greyed (grey = 1: a tone
+   adapter or one that paints, with a black-and-white or toned photo; refused for the others). No GPU; srup_engine_adapter_pass does this
    itself and returns it. seen: interleaved RGB 0..1; count: its length in floats, at least 3 * w * h. */
 SRUP_API srup_status srup_adapter_pass_input(const srup_adapter_info* info, const float* rgb, int32_t width,
                                              int32_t height, int32_t grey, float* seen, size_t count);
-/* The one step of the engine's tone or restoration adapter, or the first of its guided colouriser. rgb: interleaved float RGB, 0..1, rows of width * 3.
+/* The one step of the engine's tone or restoration adapter or of one that paints, or the first of its guided colouriser. rgb: interleaved float RGB, 0..1, rows of width * 3.
    seen: what the model was shown; made: what it painted; both interleaved RGB 0..1 of srup_adapter_first_size, `count`
    floats each (at least 3 * w * h). SRUP_E_NOT_FOUND without an adapter, SRUP_E_MISMATCH with one of
    SRUP_ADAPTER_COLORIZE; the rest as srup_engine_colorize. */
@@ -857,13 +951,13 @@ typedef struct srup_restore_curve {
     float x[131], y[131];
 } srup_restore_curve;
 SRUP_API void srup_restore_curve_init(srup_restore_curve* c); /* no change */
-/* The size of the fields of a pass of w x h: planes of field_w x field_h, one after the other. A guided colouriser's are the
-   a* and the b* of what it painted, w x h. */
+/* The size of the fields of a pass of w x h: planes of field_w x field_h, one after the other. Those of a guided colouriser,
+   and of an adapter that paints, are the a* and the b* of what it painted, w x h. */
 SRUP_API srup_status srup_adapter_fields_size(const srup_adapter_info* info, int32_t w, int32_t h, int32_t* field_w,
                                               int32_t* field_h, int32_t* planes);
 /* The fields from the two pictures of the pass. No GPU, no engine; some hundredths of a second on several CPU threads.
-   count: the length of `fields` in floats, at least field_w * field_h * planes. curve: SRUP_ADAPTER_RESTORE and
-   SRUP_ADAPTER_GUIDED only, else NULL. */
+   count: the length of `fields` in floats, at least field_w * field_h * planes. curve: SRUP_ADAPTER_RESTORE,
+   SRUP_ADAPTER_GUIDED and SRUP_ADAPTER_PAINT only, else NULL. */
 SRUP_API srup_status srup_adapter_make_fields(const srup_adapter_info* info, const float* seen, const float* made,
                                               int32_t w, int32_t h, float* fields, size_t count,
                                               srup_restore_curve* curve);
@@ -907,6 +1001,84 @@ SRUP_API void srup_restore_apply_options_init(srup_restore_apply_options* o); /*
 SRUP_API srup_status srup_restore_apply(const float* fields, int32_t field_w, int32_t field_h,
                                         const srup_restore_curve* curve, const srup_restore_apply_options* o, float* rgb,
                                         int32_t width, int32_t height);
+
+/* The contrast that the pass of an adapter that paints proposes, on a picture that has its colours already: the lightness of
+   interleaved float RGB (sRGB, 0..1; values outside are clamped) goes the share `contrast` (0..1) of the way to the curve, its
+   CIELAB a* and b* are multiplied by `strength` (0..2). Each pixel for itself, in place. curve: NULL without one. With 0
+   and 1 the values stay as they are. No GPU. (API version 9) */
+SRUP_API srup_status srup_contrast_apply(const srup_restore_curve* curve, float contrast, float strength, float* rgb,
+                                         int32_t width, int32_t height);
+
+/* ---- skin tones -------------------------------------------------------------------------------------------------- */
+/* Skin that is too strong in colour, made calmer in a finished picture (API version 11). A small network finds the skin once
+   per picture (srup_skin_find; a CUDA device, a few hundredths of a second, about 14 MB of weights, and 0.25 GB of working memory
+   only during the call); its colour is measured (srup_skin_measure) and corrected (srup_skin_apply) on the CPU, whenever the
+   picture's colours or the level change. CIELAB a* and b* of skin are scaled down, lightness never changes, and pixels away from
+   skin stay as they are. */
+
+typedef struct srup_skin_model srup_skin_model;
+
+/* Loads the finder (safetensors with metadata srup.kind "skin-finder", 7 MB). device: a CUDA device index (the CPU is not
+   supported: SRUP_E_UNSUPPORTED_SETTING for -1). It must be destroyed before srup_device_release(device).
+   SRUP_E_UNSUPPORTED_FILE for another kind of file. */
+SRUP_API srup_status srup_skin_model_load(const wchar_t* path, int32_t device, srup_skin_model** out);
+SRUP_API void srup_skin_model_destroy(srup_skin_model* m);
+
+/* Where a picture has skin: a map of at most 1024 pixels on its long side. */
+typedef struct srup_skin_map srup_skin_map;
+typedef struct srup_skin_map_info {
+    uint32_t size;
+    int32_t width, height;
+    float surest_face; /* 0..1: how sure the finder is of the likeliest face */
+    float agreement;   /* 0..1: of its two looks at the picture, through larger and smaller windows, on the skin */
+    int32_t windows, batch; /* of the call that made it, and how many at a time */
+    uint64_t working_bytes; /* its memory on the device, beside the weights */
+    float milliseconds;
+} srup_skin_map_info;
+SRUP_API void srup_skin_map_info_init(srup_skin_map_info* info);
+
+/* rgb: interleaved float RGB (sRGB, 0..1; values outside are clamped), the whole finished picture at any size (a copy of 1024
+   pixels on the long side is enough). One call at a time per model. The map belongs to the caller (srup_skin_map_destroy) and
+   is good for the picture at every size, and after a change of its colours. */
+SRUP_API srup_status srup_skin_find(srup_skin_model* m, const float* rgb, int32_t width, int32_t height, srup_skin_map** out);
+SRUP_API void srup_skin_map_destroy(srup_skin_map* map);
+SRUP_API srup_status srup_skin_map_get_info(const srup_skin_map* map, srup_skin_map_info* out);
+/* How sure the finder is of skin, width x height bytes (0..255). */
+SRUP_API srup_status srup_skin_map_get_pixels(const srup_skin_map* map, uint8_t* pixels, size_t count);
+
+typedef enum srup_skin_level {
+    SRUP_SKIN_OFF = 0,
+    SRUP_SKIN_AUTO = 1, /* only what is above the natural strength of skin, and only where a face is seen clearly */
+    SRUP_SKIN_LOW = 2,  /* these take a share of the strength above that of calm skin, on any skin found */
+    SRUP_SKIN_MEDIUM = 3,
+    SRUP_SKIN_HIGH = 4
+} srup_skin_level;
+
+typedef enum srup_skin_state {
+    SRUP_SKIN_NONE = 0,       /* no skin found (or too little) */
+    SRUP_SKIN_NO_FACE = 1,    /* Auto: skin, but no clear face; nothing is corrected */
+    SRUP_SKIN_NOT_NEEDED = 2, /* its colour is not too strong */
+    SRUP_SKIN_CORRECTED = 3
+} srup_skin_state;
+
+typedef struct srup_skin_correction {
+    uint32_t size;
+    int32_t level;  /* srup_skin_level */
+    int32_t state;  /* srup_skin_state: srup_skin_apply changes the picture only with SRUP_SKIN_CORRECTED */
+    int32_t pixels; /* of skin, measured in the copy of 1024 pixels */
+    float lightness, hue, chroma; /* their medians: L*, degrees, C* */
+    float factor;   /* Auto: what the chroma of skin is multiplied with */
+} srup_skin_correction;
+SRUP_API void srup_skin_correction_init(srup_skin_correction* c); /* off */
+
+/* Measures the skin of the picture as it is before the correction, and says what is to be done. rgb: the whole picture as for
+   srup_skin_find, at any size. No GPU. */
+SRUP_API srup_status srup_skin_measure(const srup_skin_map* map, const float* rgb, int32_t width, int32_t height, int32_t level,
+                                       srup_skin_correction* out);
+/* Corrects interleaved float RGB in place: width x height pixels at (x, y) of a picture of full_width x full_height (0 and 0:
+   the whole picture). Pieces get the same pixels as the whole picture. No GPU. */
+SRUP_API srup_status srup_skin_apply(const srup_skin_map* map, const srup_skin_correction* c, float* rgb, int32_t width,
+                                     int32_t height, int32_t x, int32_t y, int32_t full_width, int32_t full_height);
 
 /* ---- parameter record and PNG ---------------------------------------------------------------------------------- */
 

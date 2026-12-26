@@ -17,9 +17,14 @@
 namespace srup {
 
 // The picture the model is shown: reduced (Lanczos) or enlarged (bicubic, A = -0.5) to w x h in 8 bits, as Pillow does
-// it to the last bit; the adapters are trained on such pictures. grey: its colours taken away, the lightness kept.
-// rgb, out: interleaved, 0..1 (rgb is rounded to 8 bits first).
-void adapter_pass_input(const float* rgb, int width, int height, int w, int h, bool grey, float* out);
+// it to the last bit; the adapters are trained on such pictures. rgb, out: interleaved, 0..1 (rgb is rounded to 8 bits
+// first).
+enum class SeenAs {
+    Color,
+    Lightness,  // its colours taken away, the lightness kept
+    Mean        // the mean of red, green and blue, as what is upscaled
+};
+void adapter_pass_input(const float* rgb, int width, int height, int w, int h, SeenAs as, float* out);
 
 // ---- tone ----
 
@@ -58,6 +63,13 @@ constexpr int kMaxCurve = 131;     // the most steps a recipe may have, and the 
 struct RestoreCurve {
     int points = 0;
     float x[kMaxCurve] = {}, y[kMaxCurve] = {};
+    // The curve that goes only this part (0..1) of the way: between the points both are straight, so it is the same part
+    // everywhere.
+    RestoreCurve share(float part) const {
+        RestoreCurve c = *this;
+        for (int i = 0; part < 1.0f && i < points; ++i) c.y[i] = x[i] + part * (y[i] - x[i]);
+        return c;
+    }
 };
 
 // The lightness fy = (L* + 16) / 116 (cielab.h) through the curve.

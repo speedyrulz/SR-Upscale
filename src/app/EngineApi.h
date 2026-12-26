@@ -62,6 +62,8 @@
     X(srup_engine_get_device_count)                                                                                    \
     X(srup_engine_get_device_memory)                                                                                   \
     X(srup_engine_reset_peak)                                                                                          \
+    X(srup_engine_choose_tiling)                                                                                       \
+    X(srup_engine_whole_fits_now)                                                                                      \
     X(srup_run_options_init)                                                                                           \
     X(srup_engine_run)                                                                                                 \
     X(srup_layer_source_init)                                                                                          \
@@ -113,7 +115,17 @@
     X(srup_tone_apply_options_init)                                                                                    \
     X(srup_tone_apply)                                                                                                 \
     X(srup_restore_apply_options_init)                                                                                 \
-    X(srup_restore_apply)
+    X(srup_restore_apply)                                                                                              \
+    X(srup_engine_set_upscale_adapter)                                                                                 \
+    X(srup_color_hold_init)                                                                                            \
+    X(srup_job_hold_colors)                                                                                            \
+    X(srup_contrast_apply)                                                                                             \
+    X(srup_skin_model_load)                                                                                            \
+    X(srup_skin_model_destroy)                                                                                         \
+    X(srup_skin_find)                                                                                                  \
+    X(srup_skin_map_destroy)                                                                                           \
+    X(srup_skin_measure)                                                                                               \
+    X(srup_skin_apply)
 
 namespace srup_app
 {

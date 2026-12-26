@@ -109,8 +109,8 @@ uint64_t transformer_lease_bytes(bool fused, srup_attention attention, int tile_
 }
 }  // namespace
 
-uint64_t scratch_device_bytes(bool fused, srup_attention attention, bool tiny, int tile_w, int tile_h, bool pipeline) {
-    const uint64_t tr = transformer_lease_bytes(fused, attention, tile_w, tile_h, false);
+uint64_t scratch_device_bytes(bool fused, srup_attention attention, bool tiny, int tile_w, int tile_h, bool pipeline, bool lora) {
+    const uint64_t tr = transformer_lease_bytes(fused, attention, tile_w, tile_h, lora);
     // the VAE's activations grow with the tile's area (TAEF1's too: TinyVae::scratch_bytes)
     const uint64_t base = tiny ? kTaeArena : kVaeArena;
     const uint64_t vae = tile_w == kTileOut && tile_h == kTileOut
@@ -124,6 +124,14 @@ uint64_t scratch_device_bytes(bool fused, srup_attention attention, bool tiny, i
     return arena + tile_buffer_bytes() * (pipeline ? 2 : 1) + (tiny ? 0 : kGnScratch);
 }
 
+uint64_t shape_device_bytes(const Grid& g) {
+    // (the weights' figure has room for one table of the largest size)
+    uint64_t b = 0;
+    if (const auto shapes = g.shapes(); shapes.size() > 1)
+        for (const auto& [w, h] : shapes) b += static_cast<uint64_t>(w / 16) * (h / 16) * 64 * 8;
+    return b;
+}
+
 uint64_t adapter_scratch_bytes(bool fused, int w, int h, bool pipeline) {
     const uint64_t P = static_cast<uint64_t>(w) * h;
     const uint64_t tr = transformer_lease_bytes(fused, SRUP_ATTENTION_DEFAULT, w, h, true);
@@ -134,6 +142,8 @@ uint64_t adapter_scratch_bytes(bool fused, int w, int h, bool pipeline) {
 }
 
 uint64_t adapter_weight_bytes(const SafeTensors& st) {
+    if (st.has(kSignalModulation))  // the tables' rows for one timestep, in BF16 and float32
+        return align256(st.info(kSignalModulation).numel() * 2) + align256(st.info(kSignalBias).numel() * 4);
     uint64_t b = 0;
     for (const auto& [name, t] : st.tensors())  // BF16, the rank (the smaller side) a multiple of 8
         if (t.shape.size() == 2) {
@@ -177,8 +187,7 @@ uint64_t device_margin_bytes() { return kDeviceMargin; }
 
 uint64_t job_host_bytes(const Grid& g) {
     const uint64_t input = 3ull * g.Wp * g.Hp * 4;
-    const uint64_t tiles = static_cast<uint64_t>(g.count()) * 3 * g.tile_pixels() * 2;
-    return input + tiles;
+    return input + g.total_pixels() * 3 * 2;
 }
 
 bool device_supported(int major, int minor) { return major > 8 || (major == 8 && minor >= 6); }

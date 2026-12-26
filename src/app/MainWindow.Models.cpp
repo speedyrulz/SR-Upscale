@@ -17,10 +17,7 @@ namespace srup_app
     std::wstring DownloadName(DownloadFile const& f)
     {
         if (!f.name) return std::wstring(Str(f.nameKey));
-        return std::wstring(StrF(f.kind == DownloadKind::Adapter     ? L"PageNameAdapter"
-                                 : f.kind == DownloadKind::Colorizer ? L"PageNameColorizer"
-                                                                     : L"PageNameColorModel",
-                                 {f.name}));
+        return std::wstring(StrF(L"PageNameAdapter", {f.name}));
     }
 
     // As the Color model list has it, under its group's heading.
@@ -30,11 +27,9 @@ namespace srup_app
     {
         switch (group)
         {
-        case PageGroup::Restore: return Str(L"GroupRestore");
-        case PageGroup::RestoreFast: return Str(L"GroupRestoreFast");
-        case PageGroup::Colorize: return Str(L"GroupColorize");
-        case PageGroup::ColorizeFast: return Str(L"GroupColorizeFast");
+        case PageGroup::Colors: return Str(L"GroupColors");
         case PageGroup::Tones: return Str(L"GroupTones");
+        case PageGroup::Styles: return Str(L"GroupStyles");
         default: return {};
         }
     }
@@ -294,6 +289,8 @@ namespace winrt::SRUpscale::implementation
     // Where a downloaded colorizer goes: res\colorize, where LoadColorModels lists them (no trailing backslash).
     std::wstring MainWindow::ColorizeFolder() const { return Ctx().exeDir + L"colorize"; }
     std::wstring MainWindow::AdapterFolder() const { return Ctx().exeDir + L"adapters"; } // colour adapters likewise
+    std::wstring MainWindow::SignalFolder() const { return Ctx().exeDir + L"signals"; }
+    std::wstring MainWindow::StyleFolder() const { return Ctx().exeDir + L"styles"; }
 
     // Where a downloaded VAE goes: the VAE folder when one is settled or chosen, else the models folder (UI design 7).
     std::wstring MainWindow::VaeTarget() const
@@ -316,13 +313,7 @@ namespace winrt::SRUpscale::implementation
     {
         if (std::string_view(f.id) == "taef1") return !m_catalog.tinyVae.path.empty();
         if (f.kind == DownloadKind::Vae) return !m_catalog.vae.path.empty();
-        if (f.kind == DownloadKind::Colorizer) return m_colorizers && m_colorizers->Find(f.id);
-        if (f.kind == DownloadKind::Adapter) return m_adapters && m_adapters->Find(f.id);
-        if (f.kind == DownloadKind::ColorModel)
-        {
-            ColorModels::Entry const* const model = m_colorModels ? m_colorModels->Find(f.id) : nullptr; // the first one for an unknown id
-            return model && model->id == f.id;
-        }
+        if (f.group != PageGroup::None) return m_adapters && m_adapters->Has(f.id, f.variant);
         std::string_view const id = f.id;
         srup_variant const variant = id == "flash-int8" ? SRUP_VARIANT_FLASH : SRUP_VARIANT_4B;
         srup_precision const precision = id == "bf16" ? SRUP_PRECISION_BF16 : SRUP_PRECISION_INT8_CONVROT;
@@ -337,12 +328,12 @@ namespace winrt::SRUpscale::implementation
         return m_downloader->Find(DownloadKey(f));
     }
 
-    // An adapter runs on any 4B model: with one there, the model it names is not needed too.
+    // A signal or a style for the 4B model runs on any of those: with one there, the model it names is not needed too.
     DownloadFile const* MainWindow::Needed(DownloadFile const& f) const
     {
         DownloadFile const* need = f.needs ? FindDownload(f.needs) : nullptr;
         if (!need || Installed(*need)) return nullptr;
-        if (f.kind == DownloadKind::Adapter && std::any_of(m_catalog.transformers.begin(), m_catalog.transformers.end(),
+        if (f.variant == SRUP_VARIANT_4B && std::any_of(m_catalog.transformers.begin(), m_catalog.transformers.end(),
                                                            [](ModelFile const& m) { return m.info.variant == SRUP_VARIANT_4B; }))
             return nullptr;
         return need;
@@ -390,7 +381,7 @@ namespace winrt::SRUpscale::implementation
     }
 
     // A model is saved into the models folder, the VAE into the VAE folder, a file of the page into the application's own
-    // folder for its kind (made if missing). What the file needs and is missing (a model: the VAE; an adapter: a 4B
+    // folder for its kind (made if missing). What the file needs and is missing (a model: the VAE; a signal or a style: its
     // model) comes with it, first (UI design 7).
     void MainWindow::StartDownload(DownloadFile const& f)
     {
@@ -406,11 +397,10 @@ namespace winrt::SRUpscale::implementation
             r.key = DownloadKey(o);
             r.url = o.url;
             bool const own = o.group != PageGroup::None;
-            r.folder = o.kind == DownloadKind::Vae          ? VaeTarget()
-                       : o.kind == DownloadKind::Colorizer  ? ColorizeFolder()
-                       : o.kind == DownloadKind::Adapter    ? AdapterFolder()
-                       : o.kind == DownloadKind::ColorModel ? Ctx().exeDir + L"color"
-                                                            : Ctx().ModelsFolder();
+            r.folder = o.kind == DownloadKind::Vae      ? VaeTarget()
+                       : o.kind == DownloadKind::Signal ? SignalFolder()
+                       : o.kind == DownloadKind::Style  ? StyleFolder()
+                                                        : Ctx().ModelsFolder();
             r.fileName = own ? FreeName(r.folder, o.fileName) : std::wstring(o.fileName);
             r.bytes = o.bytes;
             r.sha256 = o.sha256;
@@ -448,15 +438,10 @@ namespace winrt::SRUpscale::implementation
             {
                 // Listed under Color model (or in use by Recover tones) at once; it loads on the card at its first use.
                 std::wstring const jobs = JobKey(0);
-                if (m_colorizers && f.kind == DownloadKind::Colorizer) m_colorizers->Scan(Ctx().engine, ColorizeFolder() + L"\\");
-                if (m_adapters && f.kind == DownloadKind::Adapter) m_adapters->Scan(Ctx().engine, AdapterFolder() + L"\\");
-                if (m_colorModels && f.kind == DownloadKind::ColorModel)
-                {
-                    auto models = std::make_shared<ColorModels>(); // a new list: other threads read the one there
-                    models->Load(Ctx().engine, Ctx().exeDir + L"color\\");
-                    m_earlierColorModels.push_back(std::exchange(m_colorModels, models));
-                }
-                Adapters::Entry const* const tone = f.group == PageGroup::Tones ? InstalledTone() : nullptr;
+                if (m_adapters && f.kind == DownloadKind::Signal) m_adapters->Scan(Ctx().engine, SignalFolder() + L"\\", Adapters::Folder::Signals);
+                if (m_adapters && f.kind == DownloadKind::Style) m_adapters->Scan(Ctx().engine, StyleFolder() + L"\\", Adapters::Folder::Styles);
+                if (m_adapters) RenewColorChoice(); // the first one here: chosen
+                Adapters::Entry const* const tone = f.group == PageGroup::Tones && m_adapters ? m_adapters->LatestTone(true) : nullptr;
                 if (tone && tone->info.id != std::string_view(f.id))
                     ShowMessage(StrF(L"MsgToneSuperseded", {to_hstring(f.id), to_hstring(tone->info.id)}), InfoBarSeverity::Informational);
                 else if (tone)

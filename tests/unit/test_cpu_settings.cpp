@@ -83,3 +83,21 @@ TEST(settings_remote_of_an_old_file_and_out_of_range)
     s.Normalize();
     CHECK(s.remote == defaults);
 }
+
+// The tiles of 0.4.1 take the place of the fitted ones, and 0.25 was no choice; what was chosen stays.
+TEST(settings_of_0_5_0)
+{
+    std::string const file = "; SR Upscale settings. Plain text, UTF-8, one \"key = value\" per line. Delete this file to reset.\n"
+                             "scale = 4\ncreativity = 6\nsharpen = 0.35\ncolor_restore = never\ncolor_model = \nresize_mode = none\nresize_back = true\n"
+                             "vae_precision = bf16\ntile_pipeline = true\noverlap = 0.25\ntiling = fitted\ntile_cap = 0\ngpus = \nupscale_on = rented_gpu\n"
+                             "remote_max_per_hour = 0.8\nremote_max_per_run = 3\nremote_ignored_file = C:\\ignored.txt\n";
+    Settings s = ParseSettings(file);
+    CHECK(s.options.scale == 4 && s.options.creativity == 6 && s.options.sharpen == 0.35 && s.options.resizeBack && s.vaePrecision == VaePrecision::Bf16);
+    CHECK(s.remote.upscaleOn == UpscaleOn::RentedGpu && s.remote.maxPerHour == 0.8 && s.remote.maxPerRun == 3 && s.remote.ignoredFile == L"C:\\ignored.txt");
+    CHECK(s.tiling == Tiling::Fitted && s.overlap == Settings{}.overlap && s.options.skinTones == SkinTones::Auto);
+    Settings const again = ParseSettings(SerializeSettings(s));
+    CHECK(again.options == s.options && again.remote == s.remote && again.tiling == s.tiling && again.overlap == s.overlap);
+
+    s = ParseSettings("overlap = 0.4\ntiling = grid1024\n");
+    CHECK(s.tiling == Tiling::Grid1024 && s.overlap == 0.4);
+}

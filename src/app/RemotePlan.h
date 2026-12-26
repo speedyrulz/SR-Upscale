@@ -23,10 +23,12 @@ namespace srup_app
     // The published worker, by digest. 0.4.0
     inline constexpr char kWorkerImage[] =
         "ghcr.io/speedyrulz/srup-worker@sha256:12c294460fa178264bc631f1f679ad0b9fe578129147826d49d98686e6b89707";
+    // Whether that one knows the tiles of 0.4.1 (`area`). As long as it does not, no machine is rented for them (WorkerTakes).
+    inline constexpr bool kWorkerTakesArea = false;
 
     // ---- which steps need the graphics card here -----------------------------------------------------------------
 
-    enum class RemoteColor { None, Model, Colorizer, Adapter, Restorer, Missing }; // MainWindow::ColorKind, same order
+    enum class RemoteColor { None, Model, Colorizer, Adapter, Restorer, Painter, Missing }; // MainWindow::ColorKind, same order
 
     struct GpuSteps
     {
@@ -35,6 +37,8 @@ namespace srup_app
     };
     GpuSteps GpuStepsOf(UpscaleOptions const& o, RemoteColor kind); // by the settings, whatever models are installed
     UpscaleOptions WithoutGpuSteps(UpscaleOptions o, GpuSteps steps);
+    // Skin tones is made here, of the result: off without a card for it (`device` negative). True: it was on.
+    bool WithoutSkin(UpscaleOptions& o, int32_t device);
 
     // ---- the model on the machine --------------------------------------------------------------------------------
 
@@ -63,21 +67,30 @@ namespace srup_app
     PictureRefusal CheckSize(int width, int height, int scale);
     int LowBitsFor(UpscaleOptions const& o); // of the result: 8 when anything is done to it here, else 0
 
+    // The tiles by their name in PROTOCOL.md; null: a machine is not asked for them.
+    char const* WireTiling(srup_tiling tiling);
+    // Whether the published worker can make them. Not asked of the stand-in (RemoteFake), which knows them all.
+    bool WorkerTakes(srup_tiling tiling, bool takesArea = kWorkerTakesArea);
+
     struct PictureChoices // the creativity comes from the options
     {
         double overlap;
         srup_attention attention;
-        Tiling tiling;
+        srup_tiling tiling; // of the job that takes the result
         bool tilePipeline;
         int64_t seed;
     };
     RemotePicture PictureFor(PlannedPicture const& p, PictureChoices const& c, UpscaleOptions const& o); // without `pixels`
 
+    // JobKey of a result that is not saved yet (`held`), against `key`, the settings' without a colour step in it: whether the two
+    // differ in nothing but that step, which the held one has at its end ("|paint ...", "|grey", "|grey?").
+    bool SameButColors(std::wstring_view held, std::wstring_view key);
+
     // ---- the offer -----------------------------------------------------------------------------------------------
 
     VastLimits LimitsOf(RemoteSettings const& s);
-    // Of the pictures that are not refused.
-    VastNeeds NeedsFor(RemoteModel model, RemoteLoad const& load, std::vector<PlannedPicture> const& pictures);
+    // Of the pictures that are not refused. `lowBits`: of their results (LowBitsFor).
+    VastNeeds NeedsFor(RemoteModel model, RemoteLoad const& load, std::vector<PlannedPicture> const& pictures, int lowBits);
     inline constexpr int kRunMinutes = 240; // the time limit of every run: NeedsFor, RunRequest and the dialog
     bool Selectable(VastOffer const& o);    // neither over the run's limit nor over its time limit
 

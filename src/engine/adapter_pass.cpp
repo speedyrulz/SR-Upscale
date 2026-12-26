@@ -1,17 +1,24 @@
 #include "adapter_pass.h"
 
-#include "adapter_colorize.h"
-#include "adapter_fields.h"
 #include "adapter_step.h"
 
 namespace srup {
 
+void adapter_first_size(const AdapterRecipe& r, int width, int height, int& w, int& h) {
+    SRUP_REQUIRE(width > 0 && height > 0, "adapter pass: empty picture");
+    w = adapter_fit(r.first_long_side, width, width, height), h = adapter_fit(r.first_long_side, height, width, height);
+}
+
+SeenAs adapter_sees(AdapterKind kind, bool grey) {
+    return !grey ? SeenAs::Color : kind == AdapterKind::Paint ? SeenAs::Mean : SeenAs::Lightness;
+}
+
 void adapter_pass(Transformer& tr, Vae& vae, const AdapterRecipe& r, const float* rgb, int width, int height, bool grey,
                   float* seen, float* made, SafeTensorsWriter* dump) {
-    SRUP_REQUIRE(r.kind != AdapterKind::Colorize, "adapter pass: the adapter has another recipe");
+    SRUP_REQUIRE(r.kind != AdapterKind::Colorize && r.whole_photo(), "adapter pass: the adapter has another recipe");
     int w = 0, h = 0;
     adapter_first_size(r, width, height, w, h);
-    adapter_pass_input(rgb, width, height, w, h, grey, seen);
+    adapter_pass_input(rgb, width, height, w, h, adapter_sees(r.kind, grey), seen);
     const size_t n = static_cast<size_t>(w) * h;
     std::vector<float> x(3 * n);
     for (size_t i = 0; i < n; ++i)

@@ -70,6 +70,19 @@ TEST(restore_valid_record_round_trips)
     CHECK(SameOptions(r.options, Normalized(r.options)));
 }
 
+// A result of 0.5.0, of a rented GPU too: its tiles are those of "Fitted, 0.4.0 and earlier", and it had no Skin tones.
+TEST(restore_result_of_0_5_0_keeps_its_tiles)
+{
+    RecordSettings r;
+    CHECK(ReadRecordSettings(
+        R"({"upscale":{"scale":2,"creativity":4,"overlap":0.25,"tiling":"fitted-896-1152"},)"
+        R"("options":{"fidelity":0,"sharpen":{"amount":0.2,"method":"bilateral"},"resize_back":{"width":640,"height":480},"resize":{"mode":"none"}}})", r));
+    CHECK(TilingOf(r, Tiling::Fitted, false) == Tiling::Fitted896 && r.hasOverlap && r.overlap == 0.25);
+    CHECK(r.options.resizeBack && r.options.skinTones == SkinTones::Off);
+    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2,"overlap":0.25,"tiling":"grid1024"}})", r) && TilingOf(r, Tiling::Fitted, false) == Tiling::Grid1024);
+    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2,"overlap":0.1,"tiling":"fitted-area-2"}})", r) && TilingOf(r, Tiling::Grid1024, false) == Tiling::Fitted);
+}
+
 TEST(settings_hidden_fidelity_is_off)
 {
     Settings s;

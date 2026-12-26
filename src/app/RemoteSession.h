@@ -43,7 +43,7 @@ namespace srup_app
         std::string attention = "default";
         bool exactInput = false;
         int64_t seed = 0;
-        std::string tiling = "fitted"; // fitted, grid1024, whole
+        std::string tiling = "fitted"; // area, fitted, grid1024, whole
         bool tilePipeline = true;
         int lowBits = 4; // of the result: 0, 4, 8
         bool webpInput = true, webpResult = true; // lossless WebP, or raw pixels for a line faster than the processor

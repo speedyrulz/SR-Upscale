@@ -53,7 +53,7 @@ namespace srup_app
     ModelCatalog ScanModels(EngineApi const& api, IdentifyCache& cache, std::wstring const& modelsFolder, std::wstring const& vaeFolder,
                             bool vaeFolderManual);
 
-    // "INT8, official, 4.0 GB" or "Flash, INT8, 2.1 GB": what the engine identified, for the model list.
+    // "4B, INT8, official, 4.0 GB" or "Flash (2B), INT8, 2.1 GB": what the engine identified, for the model list.
     std::wstring DescribeModel(srup_file_info const& info);
     // "4.0 GB" (decimal units, as Explorer's sizes are read by most people; one decimal).
     std::wstring FormatBytes(uint64_t bytes);

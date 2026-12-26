@@ -12,6 +12,7 @@
 #include "EngineApi.h"
 #include "ImageOps.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -40,15 +41,43 @@ namespace srup_app
     EngineImage GreyImage(EngineApi const& api, EngineImage const& picture, EngineError& error);
     EngineImage HealedImage(EngineApi const& api, EngineImage const& picture, std::shared_ptr<AdapterFields const> const& tone, double highlights,
                             double shadows, EngineError& error);
+    // The picture in the colours a painting adapter gave it, on its black-and-white copy (MainWindow.Paint.cpp).
+    EngineImage PaintedImage(EngineApi const& api, EngineImage const& picture, AdapterFields const& paint, EngineError& error);
+
+    // The tiles of "Fitted to the picture" (Settings.h): the whole picture in one pass when Flash is loaded, the card has the
+    // memory (srup_engine_choose_tiling) and other programs leave it free (srup_engine_whole_fits_now), else fitted tiles. Used
+    // from any thread, also while the engine works.
+    class TileChooser
+    {
+    public:
+        explicit TileChooser(EngineApi const& api) : m_api(api) {}
+        // `unknown`: the answer while no model is loaded. `crowded`: true when it is tiles only because of other programs.
+        srup_tiling Choose(int32_t width, int32_t height, int32_t scale, srup_tiling unknown = SRUP_TILING_AREA, bool* crowded = nullptr) const;
+        // A pass failed for lack of memory all the same: pictures of this size and larger ones are made in tiles, until a model is
+        // loaded or a run begins (Forget).
+        void NoRoomFor(srup_grid const& g);
+        void Forget();
+        // Changes whenever a job's tiles are to be decided anew: with the three above, not with every byte that comes free.
+        uint64_t Decisions() const { return m_decisions; }
+        void SetEngine(srup_engine* engine); // engine thread: once loaded, and nullptr before it goes
+
+    private:
+        EngineApi const& m_api;
+        mutable std::shared_mutex m_mutex;
+        srup_engine* m_engine = nullptr;
+        std::atomic<uint64_t> m_most{UINT64_MAX}; // output pixels: from here on, tiles
+        std::atomic<uint64_t> m_decisions{1};
+    };
 
     // One image with one set of pixel-affecting settings and its tile cache (engine API section 2). Lives in host
     // memory only, so it outlasts an Eject. Blending and tile reads work from any thread, also during a run.
     class EngineJob
     {
     public:
-        // `first`: for the second pass of 16x (TwoPasses.h), the job whose result `image` was made of.
-        static std::shared_ptr<EngineJob> Create(EngineApi const& api, EngineImage image, srup_job_settings const& settings,
-                                                 EngineError& error, std::shared_ptr<EngineJob> first = nullptr);
+        // `first`: for the second pass of 16x (TwoPasses.h), the job whose result `image` was made of. `chooser`: says the
+        // tiling, instead of the settings.
+        static std::shared_ptr<EngineJob> Create(EngineApi const& api, EngineImage image, srup_job_settings settings, EngineError& error,
+                                                 std::shared_ptr<EngineJob> first = nullptr, std::shared_ptr<TileChooser const> chooser = nullptr);
         // The second pass until there is a first result to make it of: its grid, and no tile.
         static std::shared_ptr<EngineJob> Planned(std::shared_ptr<EngineJob> const& first, EngineError& error);
         ~EngineJob();
@@ -61,12 +90,22 @@ namespace srup_app
         EngineApi const& Api() const { return m_api; }
         srup_grid const& Grid() const { return m_grid; }
         EngineImage const& Image() const { return m_image; }
+        std::shared_ptr<TileChooser const> const& Chooser() const { return m_chooser; }
+        // False when it was made before the model was loaded, or the card had no room for its one pass: another tiling is to be
+        // had now, and no tile is there yet.
+        bool PlanStands() const;
+        // In tiles only because other programs hold the graphics memory (TileChooser).
+        bool Crowded() const { return m_crowded; }
         bool TileDone(int32_t index) const;
         int32_t TilesDone() const;
         EngineError Blend(srup_blend_options const& options, srup_cancel* cancel = nullptr) const;
         // The finished result from another machine (srup_job_import_layer), for a job without tiles; every tile is then done.
         EngineError Import(srup_layer_source const& source, uint16_t const* pixels, size_t strideBytes, int32_t lowBits,
                            srup_cancel* cancel = nullptr);
+        // The id of the adapter its tiles run with, "" without one. And the colours the result's are held at (srup_job_hold_colors),
+        // for a painted picture: set right after Create. `tiles`: that adapter's, whose numbers say how; nullptr without one.
+        std::string const& UpscaleAdapter() const { return m_upscaleAdapter; }
+        EngineError HoldColors(AdapterFields const& paint, srup_adapter_info const* tiles);
 
     private:
         EngineJob(EngineApi const& api) : m_api(api) {}
@@ -75,6 +114,10 @@ namespace srup_app
         srup_job* m_job = nullptr;
         srup_grid m_grid{};
         std::shared_ptr<EngineJob> m_first;
+        std::shared_ptr<TileChooser const> m_chooser;
+        mutable std::atomic<uint64_t> m_decided{0}; // the chooser's Decisions its tiles were found right at
+        bool m_crowded = false;
+        std::string m_upscaleAdapter;
     };
 
     // The order of a preview run, changed while the run takes tiles from it (UI design 6.2: the engine asks for the
@@ -130,6 +173,7 @@ namespace srup_app
         Engine& operator=(Engine const&) = delete;
 
         EngineApi const& Api() const { return m_api; }
+        std::shared_ptr<TileChooser> const& Chooser() const { return m_chooser; }
         State CurrentState() const { return m_uiState; } // as last reported on the UI thread
         std::function<void(State)> StateChanged;         // UI thread; set before the first request
 
@@ -154,9 +198,11 @@ namespace srup_app
             std::vector<int32_t> tiles;       // in this order; empty with no order: all tiles in grid order
             std::shared_ptr<TileOrder> order; // set: the run takes its tiles from it instead
             bool tilePipeline = true;         // srup_run_options.tile_pipeline
+            std::wstring upscaleAdapter;      // the file of EngineJob::UpscaleAdapter, put on every card at its first use
         };
         struct RunCallbacks
         {
+            std::function<void()> started;                     // the calls queued before it are done
             std::function<void(srup_tile_result const&)> tile; // each tile stored in the job
             std::function<void(EngineError const&)> done;      // noModel when no model was loaded
         };
@@ -180,7 +226,7 @@ namespace srup_app
             EngineImage picture;
             std::wstring adapter, officialVae;   // as ColorizeRequest's
             srup_adapter_info info{};            // the adapter's
-            bool grey = false;                   // for a tone adapter: the picture is black-and-white or toned, and stays so
+            bool grey = false;                   // for tones and paint: the picture is black-and-white or toned; with tones it stays so
             PendingFields tone;                  // for a restoration adapter with Recover tones on: it is shown the picture healed in full
             std::function<std::string()> sha256; // the adapter file's, on one of those threads
         };
@@ -268,6 +314,7 @@ namespace srup_app
 
         EngineApi const& m_api;
         Post m_post;
+        std::shared_ptr<TileChooser> const m_chooser; // the jobs hold it too
         std::shared_ptr<bool> m_alive; // read and cleared on the UI thread only
 
         std::mutex m_mutex; // guards the queue and the tokens
@@ -289,6 +336,7 @@ namespace srup_app
         uint64_t m_load = 0;       // the number of the load m_engine came from (CallBlocking)
         std::wstring m_transformer; // the file m_engine's transformer came from
         std::wstring m_adapter;     // the file of the adapter m_engine runs, "" without one
+        std::wstring m_upscaleAdapter; // the same for the tiles of an upscale
         std::vector<std::wstring> m_adaptersUsed; // the files m_engine may hold: it keeps the one before for a while
         ReleaseGuard m_releaseGuard;
         std::future<void> m_fieldsWork; // the fields being made of the last pass (MakeFields), one at a time

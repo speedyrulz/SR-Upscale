@@ -80,6 +80,8 @@ class SessionTest(unittest.TestCase):
         gcc("-shared", "-fPIC", "-Wall", "-Werror", PACKAGE / "tests" / "fake_srup.c", "-o", dll)
         cls.fake = C.CDLL(str(dll))
         cls.fake.fake_value.restype = C.c_float
+        cls.fake.fake_overlap.restype = C.c_double
+        cls.header_version = cls.fake.srup_api_version()  # SRUP_API_VERSION, before any test changes it
         for name in ("model.safetensors", "model_flash.safetensors", "vae.safetensors", "taef1_vae.sft"):
             safetensors(app / "models" / name)
         safetensors(app / "models" / "a" / "model.safetensors")
@@ -91,7 +93,9 @@ class SessionTest(unittest.TestCase):
                     {"srup.kind": "colorize", "srup.format": "1", "srup.arch": "ddcolor-l", "id": "dd"})
         for name in ("restore-1", "colorize-1", "tone-2", "tone-10", "bad"):
             safetensors(app / "res" / "adapters" / f"{name}.safetensors")
-        cls.colors = {e.kind: e for e in catalog.list_colors(app)}
+        for name in ("signal-tones-2", "signal-modern-1", "signal-upscale-3"):
+            safetensors(app / "res" / "signals" / f"{name}.safetensors")
+        cls.colors = {e.kind: e for e in catalog.list_colors(app) if not e.signal}
 
     @classmethod
     def tearDownClass(cls):
@@ -114,6 +118,27 @@ class SessionTest(unittest.TestCase):
         rgb = np.random.default_rng(0).integers(20, 200, (6, 10, 3)).astype(np.uint8)
         rgb[0, 0] = (102, 51, 26)
         return rgb
+
+    def engine_like(self, version=None, old_color=True):
+        """Makes the fake another build of the engine for this test, and loads it anew."""
+        def forget():
+            self.session.eject()
+            api._loaded.pop(os.path.abspath(self.app / "res" / "srupengine.dll"), None)
+
+        def reset():
+            self.fake.fake_set_version(self.header_version)
+            self.fake.fake_set_old_color(1)
+            forget()
+
+        self.addCleanup(reset)  # runs before assert_clean
+        forget()
+        self.fake.fake_set_version(self.header_version if version is None else version)
+        self.fake.fake_set_old_color(int(old_color))
+        self.session.ensure(self.config)
+
+    def plan(self):
+        """The tiling and overlap of the last grid and of the last job."""
+        return [(self.fake.fake_tiling(j), round(self.fake.fake_overlap(j), 2)) for j in (0, 1)]
 
     def assert_clean(self):
         self.fake.fake_set_delay(0)
@@ -149,12 +174,55 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(list(catalog.list_vaes(self.app)), ["vae.safetensors", "taef1_vae.sft"])
         self.assertEqual(catalog.auto_vae(self.app).name, "vae.safetensors")
         entries = catalog.list_colors(self.app)
+        # of res/signals the tone signal only: the nodes cannot paint a photo
         self.assertEqual([e.kind for e in entries], ["restore-adapter", "restore-fast", "colorize-adapter",
-                                                     "colorize-fast", "tone-adapter", "tone-adapter"])
-        self.assertEqual(catalog.latest_tone(entries).id, "tone-10")
+                                                     "colorize-fast", "tone-adapter", "tone-adapter", "tone-adapter"])
+        self.assertEqual([e.id for e in entries if e.signal], ["signal-tones-2"])
+        self.assertEqual(catalog.latest_tone(entries).id, "tone-10")  # an earlier adapter before a signal, as the app
         self.assertIsNone(catalog.latest_tone([]))
         self.assertEqual((catalog.list_colors(None), catalog.list_models(None), catalog.list_vaes(None),
                           catalog.settings(None)), ([], {}, {}, {}))
+
+    def test_engine_versions(self):
+        self.assertIn(self.header_version, api.API_VERSIONS)  # include/srup.h's own
+        for version in api.API_VERSIONS:
+            with self.subTest(version=version):
+                self.engine_like(version)
+                area = version >= 11
+                self.assert_plain(self.run_upscale())
+                wanted = (api.TILING_AREA, 0.10) if area else (api.TILING_FITTED, 0.25)
+                self.assertEqual(self.plan(), [wanted, wanted])
+                self.assert_plain(self.run_upscale(tiling="fitted"))
+                self.assertEqual(self.plan(), [(api.TILING_FITTED, 0.25)] * 2)
+                if area:
+                    self.run_upscale(tiling="area")
+                    self.assertEqual(self.plan(), [(api.TILING_AREA, 0.10)] * 2)
+                else:
+                    with self.assertRaisesRegex(api.SRUpError, "needs engine API version 11 or 111"):
+                        self.run_upscale(tiling="area")
+                signals = [e.id for e in catalog.list_colors(self.app) if e.signal]
+                self.assertEqual(signals, ["signal-tones-2"] if area else [])
+
+    def test_other_engine_versions_are_refused(self):
+        for version in (6, 10, 110, 112):
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(api.SRUpError, f"engine API version {version}"):
+                    self.engine_like(version)
+
+    def test_engine_without_the_earlier_color_methods(self):
+        self.engine_like(old_color=False)
+        self.assertFalse(catalog.old_color_methods(self.app))
+        entries = catalog.list_colors(self.app)
+        self.assertEqual([(e.kind, e.id) for e in entries],
+                         [("restore-fast", "faded-1"), ("tone-adapter", "signal-tones-2")])
+        tone = catalog.latest_tone(entries)
+        self.assertEqual(tone.id, "signal-tones-2")
+        steps = []
+        out = self.run_upscale(tones=engine.Tones(str(tone.path), 1.0, 0.0), step=lambda *s: steps.append(s))
+        self.assertEqual((out.shape, steps[-1]), ((12, 20, 3), (7, 7)))
+        self.assertAlmostEqual(self.added(self.run_upscale(colors=self.colors_of("restore-fast")), 1), 0.1, 5)
+        with self.assertRaisesRegex(api.SRUpError, "does not have the earlier color methods"):
+            self.run_upscale(colors=self.colors_of("colorize-fast"))  # an entry from another build
 
     def test_app_folder_and_settings(self):
         ini = self.app / "SRUpscale.ini"

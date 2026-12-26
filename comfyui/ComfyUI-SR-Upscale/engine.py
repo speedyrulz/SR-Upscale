@@ -16,7 +16,8 @@ import numpy as np
 from . import api, catalog, ops
 from .api import Cancelled, SRUpError, FP
 
-_OVERLAP = 0.25
+_OVERLAP = 0.25  # fitted tiles
+_OVERLAP_AREA = 0.10  # tiles fitted by area (engine 11 and later)
 _BW_RESIDUE_MAX = 2.0  # src/app/Grey.h: at or below, black-and-white
 _COLORIZE_ALL, _COLORIZE_NONE = 2.0, 2.6  # src/app/Colorize.h
 _MONOCHROME_RESIDUAL = 1.0  # src/app/ColorRestore.h
@@ -325,7 +326,8 @@ class Session:
     # ---- upscaling
 
     @_on_own_thread
-    def upscale(self, rgb8, scale, creativity, timestep, post, tones, colors, step=None, interrupted=None):
+    def upscale(self, rgb8, scale, creativity, timestep, post, tones, colors, step=None, interrupted=None, tiling=None):
+        """tiling: "area", "fitted", or None for the engine's default."""
         rgb8 = np.ascontiguousarray(rgb8, dtype=np.uint8)
         if rgb8.ndim != 3 or rgb8.shape[2] != 3:
             raise SRUpError("The picture must be height x width x 3.")
@@ -336,14 +338,19 @@ class Session:
                 if self._colorizer and (colors is None or str(colors.entry.path) != self._colorizer[0]):
                     self._drop_colorizer()
                 try:
-                    return self._upscale(cancel, rgb8, scale, creativity, timestep, post, tones, colors, step)
+                    return self._upscale(cancel, rgb8, scale, creativity, timestep, post, tones, colors, step, tiling)
                 except SRUpError as e:
                     if e.status == api.E_DEVICE_LOST:
                         self.eject()  # the engine refuses all further work: the next run loads a new one
                     raise
 
-    def _upscale(self, cancel, rgb8, scale, creativity, timestep, post, tones, colors, step):
+    def _upscale(self, cancel, rgb8, scale, creativity, timestep, post, tones, colors, step, tiling):
         library = self._api
+        area = library.area_tiles if tiling is None else tiling == "area"
+        if area and not library.area_tiles:
+            raise SRUpError("Area tiling needs engine API version 11 or 111 (the original SR Upscale 0.4.1, this "
+                            "fork's 0.6.0): set tiling to Auto or Fitted.")
+        overlap, tiling = (_OVERLAP_AREA, api.TILING_AREA) if area else (_OVERLAP, api.TILING_FITTED)
         h, w = rgb8.shape[:2]
         toned = tones is not None and (tones.highlights > 0 or tones.shadows > 0)
         weight, transform, residue = 0.0, None, None
@@ -372,7 +379,7 @@ class Session:
 
         grid = api.srup_grid()
         grid.size = C.sizeof(grid)
-        library.check(library.srup_grid_compute(w, h, scale, _OVERLAP, C.byref(grid)), "plan the tiles")
+        library.check(library.srup_grid_compute_ex(w, h, scale, overlap, tiling, C.byref(grid)), "plan the tiles")
         total = grid.tile_count + toned + (kind == "restore-adapter")
         if kind == "colorize-adapter":
             adapter = _adapter_info(library, colors.entry.path)
@@ -410,7 +417,7 @@ class Session:
             js = api.srup_job_settings()
             library.srup_job_settings_init(C.byref(js))
             js.scale, js.creativity, js.timestep = scale, creativity, timestep or 0
-            js.overlap = _OVERLAP
+            js.overlap, js.tiling = overlap, tiling
             js.attention = api.ATTENTION[self._config.attention]
             library.check(library.srup_job_create(image, C.byref(js), C.byref(job)), "prepare the upscale")
             ro = api.srup_run_options()

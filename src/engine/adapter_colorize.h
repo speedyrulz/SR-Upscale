@@ -28,8 +28,6 @@ struct AdapterPlan {
     int tiles = 0;
 };
 AdapterPlan adapter_plan(const AdapterRecipe& recipe, int width, int height, bool fixed_tiles);
-// The size of the first pass's a*b*.
-void adapter_first_size(const AdapterRecipe& recipe, int width, int height, int& w, int& h);
 
 // The colours of a part of the picture as they are so far.
 struct AdapterColors {

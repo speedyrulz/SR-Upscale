@@ -1,5 +1,8 @@
 # Colorization
 
+> [!NOTE]
+> Everything described here is in SR Upscale 0.4.1 and later. The signals come with the program: [get it](https://github.com/aoleg/SR-Upscale/releases), pick a 4B model, and you're set. The LoRAs and the DDColor models on this page are how I got here. The program used them up to version 0.4.0, and that's what they are still on Hugging Face for: [aoleg/colorize](https://huggingface.co/aoleg/colorize).
+
 Colorization. Simple, huh? Load a Qwen Edit model, Ideogram or Klein 9B, or whatever your favorite edit model is, pass it an image and a prompt. The problem? It's slow. It loads a text encoder. Worst, it hallucinates details; it changes the pixels, not just the colors. But mostly slow. And heavy. Needs dedication, if you know what I mean.
 
 Now, there are lightweight colorizers: [DDColor](https://github.com/piddnad/DDColor), the classic, and [ColorMF](https://github.com/AdelZakirov/ColorMF), a newer method. Those are small networks (DDColor is convolutional with a bit of transformer on top, ColorMF is all transformer) that shrink the image to 512 pixels (DDColor) or 256 (ColorMF), colorize that thumbnail by inventing the colors, and pass the colors back to you. You are free to stretch that output with a bilinear upscaler (or Lanczos, or whatever your favorite thing is) and overlay it on your original black-and-white image.
@@ -8,7 +11,7 @@ Now, there are lightweight colorizers: [DDColor](https://github.com/piddnad/DDCo
 
 See the problem? Resolution. You are painting over a coloring book, essentially. Blobs and patches of color, in low resolution, laid over a black-and-white image. Remember VHS? *That* look. And it's not just the stretching. In that thumbnail, a face in the back row is a few pixels wide. The network doesn't know it's a face, so it stays gray.
 
-![The same crop colored by DDColor and by the Vintage film adapter, and below each its color alone: on the left the uniforms drift from dark red to violet and the color runs over the borders; on the right all of them are olive gray and the borders are clean](img/colorize-2.jpg)
+![The same crop colored by DDColor and by a Kandinsky adapter, and below each its color alone: on the left the uniforms drift from dark red to violet and the color runs over the borders; on the right all of them are olive gray and the borders are clean](img/colorize-2.jpg)
 
 On the left, a small colorizer. On the right, one of the adapters this page is about. Both got the uniforms wrong, by the way. They were blue.
 
@@ -20,7 +23,7 @@ I measured it, too. On real black-and-white scans, skin, ground and trees are 12
 
 I tried. I really did. You can download the "Old photos" model and use it to colorize images in SR Upscale. That's DDColor, fine-tuned on old color photos, with the black-and-white copies rendered the way film would see them. You'll see what I mean. It's a toy, a digital coloring book.
 
-![Eight crops from real black-and-white scans, colored by DDColor and by the Vintage film adapter: DDColor's color changes in the middle of a sleeve or a car, or runs onto the next thing; the adapter's mostly stays where it belongs](img/colorize-8.jpg)
+![Eight crops from real black-and-white scans, colored by DDColor and by a Kandinsky adapter: DDColor's color changes in the middle of a sleeve or a car, or runs onto the next thing; the adapter's mostly stays where it belongs](img/colorize-8.jpg)
 
 So you have diffusion models (text encoders, VRAM-hungry, slow and heavy) and small networks (fast and lightweight but gimmick-class quality), and next to nothing in between.
 
@@ -28,20 +31,25 @@ Then we have [Kandinsky ImageSR 2.0](https://huggingface.co/kandinskylab/Kandins
 
 So there comes an idea: what if we train Kandinsky instead? It was built from a text-to-image model, so it has good world knowledge. It knows styles, it knows film, it knows... a lot. So what if we make *that* model invent colors the way it invents small details?
 
-Long story short, I did it. I trained an adapter that turns Kandinsky ImageSR 2.0 into a colorizing model. Well, actually, a bunch of adapters, with more on the way. The training code: https://github.com/aoleg/kandinsky-trainer
+Long story short, I did it. Twice. The first way works. The second way works too, only it's simpler, faster, and 165 times smaller.
 
-## The adapters
+A word on words. An *adapter* is a small file that teaches the upscaler a new trick; the upscaler itself stays as it is. It can be a LoRA, or it can be a signal. What's a signal? We'll get there.
 
-Each adapter is a LoRA, about 300 MB. It runs beside the 4B model like... like a LoRA, which it is.
+## First, the LoRA
+
+Initially, the idea was training a LoRA. Everyone trains LoRAs, right?
+
+So I trained a few. Each is about 300 MB. It runs beside the 4B model like... like a LoRA, which it is.
 
 The training pairs are made from color photos: the model gets a black-and-white copy and has to come up with the colors of the original. This time, more than half of the copies are rendered as black-and-white film, both the kind that sees red and the kind that doesn't, and the midtones are lifted toward where real scans have them. Many copies are also blurred, noised and JPEG'ed, for that authentic feel.
 
-- **Vintage film.** Looks like old color film: calm, a bit muted, warm. Trained on about 28,000 photos, mostly historic: from 1940s Kodachrome slides to the early 1990s, with the 1970s and 80s making up the bulk. The rest is mostly a part of the [Unsplash Lite](https://github.com/unsplash/datasets) set, a free archive of nature photography, and about a hundred of my own photos. It took three rounds, some 11,700 steps in total, six and a half hours. After round one, the colors were right but pale, 60% of the real thing: when in doubt, the model plays it safe. Round two added a critic, a second network that looks at the colors and doesn't buy it. Five hundred steps later, we were at 80%. Round three taught it to work in tiles; more on that below. A quirk: dark coats lean toward purple. That's not the model, that's the film. In the original photos, 9% of the dark areas are purple, too.
-- **Modern look.** Looks like the photo was taken yesterday: neutral whites, clean skies, stronger colors. It picks up where Vintage film left off, for another 3,500 steps and two and a half hours, on a different mix: 60% modern photos, 40% historic. About 3,300 of the modern ones come from [coyo-hd-11m-llavanext](https://huggingface.co/datasets/CaptionEmporium/coyo-hd-11m-llavanext) (CC BY-SA 4.0), [COYO-700M](https://huggingface.co/datasets/kakaobrain/coyo-700m) and [PixelProse](https://huggingface.co/datasets/tomg-group-umd/pixelprose) (both CC BY 4.0), the rest mostly from Unsplash Lite. Mind you, those licenses cover the lists and the captions; the photos belong to whoever took them. The fun part: modern photos are clean, old ones are not, and the model notices. Show it grain and scratches, and it goes pale. So I had to age the modern photos: grain, dust, hairs, scratches, the works. The yellow-green tint of old film was gone in the first 500 steps. What it's not good at: sunsets come out paler than with Vintage film, and clothes lean toward purple and blue.
+The photos are mostly historic: from 1940s Kodachrome slides to the early 1990s, with the 1970s and 80s making up the bulk. The modern ones come from [Unsplash Lite](https://github.com/unsplash/datasets), a free archive of nature photography, and from [coyo-hd-11m-llavanext](https://huggingface.co/datasets/CaptionEmporium/coyo-hd-11m-llavanext) (CC BY-SA 4.0), [COYO-700M](https://huggingface.co/datasets/kakaobrain/coyo-700m) and [PixelProse](https://huggingface.co/datasets/tomg-group-umd/pixelprose) (both CC BY 4.0), plus about a hundred of my own. Mind you, those licenses cover the lists and the captions; the photos belong to whoever took them.
 
-Both were trained on a single RTX 5090, in a single day. On the way: blown-out skies and faded color prints.
+After the first round, the colors were right but pale, 60% of the real thing: when in doubt, the model plays it safe. So I added a critic, a second network that looks at the colors and doesn't buy it. Five hundred steps later, we were at 80%. The fun part: modern photos are clean, old ones are not, and the model notices. Show it grain and scratches, and it goes pale. So I had to age the modern photos: grain, dust, hairs, scratches, the works.
 
-## The workflow
+All of that on a single RTX 5090.
+
+### The LoRA workflow
 
 You cannot do it in tiles like the upscale; the colors drift between different tiles. Each tile makes its own guess, and the same shirt comes out blue in one tile and red in the next. So it goes like this:
 
@@ -54,7 +62,7 @@ You cannot do it in tiles like the upscale; the colors drift between different t
 
 Only the colors are taken from the adapter. The detail stays the upscale's, to the pixel. On an RTX 5090, coloring takes about 2 seconds for a 2600 × 1795 image, and about 10 for 5200 × 3590 (24 tiles).
 
-No, we can't do it in a single pass:
+No, we can't do it in a single pass. Not with a LoRA like this:
 
 - **Just stretch the small image?** Hello, coloring book. The model keeps color in cells of 8 × 8 pixels. Stretch 1024 pixels to 5000, and each cell is 40 pixels wide. The blue sweater bleeds into the white collar.
 - **Just the tiles?** Blue shirt, red shirt. See above.
@@ -63,18 +71,114 @@ No, we can't do it in a single pass:
 
 ![Four shortcuts that fail: stretching the small image, tiles alone, the whole image at full size, and upscaling and colorizing at once, which leaves little new detail and a woven pattern](img/colorize-5.png)
 
+So, count the trips. The whole image goes through the model twice, and so does every tile: once to upscale it, once to colorize it. Half of the work goes into tiles that are already done. Another look? Another 300 MB. Faded photo instead of a black-and-white one? Another LoRA, another 300 MB. It works, but simple it is not.
+
+## And then I decided to hack the model
+
+Remember where this upscaler comes from? It used to be a text-to-image model. It had a prompt. A text encoder turned the words into numbers, and the numbers told the model what to paint.
+
+To make an upscaler out of it, its authors trained it with an empty prompt. Always empty. And if the prompt never changes, neither do the numbers, so they wrote them down in a table and threw the text encoder out. That's why it's so light, and that's why there is no prompt.
+
+But the table is still there, right next to the other settings the model reads before every step. It's the place where somebody used to tell the model what to do, and what it says now is "nothing in particular".
+
+So what if I write something else in there?
+
+### A signal
+
+That's all a signal is: a change to that table, and to the settings next to it. 896,000 numbers, 1.8 MB. For comparison, one of my LoRAs is 148 million numbers and 296 MB. The model itself is left alone. Nothing runs beside it. The same math, just with other numbers.
+
+![A LoRA adds new parts beside each of the model's 302 layers, a signal changes only the settings of its 50 blocks; drawn to scale beside the model, a signal is a dot; below, all 896,000 numbers of one signal as a picture, one pixel each](img/colorize-9.png)
+
+What do the numbers say? No idea. Nobody wrote them; they are trained, just like a LoRA is. A seventh of them go where the prompt used to be. The rest are settings for each of the model's 50 blocks: what to amplify, what to shift, how much to let through. Change the settings, and the same model with the same photo makes a different picture.
+
+![How a signal works: once, a text encoder turned a prompt into instructions for the model; in the upscaler, a fixed table says what an empty prompt used to say; a signal changes that table. Below, one photo through the same model with no signal, with two color signals and with the tones signal](img/colorize-10.jpg)
+
+Couldn't I just use words? I tried. I took the text layers of the original model and put them back. The funny thing is, it still paints: start it from noise, give it 24 steps, ask for a red apple next to a blue cup, and that's what you get. But as an upscaler, in one step, it doesn't care. Ask for a color photo, and it stays black and white. Ask for a red tram, then for a blue one, and you get the same gray tram twice. Numbers, it listens to. But don't take a signal for a hidden prompt. It says the same thing to the whole picture: "color this". It can't say "this tie is red"; what goes where is still up to the model.
+
+And who taught the signals? Mostly, the LoRAs did. A signal learns to give the same answer the LoRA would give. So the LoRAs were not for nothing. Is the student as good as the teacher? I did a blind test on 60 photos: I picked the signal 24 times, the LoRA 18 times, and 18 times I saw no difference. Let's call it a draw.
+
+There are limits. One run, one signal: two of them were never taught to work together, and if you add them up, most of the color is gone. And these signals are for the 4B model. They do nothing to Flash; that one would need signals of its own.
+
+### The new workflow
+
+It takes two signals, one after the other:
+
+1. **The input signal** paints the whole image, small. 1024 pixels, one tile, same as before, and for the same reason: the model has to see the whole picture, or it's blue shirt, red shirt again. Only the colors are kept.
+2. **The colors go on the original,** before the upscale. Yes, stretched. Yes, over the lines. Hello, coloring book. Bear with me.
+3. **The upscale signal** is on during the regular upscale. It was trained on exactly this mess: photos with smeared colors. The model draws the detail like it always does, and while it's at it, it puts the colors back inside the lines.
+
+That's it. There is no step four. Every tile goes through the model once.
+
+![The new workflow: the whole photo, small, is painted by the model with the input signal; the soft colors are laid over the full-size photo; then a single upscale in tiles, with the upscale signal, draws the detail and puts the colors back inside the lines](img/colorize-11.jpg)
+
+The coloring itself is down to half a second, at 2600 pixels or at 5200: only the first look is extra. The whole job at 5200 × 3590, from loading the model to saving the file, took 19 seconds with the LoRA. With signals, it takes 11. Same RTX 5090.
+
+### Why two of them?
+
+Because these are two different jobs, and they don't fit in the same place. To decide what color a sweater is, the model has to see the whole picture. To draw its threads, it needs the full size, and full size only fits in tiles. A thumbnail can't draw. A tile can't decide. And two signals in one run don't add up, see above.
+
+There's a bonus. The upscale signal doesn't care who painted the photo, or how. It's the same file for any look, for 2x and 4x (not for 1x, not yet), for every step of Creativity. A new look only needs a new input signal, and that's another 1.8 MB.
+
+![Two crops of an upscale, their colors alone below: the soft colors laid on the photo; the upscale without the upscale signal, with red smears on the faces and colored fringes; and the upscale with it, where the colors stay inside the lines](img/colorize-12.jpg)
+
+Is one pass as good as two? I did a blind test for that, too, on 20 crops at 100%. I picked the old way 6 times, the new way not once, and 14 times I saw no difference. The old way was a little crisper, that's all; a bit of sharpening brings it back.
+
+### One signal, three jobs
+
+With LoRAs, I had one kind for black-and-white photos and another for faded ones. A signal does it all. The same file, the same 1.8 MB:
+
+- **Black-and-white photos.** No colors at all, so it makes them up. That's your regular colorizer.
+- **Photos with some color left.** A regular colorizer wants black-and-white. It throws away whatever color survived and guesses everything from scratch. Which is a shame, because something usually survives. This one is allowed to peek. Where something is left, it follows. Where nothing is, it guesses.
+- **Faded and tinted photos.** Same thing, really. It looks at the photo in color, tint and all, works out what the colors probably were, and paints them anew.
+
+![The same signal with three kinds of photos: a black-and-white one, one with only some of its color left, and one with a strong tint, each before and after](img/colorize-13.jpg)
+
+You don't have to choose. On Auto, the app looks at the photo: black-and-white and sepia go in as black-and-white, faded ones go in with whatever color they have, and a good color photo is left alone. On Always, everything gets painted, good color photos included.
+
+Either way, the old colors never get into the upscale. They are only there for the first look; after that, the new colors go on a black-and-white copy. Sounds backwards, I know, but a tint that isn't there can't get upscaled.
+
+This used to be a part of [restoration](RESTORE.md). It still is, if you have a box of faded slides, so there's more about it over there.
+
+### The made-up part
+
+Let's be clear: these are not the original colors. Some are, more or less, and some are pure fiction, and the picture won't tell you which is which. So I ran a little test: the same photos with the same signal, once with their colors and once in black and white. Without the hints, the red pram is blue. With them, it's red.
+
+The rest is guesswork. In the group photo, there's one color left, and that's red. Still, everybody got their clothes back: yellow, blue, green, violet. Were they really? Some of it is probably right, because even a very red photo is not equally red everywhere, and the model can tell. Would I swear to that blue dress? No.
+
+![What is led and what is made up: a group photo that is red all over has little color left once the tint is off, and the model paints everybody new clothes; below, the same signal without the photo's colors makes a red pram blue, and with them it stays red](img/colorize-14.jpg)
+
+### Contrast
+
+Fading doesn't just eat color, it eats contrast, too. The model has an opinion about that. From the first look, the app takes one more thing besides the colors: a tone curve. It's a single curve for the whole picture, so it can make a photo lighter, darker or punchier, but it can't invent any detail. The Contrast slider sets how much of that opinion you take. At 0, the photo keeps its own tones. At 1, you get the whole curve. The default is 0.5; a black-and-white photo has nothing faded about it, so it keeps its own tones. Go ahead and play with it: nothing gets painted again, so it's quick.
+
+![The Contrast slider at 0, 0.5 and 1: a dark slide gets lighter snow and keeps its blacks, a pale print gets darker shadows and keeps its whites; under each picture its tones and the curve that was used](img/colorize-15.jpg)
+
+### Styles
+
+The LoRAs are not out of a job. An input adapter doesn't have to be a signal: a LoRA can paint the small picture just as well, and the upscale signal takes it from there. That's what I'm going to use them for: styles. More on the way.
+
+### And the tiles
+
+While I was at it, I also looked at the tiles. The model takes about a megapixel at a time, so a large upscale is cut into tiles. So far, the rule was about the sides: 896 to 1152 pixels each. In other words, squares, give or take. Well, photos are not squares. An HD frame took two tiles, more than half of each covered by the other, plus a strip at the bottom that was computed and thrown away.
+
+But the model doesn't care about the sides. It cares about the area: a long tile takes as much time and memory as a square one. So now the area is the limit, and every photo gets tiles that fit its shape. Lying, standing, both in the same picture. An HD frame is one tile now. The fewer tiles, the faster the upscale, and the fewer seams to hide.
+
+![How tiles are cut: before, every side of a tile had to be 896 to 1152 pixels, so tiles were nearly square; now only the area is limited, so tiles can be long or tall; three pictures take 1, 2 and 7 tiles instead of 2, 4 and 12](img/colorize-16.svg)
+
+The tiles are centered now, too, and reach up to 16 pixels past the edge of the photo. A tile is always a little soft around its rim. This way, some of that rim is outside of your picture.
+
 ## The final look
 
-Honestly, I am amazed. It came out much better than I could ever hope. The model trains well. The first 500 steps get you the look; by 1,000 it is mostly usable. (That's once the adapter can color. From scratch, you'll go through the pale phase first.)
+Honestly, I am amazed. It came out much better than I could ever hope. The model trains well, with a LoRA or a signal. The first 500 steps get you the look; by 1,000 it is mostly usable. (For a LoRA, that's once it can color. From scratch, you'll go through the pale phase first.)
 
-I also counted faces: 89 small ones, marked by hand on real black-and-white photos. My DDColor left 37 of them pale or gray, most of them in one big crowd. Both adapters: zero.
+I also counted faces: 89 small ones, marked by hand on real black-and-white photos. My DDColor left 37 of them pale or gray, most of them in one big crowd. Both LoRAs: zero. And the signals? Zero for Vintage colors, one for Modern colors.
 
-The colors are still guesses, of course. Good ones. [Try it](https://huggingface.co/aoleg/colorize/tree/main/adapters).
+The colors are still guesses, of course. Good ones. [Try it](https://huggingface.co/aoleg/colorize).
 
 Now, the images.
 
-![Nine Soviet black-and-white photos, 1968 to 1990, each next to the same photo colored by the Vintage film and the Modern look adapters; the first one is also colored by DDColor](img/colorize-6.jpg)
+![Nine Soviet black-and-white photos, 1968 to 1990, each next to the same photo colored by two signals, one with the look of old color film and one with the look of modern photos; the first one is also colored by DDColor](img/colorize-6.jpg)
 
-![Nine American black-and-white photos from the 1930s and 1940s, each next to the same photo colored by the Vintage film and the Modern look adapters; the first one is also colored by DDColor](img/colorize-7.jpg)
+![Nine American black-and-white photos from the 1930s and 1940s, each next to the same photo colored by the same two signals; the first one is also colored by DDColor](img/colorize-7.jpg)
 
 Photos: Henri Cartier-Bresson, Galina Kmit, Edgar Bryukhanenko, V. G. Karasyov, Aare Olander, Alexei Bezborodov, Joao Pedro Assumpcao Bastos, and others whose names I couldn't find. American photos: Library of Congress, FSA/OWI Collection.

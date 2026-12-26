@@ -70,6 +70,9 @@ void write_struct(T* out, const T& v) {
     out->size = sz;
 }
 
+// SRUP_SCALE_X1, _X2 or _X4
+inline uint32_t scale_bit(int scale) { return scale == 1 ? SRUP_SCALE_X1 : scale == 2 ? SRUP_SCALE_X2 : SRUP_SCALE_X4; }
+
 // Opens an adapter file and reads its header, with the statuses of srup_adapter_identify.
 class SafeTensors;
 struct AdapterInfo;

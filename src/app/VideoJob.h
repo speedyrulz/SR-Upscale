@@ -48,7 +48,7 @@ namespace srup_app
         bool overwrite = false;
         // The model's settings for the frames (as for pictures); a job continued later keeps those it was started with.
         int32_t creativity = 4;
-        double overlap = 0.25;
+        double overlap = 0.10;
     };
 
     // What a job file says, and how far its output has got (for the queue at start).

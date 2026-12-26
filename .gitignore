@@ -10,6 +10,7 @@ build-*/
 !build-docs/
 out/
 RELEASE/
+RELEASE-old-color/
 *.obj
 *.pdb
 *.ilk
@@ -21,8 +22,11 @@ models/
 *.safetensors
 *.sft
 *.gguf
-# except the built-in colour-restoration model (about 1 MiB, ours)
+# except the built-in colour-restoration models (about 1 MiB each, ours), signals (1.8 MB each, ours) and the network that finds skin
+# (7 MB, MediaPipe's: THIRD_PARTY_NOTICES.md)
 !assets/color/*.safetensors
+!assets/signals/*.safetensors
+!assets/skin/*.safetensors
 
 # Python reference environment and caches
 .venv/

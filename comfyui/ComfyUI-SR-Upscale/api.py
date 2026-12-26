@@ -1,4 +1,4 @@
-"""ctypes mirror of include/srup.h (API versions 7 to 9): only what the nodes use.
+"""ctypes mirror of include/srup.h (API versions 7 to 9, 11 and 111): only what the nodes use.
 
 srup_device_release is deliberately not bound: it calls cudaDeviceReset, which would destroy PyTorch's CUDA context.
 """
@@ -6,19 +6,22 @@ import ctypes as C
 import os
 import threading
 
-# 8 and 9 add functions the nodes do not use, and fields at the end of two structs. Those must be here: the engine's _init
-# functions write the whole struct. An engine of version 7 leaves them 0 and does not read them.
-API_VERSIONS = 7, 8, 9
+# Later versions add fields at the end of structs. Those must be here: the engine's _init functions write the whole struct.
+# An older engine leaves them 0 and does not read them. 9 is this fork's SR Upscale 0.5.0, 11 the original author's 0.4.1,
+# 111 (100 + 11) this fork's build of that with srup_job_import_layer: the same structs.
+API_VERSIONS = 7, 8, 9, 11, 111
+AREA_VERSION = 11  # from here on tiles fitted by area are the default, with _OVERLAP_AREA (engine.py)
 
 OK, CANCELLED, E_DEVICE_OUT_OF_MEMORY, E_DEVICE_LOST = 0, 1, 14, 16
 FILE_TRANSFORMER, FILE_VAE = 1, 2
 VAE_TAEF1 = 3
 VARIANT_4B = 1
 ADAPTER_COLORIZE, ADAPTER_TONE, ADAPTER_RESTORE = 0, 1, 2
+FORM_SIGNAL = 1  # srup_adapter_info.form; 0 is a LoRA
 FORMAT_RGB8, FORMAT_RGB_F32 = 1, 3
 ATTENTION = {"flash2": 1, "mea": 2, "int8": 3}
 VAE_PRECISION = {"fp16": 0, "bf16": 1}
-TILING_FITTED = 0
+TILING_FITTED, TILING_AREA = 0, 3
 BLEND_FINAL = 0
 LAYER_MODEL, LAYER_BICUBIC = 0, 1
 
@@ -58,13 +61,13 @@ srup_grid = _struct(
     "srup_grid", ("size", u32), ("width", i32), ("height", i32), ("scale", i32), ("overlap", f64), ("tile", i32),
     ("input_tile", i32), ("stride", i32), ("padded_width", i32), ("padded_height", i32), ("output_width", i32),
     ("output_height", i32), ("rows", i32), ("cols", i32), ("tile_count", i32), ("tile_width", i32),
-    ("tile_height", i32), ("tiling", i32))
+    ("tile_height", i32), ("tiling", i32), ("tile_pixels", i64))
 srup_device_info = _struct(
     "srup_device_info", ("size", u32), ("index", i32), ("name", C.c_char * 256), ("cc_major", i32),
     ("cc_minor", i32), ("total_bytes", u64), ("luid", C.c_uint8 * 8), ("supported", i32), ("uuid", C.c_uint8 * 16))
 srup_job_settings = _struct(
     "srup_job_settings", ("size", u32), ("scale", i32), ("creativity", i32), ("timestep", f32), ("overlap", f64),
-    ("attention", i32), ("exact_input", i32), ("seed", i64), ("tiling", i32))
+    ("attention", i32), ("exact_input", i32), ("seed", i64), ("tiling", i32), ("upscale_adapter", C.c_char * 64))
 srup_blend_options = _struct(
     "srup_blend_options", ("size", u32), ("region", srup_rect), ("mode", i32), ("layer", i32), ("format", i32),
     ("pixels", ptr), ("stride", size_t), ("coverage", ptr), ("coverage_stride", size_t))
@@ -89,7 +92,8 @@ srup_adapter_info = _struct(
     "srup_adapter_info", ("size", u32), ("recipe_version", i32), ("id", C.c_char * 64), ("name", C.c_char * 128),
     ("description", C.c_char * 512), ("recipe", C.c_char * 64), ("base_model", C.c_char * 128),
     ("weight_bytes", u64), ("first_long_side", i32), ("tile_side", i32), ("tile_overlap", i32),
-    ("min_long_side", i32), ("kind", i32), ("numbers", f32 * 8))
+    ("min_long_side", i32), ("kind", i32), ("numbers", f32 * 8), ("form", i32), ("scales", u32), ("variant", i32),
+    ("pass_input", i32))
 srup_adapter_run_options = _struct(
     "srup_adapter_run_options", ("size", u32), ("tiling", i32), ("on_step", STEP_FN), ("user", ptr),
     ("focus_x", i32), ("focus_y", i32), ("on_colors", ptr), ("progress", ptr),
@@ -119,7 +123,7 @@ _FUNCTIONS = {
     "srup_file_info_init": (None, [P(srup_file_info)]),
     "srup_identify_file": (i32, [wchar_p, P(srup_file_info)]),
     "srup_get_timesteps": (i32, [wchar_p, i32, FP, i32, P(i32)]),
-    "srup_grid_compute": (i32, [i32, i32, i32, f64, P(srup_grid)]),
+    "srup_grid_compute_ex": (i32, [i32, i32, i32, f64, i32, P(srup_grid)]),
     "srup_device_count": (i32, [P(i32)]),
     "srup_device_get_info": (i32, [i32, P(srup_device_info)]),
     "srup_image_from_pixels": (i32, [i32, i32, i32, ptr, size_t, _OUT]),
@@ -148,6 +152,8 @@ _FUNCTIONS = {
     "srup_colorize_predict": (i32, [ptr, ptr, P(srup_colorize_options), FP, size_t]),
     "srup_colorize_apply_options_init": (None, [P(srup_colorize_apply_options)]),
     "srup_colorize_apply": (i32, [FP, i32, i32, P(srup_colorize_apply_options), FP, i32, i32]),
+    "srup_adapter_progress_create": (i32, [_OUT]),
+    "srup_adapter_progress_destroy": (None, [ptr]),
     "srup_adapter_info_init": (None, [P(srup_adapter_info)]),
     "srup_adapter_identify": (i32, [wchar_p, P(srup_adapter_info)]),
     "srup_adapter_step_count": (i32, [P(srup_adapter_info), i32, i32, i32, P(i32)]),
@@ -181,6 +187,13 @@ class Api:
             function = getattr(dll, name)
             function.restype, function.argtypes = restype, argtypes
             setattr(self, name, function)
+        self.area_tiles = version >= AREA_VERSION
+        # Whether the earlier color methods are in this build (DDColor and the LoRA adapters for colors and tones). A build
+        # without them exports the same functions, and they refuse: this one needs no GPU and no file.
+        progress = ptr()
+        self.old_color = self.srup_adapter_progress_create(C.byref(progress)) == OK
+        if self.old_color:
+            self.srup_adapter_progress_destroy(progress)
 
     def check(self, status, what):
         """Call directly after the engine call, on its thread: the message is per thread and short-lived."""

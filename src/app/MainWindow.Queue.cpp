@@ -297,6 +297,7 @@ namespace winrt::SRUpscale::implementation
             }
             if (ColorRun const* c = ColoringOf(item.id))
                 return c->done < 1 ? Str(L"QueueStateColoring") : StrF(L"QueueStateColoringTile", {std::to_wstring(c->done - 1), std::to_wstring(c->total - 1)});
+            if (item.tileCount == 1) return Str(L"QueueStateUpscaling");
             return StrF(L"QueueStateTile", {std::to_wstring(item.tileDone), std::to_wstring(item.tileCount)});
         case ItemState::Saving: return Str(L"QueueStateSaving");
         case ItemState::Saved:

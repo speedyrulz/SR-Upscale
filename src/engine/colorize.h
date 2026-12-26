@@ -3,7 +3,7 @@
 // picture once, from its lightness squashed to S x S (512 by default), and predicts the CIELAB a*b* chroma at S x S.
 // The chroma is then resized to any output size and put with the output's own lightness, so detail and tone never
 // change and the same prediction serves the source, the upscaled result or any patch of it. The network runs on a
-// CUDA device in BF16 with float32 accumulation; applying the chroma is plain arithmetic on the CPU.
+// CUDA device in BF16 with float32 accumulation; applying the chroma is plain arithmetic on the CPU (colorize_apply.h).
 //
 // Model file: safetensors, kind "colorize" format 1 (tests/colorize/export.py writes it from a PyTorch state dict;
 // tests/colorize/reference.py is the reference this code is checked against). docs/COLORIZE.md has the design.
@@ -18,8 +18,6 @@
 #include <vector>
 
 namespace srup {
-
-struct RestoreCurve;
 
 constexpr int kColorizeInput = 512;     // the network input DDColor was trained and is run at
 constexpr int kColorizeMaxInput = 1024;
@@ -93,13 +91,5 @@ private:
     int trim_id_ = 0;      // register_trim
     void note_held();
 };
-
-// Puts the chroma (planar a*b*, ab_width x ab_height) on interleaved float RGB (sRGB, 0..1) in place: each pixel
-// keeps its own CIELAB lightness and takes the chroma resized bilinearly (half-pixel centres, edges clamped, as
-// PyTorch's bilinear interpolation without corner alignment) times `strength`. curve (adapter_fields.h), when given: the
-// lightness goes through it first. The buffer holds the rectangle at
-// (x0, y0) of a picture full_width x full_height, so patches give the same pixels as the whole. Several CPU threads.
-void colorize_apply(const float* ab, int ab_width, int ab_height, float strength, float* rgb, int width, int height,
-                    int x0, int y0, int full_width, int full_height, const RestoreCurve* curve = nullptr);
 
 }  // namespace srup

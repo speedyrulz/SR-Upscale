@@ -171,6 +171,58 @@ size_t dedicated_free_bytes() {
 }
 
 namespace {
+// The three functions of NVML this needs. The library comes with the driver.
+struct Nvml {
+    struct Memory {
+        unsigned long long total, free, used;
+    };
+    int (*by_pci)(const char*, void**) = nullptr;
+    int (*memory)(void*, Memory*) = nullptr;
+    bool ok = false;
+    Nvml() {
+        void* const m = open_nvml();
+        if (!m) return;
+        const auto init = reinterpret_cast<int (*)()>(library_function(m, "nvmlInit_v2"));
+        by_pci = reinterpret_cast<int (*)(const char*, void**)>(library_function(m, "nvmlDeviceGetHandleByPciBusId_v2"));
+        memory = reinterpret_cast<int (*)(void*, Memory*)>(library_function(m, "nvmlDeviceGetMemoryInfo"));
+        ok = init && by_pci && memory && init() == 0;
+    }
+};
+}  // namespace
+
+bool card_free_bytes(int device, uint64_t* bytes) {
+    struct Reading {
+        void* handle = nullptr;
+        uint64_t at = 0;
+        uint64_t free = 0;
+    };
+    static std::mutex mutex;
+    static Nvml nvml;
+    static Reading readings[kStatDevices];
+    std::lock_guard lock(mutex);
+    if (!nvml.ok || device < 0 || device >= kStatDevices) return false;
+    Reading& r = readings[device];
+    if (!r.handle) {
+        char id[32]{};
+        if (cudaDeviceGetPCIBusId(id, sizeof id, device) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        if (nvml.by_pci(id, &r.handle) != 0) {
+            r.handle = nullptr;
+            return false;
+        }
+    }
+    if (const uint64_t now = tick_ms(); !r.at || now - r.at > 500) {
+        Nvml::Memory m{};
+        if (nvml.memory(r.handle, &m) != 0) return false;
+        r.at = now, r.free = m.free;
+    }
+    *bytes = r.free;
+    return true;
+}
+
+namespace {
 // Windows recomputes the budget continually; one reading can be up to about 150 MiB low or high. Five readings
 // 10 ms apart: the highest, and whether any of them shows the process within its budget.
 struct FreeReadings {

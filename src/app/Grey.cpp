@@ -87,6 +87,7 @@ namespace srup_app
         m.toneResidue = (across + kBwFarSideWeight * farSide) / double(n);
         m.residue = std::min(m.bandResidue, m.toneResidue);
         m.blackAndWhite = m.residue <= kBwResidueMax;
+        m.colourless = m.blackAndWhite && m.bandResidue <= kBwBandMax;
         return m;
     }
 

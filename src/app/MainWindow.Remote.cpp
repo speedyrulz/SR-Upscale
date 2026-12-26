@@ -394,7 +394,7 @@ namespace winrt::SRUpscale::implementation
 
     // ---- before the run ----------------------------------------------------------------------------------------
 
-    std::string MainWindow::ColorChoice(UpscaleOptions const& o) { return std::string(ColorRestoreKey(o.colorRestore)) + "|" + o.colorModel; }
+    std::string MainWindow::ColorSetting(UpscaleOptions const& o) { return std::string(ColorRestoreKey(o.colorRestore)) + "|" + o.colorModel; }
 
     std::wstring MainWindow::GpuStepsText(GpuSteps steps)
     {
@@ -410,6 +410,15 @@ namespace winrt::SRUpscale::implementation
         return true;
     }
 
+    // Whether the published worker cannot make the tiles of the settings (kWorkerTakesArea); then it is said. Asked before any
+    // machine is looked for: it would refuse every picture, and cost money for it. The stand-in knows all of them.
+    bool MainWindow::TilesHere(RemoteSetup const& setup)
+    {
+        if (RemoteBackend() != RemoteMode::Real || WorkerTakes(setup.js.tiling)) return false;
+        ShowMessage(Str(L"RemoteTilesHere"), InfoBarSeverity::Warning);
+        return true;
+    }
+
     // Everything the pictures of a click, or of an add, are made with, read at once: the pane stays usable during the run.
     std::shared_ptr<MainWindow::RemoteSetup const> MainWindow::ReadRemoteSetup(std::vector<uint64_t> const& ids)
     {
@@ -418,14 +427,16 @@ namespace winrt::SRUpscale::implementation
                       static_cast<int>(RemoteColor::Colorizer) == static_cast<int>(ColorKind::Colorizer) &&
                       static_cast<int>(RemoteColor::Adapter) == static_cast<int>(ColorKind::Adapter) &&
                       static_cast<int>(RemoteColor::Restorer) == static_cast<int>(ColorKind::Restorer) &&
+                      static_cast<int>(RemoteColor::Painter) == static_cast<int>(ColorKind::Painter) &&
                       static_cast<int>(RemoteColor::Missing) == static_cast<int>(ColorKind::Missing));
         auto const& s = Ctx().settings;
         auto setup = std::make_shared<RemoteSetup>();
         setup->options = s.options;
         setup->options.twice = false; // of Auto, which does not use it (SixteenHere)
+        setup->skinLeftOut = WithoutSkin(setup->options, ColorizeDevice());
         setup->steps = GpuStepsOf(s.options, static_cast<RemoteColor>(SelectedColorKind()));
         setup->js = JobSettingsNow();
-        setup->choices = PictureChoices{s.overlap, setup->js.attention, s.tiling, s.tilePipeline, setup->js.seed};
+        setup->choices = PictureChoices{s.overlap, setup->js.attention, setup->js.tiling, s.tilePipeline, setup->js.seed};
         setup->taef1 = s.fastVae && !m_catalog.tinyVae.path.empty();
         setup->int8Fused = s.int8Fused;
         setup->vaePrecision = s.vaePrecision;
@@ -492,15 +503,15 @@ namespace winrt::SRUpscale::implementation
         if (p.refusal != PictureRefusal::None) return made;
         srup_grid grid{};
         grid.size = sizeof(grid);
-        srup_tiling const tiling = setup.choices.tiling == Tiling::Grid1024 ? SRUP_TILING_GRID1024 : SRUP_TILING_FITTED;
         EngineApi const& api = Ctx().engine;
-        if (!api.srup_grid_compute_ex || api.srup_grid_compute_ex(p.width, p.height, p.scale, setup.choices.overlap, tiling, &grid) != SRUP_OK)
+        if (!WireTiling(setup.js.tiling) || !api.srup_grid_compute_ex ||
+            api.srup_grid_compute_ex(p.width, p.height, p.scale, setup.js.overlap, setup.js.tiling, &grid) != SRUP_OK)
         {
             p.refusal = PictureRefusal::Unreadable;
             return made;
         }
         p.tiles = grid.tile_count;
-        if (grid.tile_width > 0 && grid.tile_height > 0) p.tileArea = double(grid.tile_width) * double(grid.tile_height) / (1024.0 * 1024.0);
+        if (grid.tile_count > 0 && grid.tile_pixels > 0) p.tileArea = double(grid.tile_pixels) / grid.tile_count / (1024.0 * 1024.0); // on average
         return made;
     }
 
@@ -584,6 +595,7 @@ namespace winrt::SRUpscale::implementation
         }
         if (SixteenHere()) co_return;
         std::shared_ptr<RemoteSetup const> const setup = ReadRemoteSetup(ids);
+        if (TilesHere(*setup)) co_return;
         VastKeyState const key = RemoteKey();
         if (key == VastKeyState::Failed)
         {
@@ -752,7 +764,7 @@ namespace winrt::SRUpscale::implementation
         std::vector<PlannedPicture> pictures;
         for (PlannedItem const& p : d->plans) pictures.push_back(p.picture);
         RemoteLoad const load = LoadFor(*d->model, d->setup->taef1, d->setup->vaePrecision, d->setup->int8Fused);
-        d->search = m_remote->Search(NeedsFor(*d->model, load, pictures), d->setup->limits);
+        d->search = m_remote->Search(NeedsFor(*d->model, load, pictures, LowBitsFor(WithoutGpuSteps(d->setup->options, d->setup->steps))), d->setup->limits);
         d->refused = d->search == 0;
         UpdateRemoteDialog();
     }
@@ -861,7 +873,10 @@ namespace winrt::SRUpscale::implementation
         DropStaleJobs();
         if (items.size() > 1 || !items.count(m_current)) DropVersions();
         MessageBar().IsOpen(false);
-        if (!notice.empty()) ShowMessage(hstring(notice), InfoBarSeverity::Informational);
+        std::wstring said = notice;
+        if (setup.skinLeftOut) AddTo(said, std::wstring(Str(L"RemoteSkinHere")), L" ");
+        m_remoteSkinTold = setup.skinLeftOut;
+        if (!said.empty()) ShowMessage(hstring(said), InfoBarSeverity::Informational);
         m_runNote.clear();
         m_reportsFailed.clear();
         m_scanNote.clear();
@@ -917,7 +932,7 @@ namespace winrt::SRUpscale::implementation
         item.key = picture.key;
         item.options = WithoutGpuSteps(setup.options, setup.steps);
         item.without = setup.steps;
-        item.colorLeftOut = setup.steps.color ? ColorChoice(setup.options) : std::string();
+        item.colorLeftOut = setup.steps.color ? ColorSetting(setup.options) : std::string();
         item.plan = plan;
         item.stash = std::make_shared<RemoteStash>();
 
@@ -925,6 +940,7 @@ namespace winrt::SRUpscale::implementation
         request.withJob = false; // it is made for the import: a job holds a copy of the picture as floats
         request.path = picture.path;
         request.js = setup.js;
+        request.js.upscale_adapter[0] = '\0'; // no colours before the upscale there: `paintId` and the rest stay empty too
         request.options = item.options;
         if (item.options.colorRestore != ColorRestoreMode::Never) request.colorModels = setup.colorModels;
         request.colorThreads = setup.colorThreads;
@@ -937,8 +953,10 @@ namespace winrt::SRUpscale::implementation
         made.picture.pixels = [request, plan, stash = item.stash]() -> RemotePixels {
             Prepared p = PreparePicture(request);
             EngineApi const& api = Ctx().engine;
-            if (!p.input || api.srup_image_width(p.input.get()) != plan.width || api.srup_image_height(p.input.get()) != plan.height || p.js.scale != plan.scale)
-                return {}; // not the picture that was planned: the file was changed meanwhile, or cannot be read any more
+            if (!p.input || api.srup_image_width(p.input.get()) != plan.width || api.srup_image_height(p.input.get()) != plan.height || p.js.scale != plan.scale ||
+                p.js.upscale_adapter[0])
+                return {}; // not the picture that was planned: the file was changed meanwhile, or cannot be read any more; or its tiles
+                           // would need an adapter that the machine does not have, and the engine takes no result for such a job
             RemotePixels pixels(p.input, api.srup_image_rgb8(p.input.get())); // shares the image, copies nothing
             std::lock_guard lock(stash->mutex);
             stash->made = std::move(p);
@@ -1020,6 +1038,12 @@ namespace winrt::SRUpscale::implementation
         {
             ShowMessage(Str(L"RemoteModelLate"), InfoBarSeverity::Informational);
             return;
+        }
+        if (TilesHere(*setup)) return;
+        if (setup->skinLeftOut && !m_remoteSkinTold)
+        {
+            m_remoteSkinTold = true;
+            ShowMessage(Str(L"RemoteSkinHere"), InfoBarSeverity::Informational);
         }
         m_remoteBatches.push_back({std::move(setup), std::move(ids)});
         PlanNextBatch();
@@ -1141,7 +1165,9 @@ namespace winrt::SRUpscale::implementation
                 return true;
             }
             GpuSteps const steps = GpuStepsOf(s.options, static_cast<RemoteColor>(SelectedColorKind()));
-            m_remoteDone.push_back({id, {}, nullptr, WithoutGpuSteps(s.options, steps), steps, steps.color ? ColorChoice(s.options) : std::string()});
+            UpscaleOptions options = WithoutGpuSteps(s.options, steps);
+            WithoutSkin(options, ColorizeDevice());
+            m_remoteDone.push_back({id, {}, nullptr, std::move(options), steps, steps.color ? ColorSetting(s.options) : std::string()});
             return true;
         });
         NextRemoteResult();

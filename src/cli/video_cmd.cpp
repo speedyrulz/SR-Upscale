@@ -207,7 +207,9 @@ int cmd_video(const std::vector<std::string>& args) {
         return 0;
     }
     // A job continues with its own source and mode, whatever is typed: another input is refused, not left out unsaid.
+    std::string started;  // what the job was started with: it goes on with the same tiles
     if (JobDescription was; exists && InspectJob(jobFile, was)) {
+        started = was.processorIdentity;
         std::error_code ec;
         if (GetFileAttributesW(was.spec.source.c_str()) != INVALID_FILE_ATTRIBUTES &&
             !std::filesystem::equivalent(was.spec.source, spec.source, ec)) {
@@ -232,6 +234,7 @@ int cmd_video(const std::vector<std::string>& args) {
         mo.vae_precision = a.vae_precision == "bf16" ? SRUP_VAE_BF16 : SRUP_VAE_FP16;
         F0Settings fs;
         fs.creativity = a.creativity;
+        if (!started.empty()) TilesOfIdentity(started, fs);
         fs.tilePipeline = a.tile_pipeline == "on";
         fs.engineNote = "INT8 path " + a.int8 + ", attention default";
         std::string loaded;

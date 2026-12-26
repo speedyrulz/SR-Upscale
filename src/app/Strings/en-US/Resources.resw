@@ -22,6 +22,7 @@
   <data name="ActualButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Zoom to 100 percent</value></data>
   <data name="AdapterNote" xml:space="preserve"><value>Needs the 4B model.</value></data>
   <data name="AdapterNoteFlash" xml:space="preserve"><value>Needs the 4B model; not available with Flash.</value></data>
+  <data name="StyleNoteGrey" xml:space="preserve"><value>For black-and-white photos.</value></data>
   <data name="RestorerNoteFlash" xml:space="preserve"><value>Needs the 4B model; not available with Flash.</value></data>
   <data name="RestorerTip" xml:space="preserve"><value>{0} Can neutralize sunsets and warm lighting; raise Keep tone to preserve them.</value></data>
   <data name="AdvancedSection.Text" xml:space="preserve"><value>Advanced</value></data>
@@ -91,7 +92,6 @@
   <data name="ColorRestoreNever.Content" xml:space="preserve"><value>Never</value></data>
   <data name="ColorRestoreNever.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Leaves the colors as they are.</value></data>
   <data name="ColorRestoreRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Restores faded colors or colorizes black-and-white pictures. Auto: only where needed. Always: every picture.</value></data>
-  <data name="ColorRestoreNoModel.Text" xml:space="preserve"><value>No color model in the res\color folder.</value></data>
   <data name="GroupRestore" xml:space="preserve"><value>Restore (Kandinsky)</value></data>
   <data name="GroupRestoreNot4B" xml:space="preserve"><value>Restore (needs 4B)</value></data>
   <data name="GroupRestoreNoGpu" xml:space="preserve"><value>Restore (no graphics card)</value></data>
@@ -100,9 +100,10 @@
   <data name="GroupColorizeNot4B" xml:space="preserve"><value>Colorize (needs 4B)</value></data>
   <data name="GroupColorizeNoGpu" xml:space="preserve"><value>Colorize (no graphics card)</value></data>
   <data name="GroupColorizeFast" xml:space="preserve"><value>Colorize (fast)</value></data>
+  <data name="GroupColors" xml:space="preserve"><value>Colors</value></data>
   <data name="GroupTones" xml:space="preserve"><value>Recover tones</value></data>
+  <data name="GroupStyles" xml:space="preserve"><value>Styles</value></data>
   <data name="ColorDownloadKandinsky" xml:space="preserve"><value>Download adapters...</value></data>
-  <data name="ColorDownloadDDColor" xml:space="preserve"><value>Download models...</value></data>
   <data name="GuidedTip" xml:space="preserve"><value>For faded or tinted color photos: uses the colors that are left. Also colorizes black-and-white photos.</value></data>
   <data name="ContrastLabel.Text" xml:space="preserve"><value>Contrast</value></data>
   <data name="ContrastRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>0 keeps the photo's own contrast; 1 uses all the contrast the colorizer suggests.</value></data>
@@ -290,6 +291,9 @@
   <data name="ModelScaleFallback" xml:space="preserve"><value>{0} is not available with this model; using 2x.</value></data>
   <data name="LoadOnDemandNote.Text" xml:space="preserve"><value>Loads the model with the first file instead of at startup. Until then, almost no graphics memory is used.</value></data>
   <data name="LoadOnDemandSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Load the model on demand</value></data>
+  <data name="RecolorStrengthBox.Header" xml:space="preserve"><value>Recolor strength</value></data>
+  <data name="RecolorStrengthBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Recolor strength</value></data>
+  <data name="RecolorStrengthNote.Text" xml:space="preserve"><value>Color strength of photos recolored from their own colors, such as faded or tinted ones. 0: black-and-white, 100: full strength. Does not affect black-and-white photos.</value></data>
   <data name="ShowFidelityNote.Text" xml:space="preserve"><value>Adds the Fidelity slider, which blends the enlarged original into the result. While it is hidden, Fidelity is 0.</value></data>
   <data name="ShowFidelitySwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Show Fidelity</value></data>
   <data name="ShowFidelitySwitch.Header" xml:space="preserve"><value>Show Fidelity</value></data>
@@ -321,6 +325,7 @@
   <data name="ModelsSection.Text" xml:space="preserve"><value>Models</value></data>
   <data name="MsgColorModelDownload" xml:space="preserve"><value>Download {0}</value></data>
   <data name="MsgColorModelMissing" xml:space="preserve"><value> {0} is not installed: the colors are left as they are.</value></data>
+  <data name="MsgColorMethodGone" xml:space="preserve"><value> Its colors were made with {0}, a method this version no longer has.</value></data>
   <data name="MsgColorizeFailed" xml:space="preserve"><value>The colorizer could not run, so the result has no new colors. Free some graphics memory, or download the colorizer again.</value></data>
   <data name="MsgColorizerDownloaded" xml:space="preserve"><value>The {0} is downloaded: choose it under Color model.</value></data>
   <data name="MsgPassFailed" xml:space="preserve"><value>The tones or colors could not be restored: {0}</value></data>
@@ -376,8 +381,11 @@
   <data name="MsgSaveCancelled" xml:space="preserve"><value>Cancelled: {0} was not saved.</value></data>
   <data name="MsgSaveFailed" xml:space="preserve"><value>{0} could not be saved: {1}</value></data>
   <data name="MsgSavedAs" xml:space="preserve"><value>Saved as {0}</value></data>
-  <data name="MsgTilingFitted" xml:space="preserve"><value> Tiles set to Fitted (Settings &gt; Advanced) to match it.</value></data>
+  <data name="MsgTilingFitted" xml:space="preserve"><value> Tiles set to Fitted to the picture (Settings &gt; Advanced) to match it.</value></data>
+  <data name="MsgTilingFittedTiles" xml:space="preserve"><value> Tiles set to Fitted tiles only (Settings &gt; Advanced) to match it.</value></data>
+  <data name="MsgTilingFitted896" xml:space="preserve"><value> Tiles set to Fitted, 0.4.0 and earlier (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgTilingGrid1024" xml:space="preserve"><value> Tiles set to 1024 grid (Settings &gt; Advanced) to match it.</value></data>
+  <data name="MsgRecolorStrength" xml:space="preserve"><value> Recolor strength set to {0} (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgTreeCopyAllDone" xml:space="preserve"><value>All {0} files are already done. Delete a result to upscale it again.</value></data>
   <data name="MsgTreeCopyResumed" xml:space="preserve"><value>{0} files already done; upscaling the rest.</value></data>
   <data name="MsgTreeCopyTaken" xml:space="preserve"><value>{0} files skipped: another file in their folder has the same result name (see the queue).</value></data>
@@ -455,8 +463,8 @@
   <data name="QueueStateSaved" xml:space="preserve"><value>Saved</value></data>
   <data name="QueueStateSaving" xml:space="preserve"><value>Saving</value></data>
   <data name="PageAll.Content" xml:space="preserve"><value>Select all</value></data>
-  <data name="PageButton.Content" xml:space="preserve"><value>Choose adapters and color models</value></data>
-  <data name="PageButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Models for color restoration, colorizing and tone recovery, from huggingface.co/aoleg/colorize.</value></data>
+  <data name="PageButton.Content" xml:space="preserve"><value>Choose adapters</value></data>
+  <data name="PageButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Adapters for colors, tones and styles, from huggingface.co/aoleg/colorize.</value></data>
   <data name="PageComing" xml:space="preserve"><value>Downloading</value></data>
   <data name="PageDownload.Content" xml:space="preserve"><value>Download</value></data>
   <data name="PageEarlier" xml:space="preserve"><value>Earlier version, {0}</value></data>
@@ -466,8 +474,6 @@
   <data name="PageLabel.Text" xml:space="preserve"><value>Adapters</value></data>
   <data name="PageMarked" xml:space="preserve"><value>{0} selected, {1}.</value></data>
   <data name="PageNameAdapter" xml:space="preserve"><value>{0} adapter</value></data>
-  <data name="PageNameColorModel" xml:space="preserve"><value>{0} color model</value></data>
-  <data name="PageNameColorizer" xml:space="preserve"><value>{0} colorizer</value></data>
   <data name="PageNewer" xml:space="preserve"><value>A newer version of SR Upscale can use more files.</value></data>
   <data name="PageReading" xml:space="preserve"><value>Reading the list…</value></data>
   <data name="PageRefresh" xml:space="preserve"><value>Refresh</value></data>
@@ -477,6 +483,7 @@
   <data name="QueueStateColoring" xml:space="preserve"><value>Coloring</value></data>
   <data name="QueueStateColoringTile" xml:space="preserve"><value>Coloring, tile {0} of {1}</value></data>
   <data name="QueueStateTile" xml:space="preserve"><value>Tile {0} of {1}</value></data>
+  <data name="QueueStateUpscaling" xml:space="preserve"><value>Upscaling</value></data>
   <data name="QueueStateVideo" xml:space="preserve"><value>{0}, {1} x {2}</value></data>
   <data name="QueueStateVideoTooLarge" xml:space="preserve"><value>{0}, {1} x {2}: too large to encode; choose another size</value></data>
   <data name="QueueStateVideoEstimate" xml:space="preserve"><value>{0}, {1} x {2}, about {3} at {4} frames/s</value></data>
@@ -548,6 +555,8 @@
   <data name="RunStatusSaving" xml:space="preserve"><value>Saving {0}…</value></data>
   <data name="RunStatusSkipped" xml:space="preserve"><value>{0}, {1} skipped as too small</value></data>
   <data name="RunStatusStopped" xml:space="preserve"><value>Stopped: {0} of {1} upscaled</value></data>
+  <data name="RunStatusUpscaling" xml:space="preserve"><value>{0}: upscaling</value></data>
+  <data name="RunStatusUpscalingLeft" xml:space="preserve"><value>{0}: upscaling, about {1} left</value></data>
   <data name="RunStatusTile" xml:space="preserve"><value>{0}: tile {1} of {2}</value></data>
   <data name="RunStatusTileLeft" xml:space="preserve"><value>{0}: tile {1} of {2}, about {3} left</value></data>
   <data name="RunStatusVideo" xml:space="preserve"><value>{0}: frame {1} of {2}, {3} frames/s, about {4} left</value></data>
@@ -592,6 +601,20 @@
   <data name="SettingsSections.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Settings sections</value></data>
   <data name="SettingsTitle" xml:space="preserve"><value>Settings</value></data>
   <data name="ShowLogButton" xml:space="preserve"><value>Show the log</value></data>
+  <data name="SkinTonesLabel.Text" xml:space="preserve"><value>Skin tones</value></data>
+  <data name="SkinTonesRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Reduces oversaturated skin colors. Auto: only where needed.</value></data>
+  <data name="SkinTonesCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Reduces oversaturated skin colors. Auto: only where needed.</value></data>
+  <data name="SkinTonesCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Skin tones</value></data>
+  <data name="SkinTonesOff.Content" xml:space="preserve"><value>Off</value></data>
+  <data name="SkinTonesAuto.Content" xml:space="preserve"><value>Auto</value></data>
+  <data name="SkinTonesLow.Content" xml:space="preserve"><value>Low</value></data>
+  <data name="SkinTonesMedium.Content" xml:space="preserve"><value>Medium</value></data>
+  <data name="SkinTonesHigh.Content" xml:space="preserve"><value>High</value></data>
+  <data name="SkinCorrected" xml:space="preserve"><value>Corrected</value></data>
+  <data name="SkinNotNeeded" xml:space="preserve"><value>Not needed</value></data>
+  <data name="SkinNone" xml:space="preserve"><value>No skin found</value></data>
+  <data name="SkinNoFace" xml:space="preserve"><value>No clear face found</value></data>
+  <data name="SkinFailed" xml:space="preserve"><value>Not corrected: skin detection could not run</value></data>
   <data name="SharpenAutoNote.Text" xml:space="preserve"><value>Off in Auto (training buckets): not for training sets.</value></data>
   <data name="SharpenBilateral.Content" xml:space="preserve"><value>Edge-aware (bilateral)</value></data>
   <data name="SharpenDeconvolution.Content" xml:space="preserve"><value>Deconvolution</value></data>
@@ -604,6 +627,7 @@
   <data name="SharpenUnsharp.Content" xml:space="preserve"><value>Unsharp mask</value></data>
   <data name="SharpenValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Sharpen value</value></data>
   <data name="SharpenWavelet.Content" xml:space="preserve"><value>Wavelet / multiscale</value></data>
+  <data name="NotSkinTones" xml:space="preserve"><value>skin tones not corrected</value></data>
   <data name="NotColorized" xml:space="preserve"><value>not colorized</value></data>
   <data name="SidecarFailed" xml:space="preserve"><value>{0} not copied (Windows error {1})</value></data>
   <data name="SidecarVanished" xml:space="preserve"><value>{0} no longer found, not copied</value></data>
@@ -629,10 +653,9 @@
   <data name="VersionsBox.Header" xml:space="preserve"><value>Earlier versions to keep</value></data>
   <data name="VersionsBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Earlier versions to keep</value></data>
   <data name="VersionsNote.Text" xml:space="preserve"><value>Compare settings on the picture shown without upscaling it again: Ctrl+Z and Ctrl+Y step through its last versions, kept in memory. Fewer are kept when memory is short. 0 turns this off.</value></data>
-  <data name="TileCapBox.Header" xml:space="preserve"><value>Preview tiles at most</value></data>
-  <data name="TileCapBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Maximum preview tiles</value></data>
   <data name="TileCount" xml:space="preserve"><value>{0} tiles</value></data>
   <data name="TileCountOne" xml:space="preserve"><value>1 tile</value></data>
+  <data name="TileCountOnePass" xml:space="preserve"><value>One pass</value></data>
   <data name="TilePipelineNote.Text" xml:space="preserve"><value>Encodes and decodes the neighbouring tiles while the model works on one. Same result, about 5-8% faster, 0.3 GB more graphics memory; skipped when that memory is not free.</value></data>
   <data name="TilePipelineSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Overlap tile stages</value></data>
   <data name="TilePipelineSwitch.Header" xml:space="preserve"><value>Overlap tile stages</value></data>
@@ -645,8 +668,10 @@
   <data name="VideoOtherVaePrecision" xml:space="preserve"><value>Started with VAE precision {0}. Set it in Settings &gt; Advanced to continue.</value></data>
   <data name="TilingCombo.Header" xml:space="preserve"><value>Tiles</value></data>
   <data name="TilingFitted.Content" xml:space="preserve"><value>Fitted to the picture (default)</value></data>
+  <data name="TilingFittedTiles.Content" xml:space="preserve"><value>Fitted tiles only</value></data>
   <data name="TilingGrid1024.Content" xml:space="preserve"><value>1024 grid</value></data>
-  <data name="TilingNote.Text" xml:space="preserve"><value>Fitted tiles are 896 to 1152 pixels a side. They speed up upscales by reducing the number of tiles per image.</value></data>
+  <data name="TilingFitted896.Content" xml:space="preserve"><value>Fitted, 0.4.0 and earlier</value></data>
+  <data name="TilingNote.Text" xml:space="preserve"><value>Fitted tiles follow the shape of each picture, so fewer are needed. With Flash, Fitted to the picture upscales a picture that needs two or more tiles in one pass instead, when the graphics card has enough memory.</value></data>
   <data name="TimelineSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Position in the video</value></data>
   <data name="TooSmallCombo.Header" xml:space="preserve"><value>When a source is too small</value></data>
   <data name="TooSmallLower.Content" xml:space="preserve"><value>Lower tier</value></data>
@@ -804,6 +829,8 @@
   <data name="RemoteStepsBoth" xml:space="preserve"><value>Recover tones and Restore colors with the chosen model</value></data>
   <data name="RemoteStepsGo" xml:space="preserve"><value>Continue without it</value></data>
   <data name="Remote16xHere" xml:space="preserve"><value>16x is possible only on this PC. For the rented GPU, choose 1x, 2x or 4x.</value></data>
+  <data name="RemoteTilesHere" xml:space="preserve"><value>The rented GPU cannot make the fitted tiles of this version yet. Set Tiles to "Fitted, 0.4.0 and earlier" or "1024 grid" (Settings &gt; Advanced), or upscale on this PC.</value></data>
+  <data name="RemoteSkinHere" xml:space="preserve"><value>Skin tones needs an NVIDIA graphics card in this PC, so the results are made without it.</value></data>
   <data name="RemoteVideosHere" xml:space="preserve"><value>Videos are always upscaled on this PC.</value></data>
   <data name="RemoteVideoLater" xml:space="preserve"><value>The video can go on when the pictures on the rented GPU are done.</value></data>
   <data name="RemoteUnsettledFirst" xml:space="preserve"><value>An earlier rented GPU may still be running. Nothing new is rented until it is gone.</value></data>

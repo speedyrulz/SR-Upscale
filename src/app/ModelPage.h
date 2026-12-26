@@ -1,7 +1,8 @@
-// The project's page of colour and tone files, https://huggingface.co/aoleg/colorize, read as a list for the downloads:
-// which files it holds comes from the page (path, size, SHA-256), what each one is from its own header, by the same code
-// that lists the files here. So a new adapter only has to be put on the page. Nothing on the page is trusted: plain file
-// names only, a limit on every size, the folder chosen by kind, and a finished download checked against its SHA-256.
+// The project's page of signals and styles, https://huggingface.co/aoleg/colorize, read as a list for the downloads: which
+// files it holds comes from the page (path, size, SHA-256), what each one is from its own header, by the same code that lists
+// the files here. So a new one only has to be put into its folder on the page; the other folders are for earlier versions of
+// the application. Nothing on the page is trusted: plain file names only, a limit on every size, the folder chosen by kind,
+// and a finished download checked against its SHA-256.
 // Plain C++ with no WinRT dependency; the engine's functions come in through EngineApi.
 #pragma once
 
