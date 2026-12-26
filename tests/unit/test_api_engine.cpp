@@ -624,6 +624,27 @@ TEST(image_load_prefers_an_icc_lookup_table_to_the_matrix) {
     CHECK(px[2] >= 86 && px[2] <= 94);
 }
 
+TEST(image_load_converts_a_matrix_profile_as_its_formula_says) {
+    // 32 x 32 colours in Adobe RGB, pixel i: i * 37 % 256, i * 101 % 251, i * i % 253
+    const srup::RgbImage img = srup::load_image_srgb(data_file("adobe_rgb.png"));
+    CHECK(img.rgb.size() == 32 * 32 * 3 && img.notes.empty());
+    if (img.rgb.size() != 32 * 32 * 3) return;
+    static const double to_srgb[3][3] = {{1.398356445682, -0.398333825958, -0.000016238117},
+                                         {-0.000002329514, 0.999988719032, 0.000010971235},
+                                         {0.000007083623, -0.042937964261, 1.042938672711}};
+    int wrong = 0;
+    for (int i = 0; i < 32 * 32; ++i) {
+        double l[3];
+        for (int c = 0; c < 3; ++c) l[c] = std::pow((c == 0 ? i * 37 % 256 : c == 1 ? i * 101 % 251 : i * i % 253) / 255.0, 563 / 256.0);
+        for (int c = 0; c < 3; ++c) {
+            const double v = std::clamp(to_srgb[c][0] * l[0] + to_srgb[c][1] * l[1] + to_srgb[c][2] * l[2], 0.0, 1.0);
+            const double e = v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1.0 / 2.4) - 0.055;
+            if (img.rgb[3 * i + c] != std::lround(e * 255.0)) ++wrong;
+        }
+    }
+    CHECK(wrong == 0);
+}
+
 // ---- blends of flat tiles -----------------------------------------------------------------------------------------
 
 #include "job.h"
