@@ -297,6 +297,7 @@ namespace srup_video
             bool limitHit_ = false;     // a file being written: the demuxer reached the end of its readable part
             bool reachedLimit_ = false; // ... and every frame decodable from it was handed out
             bool atStart_ = true;       // decoding started at the beginning of the file (no seek since the open)
+            bool marksKeys_ = true;     // the decoder marks keyframes
             Gate gate_;
             int damaged_ = 0;          // decoding errors since the last frame
             int64_t lastDecodedPts_ = kNoTimestamp;
@@ -485,6 +486,7 @@ namespace srup_video
                 break;
             }
             info_.deinterlaced = deinterlace_;
+            marksKeys_ = (first->flags & AV_FRAME_FLAG_KEY) != 0;
             firstDecoded_ = std::move(first);
             atStart_ = true;
             return Status::Success();
@@ -602,7 +604,8 @@ namespace srup_video
                 {
                     if (gate_.waitKey)
                     {
-                        if (!(f->flags & AV_FRAME_FLAG_KEY))
+                        // A decoder that marks none (CineForm, QuickTime Animation): the container says it for the first packet.
+                        if (!(f->flags & AV_FRAME_FLAG_KEY) && (marksKeys_ || gate_.cutStart))
                         {
                             av_frame_unref(f);
                             if (pts >= gate_.target) return Pull::Retry;
