@@ -327,7 +327,7 @@ class SRUpscaleRecoverTones:
             if adapter != "latest":
                 raise RuntimeError(_tone_missing(adapter))
             raise RuntimeError("No tone adapter installed. In the SR Upscale app: Settings > Models > "
-                               "Choose adapters and color models.")
+                               "Choose adapters.")
         return (engine.Tones(adapter=str(entry.path), highlights=highlights, shadows=shadows),)
 
 

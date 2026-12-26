@@ -184,14 +184,15 @@ namespace winrt::SRUpscale::implementation
         int64_t const seed = s.options.seed;
         UpscaleOptions const before = s.options;
         s.options = r.options;
-        // A result of Auto (training buckets): the mode and its settings; the ordinary Scale, Creativity and Sharpen
-        // (not used in the mode) stay as they were, for when the mode is left.
+        // A result of Auto (training buckets): the mode and its settings; the ordinary Scale, Creativity, Sharpen
+        // and Resize back (not used in the mode) stay as they were, for when the mode is left.
         if (r.automatic)
         {
             s.options.scale = before.scale;
             s.options.creativity = before.creativity;
             s.options.sharpen = before.sharpen;
             s.options.sharpenMethod = before.sharpenMethod;
+            s.options.resizeBack = before.resizeBack;
         }
         else s.options.buckets = before.buckets; // and the other way round: such a record has no settings of the mode
         if (r.options.twice) s.options.scale = before.scale; // 16x: what it goes back to

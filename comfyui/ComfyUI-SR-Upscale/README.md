@@ -39,7 +39,7 @@ ComfyUI, then pick your picture and your model.
 | Fidelity | SR Upscale | `fidelity` |
 | Sharpen, method | SR Upscale | `sharpen`, `sharpen_method` |
 | Color fix | SR Upscale | `color_fix` |
-| Tiling | SR Upscale | `tiling` (Auto is the app's default) |
+| Tiles | SR Upscale | `tiling` (Auto is the app's default; its Fitted tiles only is Area here, see [Tiling](#tiling)) |
 | Recover tones, Highlights, Shadows | SR Upscale: Recover Tones | `enabled`, `highlights`, `shadows`, `adapter` |
 | Restore colors | SR Upscale: Restore Colors | `mode` |
 | Color model | SR Upscale: Restore Colors | `color_model` |
@@ -63,8 +63,8 @@ ComfyUI, then pick your picture and your model.
 
 ## Adapters
 
-Download adapters and color models in the app: Settings > Models > Choose adapters and color models. Then restart
-ComfyUI or refresh the page. Tone adapters and the Kandinsky color adapters need the 4B model, not Flash.
+Download adapters in the app: Settings > Models > Choose adapters (0.4.0: Choose adapters and color models, which has the
+color models too). Then restart ComfyUI or refresh the page. Tone adapters and the Kandinsky color adapters need the 4B model, not Flash.
 
 ## Engine 11 and 111 (the original's 0.4.1, this fork's 0.6.0)
 
