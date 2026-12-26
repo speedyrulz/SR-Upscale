@@ -770,7 +770,8 @@ TEST(run_add_at_the_last_moment)
 {
     int taken = 0, refused = 0;
     double moment = 3000; // microseconds after which about every other one is taken
-    for (int round = 0; round < 20; ++round)
+    // On a busy computer the other thread is late again and again: until both have been seen.
+    for (int round = 0; round < 20 || (round < 1000 && (taken <= 2 || refused <= 2)); ++round)
     {
         World w(1000);
         Owner o(w);
