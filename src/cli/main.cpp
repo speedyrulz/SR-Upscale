@@ -2274,8 +2274,8 @@ int cmd_convrot_check(const std::vector<std::string>& args) {
                             nullptr);
         const double c = dit_cosine_bf16(d.as<bf16>(), w.as<bf16>(), static_cast<size_t>(N) * K, nullptr);
         ++n;
-        if (c < bar) ++below;
-        if (c < worst) worst = c, worst_name = name;
+        if (!(c >= bar)) ++below;  // also a NaN: damaged scales
+        if (!std::isnan(worst) && !(c >= worst)) worst = c, worst_name = name;
         if (out) std::fprintf(out, "%s\t%.8f\n", name.c_str(), c);
     }
     if (out) std::fclose(out);
