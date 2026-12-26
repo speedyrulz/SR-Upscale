@@ -1705,7 +1705,7 @@ TEST(run_watchdog_of_each_machine)
 // One that says nothing cannot be relied on. It is no news before there was a connection.
 TEST(run_watchdog_that_says_nothing)
 {
-    World w(200);
+    World w(100);
     Records records;
     w.onRent = [](Worker& x, int n) {
         x.watchdog = "";
@@ -1716,9 +1716,13 @@ TEST(run_watchdog_that_says_nothing)
         Owner o(w, records.In(Host(w)));
         CHECK(o.run.Start(o.Request(2)) == RunStart::Ok);
         CHECK(o.Until([&] { return o.others.size() == 1 || !o.ended.empty(); }) && o.others.size() == 1 && o.others[0].kind == Kind::Watchdog);
-        // The second machine has said nothing yet, and what the first one did not say is not its fault.
-        CHECK(o.Until([&] { return !o.run.State().detail.empty() || !o.ended.empty(); }) && w.Rented() == 2);
-        RunState s = o.run.State();
+        // The second machine has said nothing yet, and what the first one did not say is not its fault. The first one's trouble is a
+        // detail too, for as long as it is destroyed.
+        RunState s;
+        CHECK(o.Until([&] {
+            s = o.run.State();
+            return (w.Rented() == 2 && s.machines == 2 && s.phase == RunPhase::Connecting && !s.detail.empty()) || !o.ended.empty();
+        }) && o.ended.empty());
         CHECK(s.rented && !s.connected && !s.welcomed && !CannotDestroyItself(s) && o.others.size() == 1);
         auto const worker = w.Last();
         {
