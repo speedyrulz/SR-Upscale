@@ -198,8 +198,8 @@ int cmd_video(const std::vector<std::string>& args) {
     std::wstring jobFile = JobFileFor(spec.output);
     bool exists = GetFileAttributesW(jobFile.c_str()) != INVALID_FILE_ATTRIBUTES;
     if (exists && !a.resume) {
-        std::fprintf(stderr, "error: an unfinished job for %s exists (%s); add --resume to continue it\n", a.out.c_str(),
-                     narrow(jobFile).c_str());
+        std::fprintf(stderr, "error: an unfinished job for %s exists (%s); add --resume to continue it, or delete that file to start again\n",
+                     a.out.c_str(), narrow(jobFile).c_str());
         return 1;
     }
     if (!exists && a.resume && !a.overwrite && GetFileAttributesW(spec.output.c_str()) != INVALID_FILE_ATTRIBUTES) {
