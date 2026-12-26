@@ -59,6 +59,9 @@ def _require_app():
     app = catalog.find_app_folder()
     if app is None:
         raise RuntimeError(NOT_FOUND)
+    error = catalog.engine_error(app)
+    if error:
+        raise RuntimeError(error)
     return app
 
 
@@ -137,7 +140,7 @@ class SRUpscaleModelLoader:
             models, vaes = [NOT_FOUND], [NOT_FOUND]
         else:
             found = _models(app)
-            models = list(found) or [NO_MODEL]
+            models = list(found) or [catalog.engine_error(app) or NO_MODEL]
             default = _ini_model(app, found)
             if default:
                 model_opts["default"] = default
@@ -162,7 +165,7 @@ class SRUpscaleModelLoader:
         if app is None:
             return NOT_FOUND
         if model is not None and model not in _models(app):
-            return f"SR Upscale model '{model}' was not found. Pick one from the list."
+            return catalog.engine_error(app) or f"SR Upscale model '{model}' was not found. Pick one from the list."
         if vae not in (None, "auto") and vae not in _vaes(app):
             return f"SR Upscale VAE '{vae}' was not found. Pick one from the list."
         return True

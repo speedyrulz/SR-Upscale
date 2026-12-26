@@ -208,6 +208,15 @@ class SessionTest(unittest.TestCase):
             with self.subTest(version=version):
                 with self.assertRaisesRegex(api.SRUpError, f"engine API version {version}"):
                     self.engine_like(version)
+                self.assertIn(f"engine API version {version}; these nodes need", catalog.engine_error(self.app))
+                self.assertEqual(catalog.list_models(self.app), {})
+
+    def test_engine_error(self):
+        self.assertIsNone(catalog.engine_error(self.app))
+        broken = Path(self.tmp.name) / "broken"
+        (broken / "res").mkdir(parents=True)
+        (broken / "res" / "srupengine.dll").write_bytes(b"MZ")
+        self.assertIn("cannot load", catalog.engine_error(broken))
 
     def test_engine_without_the_earlier_color_methods(self):
         self.engine_like(old_color=False)
