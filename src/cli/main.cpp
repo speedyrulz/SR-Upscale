@@ -2262,8 +2262,10 @@ int cmd_convrot_check(const std::vector<std::string>& args) {
     std::string worst_name;
     for (const auto& [name, ti] : qf.tensors()) {
         if (ti.dtype != DType::I8) continue;
-        const int N = static_cast<int>(ti.shape[0]), K = static_cast<int>(ti.shape[1]);
         const TensorInfo& si = qf.info(name.substr(0, name.size() - 7) + ".weight_scale");
+        SRUP_REQUIRE(ti.shape.size() == 2 && si.dtype == DType::F32 && si.numel() == ti.shape[0],
+                     name + "_scale must be float32 with one value per row");
+        const int N = static_cast<int>(ti.shape[0]), K = static_cast<int>(ti.shape[1]);
         const TensorInfo& wi = bf.info(name);
         SRUP_REQUIRE(wi.dtype == DType::BF16 && wi.numel() == ti.numel(), "BF16 file lacks a matching " + name);
         DeviceBuffer q(ti.bytes()), s(si.bytes()), w(wi.bytes()), d(static_cast<size_t>(N) * K * 2);
