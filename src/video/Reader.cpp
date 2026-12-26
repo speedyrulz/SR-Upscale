@@ -343,7 +343,7 @@ namespace srup_video
         // Forgets everything between the demuxer and the output: decoder buffers, the filter, frames read ahead.
         void ReaderImpl::ResetPipeline()
         {
-            if (dec_) avcodec_flush_buffers(dec_);
+            if (dec_ && avcodec_is_open(dec_)) avcodec_flush_buffers(dec_); // not open: OpenStreams failed
             if (graph_) avfilter_graph_free(&graph_);
             src_ = sink_ = nullptr;
             graphW_ = graphH_ = 0;
