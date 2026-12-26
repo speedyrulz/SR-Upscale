@@ -637,6 +637,7 @@ namespace winrt::SRUpscale::implementation
             if (previous == m_previewItem) StopPreview();
             StopColoring([previous](ColorRun const& c) { return c.item == previous && c.waiters.empty(); }); // as a preview
             ReleaseWork(previous);
+            FreeUnseenWork();
         }
         ResetHistory(id);
         QueueItem* item = m_queue.Find(id);

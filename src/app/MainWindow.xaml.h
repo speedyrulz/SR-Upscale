@@ -829,6 +829,7 @@ namespace winrt::SRUpscale::implementation
         void ReadRunSizes();
         bool InFlight(uint64_t id) const;
         void ReleaseWork(uint64_t id);
+        void FreeUnseenWork();
         void RunItem(uint64_t id);
         void OnRunTile(uint64_t id, srup_tile_result const& t, bool fullRun);
         void OnRunDone(uint64_t id, uint64_t generation, srup_app::EngineError const& e);

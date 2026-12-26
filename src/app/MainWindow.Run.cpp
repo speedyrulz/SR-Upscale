@@ -3173,6 +3173,7 @@ namespace winrt::SRUpscale::implementation
         if (FirstWaits(it->second)) return PreviewFirst(id);
         std::vector<int32_t> wanted;
         TilesUnderView(&wanted);
+        FreeUnseenWork();
         TrimVersions(); // the earlier versions go before any of these is left out
         if (size_t const room = RoomForPreview(it->second.job->Grid()); wanted.size() > room)
         {
