@@ -1,7 +1,7 @@
 # Restoration
 
 > [!NOTE]
-> Everything described here is in SR Upscale 0.4.1 and later, and the signals come with the program: [get it](https://github.com/aoleg/SR-Upscale/releases). Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.4.0.
+> Everything described here is in SR Upscale 0.6.0 and later, and the signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases). Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.5.0.
 
 SR Upscale can repair two things in old photos besides their resolution: tones that were lost to clipping, and colors that faded or took on a tint. Both are done by the upscaler itself, Kandinsky ImageSR 2.0, with a small adapter to tell it what to do. This page is about how that works, and about what I tried before. If your photo is black and white and you want it in color, that's [the other page](COLORIZE.md).
 

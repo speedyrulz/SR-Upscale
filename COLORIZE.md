@@ -1,7 +1,7 @@
 # Colorization
 
 > [!NOTE]
-> Everything described here is in SR Upscale 0.4.1 and later. The signals come with the program: [get it](https://github.com/aoleg/SR-Upscale/releases), pick a 4B model, and you're set. The LoRAs and the DDColor models on this page are how I got here. The program used them up to version 0.4.0, and that's what they are still on Hugging Face for: [aoleg/colorize](https://huggingface.co/aoleg/colorize).
+> Everything described here is in SR Upscale 0.6.0 and later. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases), pick a 4B model, and you're set. The LoRAs and the DDColor models on this page are how I got here. The program used them up to version 0.5.0, and that's what they are still on Hugging Face for: [aoleg/colorize](https://huggingface.co/aoleg/colorize).
 
 Colorization. Simple, huh? Load a Qwen Edit model, Ideogram or Klein 9B, or whatever your favorite edit model is, pass it an image and a prompt. The problem? It's slow. It loads a text encoder. Worst, it hallucinates details; it changes the pixels, not just the colors. But mostly slow. And heavy. Needs dedication, if you know what I mean.
 
