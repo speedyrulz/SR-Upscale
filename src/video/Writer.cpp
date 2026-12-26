@@ -1179,7 +1179,9 @@ namespace srup_video
             if (!sink_.PieceReady())
             {
                 Status e = sink_.Error();
-                return Fail(!e.Ok() ? e : Status::Error(Code::Mux, "The output file cannot be started: a sound track does not fit into an MP4. Choose MKV."));
+                bool const sound = std::any_of(copies_.begin(), copies_.end(), [](Copy const& c) { return c.out->codecpar->codec_type == AVMEDIA_TYPE_AUDIO; });
+                return Fail(!e.Ok() ? e : Status::Error(Code::Mux, sound ? "The output file cannot be started: a sound track does not fit into an MP4. Choose MKV."
+                                                                         : "The output file cannot be started as an MP4. Choose MKV."));
             }
             s = sink_.Commit();
             if (!s) return Fail(s);
