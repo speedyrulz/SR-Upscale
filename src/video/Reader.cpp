@@ -401,7 +401,11 @@ namespace srup_video
         {
             CloseStreams();
             Status s = OpenStreams();
-            if (!s) return s;
+            if (!s)
+            {
+                CloseStreams(); // st_ says whether the file is open
+                return s;
+            }
             atStart_ = true;
             return Status::Success();
         }
@@ -412,8 +416,7 @@ namespace srup_video
             if (opt_.readableLength && opt_.readableLength() > demux_.file.Limit())
             {
                 // The file grew: open it again so the demuxer sees the new part (an MP4's fragments are indexed at open).
-                CloseStreams();
-                Status s = OpenStreams();
+                Status s = Restart();
                 if (!s) return s;
             }
             ResetPipeline();
@@ -768,6 +771,12 @@ namespace srup_video
 
         Status ReaderImpl::Next(Frame& out)
         {
+            if (!st_) // a seek could not open the file again (renamed, its drive gone): try once more
+            {
+                Status s = Restart();
+                if (!s) return s;
+                if (lastPts_ != kNoTimestamp) return SeekImpl(lastPts_ + 1, SeekMode::AtOrAfter, out);
+            }
             if (reachedLimit_)
             {
                 if (!opt_.readableLength || opt_.readableLength() <= demux_.file.Limit()) return Status::Error(Code::NotYet, "");
@@ -803,6 +812,8 @@ namespace srup_video
 
         Status ReaderImpl::SeekImpl(int64_t target, SeekMode mode, Frame& out)
         {
+            if (!st_) // as in Next
+                if (Status s = Restart(); !s) return s;
             int64_t const lead = deinterlace_ ? 3 * FrameDuration() : 0;
             int64_t const second = std::max<int64_t>(1, av_rescale_q(1, AVRational{1, 1}, st_->time_base));
             int64_t seekTs = target - lead;
