@@ -213,12 +213,18 @@ Job::Job(const uint8_t* rgb, int W, int H, const srup_job_settings& s) : set_(s)
         }
     }
     // planar float32 v / 255 (as the reference's NumPy conversion), padded to hold every tile
-    std::vector<float> planar(static_cast<size_t>(3) * W * H);
-    const size_t n = static_cast<size_t>(W) * H;
-    for (size_t i = 0; i < n; ++i)
-        for (int c = 0; c < 3; ++c) planar[c * n + i] = static_cast<float>(rgb[i * 3 + c]) / 255.0f;
-    padded_ = area ? pad_mirror(std::move(planar), H, W, grid_.padY, grid_.padX, grid_.Hp, grid_.Wp, kAreaOver / grid_.scale)
-                   : pad_replicate(std::move(planar), H, W, grid_.Hp, grid_.Wp);
+    float unit[256];
+    for (int v = 0; v < 256; ++v) unit[v] = static_cast<float>(v) / 255.0f;
+    const int reach = area ? kAreaOver / grid_.scale : 0;
+    const std::vector<int> xs = pad_places(grid_.padX, W, grid_.Wp, reach), ys = pad_places(grid_.padY, H, grid_.Hp, reach);
+    padded_.resize(static_cast<size_t>(3) * grid_.Hp * grid_.Wp);
+    parallel_for(grid_.Hp, [&](int y) {
+        const uint8_t* row = rgb + static_cast<size_t>(ys[y]) * W * 3;
+        for (int c = 0; c < 3; ++c) {
+            float* to = padded_.data() + (static_cast<size_t>(c) * grid_.Hp + y) * grid_.Wp;
+            for (int x = 0; x < grid_.Wp; ++x) to[x] = unit[row[static_cast<size_t>(xs[x]) * 3 + c]];
+        }
+    });
     tiles_.resize(grid_.count());
 }
 

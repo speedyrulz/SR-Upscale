@@ -789,6 +789,7 @@ TEST(partial_blend_has_no_dark_corner_next_to_missing_tiles) {
 
 // ---- the bicubic layer --------------------------------------------------------------------------------------------
 
+#include "area_plan.h"
 #include "upscaler.h"
 
 TEST(the_bicubic_layer_is_the_enlargement_of_each_tile) {
@@ -823,6 +824,35 @@ TEST(the_bicubic_layer_is_the_enlargement_of_each_tile) {
                                                       tile[(static_cast<size_t>(c) * out.h + y - out.y) * out.w + x - out.x]));
         std::printf("  tiling %d, x%d: %d tiles, largest difference %g\n", static_cast<int>(tiling), scale, g.count(), worst);
         CHECK(worst < 1e-5f);
+    }
+}
+
+TEST(a_jobs_picture_is_padded_by_its_edges) {
+    const int W = 37, H = 21;
+    std::vector<uint8_t> px(static_cast<size_t>(W) * H * 3);
+    for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint8_t>(i * 11);
+    for (srup_tiling tiling : {SRUP_TILING_GRID1024, SRUP_TILING_AREA}) {
+        srup_job_settings s;
+        srup_job_settings_init(&s);
+        s.scale = 2;
+        s.tiling = tiling;
+        const srup::Job job(px.data(), W, H, s);
+        const srup::Grid& g = job.grid();
+        const int reach = tiling == SRUP_TILING_AREA ? srup::kAreaOver / s.scale : 0;  // mirrored so far, then the last one again
+        const auto place = [&](int i, int n) {
+            i = std::clamp(i, -reach, n - 1 + reach);
+            while (i < 0 || i >= n) i = i < 0 ? -1 - i : 2 * n - 1 - i;
+            return i;
+        };
+        size_t wrong = 0;
+        for (int c = 0; c < 3; ++c)
+            for (int y = 0; y < g.Hp; ++y)
+                for (int x = 0; x < g.Wp; ++x)
+                    if (job.padded()[(static_cast<size_t>(c) * g.Hp + y) * g.Wp + x] !=
+                        static_cast<float>(px[3 * (static_cast<size_t>(place(y - g.padY, H)) * W + place(x - g.padX, W)) + c]) / 255.0f)
+                        ++wrong;
+        std::printf("  %d x %d in %d x %d at %d, %d\n", W, H, g.Wp, g.Hp, g.padX, g.padY);
+        CHECK(job.padded().size() == static_cast<size_t>(3) * g.Hp * g.Wp && wrong == 0);
     }
 }
 

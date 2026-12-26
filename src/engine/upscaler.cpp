@@ -95,26 +95,14 @@ std::vector<float> pad_replicate(std::vector<float>&& img, int H, int W, int Hp,
     return out;
 }
 
-std::vector<float> pad_mirror(std::vector<float>&& img, int H, int W, int top, int left, int Hp, int Wp, int reach) {
-    if (Hp == H && Wp == W) return std::move(img);
-    auto places = [reach](int before, int length, int total) {
-        std::vector<int> v(static_cast<size_t>(total));
-        for (int i = 0; i < total; ++i) {
-            int k = std::clamp(i - before, -reach, length - 1 + reach) % (2 * length);
-            if (k < 0) k += 2 * length;
-            v[static_cast<size_t>(i)] = k < length ? k : 2 * length - 1 - k;
-        }
-        return v;
-    };
-    const std::vector<int> xs = places(left, W, Wp), ys = places(top, H, Hp);
-    std::vector<float> out(static_cast<size_t>(3) * Hp * Wp);
-    for (int c = 0; c < 3; ++c)
-        for (int y = 0; y < Hp; ++y) {
-            const float* row = img.data() + (static_cast<size_t>(c) * H + ys[static_cast<size_t>(y)]) * W;
-            float* to = out.data() + (static_cast<size_t>(c) * Hp + y) * Wp;
-            for (int x = 0; x < Wp; ++x) to[x] = row[xs[static_cast<size_t>(x)]];
-        }
-    return out;
+std::vector<int> pad_places(int before, int length, int total, int reach) {
+    std::vector<int> v(static_cast<size_t>(total));
+    for (int i = 0; i < total; ++i) {
+        int k = std::clamp(i - before, -reach, length - 1 + reach) % (2 * length);
+        if (k < 0) k += 2 * length;
+        v[static_cast<size_t>(i)] = k < length ? k : 2 * length - 1 - k;
+    }
+    return v;
 }
 
 void bicubic_row(const float* img, int Hp, int Wp, const CubicTaps* taps_x, const CubicTaps& ty, int n, float* dst, size_t stride) {

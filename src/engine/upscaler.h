@@ -35,10 +35,11 @@ std::vector<float> pad_to_min_tile(const std::vector<float>& img, int H, int W, 
 std::vector<float> pad_to_min_tile(std::vector<float>&& img, int H, int W, int tile, int& Hp, int& Wp);
 // Replicate-pads planar [3, H, W] on the bottom/right to Hp x Wp (each at least H, W); moves when no padding is needed.
 std::vector<float> pad_replicate(std::vector<float>&& img, int H, int W, int Hp, int Wp);
-// The same on all sides, the picture at (left, top) of Wp x Hp, and mirrored for the first `reach` pixels past an edge:
-// 2 1 0 | 0 1 2; from there on the last of them is repeated. A row repeated from the edge on has no texture, and the model
+// The same on both sides, of a row or column of `length` pixels that starts at `before` of `total`: which pixel each place
+// gets. For the first `reach` pixels past an edge it is mirrored: 2 1 0 | 0 1 2; from there on the last of them is
+// repeated. A row repeated from the edge on has no texture, and the model
 // makes a smooth border of it; a small picture mirrored over most of a tile gets a web of fine lines (Kandinsky 4B).
-std::vector<float> pad_mirror(std::vector<float>&& img, int H, int W, int top, int left, int Hp, int Wp, int reach);
+std::vector<int> pad_places(int before, int length, int total, int reach);
 // Bicubic (PyTorch CPU upsample_bicubic2d, A = -0.75, align_corners = false) of the lq_w x lq_h crop at (top, left)
 // of planar [3, Hp, Wp] to out_w x out_h (planar [3, out_h, out_w]), then clamped to [0, 1]. An output the size of
 // the crop copies it.
