@@ -1688,9 +1688,10 @@ void scan_folder(const fs::path& dir, const fs::path& rel, bool recursive, const
     }
 }
 
-// True when `out` carries a record that names another source file than `in`: a result of a picture with the same stem
-// (photo.png beside photo.jpg), not of this one. A file without a readable record tells nothing.
-bool result_of_another(const fs::path& out, const fs::path& in) {
+// True when `out` carries a record of another source file than `in`: a result of a picture with the same stem (photo.png
+// beside photo.jpg), or with the same name in another folder, not of this one. A file without a readable record tells
+// nothing. in_sha: of the file `in`, read when it is first needed.
+bool result_of_another(const fs::path& out, const fs::path& in, std::string& in_sha) {
     srup_record_state st = SRUP_RECORD_NONE;
     srup_record* r = nullptr;
     if (srup_image_read_record(out.c_str(), &st, &r) != SRUP_OK || !r) return false;
@@ -1700,7 +1701,12 @@ bool result_of_another(const fs::path& out, const fs::path& in) {
         const Json j = Json::parse(json);
         const Json* source = j.find("source");
         const Json* name = source ? source->find("name") : nullptr;
-        return name && _wcsicmp(wide_from_utf8(name->str()).c_str(), in.filename().c_str()) != 0;
+        if (!name) return false;
+        if (_wcsicmp(wide_from_utf8(name->str()).c_str(), in.filename().c_str()) != 0) return true;
+        const Json* sha = source->find("sha256");
+        if (!sha) return false;
+        if (in_sha.empty()) in_sha = file_sha256(utf8_from_wide(in.wstring()));
+        return sha->str() != in_sha;
     } catch (const std::exception&) {
         return false;
     }
@@ -1757,10 +1763,11 @@ int cmd_upscale_batch(const Opts& o) {
     for (auto& it : plan.items) {
         const fs::path dir = out_dir / it.rel;
         const std::wstring stem = srup_app::ResultStem(it.in.filename().wstring(), suffix);
+        std::string in_sha;
         for (int n = 1;; ++n) {
             fs::path out = dir / srup_app::NumberedResultName(stem, n, ext);
             std::error_code ec;
-            if (!overwrite && fs::exists(out, ec) && result_of_another(out, it.in)) continue;
+            if (!overwrite && fs::exists(out, ec) && result_of_another(out, it.in, in_sha)) continue;
             if (reserved.insert(path_key(out)).second) {
                 it.out = std::move(out);
                 break;
