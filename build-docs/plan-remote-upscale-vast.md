@@ -251,8 +251,16 @@ In pull request 37. The audit found no way in the code that leaves a machine run
 - The stand-in can force six more failures (`nostart`, `nomodel`, `nowatchdog`, `nocredit`, `unclear`, `dead`).
 - Credit used up now links to vast.ai's billing page.
 
-Still open: one real rental in which the app is killed, to see the machine destroy itself with the app's own settings; whether the
-restricted key can read the credit; the manual steps on a Windows PC; a review by someone other than Claude.
+- **Killed app, real rental, done** (2026-12-26, version 0.4.0, RTX A4000, $0.092 per hour): the app was ended by force after two of
+  19 results were saved. The machine destroyed itself: still there 15.0 minutes later, gone at 15.4, with `idleMinutes` at 15.
+  Nothing else destroyed it: the run record stopped at "Working" and the rental's note was still on the disk. At the next start
+  the app cleared that note, and showed no message about the interrupted run.
+- The list of machines shows no machine numbers, so equal offers cannot be told apart.
+- With "Upscale on: Rented GPU", the code still loads the model and previews on the PC's own GPU when a picture is opened (read in
+  the code, not run). Eject before adding pictures prevents it.
+- The file of ignored machines may be the RulZ apps' `vast-machines.json`, but every number in it counts, favorites included.
+
+Still open: whether the restricted key can read the credit; the manual steps on a Windows PC; a review by someone other than Claude.
 
 ## What it might cost
 
