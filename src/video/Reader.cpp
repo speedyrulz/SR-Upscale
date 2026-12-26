@@ -95,10 +95,12 @@ namespace srup_video
             switch (o)
             {
             case AV_FIELD_PROGRESSIVE: return FieldOrder::Progressive;
+            // TB is top field first, whatever its description says: FFmpeg writes it so to MKV and MOV, and its raw video and
+            // v210 decoders read it so.
             case AV_FIELD_TT:
-            case AV_FIELD_BT: return FieldOrder::TopFirst; // top field shown first
+            case AV_FIELD_TB: return FieldOrder::TopFirst;
             case AV_FIELD_BB:
-            case AV_FIELD_TB: return FieldOrder::BottomFirst;
+            case AV_FIELD_BT: return FieldOrder::BottomFirst;
             default: return FieldOrder::Unknown;
             }
         }
