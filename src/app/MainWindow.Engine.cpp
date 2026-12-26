@@ -27,6 +27,11 @@ namespace winrt::SRUpscale::implementation
         Closed([this](auto const&, auto const&) {
             m_closing = true;
             StopVideosForClose(); // a video job writes what it has in hand and stays to be continued
+            if (m_writers->load() > 0) // results being written are finished, a minute at most, with the window out of the way
+            {
+                ShowWindow(m_hwnd, SW_HIDE);
+                for (int i = 0; i < 3000 && m_writers->load() > 0; ++i) Sleep(20);
+            }
             m_videoEngine->store(nullptr);
             SetTaskbarIdentity(false);
             if (m_running) SetThreadExecutionState(ES_CONTINUOUS);

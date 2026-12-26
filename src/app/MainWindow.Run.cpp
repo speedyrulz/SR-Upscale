@@ -2112,13 +2112,15 @@ namespace winrt::SRUpscale::implementation
         [](Microsoft::UI::Dispatching::DispatcherQueue dispatcher, Microsoft::UI::Dispatching::DispatcherQueueHandler over, std::shared_ptr<Written> written,
            std::wstring path, std::shared_ptr<EngineJob> job, EngineImage source, PostOptions post, std::string options, std::string name, PixelSize sourceSize,
            OutputFormat format, int32_t jpegQuality, bool greyAsGrey, std::vector<std::wstring> sidecars, bool saveAs,
-           PixelSize bucket, PixelSize back, int8_t knownBw, SkinWork skin) -> fire_and_forget {
+           PixelSize bucket, PixelSize back, int8_t knownBw, SkinWork skin, std::shared_ptr<std::atomic<int>> writers) -> fire_and_forget {
+            ++*writers;
             try
             {
                 co_await resume_background();
             }
             catch (...) // still in WriteResult, which looks at this next
             {
+                --*writers;
                 written->noThread = true;
                 co_return;
             }
@@ -2215,9 +2217,10 @@ namespace winrt::SRUpscale::implementation
                 e = CaughtError();
             }
             if (record) api.srup_record_destroy(record);
+            --*writers;
             TellWindow(dispatcher, over);
         }(DispatcherQueue(), over, written, path, w.job, w.source, post, options, name, sourceSize, format, jpegQuality,
-          greyAsGrey, std::move(sidecars), saveAs, bucket, back, knownBw, SkinFor(id));
+          greyAsGrey, std::move(sidecars), saveAs, bucket, back, knownBw, SkinFor(id), m_writers);
         if (written->noThread) throw std::bad_alloc();
         pending.handedOver = true;
     }

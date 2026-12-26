@@ -1120,6 +1120,7 @@ namespace winrt::SRUpscale::implementation
         std::set<std::wstring> m_reserved; // output names given in this run
         std::unique_ptr<srup_app::FolderFiles> m_treeSources; // copy of the folder tree: the source folders, read once per run
         std::set<uint64_t> m_writesPending;
+        std::shared_ptr<std::atomic<int>> const m_writers = std::make_shared<std::atomic<int>>(0); // threads writing a result: waited for when the window closes
         uint64_t m_writeCounter = 0;
         winrt::com_ptr<ITaskbarList3> m_taskbar;
         std::unordered_map<uint64_t, DroppedResult> m_dropped; // rows made from a dropped result, with its record
