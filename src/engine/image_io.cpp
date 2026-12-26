@@ -445,6 +445,7 @@ RgbImage load_image_srgb_memory(const uint8_t* data, size_t size, const std::str
     ComPtr<IWICStream> mem;
     hr_check(f->CreateStream(&mem), "stream");
     SRUP_REQUIRE(size <= kMaxImageFileBytes, "image: file larger than 4 GiB");
+    if (size == 0) throw ImageDecodeError(name + ": the file is empty (0 bytes)");
     hr_check(mem->InitializeFromMemory(const_cast<BYTE*>(data), static_cast<DWORD>(size)), "memory stream");
     ComPtr<IWICBitmapDecoder> dec;
     {

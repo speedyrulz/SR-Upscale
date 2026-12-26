@@ -628,6 +628,14 @@ TEST(a_failed_load_names_the_file_and_the_reason) {
     CHECK(DeleteFileW(p.c_str()));
 }
 
+TEST(an_empty_picture_file_is_named_and_called_empty) {
+    const fs::path p = scratch_dir() / "nothing.jpg";
+    write_file(p, "");
+    srup_image* img = nullptr;
+    CHECK(srup_image_load(wpath(p).c_str(), &img) == SRUP_E_IMAGE_DECODE);
+    CHECK(message_has("nothing.jpg: the file is empty"));
+}
+
 TEST(safetensors_closes_a_file_with_a_malformed_entry) {
     // valid JSON, but an entry without its dtype, shape or offsets, or with one of the wrong type
     int i = 0;
