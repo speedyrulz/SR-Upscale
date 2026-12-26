@@ -9,7 +9,7 @@ real ComfyUI.
 ## Requirements
 
 - ComfyUI running natively on Windows. WSL and Linux do not work.
-- SR Upscale 0.4.0, installed, with at least one model downloaded in the app.
+- SR Upscale 0.5.0, installed, with at least one model downloaded in the app.
 - A GeForce RTX 30-series card or newer.
 
 ## Install
