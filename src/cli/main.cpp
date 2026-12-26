@@ -3120,8 +3120,9 @@ int wmain(int argc, wchar_t** argv) {
         }
         throw UsageError("unknown command " + cmd);
     } catch (const UsageError& e) {
+        if (e.show_usage) usage();  // first, so that the error is the last thing on the screen
+        std::fflush(stdout);
         std::fprintf(stderr, "error: %s\n", e.what());
-        if (e.show_usage) usage();
         return 2;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
