@@ -1,10 +1,12 @@
 #include "VastWin.h"
 
 #include <windows.h>
+#include <bcrypt.h>
 #include <wincred.h>
 #include <winhttp.h>
 
 #include <algorithm>
+#include <iterator>
 #include <memory>
 
 #include "Downloader.h" // WinHttpErrorText
@@ -20,6 +22,22 @@ namespace srup_app
         {
             if (!s.empty()) SecureZeroMemory(s.data(), s.size());
             s.clear();
+        }
+
+        // The first 16 hex digits of the SHA-256 of these words and the key. It is in the notes of rentals on the users' disks: with
+        // other words every one of them would be of another key.
+        std::string MarkOf(std::string const& key)
+        {
+            std::string text = "SR Upscale vast.ai key ";
+            text.reserve(text.size() + key.size()); // no copy of the key stays behind
+            text += key;
+            UCHAR digest[32] = {}; // zeros if Windows fails: a key like no other, so that no machine is taken for gone
+            if (!BCRYPT_SUCCESS(BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<PUCHAR>(text.data()), ULONG(text.size()), digest, sizeof(digest))))
+                std::fill(std::begin(digest), std::end(digest), UCHAR(0));
+            Wipe(text);
+            std::string mark;
+            for (size_t i = 0; i < 8; ++i) (mark += "0123456789abcdef"[digest[i] >> 4]) += "0123456789abcdef"[digest[i] & 15];
+            return mark;
         }
 
         std::string Utf8(std::wstring const& w)
@@ -95,6 +113,7 @@ namespace srup_app
     VastWinHttp::VastWinHttp(std::string key, Loopback test) : m_key(std::move(key)), m_test(test)
     {
         if (!CleanVastKey(m_key)) Wipe(m_key);
+        else m_mark = MarkOf(m_key);
         DWORD const access = m_test.port ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
         m_session = WinHttpOpen(L"SRUpscale", access, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
         if (!m_session) m_session = WinHttpOpen(L"SRUpscale", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);

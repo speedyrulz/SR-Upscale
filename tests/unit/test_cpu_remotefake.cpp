@@ -312,7 +312,8 @@ TEST(fake_reads_its_script)
     constexpr std::pair<char const*, bool Script::*> words[] = {
         {"taken", &Script::taken}, {"cut", &Script::cut}, {"nodestroy", &Script::nodestroy}, {"leftover", &Script::leftover},
         {"slow", &Script::slow}, {"failpicture", &Script::failpicture}, {"nostart", &Script::nostart}, {"nomodel", &Script::nomodel},
-        {"nowatchdog", &Script::nowatchdog}, {"nocredit", &Script::nocredit}, {"unclear", &Script::unclear}, {"dead", &Script::dead}};
+        {"nowatchdog", &Script::nowatchdog}, {"nocredit", &Script::nocredit}, {"unclear", &Script::unclear}, {"dead", &Script::dead},
+        {"otherkey", &Script::otherkey}, {"mutewatchdog", &Script::mutewatchdog}};
     for (auto const& [word, flag] : words)
     {
         Script const one = RemoteFake::ReadScript(word);
@@ -379,6 +380,14 @@ TEST(fake_nowatchdog)
     CHECK(o.Finish() && o.Count(Kind::Done) == 1 && o.seen[Kind::Watchdog] == 1 && o.Clean() && !CannotDestroyItself(o.run.State()));
 }
 
+TEST(fake_mutewatchdog)
+{
+    Owner o(RemoteFake::ReadScript("mutewatchdog"), 20000);
+    CHECK(o.Start({{20, 20}}, o.Offers()) && o.Until([&] { return o.run.State().phase == RunPhase::Working || o.ended.kind == Kind::Ended; }));
+    CHECK(CannotDestroyItself(o.run.State()) && o.run.State().watchdog == RemoteMachine::Watchdog::Unknown);
+    CHECK(o.Finish() && o.Count(Kind::Done) == 1 && o.seen[Kind::Watchdog] == 1 && o.Clean() && !CannotDestroyItself(o.run.State()));
+}
+
 TEST(fake_nocredit)
 {
     Owner o(RemoteFake::ReadScript("nocredit"));
@@ -431,6 +440,34 @@ TEST(fake_leftover)
     RunEvent const gone = o.Answer(o.run.Destroy(left.leftovers.running));
     CHECK(gone.kind == Kind::Destroyed && !gone.problem && o.fake.Running() == 0 && o.folder->Rentals() == 0);
     CHECK(o.Start({{20, 20}}, o.Offers()) && o.Finish() && o.Count(Kind::Done) == 1 && o.Clean());
+}
+
+TEST(fake_otherkey)
+{
+    auto const folder = std::make_shared<TempFolder>();
+    for (int start = 0; start < 3; ++start)
+    {
+        Owner o(RemoteFake::ReadScript(start < 2 ? "otherkey" : ""));
+        o.folder = folder;
+        RemoteRun run([&] {
+            RunHost h = o.Host();
+            h.journal = o.fake.Journal(folder->path);
+            return h;
+        }());
+        auto const answer = [&](uint64_t request) {
+            RunEvent e;
+            while (request != 0 && run.Next(e, 10000) && e.request != request) {}
+            return e;
+        };
+        RunEvent const left = answer(run.FindLeftovers());
+        CHECK(!left.problem && left.leftovers.running.empty() && left.leftovers.possible.size() == 1 && folder->Rentals() == 1 && o.fake.Running() == 0);
+        if (left.leftovers.possible.size() != 1) return;
+        VastRental const r = left.leftovers.possible[0];
+        CHECK(r.OtherKey() && r.Id() != 0 && LeftoverShown(run.State(), false, left.problem.kind, left.leftovers, true) && !LookAgain(left.problem.kind, left.leftovers));
+        if (start < 2) continue;
+        RunEvent const forgotten = answer(run.Forget(r.Label()));
+        CHECK(forgotten.kind == Kind::Forgotten && !forgotten.problem && folder->Rentals() == 0);
+    }
 }
 
 TEST(fake_stop)

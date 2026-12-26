@@ -92,10 +92,11 @@ namespace winrt::SRUpscale::implementation
 
         std::wstring OfferText(VastOffer const& o)
         {
-            std::wstring text(StrF(L"RemoteAskOffer", {Wide(o.gpuName), std::to_wstring((o.gpuRamMiB + 512) / 1024), Money(o.perHour), Money(o.estimate.cost),
-                                                       Wide(o.location)}));
-            while (!text.empty() && (text.back() == L' ' || text.back() == L',')) text.pop_back(); // without a location
-            return text;
+            std::wstring place = Wide(o.location);
+            if (place.find_first_not_of(L" ,") == std::wstring::npos) place.clear(); // without a location
+            else place.insert(0, L", ");
+            return std::wstring(StrF(L"RemoteAskOffer", {Wide(o.gpuName), std::to_wstring((o.gpuRamMiB + 512) / 1024), Money(o.perHour), Money(o.estimate.cost),
+                                                         place, std::to_wstring(o.machine)}));
         }
 
         std::wstring RefusalText(PictureRefusal refusal)
@@ -117,7 +118,21 @@ namespace winrt::SRUpscale::implementation
             return std::any_of(state.unsettled.begin(), state.unsettled.end(), [&](RunMachine const& m) { return m.label == label; });
         }
 
-        bool NeedsAnotherKey(RunError e) { return e == RunError::NoKey || e == RunError::KeyRejected; }
+        // Date and time here, as Windows is set to write them. Empty: not known.
+        std::wstring LocalTime(int64_t unixSeconds)
+        {
+            if (unixSeconds <= 0) return {};
+            ULARGE_INTEGER ticks; // of 100 ns, since the year 1601
+            ticks.QuadPart = (static_cast<uint64_t>(unixSeconds) + 11644473600ull) * 10000000ull;
+            FILETIME const time{ticks.LowPart, ticks.HighPart};
+            SYSTEMTIME utc{}, local{};
+            wchar_t day[80] = {}, clock[80] = {};
+            if (!FileTimeToSystemTime(&time, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local) ||
+                !GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &local, nullptr, day, static_cast<int>(std::size(day)), nullptr) ||
+                !GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &local, nullptr, clock, static_cast<int>(std::size(clock))))
+                return {};
+            return std::wstring(day) + L" " + clock;
+        }
 
         // `id`: a text with the GPU, vast.ai's number of the machine, and why the first one was given up.
         std::wstring FirstGpuText(wchar_t const* id, RunState const& state)
@@ -139,8 +154,14 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::OnUpscaleOnChanged(IInspectable const&, SelectionChangedEventArgs const&)
     {
         if (m_loading) return;
-        Ctx().settings.remote.upscaleOn = UpscaleOnCombo().SelectedIndex() == 1 ? UpscaleOn::RentedGpu : UpscaleOn::ThisPc;
+        bool const here = UpscaleOnCombo().SelectedIndex() != 1;
+        Ctx().settings.remote.upscaleOn = here ? UpscaleOn::ThisPc : UpscaleOn::RentedGpu;
         Ctx().Save();
+        // Back on this PC: the model that was not needed (LoadsByItself) loads now, or when the scan of the models is through. The
+        // other way round nothing is unloaded, nor stopped on its way to the card: that is what Eject is for.
+        if (m_scanPending) m_loadAfterScan = here;
+        else if (here && !m_ejected && LoadsByItself()) LoadSelectedModel();
+        UpdateModelUi();
         UpdateRunEstimate();
     }
 
@@ -242,8 +263,8 @@ namespace winrt::SRUpscale::implementation
     {
         if (m_closing || !m_remote) return;
         if (std::chrono::steady_clock::now() - m_remoteRealLookedAt >= std::chrono::seconds(10)) LookForRealRental();
-        UpdateRemoteUi();
-        RemoteCloseChanged();
+        OnRemoteEvents(); // first what has happened: else the window could ask about a machine that is just gone
+        if (m_closing || !m_remote) return;
         // The controller tries again only what it was told to destroy. A rental that was never confirmed settles through
         // several searches, over about an hour. Not while it destroys or tries again: a search would interrupt that.
         if (m_remoteRunning || m_remoteAsking || !LookAgain(m_remoteLeftProblem.kind, m_remoteLeft)) return;
@@ -283,6 +304,15 @@ namespace winrt::SRUpscale::implementation
         case RunEvent::Kind::KeyTested: // Settings has a test of its own
         case RunEvent::Kind::Watchdog:  // in the bar as long as it holds (UpdateRentBar)
             break;
+        case RunEvent::Kind::Interrupted: // once, at the first look at the notes of rentals
+        {
+            std::wstring const since = LocalTime(e.interrupted.since);
+            std::wstring text(since.empty() ? Str(L"RemoteInterrupted") : StrF(L"RemoteInterruptedSince", {since}));
+            bool const counted = !since.empty() && e.interrupted.saved;
+            AddTo(text, std::wstring(counted ? StrF(L"RemoteInterruptedSaved", {std::to_wstring(*e.interrupted.saved)}) : Str(L"RemoteInterruptedGoOn")), L" ");
+            ShowStartNote(text, false);
+            break;
+        }
         case RunEvent::Kind::Leftovers:
             if (e.request != m_remoteLook) break; // replaced by a later search
             m_remoteLookedAt = std::chrono::steady_clock::now();
@@ -291,13 +321,21 @@ namespace winrt::SRUpscale::implementation
             m_remoteNoted = RemoteJournalHasRentals();
             break;
         case RunEvent::Kind::Destroyed:
-            if (!e.problem) // confirmed gone; with a problem it is in State().unsettled
+        case RunEvent::Kind::Forgotten:
+            if (!e.problem) // confirmed gone, or given up by the user; else a Destroyed one is in State().unsettled
             {
                 auto const same = [&](VastRental const& r) { return r.Label() == e.machine.label; };
                 std::erase_if(m_remoteLeft.running, same);
                 std::erase_if(m_remoteLeft.possible, same);
             }
             m_remoteNoted = RemoteJournalHasRentals();
+            if (!e.problem || e.kind == RunEvent::Kind::Destroyed) break;
+            // Not forgotten. OpenRental: its own key is back, and that one can tell.
+            if (e.problem.kind != RunError::OpenRental)
+                ShowProblem(std::wstring(Str(e.problem.kind == RunError::Journal ? std::wstring_view(L"RentForgetFailed") : ErrorTextId(e.problem.kind))),
+                            InfoBarSeverity::Warning, e.problem);
+            else if (Unsettled(m_remote->State(), e.machine.label)) m_remote->DestroyAgain();
+            else LookForLeftovers();
             break;
         case RunEvent::Kind::Quote: OnRemoteQuote(std::move(e)); break;
         case RunEvent::Kind::Uploading: progress(RemoteItem::Stage::Uploading); break;
@@ -1236,11 +1274,11 @@ namespace winrt::SRUpscale::implementation
             writing = SaveResult(id);
         }
         UpdateUpscaleUi(); // whether the result shown can be saved: with the user's options again
-        if (!writing) OnRemoteWritten(id, {}); // it waits for Save as, as a result made here
+        if (!writing) OnRemoteWritten(id, {}, false); // it waits for Save as, as a result made here
     }
 
     // The result of m_remoteNow is on the disk, or is not (`e`), or stays in memory because it is not to be saved by itself.
-    void MainWindow::OnRemoteWritten(uint64_t id, EngineError const& e)
+    void MainWindow::OnRemoteWritten(uint64_t id, EngineError const& e, bool onDisk)
     {
         m_remoteWriting = 0;
         if (m_closing || !m_remoteNow || m_remoteNow->id != id) return;
@@ -1252,7 +1290,7 @@ namespace winrt::SRUpscale::implementation
         {
             m_remoteBad = 0;
             if (ofRun) ++m_remoteGood;
-            if (ofRun && m_remote) m_remote->Saved(ticket);
+            if (ofRun && m_remote) m_remote->Saved(ticket, onDisk);
         }
         else
         {
@@ -1402,7 +1440,7 @@ namespace winrt::SRUpscale::implementation
     // billing page where credit may be what is missing.
     void MainWindow::ShowProblem(std::wstring const& text, InfoBarSeverity severity, RunProblem const& problem)
     {
-        if (NeedsAnotherKey(problem.kind))
+        if (OnlyAnotherKeyHelps(problem.kind))
             ShowMessageActions(hstring(text), severity, {{Str(L"RemoteNoKeyOpen"), [this] { OpenRemoteSettings(); }}});
         else ShowMessage(hstring(text), severity);
         if (CreditMayHelp(problem.kind))
@@ -1570,21 +1608,39 @@ namespace winrt::SRUpscale::implementation
         bool const trying = !state.running && state.phase == RunPhase::Destroying;
         RunError const problem = m_remoteLeftProblem.kind;
         auto const machine = [](int64_t id) { return std::to_wstring(id); };
+        // Rented with another key: SR Upscale can neither destroy it nor see whether it is gone. Only the user can say so.
+        auto const otherKey = [&](int64_t id, std::string const& label, std::string const& detail) {
+            Line line{std::wstring(id ? StrF(L"RentBarOtherKey", {machine(id), Wide(label)}) : StrF(L"RentBarOtherKeyNoId", {Wide(label)})), Wide(detail), {}, {}};
+            if (!trying && !state.running)
+            {
+                line.label = Str(L"RentBarForget");
+                line.action = [this, id, label] { AskToForget(id, label); };
+            }
+            lines.push_back(std::move(line));
+        };
 
         if (m_remoteRealNoted) // of another window, or an earlier start: the stand-in knows nothing of it
         {
             machines = true;
             lines.push_back({std::wstring(Str(L"RemoteRealNoted")), {}, {}, {}});
         }
-        if (watch) lines.push_back({std::wstring(Str(L"RemoteWatchdog")), {}, {}, {}});
+        if (watch)
+            lines.push_back({std::wstring(Str(state.watchdog == RemoteMachine::Watchdog::Unknown ? L"RemoteWatchdogUnknown" : L"RemoteWatchdog")), {}, {}, {}});
+        bool again = false; // trying again may help
         for (RunMachine const& m : state.unsettled)
         {
             machines = true;
+            if (m.last.kind == RunError::OtherKey)
+            {
+                otherKey(m.id, m.label, m.last.text);
+                continue;
+            }
+            again = true;
             std::wstring text(m.id ? StrF(L"RentBarUnsettled", {machine(m.id), Wide(m.label)}) : StrF(L"RentBarNoId", {Wide(m.label)}));
-            if (NeedsAnotherKey(m.last.kind)) text += L" " + std::wstring(Str(ErrorTextId(m.last.kind)));
+            if (OnlyAnotherKeyHelps(m.last.kind)) text += L" " + std::wstring(Str(ErrorTextId(m.last.kind)));
             lines.push_back({std::move(text), Wide(m.last.text), {}, {}});
         }
-        if (!state.unsettled.empty())
+        if (again)
         {
             if (trying) lines.push_back({std::wstring(Str(L"RemoteLineDestroying")), {}, {}, {}});
             else lines.push_back({{}, {}, Str(L"RentBarTry"), [this] {
@@ -1599,6 +1655,11 @@ namespace winrt::SRUpscale::implementation
                 {
                     if (Unsettled(state, r.Label())) continue;
                     machines = true;
+                    if (r.OtherKey())
+                    {
+                        otherKey(r.Id(), r.Label(), {});
+                        continue;
+                    }
                     if (r.Id() == 0)
                     {
                         lines.push_back({std::wstring(StrF(L"RentBarNoId", {Wide(r.Label())})), {}, {}, {}});
@@ -1606,7 +1667,7 @@ namespace winrt::SRUpscale::implementation
                     }
                     Line line{std::wstring(StrF(L"RentBarLeft", {machine(r.Id()), Wide(r.Label()), Money(r.PerHour())})), {}, {}, {}};
                     if (trying) line.text += L" " + std::wstring(Str(L"RemoteLineDestroying"));
-                    else if (!NeedsAnotherKey(problem))
+                    else if (!OnlyAnotherKeyHelps(problem))
                     {
                         line.label = Str(L"RentBarDestroy");
                         line.action = [this, r] {
@@ -1622,7 +1683,7 @@ namespace winrt::SRUpscale::implementation
             if (m_remoteNoted && problem != RunError::None && problem != RunError::Cancelled)
             {
                 machines = true;
-                bool const key = NeedsAnotherKey(problem);
+                bool const key = OnlyAnotherKeyHelps(problem);
                 Line line{std::wstring(problem == RunError::NoKey ? Str(L"RemoteLeftNoKey")
                                                                   : StrF(L"RentBarNoCheck", {std::wstring(Str(ErrorTextId(problem)))})),
                           Wide(m_remoteLeftProblem.text), key ? Str(L"RemoteNoKeyOpen") : Str(L"RentBarTry"), {}};
@@ -1679,6 +1740,29 @@ namespace winrt::SRUpscale::implementation
         bar.IsOpen(true);
     }
 
+    // "It is gone: forget it", for a machine that was rented with another key. Its note is all that SR Upscale has of it, so it asks
+    // once more. The controller looks at the key again when it is its turn, and answers with Forgotten.
+    fire_and_forget MainWindow::AskToForget(int64_t id, std::string label)
+    {
+        auto strong = get_strong();
+        ContentDialogResult answer = ContentDialogResult::None;
+        try
+        {
+            std::wstring const name = Wide(label);
+            ContentDialog const dialog =
+                MakeRemoteDialog(Str(L"RentForgetTitle"), id ? StrF(L"RentForgetText", {std::to_wstring(id), name}) : StrF(L"RentForgetTextNoId", {name}));
+            dialog.PrimaryButtonText(Str(L"RentForgetYes"));
+            answer = co_await dialog.ShowAsync();
+        }
+        catch (hresult_error const&)
+        {
+            co_return; // another dialog is open
+        }
+        if (m_closing || !m_remote || answer != ContentDialogResult::Primary) co_return;
+        m_remote->Forget(std::move(label));
+        UpdateRemoteUi();
+    }
+
     // ---- closing the window ------------------------------------------------------------------------------------
 
     CloseFacts MainWindow::RemoteCloseFacts() const
@@ -1686,7 +1770,7 @@ namespace winrt::SRUpscale::implementation
         RunState const state = m_remote->State();
         bool const writing = !m_remoteDone.empty() || m_remoteNow || (m_remoteRunning && !state.running);
         bool const late = m_closeSince != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() - m_closeSince >= std::chrono::seconds(30);
-        return FactsOf(state, writing, UnsavedRented(), late);
+        return FactsOf(state, writing, UnsavedRented(), late, LeftoverShown(state, m_remoteRunning, m_remoteLeftProblem.kind, m_remoteLeft, m_remoteNoted));
     }
 
     // The X, or Alt+F4.
@@ -1725,6 +1809,7 @@ namespace winrt::SRUpscale::implementation
         case CloseStep::Wait: break; // the status line says so
         case CloseStep::AskStop:
         case CloseStep::AskGiveUp:
+        case CloseStep::AskLeft:
         case CloseStep::AskUnsaved:
             HideCloseQuestion();
             AskOnClose(step);
@@ -1772,9 +1857,9 @@ namespace winrt::SRUpscale::implementation
         auto strong = get_strong();
         uint64_t const mine = ++m_closeQuestion;
         m_closeAsking = true;
-        bool const stop = question == CloseStep::AskStop, unsaved = question == CloseStep::AskUnsaved;
-        hstring const title = Str(stop ? L"RemoteCloseTitle" : unsaved ? L"RemoteUnsavedTitle" : L"RemoteGiveUpTitle");
-        hstring const text = Str(stop ? L"RemoteCloseText" : unsaved ? L"RemoteUnsavedText" : L"RemoteGiveUpText");
+        bool const stop = question == CloseStep::AskStop, left = question == CloseStep::AskLeft, unsaved = question == CloseStep::AskUnsaved;
+        hstring const title = Str(stop ? L"RemoteCloseTitle" : left ? L"RemoteCloseLeftTitle" : unsaved ? L"RemoteUnsavedTitle" : L"RemoteGiveUpTitle");
+        hstring const text = Str(stop ? L"RemoteCloseText" : left ? L"RemoteCloseLeftText" : unsaved ? L"RemoteUnsavedText" : L"RemoteGiveUpText");
         ContentDialogResult answer = ContentDialogResult::None;
         bool failed = false;
         try

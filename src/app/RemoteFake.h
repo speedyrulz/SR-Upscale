@@ -33,6 +33,9 @@ namespace srup_app
             bool unclear = false;     // the reply to the first rental is lost, and its machine never shows up: an hour passes until
                                       // that is certain
             bool dead = false;        // the first machine loses the connection for good once its first picture is saved
+            bool otherkey = false;    // a machine is noted that was rented with another key, and this one does not show it. The note
+                                      // stays for the next start, until it is forgotten
+            bool mutewatchdog = false; // no machine says whether it can destroy itself
         };
         static Script ReadScript(std::string_view words); // comma-separated, as in SRUP_REMOTE_FAKE; others mean nothing
 

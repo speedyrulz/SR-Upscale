@@ -7,6 +7,8 @@
 //   - a label is on the disk before a machine is asked for (VastJournal), and stays there until the machine is surely gone;
 //   - an answer that is not clear never counts as "not rented" or "gone";
 //   - nothing is destroyed whose label, read from the server, is another than the rental's own. No function takes a bare ID.
+// Another key may belong to another account, which shows none of the machines of the first: for a rental made with another key
+// than the one in use, that a machine is not there says nothing (VastEntry::key).
 #pragma once
 
 #include <atomic>
@@ -60,6 +62,9 @@ namespace srup_app
     public:
         virtual ~VastTransport() = default;
         virtual VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& stop) = 0;
+        // Tells the key from another one, and does not tell the key: 16 hex digits of a hash. The same for the same key, always,
+        // since it is noted on the disk. Empty: not known.
+        virtual std::string KeyMark() const { return {}; }
     };
 
     class VastClock
@@ -106,7 +111,8 @@ namespace srup_app
             StartTimeout, // the machine was not reachable in time
             StartFailed,  // it stopped, went offline, disappeared or reports errors
             WrongMachine, // not the machine or the label that was asked for
-            PriceChanged  // it costs more than confirmed
+            PriceChanged, // it costs more than confirmed
+            OtherKey      // it was rented with another key, and this one does not show it: that does not say that it is gone
         };
         Kind kind = Kind::None;
         int status = 0;   // of the HTTP answer, when there was one
@@ -213,6 +219,8 @@ namespace srup_app
         bool tried = false;   // not seen: the server has answered a request to destroy it, if only that it knows no such machine
         bool foreign = false; // id 0: the server has shown the ID we had with another label, so it is nothing to touch
         bool unreadable = false;  // not stored: the file is there but cannot be read now, so only the label is known
+        std::string key;      // VastTransport::KeyMark of the key that rented it, or that has shown it since. Empty: not known, as in
+                              // a note of an older version: then every key counts as the right one
     };
 
     // One small file per rental, named by its label, so that a damaged file still says which machine to look for. A file
@@ -242,10 +250,10 @@ namespace srup_app
         void KnowFrom(std::string const& label, int64_t nowMs) { m_known[label] = nowMs; }
 
         // Close, for a machine that is surely gone. A copy of its rental that is still around must not bring the entry back.
-        void CloseGone(std::string const& label)
+        bool CloseGone(std::string const& label)
         {
             m_gone.insert(label);
-            Close(label);
+            return Close(label);
         }
         bool WasGone(std::string const& label) const { return m_gone.count(label) != 0; }
 
@@ -273,11 +281,15 @@ namespace srup_app
         int64_t Machine() const { return m_entry.machine; }
         double PerHour() const { return m_entry.perHour; }
         int64_t Since() const { return m_entry.time; } // when it was asked for: it may cost money from then on
+        // Of FindLeftovers: rented with another key than the one that searched, which does not show it. Destroy can do nothing
+        // with this key, and more searches with it tell nothing new. Only the user can say that it is gone (Forget).
+        bool OtherKey() const { return m_otherKey; }
 
     private:
         friend class VastClient;
-        explicit VastRental(VastEntry entry) : m_entry(std::move(entry)) {}
+        explicit VastRental(VastEntry entry, bool otherKey = false) : m_entry(std::move(entry)), m_otherKey(otherKey) {}
         VastEntry m_entry;
+        bool m_otherKey = false;
         bool m_ownReply = false; // the ID is from the answer to our own request
         int64_t m_askedMs = 0;   // the same moment as Since, by the clock that nobody can put forward
     };
@@ -355,6 +367,7 @@ namespace srup_app
         Outcome outcome = Outcome::NotConfirmed;
         VastError last; // the latest trouble on the way
         bool byTime = false; // Destroyed: for ten minutes the server never showed the machine, and it answered that it knows none to destroy
+        bool looked = false; // `last` is OtherKey: this key's machines were read whole, so another try with it tells nothing new
     };
 
     struct VastCheck
@@ -398,8 +411,16 @@ namespace srup_app
         // cleaning up, within seconds: the machine is returned with the error and stays in the journal.
         VastStarted Start(VastStart const& request, std::atomic<bool> const& cancel, std::atomic<bool> const* abandon = nullptr);
 
-        // Tries for `forMs` and at least once. Only `abandon` ends it earlier.
+        // Tries for `forMs` and at least once. Only `abandon` ends it earlier. For a rental of another key it looks once for its
+        // label, changes nothing if that is not shown, and returns OtherKey at once.
         VastDestroyed Destroy(VastRental const& rental, int64_t forMs, std::atomic<bool> const* abandon = nullptr);
+
+        // Whether it was rented with another key than this client's. Not known counts as no.
+        bool OtherKey(VastRental const& rental) const { return OtherKey(rental.m_entry); }
+
+        // The user says that the machine with this label is gone: closes its note. Only for a rental of another key, as the note
+        // says now, or `copy` when there is none; OpenRental for any other: that one is looked for and destroyed. Asks nothing.
+        VastError Forget(std::string const& label, VastRental const* copy = nullptr);
 
         // One look at a machine. "Gone" is one answer of the server, not a confirmation: that is Destroy's.
         VastCheck Check(VastRental const& rental, VastStop const& cancel);
@@ -426,6 +447,9 @@ namespace srup_app
         void SetId(VastEntry& entry, int64_t id);
         static void ForgetId(VastEntry& entry);
         void Disown(VastRental& rental);
+        bool OtherKey(VastEntry const& entry) const;
+        bool Adopt(VastEntry& entry) const;
+        bool ShownAfterAll(VastEntry& entry, VastError& error, VastStop const& stop);
         bool Closed(std::string const& label);
         VastError Refresh(VastRental& rental);
         bool Settled(VastEntry const& entry);

@@ -1,5 +1,4 @@
 #include "RemoteRun.h"
-#include "RunRecord.h"
 
 #include <algorithm>
 #include <atomic>
@@ -83,6 +82,7 @@ namespace srup_app
             case K::StartFailed: return RunError::StartFailed;
             case K::WrongMachine: return RunError::WrongMachine;
             case K::PriceChanged: return RunError::PriceChanged;
+            case K::OtherKey: return RunError::OtherKey;
             }
             return RunError::Internal;
         }
@@ -263,6 +263,7 @@ namespace srup_app
         case RunError::StartFailed: return "StartFailed";
         case RunError::WrongMachine: return "WrongMachine";
         case RunError::PriceChanged: return "PriceChanged";
+        case RunError::OtherKey: return "OtherKey";
         case RunError::HostKey: return "HostKey";
         case RunError::NoSshProgram: return "NoSshProgram";
         case RunError::SshRejected: return "SshRejected";
@@ -317,13 +318,14 @@ namespace srup_app
 
         struct Op
         {
-            enum class What { Key, Leftovers, Search, Destroy, Run };
+            enum class What { Key, Leftovers, Search, Destroy, Forget, Run };
             What what = What::Key;
             uint64_t number = 0;
             std::atomic<bool> cancel{false};
             std::shared_ptr<VastTransport> with{};
             VastNeeds needs{};
             VastLimits limits{};
+            std::string label{};
         };
 
         uint64_t Look(std::shared_ptr<Op> op)
@@ -357,6 +359,14 @@ namespace srup_app
                 it->request = number;
             }
             return number;
+        }
+
+        uint64_t Forget(std::string label)
+        {
+            auto op = std::make_shared<Op>();
+            op->what = Op::What::Forget, op->label = std::move(label);
+            Lock lock(*this);
+            return m_closing || m_run.active ? 0 : Enqueue(op);
         }
 
         bool DestroyAgain()
@@ -459,7 +469,7 @@ namespace srup_app
             return true;
         }
 
-        void Answer(RunTicket const& done, bool saved)
+        void Answer(RunTicket const& done, bool saved, std::optional<bool> onDisk = {})
         {
             Lock lock(*this);
             auto const it = m_run.pictures.find(done.picture);
@@ -467,6 +477,12 @@ namespace srup_app
             lock.trash.reserve(1);
             m_run.commands.push_back({it->second.session, true});
             ++(saved ? m_run.finished : m_run.failed);
+            if (m_marked && saved)
+            {
+                if (onDisk != true) m_mark.saved.reset();
+                else if (m_mark.saved) ++*m_mark.saved;
+                m_record.Mark(m_mark);
+            }
             m_run.answeredMs = m_clock.NowMs();
             lock.trash.push_back(m_run.pictures.extract(it));
         }
@@ -509,7 +525,7 @@ namespace srup_app
             if (!r.machines.empty())
             {
                 Machine const& m = r.machines.back();
-                s.offer = m.offer, s.machineId = m.id, s.label = m.label;
+                s.offer = m.offer, s.machineId = m.id, s.label = m.label, s.welcomed = m.connected;
                 s.seconds = static_cast<double>((m.goneMs ? m.goneMs : now) - r.machines.front().askedMs) / 1000;
             }
             s.cost = Cost(now), s.machines = static_cast<int>(r.machines.size());
@@ -643,6 +659,7 @@ namespace srup_app
             bool byList = false; // its ID is not to be trusted
             bool tried = false;  // for the whole time once, without a confirmation
             RunProblem last;
+            std::string otherKey; // `last` is OtherKey: the mark of the key that does not show it, once its machines were read whole
         };
 
         // Holds m_mutex. What is put into `trash` is freed, and the owner notified, after it is let go: both are the owner's code.
@@ -735,8 +752,11 @@ namespace srup_app
         {
             if (!m_recording)
             {
-                m_record.Begin(m_clock.UnixSeconds());
-                m_recording = true;
+                int64_t const now = m_clock.UnixSeconds();
+                m_record.Begin(now);
+                m_mark = {now, 0};
+                m_record.Mark(m_mark);
+                m_recording = m_marked = m_markTaken = true;
                 char const* const kind = m_host.test ? ": a TEST run, nothing is really rented" : ": a run on a rented machine";
                 Note([&] { return "SR Upscale " + m_host.version + kind; });
                 Note([&] {
@@ -960,6 +980,28 @@ namespace srup_app
             m_told.notify_all();
         }
 
+        // A run of an earlier start may have left its mark. Once, and only when this copy has the journal: before that it may be
+        // the mark of a run that is under way in another one. Before every use of the journal, and so before a run here makes its own.
+        void TakeMark() noexcept
+        {
+            try
+            {
+                if (m_markTaken || m_host.records.empty() || m_host.journal->Open()) return;
+                m_markTaken = true;
+                std::optional<OpenRun> const run = TakeOpenRun(m_host.records);
+                if (!run) return;
+                Insist([&] {
+                    RunEvent e;
+                    e.kind = Kind::Interrupted, e.interrupted = *run;
+                    Lock lock(*this);
+                    Push(std::move(e));
+                });
+            }
+            catch (...) // the journal's; its next user has the same trouble, and tells it
+            {
+            }
+        }
+
         void Do(Op* op) noexcept // nothing: the retry in the background
         {
             try
@@ -982,7 +1024,11 @@ namespace srup_app
         {
             RunEvent e;
             e.request = op.number;
-            e.kind = op.what == Op::What::Key ? Kind::KeyTested : op.what == Op::What::Search ? Kind::Quote : Kind::Leftovers;
+            e.kind = op.what == Op::What::Key      ? Kind::KeyTested
+                     : op.what == Op::What::Search ? Kind::Quote
+                     : op.what == Op::What::Forget ? Kind::Forgotten
+                                                   : Kind::Leftovers;
+            e.machine.label = op.label;
             {
                 Lock lock(*this);
                 SetPhase(RunPhase::Looking);
@@ -1004,8 +1050,14 @@ namespace srup_app
                         if (!error) error = client.Search(op.needs, op.limits, e.offers, op.cancel);
                         e.problem = Map(error);
                     }
+                    else if (op.what == Op::What::Forget)
+                    {
+                        TakeMark();
+                        e.problem = GiveUp(client, op.label, e.machine);
+                    }
                     else
                     {
+                        TakeMark();
                         e.leftovers = client.FindLeftovers(op.cancel);
                         e.problem = Map(e.leftovers.error);
                     }
@@ -1023,7 +1075,55 @@ namespace srup_app
 
         std::shared_ptr<VastTransport> Transport() { return m_host.transport ? m_host.transport() : nullptr; }
 
+        // Closes the note of a machine of another key, and lets go of it here. Only this thread changes the debts' rentals.
+        RunProblem GiveUp(VastClient& client, std::string const& label, RunMachine& told)
+        {
+            auto const mine = [&](Debt const& d) { return d.rental->Label() == label; };
+            std::optional<VastRental> copy;
+            {
+                std::lock_guard lock(m_mutex);
+                if (auto const it = std::find_if(m_debts.begin(), m_debts.end(), mine); it != m_debts.end()) copy = it->rental, told = Describe(*it);
+            }
+            if (VastError const e = client.Forget(label, copy ? &*copy : nullptr)) return Map(e);
+            if (!copy) return {};
+            Insist([&] {
+                Lock lock(*this);
+                auto const it = std::find_if(m_debts.begin(), m_debts.end(), mine);
+                if (it->request != 0) // a Destroy after this: it finds nothing, but has its event
+                {
+                    RunEvent e;
+                    e.kind = Kind::Destroyed, e.request = it->request, e.machine = told, e.problem = Problem(RunError::OtherKey);
+                    Push(std::move(e));
+                }
+                if (it->ofRun)
+                {
+                    if (!m_run.machines.empty()) m_run.machines.back().goneMs = m_clock.NowMs();
+                    m_run.open = false;
+                    Note([] { return "The machine is given up: the user says that it is gone, and vast.ai has not confirmed it"; }, true);
+                }
+                m_debts.erase(it);
+                Changed();
+            });
+            return {};
+        }
+
         // ---- destroying: the only way for every machine
+
+        // Whether a retry in the background would tell nothing new: the key is still one that does not show the machine. Then
+        // vast.ai is not asked, and nobody hears of it.
+        bool Useless(Debt const& d, std::shared_ptr<VastTransport>& own)
+        {
+            if (d.last.kind != RunError::OtherKey || d.otherKey.empty()) return false;
+            try
+            {
+                if (!own) own = Transport();
+                return own && own->KeyMark() == d.otherKey;
+            }
+            catch (...)
+            {
+                return false;
+            }
+        }
 
         // Tries the debts of the request (0: all) for `forMs` each. True: none of them is left.
         bool Settle(int64_t forMs, uint64_t request, std::atomic<bool> const& stop, VastTransport* with = nullptr)
@@ -1039,9 +1139,17 @@ namespace srup_app
                     auto const it = std::find_if(m_debts.begin(), m_debts.end(), mine);
                     if (it == m_debts.end()) break;
                     debt = *it;
-                    SetPhase(RunPhase::Destroying);
                 }
                 last = debt.number;
+                if (request == 0 && !with && Useless(debt, own))
+                {
+                    all = false;
+                    continue;
+                }
+                {
+                    Lock lock(*this);
+                    SetPhase(RunPhase::Destroying);
+                }
                 bool gone = false;
                 for (int64_t const begin = m_clock.NowMs();;)
                 {
@@ -1088,7 +1196,10 @@ namespace srup_app
         bool TryDestroy(VastTransport& transport, Debt& debt, int64_t forMs, std::atomic<bool> const& stop)
         {
             VastClient client(transport, m_clock, *m_host.journal);
-            if (debt.rental->Id() == 0 || debt.byList)
+            TakeMark();
+            debt.otherKey.clear();
+            // Not for one of another key, whose absence says nothing: Destroy looks for its label, and no more.
+            if ((debt.rental->Id() == 0 || debt.byList) && !client.OtherKey(*debt.rental))
             {
                 // Only by its label: another one of ours may be on the same physical machine, and a damaged entry has nothing else.
                 VastLeftovers const l = client.FindLeftovers(stop);
@@ -1098,12 +1209,17 @@ namespace srup_app
                 debt.last = l.error ? Map(l.error) : Problem(RunError::RentUnclear);
                 if (!found) return !l.error;
                 debt.rental = running != l.running.end() ? *running : *possible;
-                if (debt.rental->Id() == 0) return false; // the journal's rules say when there never was one: each look counts
+                if (debt.rental->Id() == 0 && !debt.rental->OtherKey()) return false; // the journal's rules say when there never was one: each look counts
                 debt.byList = false;
             }
             VastDestroyed const d = client.Destroy(*debt.rental, forMs, &stop);
-            debt.byList = d.outcome == VastDestroyed::Outcome::NotOurs;
             debt.last = Map(d.last);
+            if (d.last.kind == VastError::Kind::OtherKey)
+            {
+                if (d.looked) debt.otherKey = transport.KeyMark();
+                return false;
+            }
+            debt.byList = d.outcome == VastDestroyed::Outcome::NotOurs;
             return d.outcome == VastDestroyed::Outcome::Destroyed;
         }
 
@@ -1132,6 +1248,7 @@ namespace srup_app
                 SetPhase(RunPhase::Idle);
                 Push(std::move(e));
                 NoteEnd(end, confirmed);
+                if (std::exchange(m_marked, false)) m_record.Unmark();
                 m_run.active = m_run.connected = false;
             });
         }
@@ -1353,6 +1470,7 @@ namespace srup_app
             request.sshPublicKey = making.ssh.publicKey;
             if (auto const end = WantsToEnd()) return *end;
 
+            TakeMark();
             VastClient client(transport, m_clock, *m_host.journal);
             size_t const before = m_run.machines.size(); // only this thread and Start's change it
             std::atomic<bool> cancel{false};
@@ -1412,7 +1530,6 @@ namespace srup_app
                 Lock lock(*this);
                 SetPhase(RunPhase::Connecting);
                 m_run.commands.clear(); // of a session before
-                m_run.watchdog = RemoteMachine::Watchdog::Unknown; // of a machine before
                 m_run.computedMs = -1;
                 m_run.machines.back().connecting = true;
                 load = m_run.request.load;
@@ -1448,6 +1565,7 @@ namespace srup_app
                 m_run.machines.push_back(std::move(m));
                 m_run.rental = std::move(rental);
                 m_run.open = true;
+                m_run.watchdog = RemoteMachine::Watchdog::Unknown; // that of a machine before says nothing about this one
                 NoteRenting(e.offer);
                 SetPhase(RunPhase::Renting);
                 return;
@@ -1666,14 +1784,16 @@ namespace srup_app
             switch (event.kind)
             {
             case K::Connected:
-                if (event.machine.watchdog != m_run.watchdog &&
-                    (event.machine.watchdog == RemoteMachine::Watchdog::NoKey || event.machine.watchdog == RemoteMachine::Watchdog::Failing))
+                // The first time also when it is Unknown, which is what it was until now.
+                if ((!machine.connected || event.machine.watchdog != m_run.watchdog) && event.machine.watchdog != RemoteMachine::Watchdog::Ok)
                 {
-                    e.kind = Kind::Watchdog, e.watchdog = event.machine.watchdog;
+                    RemoteMachine::Watchdog const said = event.machine.watchdog;
+                    e.kind = Kind::Watchdog, e.watchdog = said;
                     Push(std::move(e));
-                    bool const noKey = event.machine.watchdog == RemoteMachine::Watchdog::NoKey;
                     Note([&] {
-                        return noKey ? "The machine cannot destroy itself: its watchdog has no key" : "The machine cannot destroy itself: its watchdog fails";
+                        return said == RemoteMachine::Watchdog::NoKey     ? "The machine cannot destroy itself: its watchdog has no key"
+                               : said == RemoteMachine::Watchdog::Failing ? "The machine cannot destroy itself: its watchdog fails"
+                                                                          : "The machine does not say whether it can destroy itself";
                     });
                 }
                 m_run.watchdog = event.machine.watchdog;
@@ -1809,6 +1929,9 @@ namespace srup_app
         int64_t m_done = 0, m_total = 0;
         RunRecord m_record;
         bool m_recording = false; // a file for `m_run` has begun
+        bool m_marked = false;    // and it has its mark, which goes when the run ends
+        OpenRun m_mark;           // what it says
+        bool m_markTaken = false; // that of an earlier start was looked for. The thread's, and Start's while that waits
 
         int64_t m_retryAt = 0; // Loop's
         bool m_lastTry = false;
@@ -1838,10 +1961,11 @@ namespace srup_app
     }
     uint64_t RemoteRun::Destroy(std::vector<VastRental> machines) { return m_impl->Destroy(machines); }
     bool RemoteRun::DestroyAgain() { return m_impl->DestroyAgain(); }
+    uint64_t RemoteRun::Forget(std::string label) { return m_impl->Forget(std::move(label)); }
     RunStart RemoteRun::Start(RunRequest&& request) { return m_impl->Start(request); }
     RunAdd RemoteRun::Add(RunPicture&& picture) { return m_impl->Add(picture); }
     bool RemoteRun::Cancel(uint64_t picture) { return m_impl->Cancel(picture); }
-    void RemoteRun::Saved(RunTicket done) { m_impl->Answer(done, true); }
+    void RemoteRun::Saved(RunTicket done, std::optional<bool> onDisk) { m_impl->Answer(done, true, onDisk); }
     void RemoteRun::SaveFailed(RunTicket done) { m_impl->Answer(done, false); }
     void RemoteRun::Stop(bool atOnce) { m_impl->Stop(atOnce); }
     RunState RemoteRun::State() const { return m_impl->State(); }

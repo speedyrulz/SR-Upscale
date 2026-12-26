@@ -39,11 +39,11 @@ namespace
             std::sort(names.begin(), names.end());
             return names;
         }
-        void Put(char const* name) const
+        void Put(char const* name, std::string const& text = "x") const
         {
             std::error_code ec;
             fs::create_directories(path, ec);
-            std::ofstream(path / name) << "x";
+            std::ofstream(path / name, std::ios::binary) << text;
         }
     };
 
@@ -285,6 +285,58 @@ TEST(record_without_a_folder)
     record.Begin(kTime);
     for (int i = 0; i < 1000; ++i) record.Write(kTime, "x");
     CHECK(record.Wait(10000) && folder.Names().size() == 1);
+}
+
+TEST(record_mark_of_a_run)
+{
+    TempFolder folder;
+    CHECK(!TakeOpenRun({}) && !TakeOpenRun(folder.path) && !fs::exists(folder.path));
+    fs::path const mark = folder.path / "open-run.json";
+    RunRecord record(folder.path);
+    record.Mark({kTime, 0}); // no run
+    CHECK(record.Wait(10000) && !fs::exists(folder.path));
+    record.Begin(kTime);
+    record.Mark({kTime, 0});
+    record.Write(kTime, "one");
+    CHECK(record.Wait(10000) && Read(mark) == "{\"time\": 1798230114, \"saved\": 0}\n");
+    record.Write(kTime, "two");
+    for (int i = 1; i <= 12; ++i) record.Mark({kTime, i});
+    record.Write(kTime, "three");
+    CHECK(record.Wait(10000) && Read(mark) == "{\"time\": 1798230114, \"saved\": 12}\n");
+    record.Mark({kTime, {}});
+    CHECK(record.Wait(10000) && Read(mark) == "{\"time\": 1798230114}\n");
+    record.Unmark();
+    CHECK(record.Wait(10000) && !fs::exists(mark));
+    record.Unmark(); // it is gone already
+    record.Mark({kTime, 3});
+    CHECK(record.Wait(10000));
+    std::vector<std::string> const names = folder.Names();
+    CHECK(names.size() == 2 && Read(folder.path / names[1]).ends_with("one\n2026-12-25 20:21:54  two\n2026-12-25 20:21:54  three\n"));
+    std::optional<OpenRun> const run = TakeOpenRun(folder.path);
+    CHECK(run && run->since == kTime && run->saved == 3 && !fs::exists(mark) && !TakeOpenRun(folder.path));
+}
+
+TEST(record_mark_that_is_damaged)
+{
+    TempFolder folder;
+    auto const take = [&](std::string const& text) {
+        folder.Put("open-run.json", text);
+        std::optional<OpenRun> const run = TakeOpenRun(folder.path);
+        CHECK(run && folder.Names().empty()); // a run was cut off all the same, and it is told once
+        return run.value_or(OpenRun{-1, -1});
+    };
+    for (std::string const& bad : std::vector<std::string>{"", "{\"time\": 179", "[]", "5", "null", "{}", "{\"saved\": 3}", "{\"time\": \"x\", \"saved\": 3}", "{\"time\": -5, \"saved\": 3}",
+                                                           "{\"time\": 0, \"saved\": 3}", "{\"time\": 1e300, \"saved\": 3}", "{\"time\": 1.5}", std::string(100000, '['), std::string(50, '\0')})
+    {
+        OpenRun const run = take(bad);
+        CHECK(run.since == 0 && !run.saved);
+    }
+    for (char const* some : {"{\"time\": 1798230114}", "{\"time\": 1798230114, \"saved\": -1}", "{\"time\": 1798230114, \"saved\": \"2\"}", "{\"time\": 1798230114, \"saved\": 1e99}"})
+    {
+        OpenRun const run = take(some);
+        CHECK(run.since == kTime && !run.saved);
+    }
+    CHECK(take("{\"time\": 1798230114, \"saved\": 7, \"more\": {}}").saved == 7);
 }
 
 TEST(record_from_several_threads)

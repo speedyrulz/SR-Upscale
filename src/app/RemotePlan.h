@@ -95,6 +95,8 @@ namespace srup_app
     std::wstring_view ErrorTextId(RunError e); // empty for None
 
     enum class RemoteLine { Preparing, Renting, Starting, Connecting, Downloading, Loading, Working, Fetching, Destroying };
+    // A machine is there that cannot destroy itself, or, once it was connected, has not said whether it can (`watchdog` is Unknown:
+    // that has a text of its own). It stays so when the connection is lost.
     bool CannotDestroyItself(RunState const& s);
     RemoteLine LineOf(RunState const& s);
     double ProgressOf(RunState const& s, int64_t tilesDone, int64_t tilesAll); // 0..1; negative: not known
@@ -126,8 +128,14 @@ namespace srup_app
 
     // ---- machines left -------------------------------------------------------------------------------------------
 
-    // Search for leftovers again without being asked, after a while.
+    // NoKey, KeyRejected and OtherKey: trying again is of no use until there is another key.
+    bool OnlyAnotherKeyHelps(RunError e);
+    // Search for leftovers again without being asked, after a while. Not for those of another key alone.
     bool LookAgain(RunError problem, VastLeftovers const& last);
+    // Whether the last search has found a machine, running or possible, that a line of the bar tells of: one that is not in
+    // State().unsettled, which has its own. `run`: the window's run is not over; then they are of before it. `noted`: a rental is
+    // noted on the disk; then a search that failed, for want of a key too, has a line as well.
+    bool LeftoverShown(RunState const& s, bool run, RunError problem, VastLeftovers const& last, bool noted);
     // The PC must not sleep: a machine is being destroyed, or tried again.
     bool KeepAwake(RunState const& s);
 
@@ -144,10 +152,12 @@ namespace srup_app
         bool unsettled = false, destroying = false;
         bool unsaved = false; // rented results are only in memory
         bool late = false;    // the window has waited for 30 s
+        bool left = false;    // LeftoverShown
     };
-    CloseFacts FactsOf(RunState const& s, bool writing, bool unsaved, bool late);
+    CloseFacts FactsOf(RunState const& s, bool writing, bool unsaved, bool late, bool left = false);
 
-    enum class CloseStep { Close, AskStop, AskGiveUp, AskUnsaved, Wait, Shutdown };
+    // AskLeft: a machine of an earlier start may still be running and cost money. It is answered as AskGiveUp is.
+    enum class CloseStep { Close, AskStop, AskGiveUp, AskLeft, AskUnsaved, Wait, Shutdown };
 
     // What to do when the window is to close. An answer to a question that no longer counts gives Wait.
     class RemoteClose
@@ -155,16 +165,16 @@ namespace srup_app
     public:
         CloseStep Requested(CloseFacts const& f); // the X, Alt+F4
         void Agreed();                            // Yes to AskStop
-        CloseStep GiveUp(CloseFacts const& f);    // Yes to AskGiveUp; results in memory are still asked for
+        CloseStep GiveUp(CloseFacts const& f);    // Yes to AskGiveUp or AskLeft; results in memory are still asked for
         CloseStep LoseUnsaved();                  // Yes to AskUnsaved
-        void Stay();                              // No to any of the three
+        void Stay();                              // No to any of the four
         CloseStep Changed(CloseFacts const& f);   // after every event, write and tick; never AskStop
         void ShutDown();                          // RemoteRun::Shutdown has returned
         bool Closing() const;
 
     private:
         enum class State { Open, Stopping, Trying, Leaving, ShuttingDown, Done };
-        CloseStep GiveUpMachine();
+        CloseStep GiveUpMachine(CloseStep question);
         CloseStep AskForUnsaved();
         CloseStep Shut();
         State m_state = State::Open;

@@ -72,6 +72,22 @@ namespace
     }
     bool Holds(std::vector<uint64_t> const& ids, uint64_t id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); }
 
+    char const kKeyA[] = "aaaaaaaaaaaaaaaa", kKeyB[] = "bbbbbbbbbbbbbbbb";
+    bool Same(VastEntry const& a, VastEntry const& b)
+    {
+        return a.label == b.label && a.offer == b.offer && a.machine == b.machine && a.perHour == b.perHour && a.time == b.time && a.id == b.id &&
+               a.idTime == b.idTime && a.seen == b.seen && a.deleted == b.deleted && a.looks == b.looks && a.missingSince == b.missingSince &&
+               a.tried == b.tried && a.foreign == b.foreign && a.unreadable == b.unreadable && a.key == b.key;
+    }
+    // Another account's key: it shows its own machines and none of ours.
+    struct Stranger
+    {
+        FakeVast vast;
+        MemoryJournal journal;
+        VastClient client;
+        explicit Stranger(Bench& b) : vast(b.clock), journal(b.stored), client(vast, b.clock, journal) { vast.mark = kKeyB; }
+    };
+
     struct TempFolder
     {
         fs::path path = fs::temp_directory_path() / ("srup_vast_test_" + std::to_string(std::random_device{}()));
@@ -1337,6 +1353,188 @@ TEST(vast_unreadable_entry_is_kept)
     b.vast.machines[1000] = {label, false, 100, 0.1};
     VastLeftovers const l = client.FindLeftovers(b.cancel);
     CHECK(l.running.size() == 1 && l.running[0].Id() == 1000 && !l.error && b.stored[label].id == 1000);
+}
+
+TEST(vast_note_names_its_key)
+{
+    Bench b;
+    b.vast.mark = kKeyA;
+    VastStarted const s = b.Go();
+    CHECK(s.rental && !s.error && b.stored.size() == 1 && b.stored.begin()->second.key == kKeyA && !b.client.OtherKey(*s.rental));
+    Bench c; // a transport that does not tell
+    CHECK(c.Go().rental && c.stored.size() == 1 && c.stored.begin()->second.key.empty());
+    // One that turns up without a note.
+    Bench d;
+    d.vast.mark = kKeyA;
+    std::string const label = d.journal.NewLabel();
+    d.vast.machines[1000] = {label, false, 100, 0.1};
+    CHECK(d.client.FindLeftovers(d.cancel).running.size() == 1 && d.stored[label].key == kKeyA);
+}
+
+// The absence of a machine from another account says nothing, however long and however it was left.
+TEST(vast_machine_of_another_key_is_kept)
+{
+    Bench b;
+    b.vast.mark = kKeyA;
+    int64_t const now = b.clock.UnixSeconds();
+    std::vector<VastEntry> notes;
+    for (int i = 0; i < 6; ++i)
+    {
+        VastEntry e{b.journal.NewLabel(), 10, 100 + i, 0.1, now - 90000, 1000 + i, now - 90000};
+        e.key = kKeyA;
+        if (i == 0) e.seen = true;                             // it ran
+        if (i == 1) e.deleted = true, e.looks = 1;             // one look before it would be gone
+        if (i == 2) e.tried = true;                            // DELETE did not know it, and its time is over
+        if (i == 3) e.id = e.idTime = 0, e.looks = 3, e.missingSince = now - 90000; // the renting was unclear
+        if (i == 4) e.id = e.idTime = 0, e.foreign = true;
+        if (i == 5) e.seen = true, e.deleted = true, e.looks = 1;
+        notes.push_back(e);
+        b.stored[e.label] = e;
+        if (i != 3 && i != 4) b.vast.machines[e.id] = {e.label, false, e.machine, 0.1};
+    }
+    auto const untouched = [&] {
+        return b.stored.size() == notes.size() && std::all_of(notes.begin(), notes.end(), [&](VastEntry const& e) { return Same(b.stored[e.label], e); });
+    };
+    for (int start = 0; start < 3; ++start) // each time the application anew
+    {
+        Stranger other(b);
+        std::string const own = other.journal.NewLabel(); // and something of that account's own
+        other.vast.machines[2000] = {own, false, 300, 0.2};
+        for (int i = 0; i < 40; ++i)
+        {
+            VastLeftovers const l = other.client.FindLeftovers(b.cancel);
+            CHECK(!l.error && l.elsewhere.empty() && l.running.size() == 1 && l.running[0].Label() == own && !l.running[0].OtherKey());
+            CHECK(l.possible.size() == notes.size() && std::all_of(l.possible.begin(), l.possible.end(), [](VastRental const& r) { return r.OtherKey(); }));
+            b.stored.erase(own);
+            CHECK(untouched());
+            for (VastRental const& r : l.possible)
+            {
+                if (i % 10) break;
+                int64_t const ms = b.clock.ms;
+                VastDestroyed const d = other.client.Destroy(r, 600000);
+                CHECK(d.outcome == Outcome::NotConfirmed && d.last.kind == Kind::OtherKey && d.looked && b.clock.ms - ms < 5000);
+                VastRental asked = r;
+                VastCheck const c = other.client.Check(asked, b.cancel);
+                CHECK(c.state != VastCheck::State::Gone && c.error);
+            }
+            CHECK(untouched());
+            b.clock.ms += 120000;
+        }
+        CHECK(other.vast.Count("DELETE") == 0 && other.client.Start(b.start, b.cancel).error.kind == Kind::OpenRental && other.vast.Count("PUT") == 0);
+    }
+    // The key is back: everything goes on.
+    VastLeftovers const l = b.client.FindLeftovers(b.cancel);
+    CHECK(!l.error && l.running.size() == 4 && !l.running[0].OtherKey());
+    for (VastRental const& r : l.running) CHECK(b.client.Destroy(r, 60000).outcome == Outcome::Destroyed);
+    CHECK(b.vast.Ours() == 0 && b.vast.foreignDeletes == 0);
+}
+
+// Another key of the same account: the machine is shown under its label, and is ours to destroy.
+TEST(vast_other_key_that_shows_the_machine)
+{
+    for (int way = 0; way < 5; ++way)
+    {
+        Bench b;
+        b.vast.mark = kKeyA;
+        VastStarted const s = b.Go();
+        VastEntry const before = b.stored.begin()->second;
+        b.vast.mark = kKeyB;
+        CHECK(b.client.OtherKey(*s.rental));
+        if (way == 4) // shown, but without a label: that may be another account's
+        {
+            b.vast.machines[1000].labelNull = true;
+            VastLeftovers const l = b.client.FindLeftovers(b.cancel);
+            CHECK(l.running.empty() && l.possible.size() == 1 && l.possible[0].OtherKey() && Same(b.stored.begin()->second, before));
+            CHECK(b.client.Destroy(*s.rental, 60000).last.kind == Kind::OtherKey && b.vast.Count("DELETE") == 0 && Same(b.stored.begin()->second, before));
+            continue;
+        }
+        bool broken = way == 3;
+        b.vast.fault = [&](std::string const&, std::string const& path) {
+            if (broken) return Fault::ErrorBefore; // nothing can be read
+            // The list cannot at first, the machine can.
+            return way == 2 && path.starts_with("/api/v1/") && b.stored.begin()->second.key == kKeyA ? Fault::ErrorBefore : Fault::None;
+        };
+        if (way == 0) CHECK(b.client.FindLeftovers(b.cancel).running.size() == 1 && b.stored.begin()->second.key == kKeyB);
+        if (way == 3)
+        {
+            VastDestroyed const d = b.client.Destroy(*s.rental, 60000);
+            CHECK(d.outcome == Outcome::NotConfirmed && d.last.kind == Kind::OtherKey && !d.looked && b.vast.Count("DELETE") == 0 && Same(b.stored.begin()->second, before));
+            broken = false;
+        }
+        VastDestroyed const d = b.client.Destroy(*s.rental, 60000);
+        CHECK(d.outcome == Outcome::Destroyed && b.vast.Ours() == 0 && b.stored.empty() && b.Accounted());
+    }
+}
+
+// Of an older version: nothing is known about its key, and it is as it always was. Its absence gives it no key either.
+TEST(vast_note_without_a_key)
+{
+    Bench b;
+    std::string const label = b.journal.NewLabel();
+    b.stored[label] = {label, 10, 100, 0.1, b.clock.UnixSeconds() - 9000, 1000, b.clock.UnixSeconds() - 9000, false, true};
+    Stranger other(b);
+    VastLeftovers const l = other.client.FindLeftovers(b.cancel);
+    CHECK(l.possible.size() == 1 && !l.possible[0].OtherKey() && b.stored.size() == 1 && b.stored[label].key.empty() && b.stored[label].looks == 1);
+    CHECK(other.client.Forget(label).kind == Kind::OpenRental && b.stored.size() == 1);
+    CHECK(other.client.FindLeftovers(b.cancel).possible.empty() && b.stored.empty());
+    // Shown, it has one from then on.
+    b.stored[label] = {label, 10, 100, 0.1, b.clock.UnixSeconds(), 1000, b.clock.UnixSeconds(), true};
+    b.vast.machines[1000] = {label, false, 100, 0.1};
+    b.vast.mark = kKeyA;
+    CHECK(b.client.FindLeftovers(b.cancel).running.size() == 1 && b.stored[label].key == kKeyA);
+}
+
+TEST(vast_forget)
+{
+    Bench b;
+    b.vast.mark = kKeyA;
+    VastStarted const s = b.Go();
+    std::string const label = s.rental->Label();
+    CHECK(b.client.Forget(label).kind == Kind::OpenRental && b.client.Forget(label, &*s.rental).kind == Kind::OpenRental && b.stored.size() == 1);
+    b.vast.mark.clear(); // it cannot be told
+    CHECK(b.client.Forget(label).kind == Kind::OpenRental && b.stored.size() == 1);
+    b.vast.mark = kKeyA;
+    Stranger other(b);
+    b.stored[label].unreadable = true;
+    CHECK(other.client.Forget(label).kind == Kind::Journal && b.stored.size() == 1);
+    b.stored[label].unreadable = false;
+    // What the note says counts, not what a copy from before says.
+    b.stored[label].key = kKeyB;
+    CHECK(other.client.Forget(label, &*s.rental).kind == Kind::OpenRental && b.stored.size() == 1);
+    b.stored[label].key = kKeyA;
+    CHECK(!other.client.Forget(label) && b.stored.empty());
+    CHECK(other.vast.calls.empty()); // vast.ai has no say in it
+    CHECK(!other.client.Forget(label) && !other.client.Forget(label, &*s.rental)); // it is gone already
+    CHECK(b.client.Forget(label, &*s.rental).kind == Kind::OpenRental);
+    CHECK(other.client.Start(b.start, b.cancel).error.kind != Kind::OpenRental);
+    // It was not gone: with its own key it is found all the same, by the label.
+    b.stored.clear();
+    CHECK(b.client.FindLeftovers(b.cancel).running.size() == 1 && b.stored.size() == 1 && b.Accounted());
+}
+
+TEST(vast_journal_keeps_the_key)
+{
+    TempFolder t;
+    std::string label;
+    std::vector<VastEntry> e;
+    {
+        VastJournal j(t.path);
+        CHECK(!j.Open());
+        label = j.NewLabel();
+        VastEntry note{label, 1, 2, 0.123, 1800000000, 77, 1800000009, true, true, 4, 5, true, true};
+        CHECK(j.Save(note) && j.Entries(e) && e.size() == 1 && Same(e[0], note));
+        note.key = kKeyA;
+        CHECK(j.Save(note) && j.Entries(e) && e.size() == 1 && Same(e[0], note));
+    }
+    // As the version before wrote it, and with something that no version writes.
+    std::string const old = "{\"label\": \"" + label + "\", \"offer\": 1, \"machine\": 2, \"price\": 0.123, \"time\": 1800000000, \"instance\": 77, \"instance_time\": 1800000009, "
+                            "\"seen\": 1, \"deleted\": 0, \"looks\": 4, \"missing_since\": 5, \"tried\": 1, \"foreign\": 0";
+    VastJournal j(t.path);
+    CHECK(!j.Open());
+    t.Write((label + ".json").c_str(), old + "}\n");
+    CHECK(j.Entries(e) && e.size() == 1 && Same(e[0], {label, 1, 2, 0.123, 1800000000, 77, 1800000009, true, false, 4, 5, true, false}) && j.Damaged().empty());
+    t.Write((label + ".json").c_str(), old + ", \"key\": 5}\n");
+    CHECK(j.Entries(e) && e.size() == 1 && e[0].id == 77 && e[0].key == "?" && j.Damaged().empty());
 }
 
 TEST(vast_start_tells_what_it_does)

@@ -18,6 +18,7 @@
 #include <system_error>
 #include <thread>
 
+#include "../../src/app/RemotePlan.h"
 #include "../../src/app/RemoteRun.h"
 #include "../../src/worker/tests/remote_common.h"
 #include "../../src/worker/wire_frame.h"
@@ -434,6 +435,8 @@ namespace
         std::mutex m; // of all that follows
         vast_fake::FakeClock fake;
         vast_fake::FakeVast vast{fake};
+        vast_fake::FakeVast stranger{fake}; // another account
+        bool strangersKey = false;          // the key is that one's
         std::map<std::string, VastEntry> stored;
         std::vector<Rental> rentals;
         std::function<void(Worker&, int nth)> onRent;
@@ -463,9 +466,14 @@ namespace
             if (offline) return {VastReply::State::NotSent, 0, {}, "no route"};
             if (secret && path.find("/users/") != std::string::npos) return {VastReply::State::Answered, 403, R"({"success":false,"error":"forbidden"})", {}};
             if (path.find("/users/") != std::string::npos) return {VastReply::State::Answered, 200, "{\"credit\":" + std::to_string(credit) + "}", {}};
-            VastReply r = vast.Call(method, path, body, stop);
+            VastReply r = (strangersKey ? stranger : vast).Call(method, path, body, stop);
             Note();
             return r;
+        }
+        std::string Mark()
+        {
+            std::lock_guard lock(m);
+            return (strangersKey ? stranger : vast).mark;
         }
         void Note() // m held
         {
@@ -531,12 +539,20 @@ namespace
         {
             return world.Call(method, path, body, stop);
         }
+        std::string KeyMark() const override { return world.Mark(); }
         World& world;
     };
 
     struct Journal : vast_fake::MemoryJournal
     {
         explicit Journal(World& w) : MemoryJournal(w.stored), world(w) {}
+        VastError Open() override
+        {
+            VastError e;
+            if (inUse) e.kind = VastError::Kind::InUse;
+            return e;
+        }
+        std::atomic<bool> inUse{false}; // by another copy of the application
         bool Entries(std::vector<VastEntry>& out) override
         {
             std::lock_guard lock(world.m);
@@ -587,7 +603,7 @@ namespace
         std::map<uint64_t, std::vector<Kind>> last; // the last events of each picture: there must be one
         std::map<uint64_t, RunProblem> problems;
         std::map<Kind, int> seen;
-        std::vector<RunEvent> others, ended;
+        std::vector<RunEvent> others, ended, interrupted;
         int wrong = 0;
         std::function<void(uint64_t)> save = [this](uint64_t id) { Saved(id); };
 
@@ -631,6 +647,7 @@ namespace
             else if (e.kind == Kind::Ended) ended.push_back(std::move(e));
             else if (e.kind >= Kind::KeyTested && e.kind <= Kind::Destroyed) others.push_back(std::move(e));
             else if (e.kind == Kind::Watchdog) others.push_back(std::move(e));
+            else if (e.kind == Kind::Interrupted) interrupted.push_back(std::move(e));
             return true;
         }
         template <typename F>
@@ -1236,8 +1253,21 @@ namespace
         {
             std::vector<fs::path> files;
             std::error_code ec;
-            for (fs::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) files.push_back(it->path());
+            for (fs::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec))
+                if (it->path() != Mark()) files.push_back(it->path());
             return files;
+        }
+        fs::path Mark() const { return path / "open-run.json"; } // beside them, while a run is under way
+        std::string MarkText() const
+        {
+            std::ifstream in(Mark(), std::ios::binary);
+            return {std::istreambuf_iterator<char>(in), {}};
+        }
+        void PutMark(std::string const& text) const
+        {
+            std::error_code ec;
+            fs::create_directories(path, ec);
+            std::ofstream(Mark(), std::ios::binary) << text;
         }
         std::string Text() const // of the only one
         {
@@ -1670,6 +1700,366 @@ TEST(run_watchdog_of_each_machine)
     Owner o(w);
     CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish() && o.Sound() && w.Rented() == 2);
     CHECK(o.others.size() == 2 && o.others[0].kind == Kind::Watchdog && o.others[1].kind == Kind::Watchdog);
+}
+
+// One that says nothing cannot be relied on. It is no news before there was a connection.
+TEST(run_watchdog_that_says_nothing)
+{
+    World w(100);
+    Records records;
+    w.onRent = [](Worker& x, int n) {
+        x.watchdog = "";
+        if (n == 1) x.loadError = "download";
+        if (n == 2) x.failure = Failure::NotReady;
+    };
+    {
+        Owner o(w, records.In(Host(w)));
+        CHECK(o.run.Start(o.Request(2)) == RunStart::Ok);
+        CHECK(o.Until([&] { return o.others.size() == 1 || !o.ended.empty(); }) && o.others.size() == 1 && o.others[0].kind == Kind::Watchdog);
+        // The second machine has said nothing yet, and what the first one did not say is not its fault. The first one's trouble is a
+        // detail too, for as long as it is destroyed.
+        RunState s;
+        CHECK(o.Until([&] {
+            s = o.run.State();
+            return (w.Rented() == 2 && s.machines == 2 && s.phase == RunPhase::Connecting && !s.detail.empty()) || !o.ended.empty();
+        }) && o.ended.empty());
+        CHECK(s.rented && !s.connected && !s.welcomed && !CannotDestroyItself(s) && o.others.size() == 1);
+        auto const worker = w.Last();
+        {
+            std::lock_guard lock(worker->m);
+            worker->holdWork = true, worker->failure = Failure::None;
+        }
+        CHECK(o.UntilPhase(RunPhase::Working) && o.others.size() == 2 && o.others[1].watchdog == RemoteMachine::Watchdog::Unknown);
+        s = o.run.State();
+        CHECK(s.connected && s.welcomed && s.watchdog == RemoteMachine::Watchdog::Unknown && CannotDestroyItself(s));
+        {
+            std::lock_guard lock(worker->m);
+            worker->cut = true;
+            worker->Drop();
+        }
+        CHECK(o.Until([&] { return !o.run.State().connected; }));
+        s = o.run.State();
+        CHECK(s.rented && s.welcomed && CannotDestroyItself(s)); // now it matters
+        {
+            std::lock_guard lock(worker->m);
+            worker->cut = false, worker->holdWork = false;
+            worker->cv.notify_all();
+        }
+        CHECK(o.Finish() && o.Sound() && o.Count(Kind::Done) == 2 && o.others.size() == 2); // the same is not said twice
+        CHECK(!CannotDestroyItself(o.run.State()));
+    }
+    std::string const text = records.Text();
+    char const said[] = "The machine does not say whether it can destroy itself\n";
+    CHECK(InOrder(text, {"Asking for vast.ai machine 100", said, "Asking for vast.ai machine 101", said}));
+    CHECK(text.find(said, text.find(said, text.find(said) + 1) + 1) == std::string::npos);
+}
+
+namespace
+{
+    // A machine of an earlier start that was rented with the key "a", while the key now is another account's.
+    void OtherKeysMachine(World& w)
+    {
+        std::lock_guard lock(w.m);
+        std::string const label = "srup-0123456789abcdef-0000000000000001";
+        w.vast.mark = "a", w.stranger.mark = "b", w.strangersKey = true;
+        w.stranger.asks = w.vast.asks;
+        w.vast.machines[700] = {label, false, 55, 0.1};
+        VastEntry e{label, 5, 55, 0.1, 1, 700, 1, true};
+        e.key = "a";
+        w.stored[label] = e;
+    }
+    RunEvent Answer(Owner& o, uint64_t request)
+    {
+        RunEvent e;
+        CHECK(request != 0 && o.Until([&] { return !o.others.empty(); }) && o.others[0].request == request);
+        if (!o.others.empty()) e = std::move(o.others[0]);
+        o.others.clear();
+        return e;
+    }
+}
+
+TEST(run_machine_of_another_key)
+{
+    World w(2000);
+    OtherKeysMachine(w);
+    Owner o(w);
+    RunEvent const left = Answer(o, o.run.FindLeftovers());
+    CHECK(!left.problem && left.leftovers.running.empty() && left.leftovers.possible.size() == 1 && left.leftovers.possible[0].OtherKey());
+    CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish() && o.End() == RunError::OpenRental);
+    RunEvent const kept = Answer(o, o.run.Destroy(left.leftovers.possible));
+    CHECK(kept.kind == Kind::Destroyed && kept.problem.kind == RunError::OtherKey);
+    CHECK(o.Until([&] { return o.run.State().phase == RunPhase::Idle; }));
+    RunState s = o.run.State();
+    CHECK(s.unsettled.size() == 1 && s.unsettled[0].last.kind == RunError::OtherKey && !KeepAwake(s) && !LookAgain(kept.problem.kind, {}));
+    // More than an hour: vast.ai is not asked, and the window hears nothing.
+    while (o.Step(0)) {}
+    int const calls = w.calls;
+    size_t events = 0;
+    for (int64_t const end = w.clock.NowMs() + 4000000; w.clock.NowMs() < end;)
+    {
+        events += o.Step(1);
+        CHECK(o.run.State().phase == RunPhase::Idle);
+    }
+    CHECK(w.calls == calls && events == 0 && w.Stored().size() == 1 && w.stranger.Count("DELETE") == 0);
+    // Asked for, it is looked for again.
+    CHECK(o.run.DestroyAgain() && o.Until([&] { return !o.others.empty(); }) && o.others[0].problem.kind == RunError::OtherKey && w.calls > calls);
+    o.others.clear();
+    // The key that rented it is back: nobody has to ask.
+    {
+        std::lock_guard lock(w.m);
+        w.strangersKey = false;
+    }
+    CHECK(o.Until([&] { return o.run.State().unsettled.empty(); }) && w.Running() == 0 && w.Stored().empty());
+    CHECK(o.Until([&] { return !o.others.empty(); }) && o.others[0].kind == Kind::Destroyed && !o.others[0].problem);
+}
+
+// While vast.ai cannot be reached it is not known whether the key shows the machine: that is found out later.
+TEST(run_other_key_that_could_not_look)
+{
+    World w(2000);
+    OtherKeysMachine(w);
+    Owner o(w);
+    std::vector<VastRental> const found = Answer(o, o.run.FindLeftovers()).leftovers.possible;
+    {
+        std::lock_guard lock(w.m);
+        w.offline = true;
+    }
+    CHECK(Answer(o, o.run.Destroy(found)).problem.kind == RunError::OtherKey);
+    int const calls = w.calls;
+    CHECK(o.Until([&] { return w.calls > calls + 3; }));
+    {
+        std::lock_guard lock(w.m);
+        w.offline = false;
+        w.stranger.machines[700] = w.vast.machines[700]; // the same account after all
+        w.vast.machines.erase(700);
+    }
+    CHECK(o.Until([&] { return o.run.State().unsettled.empty(); }) && w.Stored().empty());
+    std::lock_guard lock(w.m);
+    CHECK(w.stranger.Ours() == 0 && w.stranger.Count("DELETE") == 1 && w.stranger.foreignDeletes == 0);
+}
+
+TEST(run_forget)
+{
+    World w(2000);
+    OtherKeysMachine(w);
+    std::string const label = w.stored.begin()->first;
+    std::atomic<bool> key{true};
+    RunHost h = Host(w);
+    h.transport = [&]() -> std::unique_ptr<VastTransport> { return key ? std::make_unique<Transport>(w) : nullptr; };
+    Owner o(w, h);
+    std::vector<VastRental> const found = Answer(o, o.run.FindLeftovers()).leftovers.possible;
+    CHECK(Answer(o, o.run.Destroy(found)).problem.kind == RunError::OtherKey && o.run.State().unsettled.size() == 1);
+    int const calls = w.calls;
+    // Without a key, and with the one that can tell: nothing is forgotten.
+    key = false;
+    RunEvent e = Answer(o, o.run.Forget(label));
+    CHECK(e.kind == Kind::Forgotten && e.problem.kind == RunError::NoKey && e.machine.label == label && w.Stored().size() == 1 && o.run.State().unsettled.size() == 1);
+    key = true;
+    {
+        std::lock_guard lock(w.m);
+        w.stranger.mark = "a";
+    }
+    e = Answer(o, o.run.Forget(label));
+    CHECK(e.problem.kind == RunError::OpenRental && w.Stored().size() == 1 && o.run.State().unsettled.size() == 1);
+    {
+        std::lock_guard lock(w.m);
+        w.stranger.mark = "b";
+    }
+    // Nothing else goes with it, and a Destroy that waits behind it has its event.
+    uint64_t const forget = o.run.Forget(label);
+    e = Answer(o, forget);
+    CHECK(!e.problem && e.machine.label == label && e.machine.machine == 55 && w.Stored().empty() && o.run.State().unsettled.empty());
+    CHECK(w.stranger.Count("DELETE") == 0 && w.Running() == 1);
+    CHECK(w.calls >= calls);
+    CHECK(!Answer(o, o.run.Forget(label)).problem); // twice
+    // Now there may be a run, and none is given up during it.
+    CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.run.Forget(label) == 0 && o.Finish() && o.End() != RunError::OpenRental);
+}
+
+// Without a debt: only a note, which the window knows from a search.
+TEST(run_forget_a_note)
+{
+    World w;
+    OtherKeysMachine(w);
+    std::string const label = w.stored.begin()->first;
+    Owner o(w);
+    CHECK(!Answer(o, o.run.Forget(label)).problem && w.Stored().empty() && w.calls == 0);
+    CHECK(o.run.State().unsettled.empty() && Answer(o, o.run.FindLeftovers()).leftovers.possible.empty());
+}
+
+TEST(run_forget_and_destroy)
+{
+    World w;
+    OtherKeysMachine(w);
+    std::string const label = w.stored.begin()->first;
+    Owner o(w);
+    std::vector<VastRental> const found = Answer(o, o.run.FindLeftovers()).leftovers.possible;
+    CHECK(Answer(o, o.run.Destroy(found)).problem.kind == RunError::OtherKey);
+    w.hang = true;
+    int const calls = w.calls;
+    CHECK(o.run.TestKey() != 0 && o.Until([&] { return w.calls > calls; }));
+    uint64_t const forget = o.run.Forget(label), destroy = o.run.Destroy(found);
+    w.hang = false;
+    CHECK(o.Until([&] { return o.others.size() == 3; }) && o.others[0].kind == Kind::KeyTested);
+    CHECK(o.others[1].request == destroy && o.others[1].problem.kind == RunError::OtherKey && o.others[2].request == forget && !o.others[2].problem);
+    CHECK(o.Until([&] { return o.run.State().phase == RunPhase::Idle; }) && o.run.State().unsettled.empty() && w.Stored().empty());
+}
+
+// The machine of a run whose key was exchanged before it was gone.
+TEST(run_machine_whose_key_was_exchanged)
+{
+    World w(1000);
+    w.vast.mark = "a", w.stranger.mark = "b";
+    std::atomic<bool> broken{true};
+    w.vast.fault = [&](std::string const& method, std::string const&) { return broken && method == "DELETE" ? Fault::ErrorBefore : Fault::None; };
+    Records records;
+    {
+        Owner o(w, records.In(Host(w)));
+        CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish() && !o.ended[0].confirmed);
+        {
+            std::lock_guard lock(w.m);
+            w.strangersKey = true;
+        }
+        CHECK(o.Until([&] { return o.run.State().unsettled.at(0).last.kind == RunError::OtherKey; }));
+        CHECK(o.run.State().rented && w.Stored().size() == 1 && w.stranger.Count("DELETE") == 0);
+        std::string const label = o.run.State().unsettled.at(0).label;
+        while (o.Step(0)) {}
+        o.others.clear();
+        CHECK(!Answer(o, o.run.Forget(label)).problem);
+        RunState const s = o.run.State();
+        CHECK(s.unsettled.empty() && !s.rented && w.Stored().empty() && w.Running() == 1);
+    }
+    CHECK(InOrder(records.Text(), {"A MACHINE MAY STILL BE RUNNING", "The machine is given up: the user says that it is gone, and vast.ai has not confirmed it\n"}));
+}
+
+TEST(run_mark_goes_at_every_end)
+{
+    for (int way = 0; way < 7; ++way)
+    {
+        World w(way == 4 ? 1000 : 400);
+        Records records;
+        if (way == 2) w.onRent = [](Worker& x, int) { x.loadError = "download"; };
+        if (way == 3) for (auto& [id, ask] : w.vast.asks) ask.taken = true;
+        if (way == 4) w.vast.fault = [](std::string const& method, std::string const&) { return method == "DELETE" ? Fault::ErrorBefore : Fault::None; };
+        if (way == 1 || way == 5 || way == 6) w.onRent = [](Worker& x, int) { x.holdWork = true; };
+        {
+            Owner o(w, records.In(Host(w)));
+            CHECK(o.run.Start(o.Request(2)) == RunStart::Ok);
+            if (way != 3) CHECK(o.Until([&] { return !records.MarkText().empty() || !o.ended.empty(); }));
+            if (way == 1 || way == 5 || way == 6) CHECK(o.UntilPhase(RunPhase::Working));
+            if (way == 1) o.run.Stop(true);
+            if (way == 5) w.TakeAway();
+            if (way == 6) CHECK(o.run.Shutdown()); // the application is closed or updated
+            else
+            {
+                CHECK(o.Finish());
+                CHECK(o.Until([&] { return !fs::exists(records.Mark()); })); // and not only when the application ends
+            }
+            CHECK(o.interrupted.empty());
+        }
+        CHECK(!fs::exists(records.Mark()) && records.Files().size() == 1);
+        World next; // the application starts again
+        Owner o(next, records.In(Host(next)));
+        CHECK(!Answer(o, o.run.FindLeftovers()).problem && o.interrupted.empty());
+    }
+    // A run that never came to a machine has none, and takes none away.
+    World w;
+    Records records;
+    RunHost h = records.In(Host(w));
+    auto const journal = std::make_shared<Journal>(w);
+    h.journal = journal;
+    journal->inUse = true;
+    records.PutMark("{\"time\": 1798230114, \"saved\": 2}\n");
+    Owner o(w, h);
+    CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish() && o.End() == RunError::JournalInUse && o.interrupted.empty() && fs::exists(records.Mark()));
+}
+
+TEST(run_that_was_cut_off)
+{
+    World w;
+    Records records, crashed;
+    w.onRent = [](Worker& x, int) { x.error = [&x](int nth) { x.holdWork = nth == 3; return ""; }; };
+    {
+        Owner o(w, records.In(Host(w)));
+        o.save = [&](uint64_t id) { o.run.Saved(o.tickets[id], true); };
+        w.clock.Sleep(5000); // this clock begins at 0, which is no time in the mark
+        CHECK(o.run.Start(o.Request(6)) == RunStart::Ok);
+        std::string text;
+        CHECK(o.Until([&] { return (text = records.MarkText()).find("\"saved\": 2") != std::string::npos || !o.ended.empty(); }) && o.ended.empty());
+        CHECK(o.run.State().finished >= 2);
+        crashed.PutMark(text); // what a crash would leave
+        o.run.Stop(true);
+        CHECK(o.Finish());
+    }
+    World next;
+    Owner o(next, crashed.In(Host(next)));
+    CHECK(Answer(o, o.run.TestKey()).kind == Kind::KeyTested && o.interrupted.empty() && fs::exists(crashed.Mark())); // that does not look
+    CHECK(!Answer(o, o.run.FindLeftovers()).problem);
+    CHECK(o.interrupted.size() == 1 && o.interrupted[0].interrupted.since > 0 && o.interrupted[0].interrupted.saved == 2 && !fs::exists(crashed.Mark()));
+    // Once, whatever turns up there later.
+    crashed.PutMark("{\"time\": 1798230114, \"saved\": 2}\n");
+    CHECK(!Answer(o, o.run.FindLeftovers()).problem && o.interrupted.size() == 1 && fs::exists(crashed.Mark()));
+    // And its own run makes its own.
+    CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish() && o.Until([&] { return !fs::exists(crashed.Mark()); }) && o.interrupted.size() == 1);
+}
+
+// Nobody has looked before the next run begins.
+TEST(run_cut_off_before_the_next_one)
+{
+    World w;
+    Records records;
+    records.PutMark("{\"time\": 1798230114, \"saved\": 7}\n");
+    {
+        Owner o(w, records.In(Host(w)));
+        CHECK(o.run.Start(o.Request(1)) == RunStart::Ok && o.Finish() && o.End() == RunError::None);
+        CHECK(o.interrupted.size() == 1 && o.interrupted[0].interrupted.since == 1798230114 && o.interrupted[0].interrupted.saved == 7);
+    }
+    CHECK(!fs::exists(records.Mark()));
+}
+
+TEST(run_mark_of_another_copy)
+{
+    World w;
+    Records records;
+    std::string const text = "{\"time\": 1798230114, \"saved\": 7}\n";
+    records.PutMark(text);
+    RunHost h = records.In(Host(w));
+    auto const journal = std::make_shared<Journal>(w);
+    h.journal = journal;
+    journal->inUse = true;
+    Owner o(w, h);
+    for (int i = 0; i < 3; ++i) CHECK(Answer(o, o.run.FindLeftovers()).problem.kind == RunError::JournalInUse);
+    CHECK(o.interrupted.empty() && records.MarkText() == text);
+    // That one was cut off, and this one comes after it.
+    journal->inUse = false;
+    CHECK(!Answer(o, o.run.FindLeftovers()).problem && o.interrupted.size() == 1 && !fs::exists(records.Mark()));
+}
+
+TEST(run_mark_without_a_number)
+{
+    {
+        World w;
+        Records records;
+        records.PutMark("{\"time\": 17982");
+        Owner o(w, records.In(Host(w)));
+        CHECK(!Answer(o, o.run.FindLeftovers()).problem && o.interrupted.size() == 1 && o.interrupted[0].interrupted.since == 0 && !o.interrupted[0].interrupted.saved);
+        CHECK(!fs::exists(records.Mark()));
+    }
+    for (std::optional<bool> const where : {std::optional<bool>{}, std::optional<bool>{false}}) // not said, or only in memory
+    {
+        World w;
+        Records records;
+        w.onRent = [](Worker& x, int) { x.error = [&x](int nth) { x.holdWork = nth == 2; return ""; }; };
+        Owner o(w, records.In(Host(w)));
+        o.save = [&](uint64_t id) { o.run.Saved(o.tickets[id], where); };
+        CHECK(o.run.Start(o.Request(4)) == RunStart::Ok);
+        CHECK(o.Until([&] {
+            std::string const text = records.MarkText();
+            return o.run.State().finished > 0 && !text.empty() && text.find("saved") == std::string::npos;
+        }));
+        o.run.Stop(true);
+        CHECK(o.Finish());
+    }
 }
 
 // Whatever is thrown, wherever: the machine goes away.

@@ -4,6 +4,9 @@
 #include "MainWindow.xaml.h"
 
 #include "AppContext.h"
+#include "CrashLog.h"
+
+#include <shlobj_core.h>
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -352,5 +355,31 @@ namespace winrt::SRUpscale::implementation
             panel.Children().Append(b);
         }
         MessageBar().Content(panel);
+    }
+
+    // What the last start left to tell: a crash, with a way to the log, and a rented run that was cut off. They come in any order,
+    // each once, and often both: the second one is added to the first if that is still shown.
+    void MainWindow::ShowStartNote(std::wstring text, bool crash)
+    {
+        if (!m_startNote.empty() && MessageBar().IsOpen() && MessageBar().Message() == m_startNote)
+        {
+            text = crash ? m_startNote + L" " + text : text + L" " + m_startNote;
+            crash = crash || m_startNoteCrash;
+        }
+        m_startNote = text, m_startNoteCrash = crash;
+        if (!crash)
+        {
+            ShowMessage(hstring(text), InfoBarSeverity::Warning);
+            return;
+        }
+        std::wstring const log = CrashLogPath();
+        ShowMessageActions(hstring(text), InfoBarSeverity::Warning,
+                           {{Str(L"ShowLogButton"), [log] {
+                                 if (PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(log.c_str()))
+                                 {
+                                     SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+                                     ILFree(pidl);
+                                 }
+                             }}});
     }
 }

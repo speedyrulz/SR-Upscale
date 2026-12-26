@@ -24,6 +24,7 @@
 
 #include "RemoteLink.h"
 #include "RemoteSession.h"
+#include "RunRecord.h"
 #include "Vast.h"
 
 namespace srup_app
@@ -46,7 +47,7 @@ namespace srup_app
         Internal,       // out of memory, or an error of the system
         // VastError::Kind
         BadRequest, Network, Busy, KeyRejected, NoCredit, NotFound, VastRejected, VastServer, VastBadReply, IgnoredList, Journal,
-        JournalInUse, OpenRental, NoOffer, OffersTaken, RentUnclear, StartTimeout, StartFailed, WrongMachine, PriceChanged,
+        JournalInUse, OpenRental, NoOffer, OffersTaken, RentUnclear, StartTimeout, StartFailed, WrongMachine, PriceChanged, OtherKey,
         // RemoteEnd
         HostKey, NoSshProgram, SshRejected, NoConnection, WorkerVersion, WorkerProtocol, ModelDownload, ModelLoad, DeviceLost,
         MachineOutOfMemory, EngineFailing, NoProgress, WorkerRestarts, WorkerRefused,
@@ -95,7 +96,7 @@ namespace srup_app
         // long, and the limit itself, less what the end takes, is the other.
         int64_t stopFetchMs = 30000, stopFetchMostMs = 3 * 60000;
         // The folder for a text file about each run that asked for a machine (RunRecord.h). It is made when needed, and the
-        // last 20 files are kept. Empty: none are written.
+        // last 20 files are kept. The mark of a run under way is there too. Empty: none are written.
         std::filesystem::path records;
         std::string version; // the application's, for the records
         bool test = false;   // the records say that nothing was really rented
@@ -160,7 +161,8 @@ namespace srup_app
         std::string label;
         bool rented = false;    // a machine of the run is there, or may be; false once it is confirmed gone
         bool connected = false;
-        RemoteMachine::Watchdog watchdog = RemoteMachine::Watchdog::Unknown; // NoKey and Failing deserve a warning
+        bool welcomed = false; // the machine asked for last was connected at least once, and so has told about its watchdog
+        RemoteMachine::Watchdog watchdog = RemoteMachine::Watchdog::Unknown; // CannotDestroyItself (RemotePlan.h) says when to warn
         double seconds = 0;     // since the first machine was asked for, until the last one was gone
         double cost = 0;        // dollars, of all its machines, traffic included; rather too much than too little
         double limit = 0;
@@ -170,7 +172,8 @@ namespace srup_app
         // When the first machine was given up for another: why, and which one. They stay until the next run, however this one ends.
         RunProblem firstFault;
         VastOffer firstOffer;
-        // Machines that should be gone and are not confirmed to be. They may cost money.
+        // Machines that should be gone and are not confirmed to be. They may cost money. One whose `last` is OtherKey is tried
+        // again only on request, or with another key; Forget gives it up.
         std::vector<RunMachine> unsettled;
     };
 
@@ -192,10 +195,14 @@ namespace srup_app
         {
             None,
             Changed,    // State() has another phase, connection or list
+            // `interrupted`: a run of an earlier start was cut off, by a crash or the PC's end. At most once, with the first request that
+            // needs the notes of rentals (FindLeftovers, Destroy, Forget, Start), and before its answer
+            Interrupted,
             // Answers. `request` is what the call returned; `problem`
             KeyTested,  // `account`
             Leftovers,  // `leftovers`. With a problem the search is not complete
             Quote,      // `offers`, the cheapest estimate first; `ignored` machines were read from the list
+            Forgotten,  // `machine`, its label at least; with a problem nothing was changed
             Destroyed,  // `machine`; with a problem it is not confirmed and stays in State().unsettled. Also, with `request` 0, when an
                         // unsettled one is gone at last
             // Of `picture`
@@ -207,7 +214,7 @@ namespace srup_app
             Failed,     // `problem`
             NotDone,    // it goes back to waiting; `problem`: why the run ended, or Cancelled
             // Of the run
-            Watchdog,   // `watchdog`: the machine cannot destroy itself; that is up to this application alone
+            Watchdog,   // `watchdog`: the machine cannot destroy itself, or does not say whether it can (Unknown); that is up to this application alone
             // The last one of a run, and no `pixels` is called after it: `problem`, `confirmed`. None: every picture is done or
             // has failed, but for those that were cancelled; Cancelled: they all were
             Ended
@@ -225,6 +232,7 @@ namespace srup_app
         size_t ignored = 0;
         RunMachine machine;
         RemoteMachine::Watchdog watchdog = RemoteMachine::Watchdog::Unknown;
+        OpenRun interrupted;
         bool confirmed = false; // no machine of the run is left
     };
 
@@ -269,6 +277,10 @@ namespace srup_app
         // left to it. False: there are none. During a run too, once its own try has failed: Ended waits for callbacks of the
         // owner's that have not returned, and meanwhile the machine is tried again as at any other time.
         bool DestroyAgain();
+        // The user says that a machine rented with another vast.ai key is gone (VastRental::OtherKey, or OtherKey in `unsettled`): its
+        // note goes, and it is not tried again. One Forgotten event for each; never replaced. It checks when it is its turn: with
+        // the key that rented it the answer is OpenRental, since that key can tell; without a key NoKey. 0: not now, because of a run.
+        uint64_t Forget(std::string label);
 
         // Rents and works. A second machine is tried when the first does not work, nothing was computed, and it is confirmed gone.
         // What is not taken stays as it was: only Ok moves from `request`, and only Taken from `picture`.
@@ -279,7 +291,9 @@ namespace srup_app
         // The answer to Done, either is final: SaveFailed gives the result up for good, on the machine too. When all pictures are
         // done and answered, the machine is destroyed. After Ended an answer is not needed: it only moves the picture from
         // `unsaved` to `finished` or `failed` in State. Once the next run has begun, those of the one before do nothing.
-        void Saved(RunTicket done);
+        // `onDisk`: whether it is in a file. If one is only in memory, or this is not said, `interrupted` has no number: the user may
+        // save it later, and nobody counts that.
+        void Saved(RunTicket done, std::optional<bool> onDisk = {});
         void SaveFailed(RunTicket done);
         // Ends the run and destroys the machine. Results on their way are waited for as RunHost says, unless `atOnce`, which may
         // also follow later. Without a connection it may come back in that time: the machine then tells what it has done.

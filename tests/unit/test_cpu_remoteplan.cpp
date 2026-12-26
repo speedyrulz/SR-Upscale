@@ -117,8 +117,8 @@ namespace
         return c;
     }
 
-    // A machine of ours that runs, as the client finds it.
-    VastLeftovers ARunningMachine()
+    // A machine of ours that runs, as the client finds it, or as one with another key does not.
+    VastLeftovers ARunningMachine(bool otherKey = false)
     {
         vast_fake::FakeClock clock;
         std::map<std::string, VastEntry> stored;
@@ -136,7 +136,9 @@ namespace
         start.confirmedTotal = 0.5;
         start.image = vast_fake::kImage;
         start.sshPublicKey = vast_fake::kSshKey;
+        vast.mark = "a";
         CHECK(client.Start(start, cancel).rental.has_value());
+        if (otherKey) vast.mark = "b", vast.machines.clear();
         return client.FindLeftovers(cancel);
     }
 
@@ -372,6 +374,29 @@ TEST(plan_every_error_has_its_text)
     CHECK(ErrorTextId(RunError::NoCredit) == L"RemoteErrNoCredit" && ErrorTextId(RunError::MachineGone) == L"RemoteErrMachineGone");
 }
 
+// The window's (MainWindow.Remote.cpp), with the places that it fills.
+TEST(plan_texts_about_machines_left)
+{
+    std::string const resources = Resources();
+    auto const text = [&](std::string const& name) {
+        size_t const at = resources.find("<data name=\"" + name + "\"");
+        CHECK(at != std::string::npos);
+        if (at == std::string::npos) return std::string();
+        size_t const from = resources.find("<value>", at) + 7;
+        return resources.substr(from, resources.find("</value>", from) - from);
+    };
+    auto const has = [](std::string const& t, char const* part) { return t.find(part) != std::string::npos; };
+    for (char const* name : {"RentBarOtherKey", "RentForgetText"}) CHECK(has(text(name), "{0}") && has(text(name), "{1}"));
+    for (char const* name : {"RentBarOtherKeyNoId", "RentForgetTextNoId"}) CHECK(has(text(name), "{0}") && !has(text(name), "{1}"));
+    for (char const* name : {"RentForgetText", "RentForgetTextNoId", "RemoteCloseLeftText"}) CHECK(has(text(name), "cost money"));
+    for (char const* name : {"RentBarForget", "RentForgetTitle", "RentForgetYes", "RentForgetFailed", "RemoteCloseLeftTitle", "RemoteWatchdogUnknown",
+                             "RemoteInterrupted", "RemoteInterruptedGoOn"})
+        CHECK(!text(name).empty() && !has(text(name), "{"));
+    for (char const* name : {"RemoteInterruptedSince", "RemoteInterruptedSaved"}) CHECK(has(text(name), "{0}"));
+    CHECK(has(text("RemoteAskOffer"), "machine {5}"));
+    CHECK(!has(text("RemoteErrPriceChanged"), "not rented")); // it was, and its destruction is told by the bar
+}
+
 TEST(plan_money_is_rounded_up_to_the_cent)
 {
     CHECK(Money(0) == L"$0.00");
@@ -472,12 +497,16 @@ TEST(plan_warns_of_a_machine_that_cannot_destroy_itself)
     using Watchdog = RemoteMachine::Watchdog;
     for (Watchdog watchdog : {Watchdog::Unknown, Watchdog::Ok, Watchdog::NoKey, Watchdog::Failing})
         for (bool rented : {false, true})
-        {
-            RunState s;
-            s.watchdog = watchdog;
-            s.rented = rented;
-            CHECK(CannotDestroyItself(s) == (rented && (watchdog == Watchdog::NoKey || watchdog == Watchdog::Failing)));
-        }
+            for (bool welcomed : {false, true}) // before it was there, that it has said nothing means nothing
+                for (bool connected : {false, true})
+                {
+                    RunState s;
+                    s.watchdog = watchdog;
+                    s.rented = rented;
+                    s.welcomed = welcomed;
+                    s.connected = connected;
+                    CHECK(CannotDestroyItself(s) == (rented && (watchdog == Watchdog::NoKey || watchdog == Watchdog::Failing || (watchdog == Watchdog::Unknown && welcomed))));
+                }
 }
 
 TEST(plan_test_mode_saves_no_choice_about_renting)
@@ -511,17 +540,46 @@ TEST(plan_looks_again_unless_only_another_key_helps)
     CHECK(running.running.size() == 1);
     VastLeftovers possible;
     possible.possible = running.running;
+    VastLeftovers const others = ARunningMachine(true); // that one cannot be looked for with this key
+    CHECK(others.running.empty() && others.possible.size() == 1 && others.possible[0].OtherKey());
+    VastLeftovers both = others;
+    both.possible.push_back(running.running[0]);
 
     for (int i = 0; i <= kLastError; ++i)
     {
         RunError const problem = static_cast<RunError>(i);
-        bool const failed = i != 0 && problem != RunError::NoKey && problem != RunError::KeyRejected;
+        bool const otherKey = problem == RunError::NoKey || problem == RunError::KeyRejected || problem == RunError::OtherKey;
+        bool const failed = i != 0 && !otherKey;
+        CHECK(OnlyAnotherKeyHelps(problem) == otherKey);
         CHECK(LookAgain(problem, none) == failed);
         CHECK(LookAgain(problem, elsewhere) == failed);
-        bool const otherKey = problem == RunError::NoKey || problem == RunError::KeyRejected;
         CHECK(LookAgain(problem, running) == !otherKey);
         CHECK(LookAgain(problem, possible) == !otherKey);
+        CHECK(LookAgain(problem, others) == failed);
+        CHECK(LookAgain(problem, both) == !otherKey);
     }
+}
+
+TEST(plan_leftover_that_the_bar_shows)
+{
+    VastLeftovers const none, running = ARunningMachine(), others = ARunningMachine(true);
+    VastLeftovers elsewhere;
+    elsewhere.elsewhere.push_back({5, "srup-x"});
+    RunState idle, known;
+    known.unsettled.resize(2);
+    known.unsettled[1].label = running.running.at(0).Label(); // it has a line of its own
+    for (RunError problem : {RunError::None, RunError::Network, RunError::NoKey, RunError::KeyRejected})
+    {
+        CHECK(!LeftoverShown(idle, false, problem, none, false) && !LeftoverShown(idle, false, problem, elsewhere, false)); // a search that fails is no machine
+        CHECK(LeftoverShown(idle, false, problem, running, false) && LeftoverShown(idle, false, problem, others, false));
+        CHECK(!LeftoverShown(known, false, problem, running, false) && LeftoverShown(known, false, problem, others, false));
+        CHECK(!LeftoverShown(idle, true, problem, running, false) && !LeftoverShown(idle, true, problem, others, false));
+    }
+    CHECK(!LeftoverShown(idle, false, RunError::JournalInUse, running, false));
+    // One is noted, and the search failed: the bar says that it may still be running.
+    for (RunError problem : {RunError::Network, RunError::NoKey, RunError::KeyRejected, RunError::Journal, RunError::Internal})
+        CHECK(LeftoverShown(idle, false, problem, none, true) && !LeftoverShown(idle, true, problem, none, true));
+    for (RunError problem : {RunError::None, RunError::Cancelled, RunError::JournalInUse}) CHECK(!LeftoverShown(idle, false, problem, none, true));
 }
 
 TEST(plan_keeps_the_pc_awake_while_a_machine_is_destroyed)
@@ -534,7 +592,8 @@ TEST(plan_keeps_the_pc_awake_while_a_machine_is_destroyed)
     {
         RunState s = Unconfirmed();
         s.unsettled[0].last.kind = static_cast<RunError>(i);
-        CHECK(KeepAwake(s) == (s.unsettled[0].last.kind != RunError::NoKey && s.unsettled[0].last.kind != RunError::KeyRejected));
+        CHECK(KeepAwake(s) == (s.unsettled[0].last.kind != RunError::NoKey && s.unsettled[0].last.kind != RunError::KeyRejected &&
+                               s.unsettled[0].last.kind != RunError::OtherKey));
     }
     RunState s = Unconfirmed(); // one of them is enough
     s.unsettled[0].last.kind = RunError::NoKey;
@@ -682,6 +741,67 @@ TEST(plan_close_while_a_question_is_open)
     c.Stay();
     CHECK(!c.Closing());
     CHECK(c.LoseUnsaved() == CloseStep::Wait);
+}
+
+// A machine of an earlier start, which nothing here destroys: it is asked about once, and it does not hold the window.
+TEST(plan_close_with_a_leftover)
+{
+    auto const left = [](bool unsaved = false, bool writing = false) { return FactsOf(RunState{}, writing, unsaved, false, true); };
+    CHECK(left().left && !Gone().left && !left().unsettled);
+    RemoteClose c;
+    CHECK(c.Changed(left()) == CloseStep::Wait && !c.Closing()); // nobody closes
+    for (int round = 0; round < 3; ++round) // No, and the next X asks again
+    {
+        CHECK(c.Requested(left()) == CloseStep::AskLeft && c.Closing());
+        for (int i = 0; i < 100; ++i) CHECK(c.Changed(left()) == CloseStep::Wait && c.Closing()); // the timer, with the question open
+        CHECK(c.Requested(left()) == CloseStep::Wait);
+        c.Stay();
+        CHECK(!c.Closing() && c.Changed(left()) == CloseStep::Wait);
+    }
+    // Yes. What turns up from then on is not asked about.
+    CHECK(c.Requested(left()) == CloseStep::AskLeft && c.GiveUp(left()) == CloseStep::Shutdown);
+    for (int i = 0; i < 100; ++i) CHECK(c.Changed(left()) == CloseStep::Wait && c.Closing());
+    c.ShutDown();
+    CHECK(c.Changed(left()) == CloseStep::Close && !c.Closing());
+
+    // It is gone while the question is open.
+    c = RemoteClose();
+    CHECK(c.Requested(left()) == CloseStep::AskLeft && c.Changed(Gone()) == CloseStep::Shutdown);
+    c = RemoteClose();
+    CHECK(c.Requested(left(true)) == CloseStep::AskLeft && c.Changed(Gone(true)) == CloseStep::AskUnsaved);
+
+    // Results in memory come after it, and it does not come again after them.
+    c = RemoteClose();
+    CHECK(c.Requested(left(true)) == CloseStep::AskLeft && c.GiveUp(left(true)) == CloseStep::AskUnsaved);
+    for (int i = 0; i < 100; ++i) CHECK(c.Changed(left(true)) == CloseStep::Wait);
+    CHECK(c.LoseUnsaved() == CloseStep::Shutdown);
+    c = RemoteClose();
+    CHECK(c.Requested(left(true)) == CloseStep::AskLeft && c.GiveUp(left(true)) == CloseStep::AskUnsaved);
+    c.Stay();
+    CHECK(!c.Closing() && c.Requested(left(true)) == CloseStep::AskLeft);
+
+    // What this start has to do comes first.
+    c = RemoteClose();
+    CHECK(c.Requested(FactsOf(Running(), false, false, false, true)) == CloseStep::AskStop);
+    c = RemoteClose();
+    CHECK(c.Requested(FactsOf(Unconfirmed(), false, false, false, true)) == CloseStep::AskGiveUp && c.GiveUp(left()) == CloseStep::Shutdown); // one question of the two
+    for (CloseFacts const& f : {FactsOf(Going(), false, false, false, true), left(false, true)})
+    {
+        c = RemoteClose();
+        CHECK(c.Requested(f) == CloseStep::Wait && c.Closing() && c.Changed(f) == CloseStep::Wait);
+        CHECK(c.Changed(left()) == CloseStep::AskLeft); // now
+        for (int i = 0; i < 100; ++i) CHECK(c.Changed(left()) == CloseStep::Wait && c.Requested(left()) == CloseStep::Wait);
+        RemoteClose stays = c;
+        CHECK(c.GiveUp(left()) == CloseStep::Shutdown);
+        stays.Stay();
+        CHECK(!stays.Closing());
+    }
+    // The end of a run that was stopped for the closing.
+    c = Stopping();
+    CHECK(c.Changed(left(true)) == CloseStep::AskLeft && c.Changed(left(true)) == CloseStep::Wait && c.GiveUp(left(true)) == CloseStep::AskUnsaved);
+    c = Stopping();
+    CHECK(c.Changed(FactsOf(Unconfirmed(), false, false, false, true)) == CloseStep::AskGiveUp && c.Changed(left()) == CloseStep::Wait);
+    CHECK(c.GiveUp(left()) == CloseStep::Shutdown);
 }
 
 TEST(plan_close_after_the_shutdown)
