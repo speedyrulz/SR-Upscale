@@ -147,7 +147,7 @@ FIELDS = {
 RANGES = {
     "scale": lambda v: v in (1, 2, 4), "creativity": lambda v: 0 <= v <= 8, "timestep": lambda v: 0 <= v <= 1_000_000,
     "overlap": lambda v: 0 < v < 1, "attention": lambda v: v in ("default", "flash2", "mea", "int8"),
-    "tiling": lambda v: v in ("fitted", "grid1024", "whole"), "low_bits": lambda v: v in (0, 4, 8),
+    "tiling": lambda v: v in ("area", "fitted", "grid1024", "whole"), "low_bits": lambda v: v in (0, 4, 8),
     "codec": lambda v: v in ("raw", "webp"), "width": lambda v: v >= 1, "height": lambda v: v >= 1,
     "sha256": lambda v: re.fullmatch("[0-9a-f]{64}", v),
 }

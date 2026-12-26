@@ -22,7 +22,9 @@ namespace srup_video
     struct F0Settings
     {
         int32_t creativity = 4; // 0..8
-        double overlap = 0.25;
+        // The tiles of a frame: always tiles, with Flash too (SRUP_TILING_AREA, or a plan of earlier versions).
+        srup_tiling tiling = SRUP_TILING_AREA;
+        double overlap = 0.10;
         // The Creativity presets at x1, x2 and x4 and the values baked into the transformer file (srup_get_timesteps).
         // The scale-1 route (HD, Full HD, anamorphic sources) needs them; without them only exact 2x and 4x run.
         TimestepTable timesteps;
@@ -31,6 +33,9 @@ namespace srup_video
         // srup_run_options.tile_pipeline: the same pixels either way (not part of the identity)
         bool tilePipeline = true;
     };
+
+    // The tiles a job was started with, read from its identity (F0Processor::Begin), so that it goes on with them.
+    void TilesOfIdentity(std::string const& identity, F0Settings& settings);
 
     // Seconds spent, summed over the frames made since Begin.
     struct F0Times

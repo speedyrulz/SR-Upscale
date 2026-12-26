@@ -17,9 +17,15 @@
        repository's own folders after build.cmd. Engine.local.props beside this file (not tracked) may set either property to
        use an engine built elsewhere. -->
   <Import Project="$(MSBuildThisFileDirectory)Engine.local.props" Condition="Exists('$(MSBuildThisFileDirectory)Engine.local.props')" />
+  <!-- Whether the earlier colour methods are built too (OldColor.h): 0, or 1 for the build that compares (build-app.cmd <configuration>
+       old-color), which has folders of its own and takes the engine of build.cmd release-old-color. -->
+  <PropertyGroup>
+    <SRUP_OLD_COLOR Condition="'$(SRUP_OLD_COLOR)' != '1'">0</SRUP_OLD_COLOR>
+    <SrupOldSuffix Condition="'$(SRUP_OLD_COLOR)' == '1'">-old-color</SrupOldSuffix>
+  </PropertyGroup>
   <PropertyGroup>
     <SrupIncludeDir Condition="'$(SrupIncludeDir)' == ''">$(MSBuildThisFileDirectory)..\..\include\</SrupIncludeDir>
-    <SrupBinDir Condition="'$(SrupBinDir)' == ''">$(MSBuildThisFileDirectory)..\..\build\release\bin\</SrupBinDir>
+    <SrupBinDir Condition="'$(SrupBinDir)' == ''">$(MSBuildThisFileDirectory)..\..\build\release$(SrupOldSuffix)\bin\</SrupBinDir>
   </PropertyGroup>
   <!-- The video module (src/video), linked statically when build.cmd has built it: srup_video.lib and the import
        libraries it makes for FFmpeg, in the engine's build folder; FFmpeg's DLLs from the package build.cmd fetched.
@@ -28,7 +34,7 @@
        SrupVideoBuildDir and SrupFFmpegBinDir. -->
   <PropertyGroup>
     <SrupVideoBuildDir Condition="'$(SrupVideoBuildDir)' == '' And '$(Configuration)' == 'Debug'">$(MSBuildThisFileDirectory)..\..\build\debug\</SrupVideoBuildDir>
-    <SrupVideoBuildDir Condition="'$(SrupVideoBuildDir)' == ''">$(MSBuildThisFileDirectory)..\..\build\release\</SrupVideoBuildDir>
+    <SrupVideoBuildDir Condition="'$(SrupVideoBuildDir)' == ''">$(MSBuildThisFileDirectory)..\..\build\release$(SrupOldSuffix)\</SrupVideoBuildDir>
     <SrupFFmpegBinDir Condition="'$(SrupFFmpegBinDir)' == ''">$(MSBuildThisFileDirectory)..\..\build\ffmpeg\bin\</SrupFFmpegBinDir>
     <SrupFFmpegDlls>avutil-60.dll;swresample-6.dll;swscale-9.dll;avcodec-62.dll;avformat-62.dll;avfilter-11.dll</SrupFFmpegDlls>
     <SrupHaveVideoModule Condition="Exists('$(SrupVideoBuildDir)src\video\srup_video.lib') And Exists('$(SrupFFmpegBinDir)avcodec-62.dll')">true</SrupHaveVideoModule>
@@ -85,8 +91,8 @@
   <PropertyGroup>
     <!-- In the release folder this file sits in res\ under the launcher SRUpscale.exe (Layout.h). -->
     <TargetName>SRUpscale.App</TargetName>
-    <OutDir>$(MSBuildThisFileDirectory)..\..\build\app\$(Configuration)\</OutDir>
-    <IntDir>$(MSBuildThisFileDirectory)..\..\build\app\obj\$(Configuration)\</IntDir>
+    <OutDir>$(MSBuildThisFileDirectory)..\..\build\app\$(Configuration)$(SrupOldSuffix)\</OutDir>
+    <IntDir>$(MSBuildThisFileDirectory)..\..\build\app\obj\$(Configuration)$(SrupOldSuffix)\</IntDir>
     <GeneratedFilesDir>$(IntDir)Generated Files\</GeneratedFilesDir>
     <XamlGeneratedOutputPath>$(GeneratedFilesDir)</XamlGeneratedOutputPath>
     <SrupWebpDir>$(MSBuildThisFileDirectory)..\..\third_party\libwebp\</SrupWebpDir>
@@ -103,7 +109,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <ProcessorNumber Condition="'$(CL_MPCount)' == ''">6</ProcessorNumber>
       <AdditionalOptions>%(AdditionalOptions) /bigobj /utf-8 /permissive-</AdditionalOptions>
-      <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;SRUP_OLD_COLOR=$(SRUP_OLD_COLOR);%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory);$(SrupIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
@@ -173,7 +179,9 @@
     <ClInclude Include="Report.h" />
     <ClInclude Include="ColorRestore.h" />
     <ClInclude Include="Adapters.h" />
+    <ClInclude Include="OldColor.h" />
     <ClInclude Include="Colorize.h" />
+    <ClInclude Include="SkinTones.h" />
     <ClInclude Include="Measures.h" />
     <ClInclude Include="Sizes.h" />
     <ClInclude Include="ImageInfo.h" />
@@ -225,6 +233,8 @@
     <ClCompile Include="MainWindow.Engine.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Run.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Color.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.Paint.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.Skin.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Versions.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Restore.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Clipboard.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
@@ -254,7 +264,7 @@
     <ClCompile Include="RemotePlan.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RemoteHost.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RemoteFake.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
-    <!-- The worker protocol, shared with src\worker, and the engine's SHA-256. -->
+    <!-- The worker protocol, shared with src\worker, the engine's SHA-256, and its plan of the tiles for the stand-in. -->
     <ClCompile Include="..\worker\wire_json.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="..\worker\wire_frame.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="..\worker\wire_parts.cpp">
@@ -262,6 +272,7 @@
       <AdditionalIncludeDirectories>$(SrupWebpDir)src;$(MSBuildThisFileDirectory)..\engine;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <ClCompile Include="..\engine\hash.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\engine\area_plan.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <!-- libwebp for the parts of pictures on their way: its encoder and decoder, which are one library upstream too. The
          compiler builds the SSE and AVX files without switches, and libwebp looks at the processor before it uses them; the
          files for other processors are left out. The code is not ours, so its warnings are off. -->
@@ -297,6 +308,7 @@
     <ClCompile Include="ColorRestore.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Adapters.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Colorize.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="SkinTones.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Measures.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Sizes.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="ImageInfo.cpp" />
@@ -393,27 +405,39 @@
   <Target Name="SrupReportVideoModule" BeforeTargets="ClCompile">
     <Message Importance="high" Condition="'$(SrupHaveVideoModule)' != 'true'" Text="SRUpscale: no video module in $(SrupVideoBuildDir) or no FFmpeg in $(SrupFFmpegBinDir); run build.cmd. Video items will use the test backend." />
   </Target>
-  <!-- The colour models for Restore colors (ColorRestore.h) go into color\ beside the application, which looks for them
-       there; build-app.cmd then mirrors them into RELEASE\res\color\ with the rest. -->
+  <!-- What the application looks for beside itself (build-app.cmd puts the same into RELEASE\res\). In color\ the small model
+       that tells Auto whether a photo is faded (ColorRestore.h); with the earlier colour methods all of them. -->
   <Target Name="SrupCopyColorModels" AfterTargets="Build">
     <ItemGroup>
-      <SrupColorModel Include="$(MSBuildThisFileDirectory)..\..\assets\color\*.safetensors" />
+      <SrupColorModel Condition="'$(SRUP_OLD_COLOR)' != '1'" Include="$(MSBuildThisFileDirectory)..\..\assets\color\faded-prints-1.safetensors" />
+      <SrupColorModel Condition="'$(SRUP_OLD_COLOR)' == '1'" Include="$(MSBuildThisFileDirectory)..\..\assets\color\*.safetensors" />
     </ItemGroup>
     <Copy SourceFiles="@(SrupColorModel)" DestinationFolder="$(OutDir)color\" SkipUnchangedFiles="true" />
   </Target>
-  <!-- The colorizers (Colorize.h, 435 MiB each, git-ignored like every large model) go into colorize\ the same way. -->
-  <Target Name="SrupCopyColorizers" AfterTargets="Build">
+  <!-- Of the earlier methods too: the colorizers (Colorize.h, 435 MiB each) go into colorize\ and the LoRA adapters (Adapters.h,
+       about 300 MB each) into adapters\, both git-ignored like every large model. -->
+  <Target Name="SrupCopyColorizers" AfterTargets="Build" Condition="'$(SRUP_OLD_COLOR)' == '1'">
     <ItemGroup>
       <SrupColorizer Include="$(MSBuildThisFileDirectory)..\..\assets\colorize\*.safetensors" />
     </ItemGroup>
     <Copy SourceFiles="@(SrupColorizer)" DestinationFolder="$(OutDir)colorize\" SkipUnchangedFiles="true" />
   </Target>
-  <!-- The colour adapters (Adapters.h, about 300 MB each, git-ignored too) go into adapters\ the same way. -->
-  <Target Name="SrupCopyAdapters" AfterTargets="Build">
+  <Target Name="SrupCopyAdapters" AfterTargets="Build" Condition="'$(SRUP_OLD_COLOR)' == '1'">
     <ItemGroup>
       <SrupAdapter Include="$(MSBuildThisFileDirectory)..\..\assets\adapters\*.safetensors" />
     </ItemGroup>
     <Copy SourceFiles="@(SrupAdapter)" DestinationFolder="$(OutDir)adapters\" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- The signals (MainWindow.Paint.cpp, under 2 MB each). Styles are never shipped: they are downloads. -->
+  <Target Name="SrupCopySignals" AfterTargets="Build">
+    <ItemGroup>
+      <SrupSignal Include="$(MSBuildThisFileDirectory)..\..\assets\signals\*.safetensors" />
+    </ItemGroup>
+    <Copy SourceFiles="@(SrupSignal)" DestinationFolder="$(OutDir)signals\" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- The network that finds skin (SkinTones.h), 7 MB. -->
+  <Target Name="SrupCopySkinFinder" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\assets\skin\skin-1.safetensors" DestinationFolder="$(OutDir)skin\" SkipUnchangedFiles="true" />
   </Target>
   <!-- Licence and notice files of the redistributed Windows App SDK and WebView2 files, named as THIRD_PARTY_NOTICES.md refers to them. -->
   <Target Name="SrupCopyLicences" AfterTargets="Build">

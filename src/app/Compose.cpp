@@ -3,7 +3,14 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <exception>
+#include <map>
+#include <mutex>
+#include <system_error>
+#include <thread>
+#include <utility>
 
 namespace srup_app
 {
@@ -185,7 +192,8 @@ namespace srup_app
     {
         PostOptions const post = PostOf(job, given);
         srup_grid const& g = job.Grid();
-        srup_rect const affected = Clip(Grow(changed, post.IsIdentity() ? 0 : OperationsMargin(post)), g.output_width, g.output_height);
+        int32_t const seams = g.tiling == SRUP_TILING_AREA ? 4 : 0; // a tile changes so much around itself (srup_job_blend)
+        srup_rect const affected = Clip(Grow(changed, seams + (post.IsIdentity() ? 0 : OperationsMargin(post))), g.output_width, g.output_height);
         out = {};
         if (affected.width <= 0 || affected.height <= 0) return {};
         if (reduction >= 1)
@@ -325,6 +333,150 @@ namespace srup_app
         }
     }
 
+    namespace
+    {
+        // The finished result in bands of rows, each composed with the operations' margin above and below; `band(y0, y1, image, top)`
+        // gets the rows y0..y1, `image`'s first row being `top`. A few bands at once: it is called from several threads.
+        template <class Band>
+        EngineError ComposeBands(EngineJob const& job, PostOptions const& post, Band const& band, srup_cancel* cancel)
+        {
+            srup_grid const& g = job.Grid();
+            int32_t const margin = OperationsMargin(post);
+            constexpr int32_t kBand = 512, kAtOnce = 4;
+            auto compose = [&](int32_t y0) {
+                int32_t const y1 = std::min(g.output_height, y0 + kBand);
+                srup_rect const area = Clip({0, y0 - margin, g.output_width, (y1 - y0) + 2 * margin}, g.output_width, g.output_height);
+                FloatImage model, bicubic;
+                model.w = bicubic.w = area.width;
+                model.h = bicubic.h = area.height;
+                model.px.assign(size_t(area.width) * area.height * 3, 0.0f);
+                EngineError e = BlendInto(job, area, SRUP_BLEND_FINAL, SRUP_LAYER_MODEL, SRUP_FORMAT_RGB_F32, model.px.data(), size_t(area.width) * 12, nullptr,
+                                          cancel);
+                if (!e.Ok()) return e;
+                if (post.NeedsBicubic())
+                {
+                    e = OriginalInto(job, area, SRUP_BLEND_FINAL, bicubic, cancel);
+                    if (!e.Ok()) return e;
+                }
+                ApplyOperations(post, model, bicubic, nullptr, {area.x, area.y, g.output_width, g.output_height});
+                band(y0, y1, model, area.y);
+                return e;
+            };
+            int32_t const bands = (g.output_height + kBand - 1) / kBand;
+            std::atomic<int32_t> next{0};
+            std::mutex lock;
+            EngineError failed;
+            std::exception_ptr thrown;
+            auto work = [&] {
+                for (int32_t i; (i = next++) < bands;)
+                {
+                    EngineError e;
+                    std::exception_ptr caught;
+                    try
+                    {
+                        e = compose(i * kBand);
+                    }
+                    catch (...)
+                    {
+                        caught = std::current_exception();
+                    }
+                    if (e.Ok() && !caught) continue;
+                    next = bands; // the others end with the band they are at
+                    std::lock_guard<std::mutex> guard(lock);
+                    if (failed.Ok()) failed = e;
+                    if (!thrown) thrown = caught;
+                }
+            };
+            std::vector<std::thread> others;
+            try
+            {
+                for (int32_t i = 1; i < std::min(bands, kAtOnce); ++i) others.emplace_back(work);
+            }
+            catch (std::system_error const&)
+            {
+            } // fewer of them, then
+            work();
+            for (std::thread& t : others) t.join();
+            if (thrown) std::rethrow_exception(thrown);
+            return failed;
+        }
+
+        // A picture made smaller: each pixel the average of the area it covers. In bands of rows, in any order and from any thread; the
+        // outcome does not depend on that.
+        class Reducer
+        {
+        public:
+            Reducer(int32_t w, int32_t h, int32_t longest) : m_w(w), m_h(h)
+            {
+                double const by = std::min(1.0, double(longest) / std::max(w, h));
+                m_outW = std::max(1, int32_t(std::lround(w * by)));
+                m_outH = std::max(1, int32_t(std::lround(h * by)));
+                m_across.resize(size_t(w));
+                for (int32_t x = 0; x < w; ++x) m_across[size_t(x)] = At(x, w, m_outW);
+            }
+            // `row(y)`: that row's pixels.
+            template <class Row>
+            void Band(int32_t y0, int32_t y1, Row const& row)
+            {
+                int32_t const first = At(y0, m_h, m_outH).at, last = std::min(At(y1 - 1, m_h, m_outH).at + 1, m_outH - 1);
+                size_t const n = size_t(m_outW) * 3;
+                std::vector<float> part(n * size_t(last - first + 1)), line(n);
+                for (int32_t y = y0; y < y1; ++y)
+                {
+                    float const* s = row(y);
+                    std::fill(line.begin(), line.end(), 0.0f);
+                    for (int32_t x = 0; x < m_w; ++x, s += 3)
+                    {
+                        Place const& p = m_across[size_t(x)];
+                        float* d = line.data() + size_t(p.at) * 3;
+                        for (int c = 0; c < 3; ++c) d[c] += s[c] * p.here;
+                        if (p.next > 0)
+                            for (int c = 0; c < 3; ++c) d[3 + c] += s[c] * p.next;
+                    }
+                    Place const p = At(y, m_h, m_outH);
+                    float* d = part.data() + n * size_t(p.at - first);
+                    for (size_t i = 0; i < n; ++i) d[i] += line[i] * p.here;
+                    if (p.next > 0)
+                        for (size_t i = 0; i < n; ++i) d[n + i] += line[i] * p.next;
+                }
+                std::lock_guard<std::mutex> guard(m_lock);
+                m_parts[y0] = {first, std::move(part)};
+            }
+            FloatImage Take()
+            {
+                FloatImage out;
+                out.w = m_outW;
+                out.h = m_outH;
+                out.px.assign(size_t(m_outW) * m_outH * 3, 0.0f);
+                for (auto const& [y0, band] : m_parts) // from the top
+                {
+                    auto const& [first, part] = band;
+                    float* d = out.Row(first);
+                    for (size_t i = 0; i < part.size(); ++i) d[i] += part[i];
+                }
+                return out;
+            }
+
+        private:
+            struct Place
+            {
+                int32_t at;
+                float here, next; // its share of the smaller picture's pixel there, and of the one after it
+            };
+            static Place At(int32_t i, int32_t n, int32_t to)
+            {
+                double const from = double(i) * to / n, until = double(i + 1) * to / n;
+                int32_t const at = std::min(int32_t(from), to - 1);
+                double const rest = until - (at + 1);
+                return rest > 1e-9 && at + 1 < to ? Place{at, float(at + 1 - from), float(rest)} : Place{at, float(until - from), 0.0f};
+            }
+            int32_t m_w, m_h, m_outW = 0, m_outH = 0;
+            std::vector<Place> m_across;
+            std::mutex m_lock;
+            std::map<int32_t, std::pair<int32_t, std::vector<float>>> m_parts; // by a band's first row: where it begins in the smaller picture, its pixels there
+        };
+    }
+
     EngineError ComposeResult(EngineJob const& job, PostOptions const& given, std::vector<uint8_t>& rgb, srup_cancel* cancel)
     {
         PostOptions const post = PostOf(job, given);
@@ -333,35 +485,40 @@ namespace srup_app
         rgb.assign(rowBytes * g.output_height, 0);
         srup_rect const whole{0, 0, g.output_width, g.output_height};
         if (post.IsIdentity()) return BlendInto(job, whole, SRUP_BLEND_FINAL, SRUP_LAYER_MODEL, SRUP_FORMAT_RGB8, rgb.data(), rowBytes, nullptr, cancel);
+        return ComposeBands(
+            job, post,
+            [&](int32_t y0, int32_t y1, FloatImage const& image, int32_t top) {
+                for (int32_t y = y0; y < y1; ++y)
+                {
+                    float const* s = image.Row(y - top);
+                    uint8_t* d = rgb.data() + size_t(y) * rowBytes;
+                    for (size_t i = 0; i < rowBytes; ++i) d[i] = ToByte(s[i]);
+                }
+            },
+            cancel);
+    }
 
-        // In bands of rows, each composed with the operations' margin above and below.
-        int32_t const margin = OperationsMargin(post);
-        constexpr int32_t kBand = 512;
-        for (int32_t y0 = 0; y0 < g.output_height; y0 += kBand)
-        {
-            int32_t const y1 = std::min(g.output_height, y0 + kBand);
-            srup_rect const area = Clip({0, y0 - margin, g.output_width, (y1 - y0) + 2 * margin}, g.output_width, g.output_height);
-            FloatImage model, bicubic;
-            model.w = bicubic.w = area.width;
-            model.h = bicubic.h = area.height;
-            model.px.assign(size_t(area.width) * area.height * 3, 0.0f);
-            EngineError e = BlendInto(job, area, SRUP_BLEND_FINAL, SRUP_LAYER_MODEL, SRUP_FORMAT_RGB_F32, model.px.data(), size_t(area.width) * 12, nullptr,
-                                      cancel);
-            if (!e.Ok()) return e;
-            if (post.NeedsBicubic())
-            {
-                e = OriginalInto(job, area, SRUP_BLEND_FINAL, bicubic, cancel);
-                if (!e.Ok()) return e;
-            }
-            ApplyOperations(post, model, bicubic, nullptr, {area.x, area.y, g.output_width, g.output_height});
-            for (int32_t y = y0; y < y1; ++y)
-            {
-                float const* s = model.Row(y - area.y);
-                uint8_t* d = rgb.data() + size_t(y) * rowBytes;
-                for (size_t i = 0; i < rowBytes; ++i) d[i] = ToByte(s[i]);
-            }
-        }
-        return {};
+    EngineError ComposeReduced(EngineJob const& job, PostOptions const& given, int32_t longest, FloatImage& out)
+    {
+        srup_grid const& g = job.Grid();
+        Reducer reducer(g.output_width, g.output_height, longest);
+        EngineError const e = ComposeBands(
+            job, PostOf(job, given),
+            [&](int32_t y0, int32_t y1, FloatImage const& image, int32_t top) { reducer.Band(y0, y1, [&](int32_t y) { return image.Row(y - top); }); }, nullptr);
+        out = reducer.Take();
+        return e;
+    }
+
+    FloatImage ReducedCopy(uint8_t const* rgb, int32_t width, int32_t height, int32_t longest)
+    {
+        Reducer reducer(width, height, longest);
+        std::vector<float> row(size_t(width) * 3);
+        reducer.Band(0, height, [&](int32_t y) {
+            uint8_t const* s = rgb + size_t(y) * row.size();
+            for (size_t i = 0; i < row.size(); ++i) row[i] = s[i] / 255.0f;
+            return row.data();
+        });
+        return reducer.Take();
     }
 
     ColorStats MeasureColorStats(EngineJob const& job)

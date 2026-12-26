@@ -4,12 +4,12 @@
 #include <cmath>
 #include <numeric>
 #include <stdexcept>
-#include <thread>
 
 #include "adapter_fields.h"
+#include "adapter_pass.h"
 #include "adapter_step.h"
 #include "cielab.h"
-#include "parallel.h"
+#include "color_hold.h"
 
 namespace srup {
 
@@ -17,19 +17,7 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 
-template <typename F>
-void rows(int n, F&& fn) {
-    parallel_strided(n, static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 16u)), fn);
-}
-
-struct Plane {
-    int w = 0, h = 0;
-    std::vector<float> v;
-    Plane() = default;
-    Plane(int w_, int h_) : w(w_), h(h_), v(static_cast<size_t>(w_) * h_) {}
-    float* row(int y) { return v.data() + static_cast<size_t>(y) * w; }
-    const float* row(int y) const { return v.data() + static_cast<size_t>(y) * w; }
-};
+using hold::Enlarged, hold::Plane, hold::bilinear_at, hold::blur_cells, hold::blur_radius, hold::cell_side, hold::rows;
 
 // ---- resizing ----
 
@@ -87,26 +75,6 @@ Plane reduce(const Plane& in, int w, int h, bool eight_bit) {
     return out;
 }
 
-// The bicubic enlargement (cubic_taps: A = -0.75, pixel centres aligned) of a small plane, any row of it on demand.
-class Enlarged {
-public:
-    Enlarged(const Plane& s, int w, int h) : s_(s), tx_(cubic_taps(s.w, w)), ty_(cubic_taps(s.h, h)) {}
-    void row(int y, int x0, int n, float* out) const {
-        for (int i = 0; i < 4; ++i) {
-            const float* r = s_.row(ty_[y].idx[i]);
-            for (int x = 0; x < n; ++x) {
-                const CubicTaps& t = tx_[x0 + x];
-                const float v = r[t.idx[0]] * t.w[0] + r[t.idx[1]] * t.w[1] + r[t.idx[2]] * t.w[2] + r[t.idx[3]] * t.w[3];
-                out[x] = i == 0 ? v * ty_[y].w[0] : out[x] + v * ty_[y].w[i];
-            }
-        }
-    }
-
-private:
-    const Plane& s_;
-    std::vector<CubicTaps> tx_, ty_;
-};
-
 // ---- tiles ----
 
 struct Axis {
@@ -155,43 +123,6 @@ void add_pair(SafeTensorsWriter& w, const std::string& name, const Plane& a, con
 }
 
 // ---- the strength ----
-
-// The Gaussian works on averages of this many pixels squared.
-int cell_side(double sigma) { return std::max(1, static_cast<int>(std::nearbyint(sigma / 8.0))); }
-
-int blur_radius(double sigma, int k) { return std::max(1, static_cast<int>(std::nearbyint(2.5 * sigma / k))); }
-
-void blur_cells(Plane& cells, double sigma, int k) {
-    Plane mid(cells.w, cells.h);
-    const double sc = sigma / k;
-    const int r = blur_radius(sigma, k);
-    std::vector<float> g(2 * r + 1);
-    double total = 0;
-    for (int i = -r; i <= r; ++i) total += std::exp(-(i / sc) * (i / sc) / 2);
-    for (int i = -r; i <= r; ++i) g[i + r] = static_cast<float>(std::exp(-(i / sc) * (i / sc) / 2) / total);
-    rows(cells.h, [&](int y) {
-        for (int x = 0; x < cells.w; ++x) {
-            float acc = 0;
-            for (int i = -r; i <= r; ++i) acc += cells.row(std::clamp(y + i, 0, cells.h - 1))[x] * g[i + r];
-            mid.row(y)[x] = acc;
-        }
-    });
-    rows(cells.h, [&](int y) {
-        for (int x = 0; x < cells.w; ++x) {
-            float acc = 0;
-            for (int i = -r; i <= r; ++i) acc += mid.row(y)[std::clamp(x + i, 0, cells.w - 1)] * g[i + r];
-            cells.row(y)[x] = acc;
-        }
-    });
-}
-
-// Bilinear enlargement, pixel centres aligned: pixel i of `out` lies between i0 and i1 of `in`.
-void bilinear_at(int i, int in, int out, int& i0, int& i1, float& f) {
-    const float s = std::max(0.0f, static_cast<float>(in) / static_cast<float>(out) * (static_cast<float>(i) + 0.5f) - 0.5f);
-    i0 = std::min(static_cast<int>(s), in - 1);
-    i1 = std::min(i0 + 1, in - 1);
-    f = s - static_cast<float>(i0);
-}
 
 // ab = ab * gain + blur(soft - ab * gain): what is broader than sigma comes from the first pass, the detail from the tiles,
 // which come out paler than the colour they were given.
@@ -314,11 +245,6 @@ AdapterPlan adapter_plan(const AdapterRecipe& r, int width, int height, bool fix
     return {adapter_padded(adapter_fit(r.first_long_side, width, width, height)),
             adapter_padded(adapter_fit(r.first_long_side, height, width, height)),
             adapter_padded(ax.tile), adapter_padded(ay.tile), static_cast<int>(ax.pos.size() * ay.pos.size())};
-}
-
-void adapter_first_size(const AdapterRecipe& r, int width, int height, int& w, int& h) {
-    SRUP_REQUIRE(width > 0 && height > 0, "colorize: empty picture");
-    w = adapter_fit(r.first_long_side, width, width, height), h = adapter_fit(r.first_long_side, height, width, height);
 }
 
 void adapter_colorize(Transformer& tr, Vae& vae, const AdapterRecipe& r, const float* rgb, int width, int height,

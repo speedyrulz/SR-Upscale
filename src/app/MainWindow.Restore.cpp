@@ -28,6 +28,16 @@ namespace winrt::SRUpscale::implementation
                    _wcsicmp(ext, L".webp") == 0;
         }
 
+        // Whether the picture of the record (16x: that of its first pass) is a single tile of the plan fitted by area.
+        bool OneTile(RecordSettings const& r)
+        {
+            int32_t const scale = r.options.twice ? 4 : std::max(1, r.options.scale), by = r.options.twice ? 16 : scale;
+            srup_grid g{};
+            g.size = sizeof(g);
+            return Ctx().engine.srup_grid_compute_ex &&
+                   Ctx().engine.srup_grid_compute_ex(r.outputWidth / by, r.outputHeight / by, scale, kMinOverlap, SRUP_TILING_AREA, &g) == SRUP_OK && g.tile_count == 1;
+        }
+
         std::wstring FileNameOnly(std::wstring const& path)
         {
             size_t const p = path.find_last_of(L"\\/");
@@ -185,21 +195,42 @@ namespace winrt::SRUpscale::implementation
         }
         else s.options.buckets = before.buckets; // and the other way round: such a record has no settings of the mode
         if (r.options.twice) s.options.scale = before.scale; // 16x: what it goes back to
+        // Colours by a method of an earlier version, which this one does not have: said, with nothing to download. The step is off
+        // then, and the entry chosen before stays, as it does for a result without colours.
+        std::wstring methodNote;
+        if (!kOldColor && !IsSignalOrStyle(s.options.colorModel))
+        {
+            if (s.options.colorRestore != ColorRestoreMode::Never && r.colorWeight != 0 && !s.options.colorModel.empty())
+                methodNote = std::wstring(StrF(L"MsgColorMethodGone", {EarlierMethodName(s.options.colorModel)}));
+            s.options.colorRestore = ColorRestoreMode::Never;
+            s.options.colorModel = before.colorModel;
+        }
         // The drawn seed, never -1 (UI design 6.1); a seed that changes no pixels is not taken from the record.
         if (!EngineStochastic()) s.options.seed = seed;
-        if (r.hasOverlap) s.overlap = std::clamp(std::round(r.overlap * 20) / 20, 0.05, 0.75);
-        // The tile plan the picture was made with (a record without one: the 1024 grid), so that the same settings make
-        // the same tiles; said when it changes the setting of Settings, Advanced.
+        // The tile plan the picture was made with, so that the same settings make the same tiles; said when it changes the
+        // setting of Settings, Advanced.
         std::wstring tilingNote;
-        if (r.tiling != s.tiling)
-            tilingNote = std::wstring(Str(r.tiling == Tiling::Grid1024 ? L"MsgTilingGrid1024" : L"MsgTilingFitted"));
-        s.tiling = r.tiling;
+        if (Tiling const tiling = TilingOf(r, s.tiling, OneTile(r)); tiling != s.tiling)
+        {
+            tilingNote = std::wstring(Str(tiling == Tiling::Grid1024      ? L"MsgTilingGrid1024"
+                                          : tiling == Tiling::Fitted896   ? L"MsgTilingFitted896"
+                                          : tiling == Tiling::FittedTiles ? L"MsgTilingFittedTiles"
+                                                                          : L"MsgTilingFitted"));
+            s.tiling = tiling;
+        }
+        if (r.hasOverlap) s.overlap = SnapToStep(r.overlap, MinOverlap(s.tiling), 0.75, 0.05);
 
         // The VAE's precision, which changes the pixels too: set before the model is chosen, so that a load uses it.
         VaePrecision const vaePrecision = r.vaePrecision == "fp16" ? VaePrecision::Fp16 : VaePrecision::Bf16;
         std::wstring vaeNote;
         if (vaePrecision != s.vaePrecision) vaeNote = std::wstring(StrF(L"MsgVaePrecision", {VaePrecisionLabel(r.vaePrecision)}));
         s.vaePrecision = vaePrecision;
+
+        // The same for the strength of a recoloured photo's colours; a record that says nothing of it leaves the setting alone.
+        std::wstring strengthNote;
+        if (r.recolorStrength < 0) s.options.recolorStrength = before.recolorStrength;
+        else if (s.options.recolorStrength != before.recolorStrength)
+            strengthNote = std::wstring(StrF(L"MsgRecolorStrength", {std::to_wstring(s.options.recolorStrength)}));
 
         // The model: the same file by fingerprint, else one of the same name and precision.
         int32_t match = -1;
@@ -275,7 +306,7 @@ namespace winrt::SRUpscale::implementation
 
         QueueItem const* item = m_queue.Find(id);
         std::wstring const name = FileNameOnly(d.path);
-        std::wstring text = std::wstring(StrF(item && item->viewOnly ? L"MsgResultRestoredAlone" : L"MsgResultRestored", {name})) + tilingNote + vaeNote + modelNote + colorNote + toneNote + toneOther + engineNote;
+        std::wstring text = std::wstring(StrF(item && item->viewOnly ? L"MsgResultRestoredAlone" : L"MsgResultRestored", {name})) + tilingNote + vaeNote + strengthNote + modelNote + methodNote + colorNote + toneNote + toneOther + engineNote;
         std::vector<std::pair<hstring, std::function<void()>>> actions = {{Str(L"UndoButton"), [this] { UndoRestore(); }},
                                                                           {Str(L"UseAsSourceButton"), [this, id] { UseAsSource(id); }}};
         if (colorFile && !DownloadState(*colorFile))
@@ -295,7 +326,7 @@ namespace winrt::SRUpscale::implementation
                                                  MessageBar().IsOpen(false);
                                              }});
         }
-        ShowMessageActions(hstring(text), modelNote.empty() && colorNote.empty() && toneNote.empty() && !noFidelity ? InfoBarSeverity::Success : InfoBarSeverity::Warning, std::move(actions));
+        ShowMessageActions(hstring(text), modelNote.empty() && methodNote.empty() && colorNote.empty() && toneNote.empty() && !noFidelity ? InfoBarSeverity::Success : InfoBarSeverity::Warning, std::move(actions));
     }
 
     void MainWindow::UndoRestore()

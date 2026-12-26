@@ -487,6 +487,12 @@ Source: https://github.com/piddnad/DDColor (commit 2adb63f), "DDColor: Towards P
 
 The colouriser of `srupscale-cli colorize` and of the engine's colourisation interface (`src/engine/colorize.*`) is a new implementation, in C++ and CUDA, of DDColor's network architecture (ConvNeXt-L encoder, U-Net pixel decoder, multi-scale colour decoder); no DDColor source code is included. Its colour models are DDColor's released weights (the "artistic" and the ModelScope weights), changed by converting them to safetensors, folding their spectral normalisations into plain weights and storing the matrices in BF16; models fine-tuned from them by this project carry the same notice. The weights contain no pictures. No colorizer weights ship with the release for now; the notice covers the implementation and any weights used with it.
 
+## MediaPipe (the network that finds skin)
+
+Source: https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter , the model "SelfieMulticlass (256 x 256)" (`selfie_multiclass_256x256.tflite`, SHA-256 `c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0`). Copyright Google LLC; licensed under the Apache License, Version 2.0 (the text is reproduced in full under comfy-kitchen above).
+
+`res\skin\skin-1.safetensors` holds this model's weights for Skin tones in the desktop application, changed by converting them to safetensors, folding its fixed linear steps into the convolutions beside them and storing the numbers in half precision. The code that runs it (`src/engine/skin_finder*`) is a new implementation in C++ and CUDA; no MediaPipe source code is included. The weights contain no pictures.
+
 ## Desktop application (SR Upscale)
 
 The components below are used by the desktop application (`res\SRUpscale.App.exe`, started through `SRUpscale.exe` at the top of the folder) and, where stated, shipped beside it in the `res` folder.

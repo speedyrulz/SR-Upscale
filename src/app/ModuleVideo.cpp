@@ -439,7 +439,7 @@ namespace srup_app
             std::atomic<VideoJobProblem> m_problem{VideoJobProblem::None};
         };
 
-        // The number after `key` in an identity text ("Creativity 4", "overlap 0.250"), or false.
+        // The number after `key` in an identity text ("Creativity 4"), or false.
         bool NumberAfter(std::string const& text, char const* key, double& out)
         {
             size_t const at = text.find(key);
@@ -449,24 +449,24 @@ namespace srup_app
 
         // A new job's frame function: the model's (F0) for every mode, on the app's engine; the bicubic stand-in only
         // for a backend without an engine (tests, and the player's checks without a model).
-        std::unique_ptr<sv::FrameProcessor> MakeProcessor(VideoEngineCall const& engine, int32_t creativity, double overlap)
+        std::unique_ptr<sv::FrameProcessor> MakeProcessor(VideoEngineCall const& engine, sv::F0Settings s)
         {
             if (!engine) return std::make_unique<BicubicStandIn>();
-            sv::F0Settings s;
-            s.creativity = std::clamp(creativity, 0, 8);
-            s.overlap = overlap;
+            s.creativity = std::clamp(s.creativity, 0, 8);
             return std::make_unique<EngineF0>(engine, std::move(s));
         }
 
-        // A job continues with the frame function it was started with, with its Creativity and overlap; the model
+        // A job continues with the frame function it was started with, with its Creativity and its tiles; the model
         // must be the same (the module checks the identity's fingerprints).
         std::unique_ptr<sv::FrameProcessor> ProcessorFor(std::string const& identity, VideoEngineCall const& engine)
         {
             if (identity.rfind("F0", 0) != 0) return std::make_unique<BicubicStandIn>();
-            double creativity = 4, overlap = 0.25;
+            double creativity = 4;
             NumberAfter(identity, "Creativity ", creativity);
-            NumberAfter(identity, "overlap ", overlap);
-            return MakeProcessor(engine, int32_t(std::lround(creativity)), overlap);
+            sv::F0Settings s;
+            s.creativity = int32_t(std::lround(creativity));
+            sv::TilesOfIdentity(identity, s);
+            return MakeProcessor(engine, std::move(s));
         }
 
         VideoJobProblem ProblemOf(sv::Status const& s, sv::FrameProcessor const& processor)
@@ -910,7 +910,11 @@ namespace srup_app
                     error = s.message;
                     return nullptr;
                 }
-                std::unique_ptr<sv::FrameProcessor> processor = MakeProcessor(m_engine, spec.creativity, spec.overlap);
+                sv::F0Settings fs;
+                fs.creativity = spec.creativity;
+                fs.overlap = spec.overlap;
+                fs.tiling = SRUP_TILING_AREA; // whatever Tiles says for pictures, and never a frame in one pass
+                std::unique_ptr<sv::FrameProcessor> processor = MakeProcessor(m_engine, std::move(fs));
                 sv::JobSpec js;
                 js.source = spec.source;
                 js.output = spec.output;

@@ -9,6 +9,7 @@
 
 #include "adapter.h"
 #include "adapter_colorize.h"
+#include "adapter_pass.h"
 #include "api_internal.h"
 #include "api_memory.h"
 #include "hash.h"
@@ -122,14 +123,15 @@ Tiling to_tiling(srup_tiling t) {
         case SRUP_TILING_FITTED: return Tiling::Fitted;
         case SRUP_TILING_GRID1024: return Tiling::Grid1024;
         case SRUP_TILING_WHOLE: return Tiling::Whole;
+        case SRUP_TILING_AREA: return Tiling::Area;
     }
     throw ApiError(SRUP_E_INVALID_ARGUMENT, "unknown tiling");
 }
 
-// The engine's grid of a caller's srup_grid (recomputed from its inputs).
-Grid grid_of(const srup_grid* grid) {
+// The engine's grid of a caller's srup_grid (made from its inputs again, or kept from the last call).
+std::shared_ptr<const Grid> grid_of(const srup_grid* grid) {
     const srup_grid gi = read_struct(grid, srup_grid{});
-    return make_grid(gi.width, gi.height, gi.scale, gi.overlap, to_tiling(gi.tiling));
+    return shared_grid(gi.width, gi.height, gi.scale, gi.overlap, to_tiling(gi.tiling));
 }
 
 }  // namespace
@@ -158,11 +160,13 @@ srup_grid grid_struct(const Grid& g) {
     r.tile = std::max(g.tile_w, g.tile_h), r.input_tile = r.tile / g.scale, r.stride = g.stride;
     r.padded_width = g.Wp, r.padded_height = g.Hp;
     r.output_width = g.outW, r.output_height = g.outH;
-    r.rows = g.rows(), r.cols = g.cols(), r.tile_count = g.count();
+    r.rows = g.rows, r.cols = g.cols, r.tile_count = g.count();
     r.tile_width = g.tile_w, r.tile_height = g.tile_h;
-    r.tiling = g.tiling == Tiling::Fitted   ? SRUP_TILING_FITTED
+    r.tiling = g.tiling == Tiling::Fitted  ? SRUP_TILING_FITTED
                : g.tiling == Tiling::Whole ? SRUP_TILING_WHOLE
+               : g.tiling == Tiling::Area  ? SRUP_TILING_AREA
                                            : SRUP_TILING_GRID1024;
+    r.tile_pixels = static_cast<int64_t>(g.total_pixels());
     return r;
 }
 
@@ -338,7 +342,7 @@ srup_status srup_grid_compute_ex(int32_t width, int32_t height, int32_t scale, d
                                  srup_grid* out) {
     return api_guard([&] {
         if (!size_ok(out)) throw ApiError(SRUP_E_INVALID_ARGUMENT, "out is null");
-        write_struct(out, grid_struct(make_grid(width, height, scale, overlap, to_tiling(tiling))));
+        write_struct(out, grid_struct(*shared_grid(width, height, scale, overlap, to_tiling(tiling))));
         return SRUP_OK;
     });
 }
@@ -346,11 +350,12 @@ srup_status srup_grid_compute_ex(int32_t width, int32_t height, int32_t scale, d
 srup_status srup_grid_tile(const srup_grid* grid, int32_t index, int64_t job_seed, srup_tile_info* out) {
     return api_guard([&] {
         if (!size_ok(grid) || !size_ok(out)) throw ApiError(SRUP_E_INVALID_ARGUMENT, "grid or out is null");
-        const Grid g = grid_of(grid);
+        const std::shared_ptr<const Grid> kept = grid_of(grid);
+        const Grid& g = *kept;
         if (index < 0 || index >= g.count()) throw ApiError(SRUP_E_INVALID_ARGUMENT, "tile index out of range");
         srup_tile_info r{};
         r.size = sizeof r;
-        r.index = index, r.row = index / g.cols(), r.col = index % g.cols();
+        r.index = index, r.row = g.tiles[index].strip, r.col = g.tiles[index].place;
         auto conv = [](const Rect& a) { return srup_rect{a.x, a.y, a.w, a.h}; };
         r.input = conv(g.input_rect(index));
         r.output = conv(g.output_rect(index));
@@ -365,7 +370,8 @@ srup_status srup_grid_tile(const srup_grid* grid, int32_t index, int64_t job_see
 srup_status srup_grid_order_nearest(const srup_grid* grid, int32_t x, int32_t y, int32_t* indices, int32_t count) {
     return api_guard([&] {
         if (!size_ok(grid) || !indices) throw ApiError(SRUP_E_INVALID_ARGUMENT, "grid or indices is null");
-        const Grid g = grid_of(grid);
+        const std::shared_ptr<const Grid> kept = grid_of(grid);
+        const Grid& g = *kept;
         if (count != g.count()) throw ApiError(SRUP_E_INVALID_ARGUMENT, "count must equal the grid's tile count");
         std::vector<std::pair<double, int>> d(g.count());
         for (int i = 0; i < g.count(); ++i) {
@@ -396,11 +402,12 @@ srup_status srup_estimate_memory(const srup_file_info* transformer, const srup_f
         const bool tiny = v.vae_layout == SRUP_VAE_TAEF1;
         r.device_scratch = scratch_device_bytes(fused, attention, tiny);
         if (grid && grid->size >= sizeof(uint32_t)) {
-            const Grid g = grid_of(grid);
+            const std::shared_ptr<const Grid> kept = grid_of(grid);
+            const Grid& g = *kept;
             r.host_job = job_host_bytes(g);
             r.device_scratch = g.tiling == Tiling::Whole
                                    ? whole_device_bytes(flash_model_shape(), g.W, g.H, g.scale, fused && have_w8a8(), tiny)
-                                   : scratch_device_bytes(fused, attention, tiny, g.tile_w, g.tile_h);
+                                   : scratch_device_bytes(fused, attention, tiny, g.tile_w, g.tile_h) + shape_device_bytes(g);
         }
         r.device_runtime = runtime_device_bytes(fused && have_w8a8());
         r.device_total = r.device_weights + r.device_scratch + r.device_runtime + device_margin_bytes();
@@ -439,7 +446,12 @@ srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out) {
             numbers = {t.from, t.to, double(t.radius), double(t.lay_radius), t.color_from, t.color_to};
         if (a.recipe.kind == AdapterKind::Restore)
             numbers = {double(g.steps), double(g.radius), g.eps, double(g.remainder), g.saturation};
-        if (a.recipe.kind == AdapterKind::Guided) numbers = {double(a.recipe.curve_steps)};
+        if (a.recipe.kind == AdapterKind::Guided || a.recipe.kind == AdapterKind::Paint) numbers = {double(a.recipe.curve_steps)};
+        if (a.recipe.kind == AdapterKind::Upscale) numbers = {a.recipe.keep_sigma, a.recipe.keep_gain};
+        r.form = a.form == AdapterForm::Signal ? SRUP_ADAPTER_SIGNAL : SRUP_ADAPTER_LORA;
+        for (const int s : a.recipe.scales) r.scales |= scale_bit(s);
+        r.variant = SRUP_VARIANT_4B;  // no other is read (adapter.cpp)
+        r.pass_input = a.recipe.grey_only ? SRUP_PASS_INPUT_GREY : SRUP_PASS_INPUT_ANY;
         std::transform(numbers.begin(), numbers.end(), r.numbers, [](double v) { return static_cast<float>(v); });
         write_struct(out, r);
         return SRUP_OK;
@@ -473,7 +485,8 @@ srup_status srup_adapter_step_count(const srup_adapter_info* info, int32_t width
         srup_adapter_info d;
         srup_adapter_info_init(&d);
         const srup_adapter_info i = read_struct(info, d);
-        if ((i.kind == SRUP_ADAPTER_TONE || i.kind == SRUP_ADAPTER_RESTORE) && i.first_long_side >= 16) {  // one pass, and no tiles
+        const bool one_pass = i.kind == SRUP_ADAPTER_TONE || i.kind == SRUP_ADAPTER_RESTORE || i.kind == SRUP_ADAPTER_PAINT;
+        if (one_pass && i.first_long_side >= 16) {  // and no tiles
             *count = 1;
             return SRUP_OK;
         }
@@ -501,6 +514,21 @@ srup_status srup_estimate_adapter_memory(const srup_adapter_info* info, const sr
         const srup_file_info t = read_struct(transformer, srup_file_info{}), v = read_struct(vae, srup_file_info{});
         const srup_adapter_info i = read_struct(info, d);
         r.device_weights += i.weight_bytes;
+        if (i.kind == SRUP_ADAPTER_UPSCALE) {  // no pass of its own: it runs in the tiles
+            r.device_total += i.weight_bytes;
+            if (i.form == SRUP_ADAPTER_LORA) {
+                const bool fused = t.precision == SRUP_PRECISION_INT8_CONVROT && int8 != SRUP_INT8_DEQUANT, tiny = v.vae_layout == SRUP_VAE_TAEF1;
+                int w = kMaxTileOut, h = kMaxTileOut;
+                if (grid && grid->size >= sizeof(uint32_t)) {
+                    const std::shared_ptr<const Grid> g = grid_of(grid);
+                    w = g->tile_w, h = g->tile_h;
+                }
+                const uint64_t with = scratch_device_bytes(fused, attention, tiny, w, h, false, true);
+                if (with > r.device_scratch) r.device_total += with - r.device_scratch, r.device_scratch = with;
+            }
+            write_struct(out, r);
+            return SRUP_OK;
+        }
         if (v.vae_layout == SRUP_VAE_TAEF1) r.device_weights += vae_device_bytes(false);  // the official one beside it
         const bool fused = t.precision == SRUP_PRECISION_INT8_CONVROT && int8 != SRUP_INT8_DEQUANT;
         const bool tiles = i.kind == SRUP_ADAPTER_COLORIZE || i.kind == SRUP_ADAPTER_GUIDED;

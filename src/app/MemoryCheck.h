@@ -24,6 +24,9 @@ namespace srup_app
     };
     HostMemory ReadHostMemory();
 
+    // What of it stays free for the system and other programs: an eighth of the RAM, at least 2 GB.
+    inline uint64_t HostReserve(HostMemory const& m) { return m.total / 8 > (2ull << 30) ? m.total / 8 : 2ull << 30; }
+
     // The engine's estimate; false when it has none for these files.
     bool EstimateMemory(EngineApi const& api, srup_file_info const& transformer, srup_file_info const& vae, srup_int8_path int8,
                         srup_attention attention, srup_grid const* grid, srup_memory_estimate& out,

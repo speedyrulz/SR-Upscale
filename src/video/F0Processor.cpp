@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 
 #include "video/Resample.h"
@@ -31,6 +32,17 @@ namespace srup_video
     {
     }
 
+    void TilesOfIdentity(std::string const& identity, F0Settings& settings)
+    {
+        // Every version has written them; "fitted" and 0.25 are those from before there was a choice.
+        settings.tiling = identity.find(", centred area tiles") != std::string::npos ? SRUP_TILING_AREA
+                          : identity.find(", grid1024 tiles") != std::string::npos   ? SRUP_TILING_GRID1024
+                                                                                     : SRUP_TILING_FITTED;
+        settings.overlap = 0.25;
+        if (size_t const at = identity.find("overlap "); at != std::string::npos)
+            if (double const v = std::strtod(identity.c_str() + at + 8, nullptr); v > 0 && v < 1) settings.overlap = v;
+    }
+
     Status F0Processor::Begin(SourceInfo const&, OutputPlan const& plan, std::string& identity)
     {
         if (!engine_) return Status::Error(Code::InvalidArgument, "The models are not loaded.");
@@ -44,6 +56,7 @@ namespace srup_video
         if (st != SRUP_OK) return EngineError(st, "VAE precision");
         plan_ = plan;
         srup_job_settings_init(&js_);
+        js_.tiling = settings_.tiling;
         js_.overlap = settings_.overlap;
         js_.creativity = settings_.creativity;
         char what[200];
@@ -65,7 +78,10 @@ namespace srup_video
                           plan.resampleWidth, plan.resampleHeight, js_.timestep, plan.ratio, js_.creativity, raw);
         }
         char rest[64];
-        std::snprintf(rest, sizeof rest, ", %s tiles, overlap %.3f", js_.tiling == SRUP_TILING_FITTED ? "fitted" : "grid1024",
+        std::snprintf(rest, sizeof rest, ", %s tiles, overlap %.3f",
+                      js_.tiling == SRUP_TILING_AREA     ? "centred area"
+                      : js_.tiling == SRUP_TILING_FITTED ? "fitted"
+                                                         : "grid1024",
                       js_.overlap);
         std::string const model = std::string(t.variant == SRUP_VARIANT_FLASH ? "the Flash model"
                                               : t.variant == SRUP_VARIANT_4B  ? "the 4B model"

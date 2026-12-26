@@ -245,7 +245,7 @@ bool Worker::on_picture(Connection& c, const Json& h) {
     const bool in_range = width >= 1 && height >= 1 && (scale == 1 || scale == 2 || scale == 4) && creativity >= 0 &&
                           creativity <= 8 && s.timestep >= 0 && s.timestep <= 1e6 && s.overlap > 0 && s.overlap < 1 &&
                           one_of(s.attention, {"default", "flash2", "mea", "int8"}) &&
-                          one_of(s.tiling, {"fitted", "grid1024", "whole"}) && wire::valid_low_bits(low_bits) &&
+                          one_of(s.tiling, {"fitted", "area", "grid1024", "whole"}) && wire::valid_low_bits(low_bits) &&
                           known && wire::is_sha256_hex(s.sha256);
     if (!in_range) return refuse("invalid", "a setting is out of range");
     // the sides first: their products then fit

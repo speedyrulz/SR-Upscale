@@ -1,6 +1,7 @@
 #include "Settings.h"
 
 #include "Gpus.h"
+#include "OldColor.h"
 #include "ResultNames.h"
 
 #include <windows.h>
@@ -48,6 +49,17 @@ namespace srup_app
         return std::clamp(r, lo, hi);
     }
 
+    static constexpr char const* kSkinTones[] = {"off", "auto", "low", "medium", "high"};
+
+    char const* SkinTonesKey(SkinTones level) { return kSkinTones[std::clamp(static_cast<int>(level), 0, 4)]; }
+
+    SkinTones SkinTonesFromKey(std::string_view key, SkinTones otherwise)
+    {
+        for (int i = 0; i < 5; ++i)
+            if (key == kSkinTones[i]) return static_cast<SkinTones>(i);
+        return otherwise;
+    }
+
     void Settings::Normalize()
     {
         if (theme != Theme::System && theme != Theme::Dark && theme != Theme::Light) theme = Theme::System;
@@ -61,8 +73,10 @@ namespace srup_app
         if (static_cast<int>(options.colorFix) < 0 || static_cast<int>(options.colorFix) > 2) options.colorFix = ColorFix::None;
         if (static_cast<int>(options.colorRestore) < 0 || static_cast<int>(options.colorRestore) > 2)
             options.colorRestore = ColorRestoreMode::Never;
+        if (static_cast<int>(options.skinTones) < 0 || static_cast<int>(options.skinTones) > 4) options.skinTones = SkinTones::Auto;
         options.keepTint = SnapToStep(options.keepTint, 0.0, 1.0, 0.05);
         options.contrast = SnapToStep(options.contrast, 0.0, 1.0, 0.05);
+        options.recolorStrength = std::clamp(options.recolorStrength, 0, 100);
         options.toneHighlights = SnapToStep(options.toneHighlights, 0.0, 1.5, 0.05);
         options.toneShadows = SnapToStep(options.toneShadows, 0.0, 1.5, 0.05);
         // A colour model's id is what the engine reads from its file (at most 63 characters): letters, digits, . _ -
@@ -106,8 +120,7 @@ namespace srup_app
         // H.265 needs the NVIDIA encoder: the Windows encoder makes H.264 only. The codec, the more visible choice, wins
         // over a contradicting encoder (a file edited by hand).
         if (vd.codec == VideoCodec::H265 && vd.encoder == VideoEncoder::Windows) vd.encoder = VideoEncoder::Automatic;
-        overlap = SnapToStep(overlap, 0.05, 0.75, 0.05);
-        tileCap = std::clamp(tileCap, 1, 256);
+        overlap = SnapToStep(overlap, MinOverlap(tiling), 0.75, 0.05);
         earlierVersions = std::clamp(earlierVersions, 0, 20);
         threadCount = std::clamp(threadCount, 1, 64);
         gpus = NormalizeGpuList(gpus);
@@ -212,7 +225,7 @@ namespace srup_app
         const char* kTrainer[] = {"ai_toolkit", "musubi_tuner"};
         const char* kTooSmall[] = {"lower_tier", "x4_then_lower_tier"};
         const char* kFaithful[] = {"reduced", "full"};
-        const char* kTiling[] = {"fitted", "grid1024"};
+        const char* kTiling[] = {"fitted", "grid1024", "fitted_tiles", "fitted_896"};
         const char* kVaePrecision[] = {"fp16", "bf16"}; // as the record names them (srup_vae_precision_name)
         const char* kFit[] = {"proportional", "stretch", "crop"};
         const char* kCondition[] = {"always", "only_if_larger", "only_if_smaller"};
@@ -248,6 +261,8 @@ namespace srup_app
         kv("color_model", s.options.colorModel);
         kd("keep_tint", s.options.keepTint);
         kd("contrast", s.options.contrast);
+        ki("recolor_strength", s.options.recolorStrength);
+        kv("skin_tones", SkinTonesKey(s.options.skinTones));
         kb("tone", s.options.tone);
         kd("tone_highlights", s.options.toneHighlights);
         kd("tone_shadows", s.options.toneShadows);
@@ -272,6 +287,7 @@ namespace srup_app
         kw("models_folder", s.modelsFolder);
         kw("vae_folder", s.vaeFolder);
         kb("vae_folder_manual", s.vaeFolderManual);
+        if (kOldColor && !s.upscaleAdapter.empty()) kv("upscale_adapter", s.upscaleAdapter);
         kv("output_location", s.outputLocation == OutputLocation::Folder     ? "folder"
                               : s.outputLocation == OutputLocation::TreeCopy ? "tree_copy"
                                                                              : "beside_image");
@@ -299,9 +315,8 @@ namespace srup_app
         kb("show_fidelity", s.showFidelity);
         kb("after_on_left", s.afterOnLeft);
         kb("crash_log", s.crashLog);
-        kd("overlap", s.overlap);
-        kv("tiling", kTiling[std::clamp(static_cast<int>(s.tiling), 0, 1)]);
-        ki("tile_cap", s.tileCap);
+        kd("tile_overlap", s.overlap);
+        kv("tiling", TilingName(s.tiling));
         kv("gpus", JoinGpuList(s.gpus));
         kv("upscale_on", s.remote.upscaleOn == UpscaleOn::RentedGpu ? "rented_gpu" : "this_pc");
         kd("remote_max_per_hour", s.remote.maxPerHour);
@@ -321,9 +336,14 @@ namespace srup_app
         return o.str();
     }
 
+    char const* TilingName(Tiling t) { return kTiling[std::clamp(static_cast<int>(t), 0, 3)]; }
+    bool ParseTiling(std::string_view name, Tiling& t) { return ParseEnum(name, t, kTiling); }
+
     Settings ParseSettings(std::string_view text)
     {
         Settings s;
+        bool overlapKnown = false;
+        double earlierOverlap = 0.25; // "overlap", written by every version before 0.4.1: 0.25 was its default, not a choice
         if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF && static_cast<unsigned char>(text[1]) == 0xBB &&
             static_cast<unsigned char>(text[2]) == 0xBF)
             text.remove_prefix(3);
@@ -356,6 +376,8 @@ namespace srup_app
             else if (key == "color_model") s.options.colorModel = value;
             else if (key == "keep_tint" && ParseDouble(v, d)) s.options.keepTint = d;
             else if (key == "contrast" && ParseDouble(v, d)) s.options.contrast = d;
+            else if (key == "recolor_strength" && ParseInt(v, i)) s.options.recolorStrength = static_cast<int32_t>(std::clamp<int64_t>(i, 0, 100));
+            else if (key == "skin_tones") s.options.skinTones = SkinTonesFromKey(v, s.options.skinTones);
             else if (key == "tone") b(s.options.tone);
             else if (key == "tone_highlights" && ParseDouble(v, d)) s.options.toneHighlights = d;
             else if (key == "tone_shadows" && ParseDouble(v, d)) s.options.toneShadows = d;
@@ -380,6 +402,7 @@ namespace srup_app
             else if (key == "models_folder") s.modelsFolder = FromUtf8(v);
             else if (key == "vae_folder") s.vaeFolder = FromUtf8(v);
             else if (key == "vae_folder_manual") b(s.vaeFolderManual);
+            else if (kOldColor && key == "upscale_adapter") s.upscaleAdapter = value;
             else if (key == "output_location")
                 s.outputLocation = v == "folder"      ? OutputLocation::Folder
                                    : v == "tree_copy" ? OutputLocation::TreeCopy
@@ -408,9 +431,9 @@ namespace srup_app
             else if (key == "earlier_versions" && ParseInt(v, i)) s.earlierVersions = static_cast<int32_t>(std::clamp<int64_t>(i, 0, 100000));
             else if (key == "after_on_left") b(s.afterOnLeft);
             else if (key == "crash_log") b(s.crashLog);
-            else if (key == "overlap" && ParseDouble(v, d)) s.overlap = d;
-            else if (key == "tiling") ParseEnum(v, s.tiling, kTiling);
-            else if (key == "tile_cap" && ParseInt(v, i)) s.tileCap = static_cast<int32_t>(std::clamp<int64_t>(i, 0, 100000));
+            else if (key == "tile_overlap" && ParseDouble(v, d)) s.overlap = d, overlapKnown = true;
+            else if (key == "overlap" && ParseDouble(v, d)) earlierOverlap = d;
+            else if (key == "tiling") ParseTiling(v, s.tiling);
             else if (key == "gpus") s.gpus = SplitGpuList(v);
             else if (key == "upscale_on") s.remote.upscaleOn = v == "rented_gpu" ? UpscaleOn::RentedGpu : UpscaleOn::ThisPc;
             else if (key == "remote_max_per_hour" && ParseDouble(v, d)) s.remote.maxPerHour = d;
@@ -445,6 +468,7 @@ namespace srup_app
                     s.secondsPerTile[FromUtf8(v.substr(0, e))] = d;
             }
         }
+        if (!overlapKnown && std::abs(earlierOverlap - 0.25) > 1e-6) s.overlap = earlierOverlap;
         s.Normalize();
         return s;
     }

@@ -74,6 +74,7 @@ namespace winrt::SRUpscale::implementation
             if (EngineImage const& source = it->second.source; source && Ctx().settings.options.resizeBack)
                 back = OriginalSize({uint32_t(Ctx().engine.srup_image_width(source.get())), uint32_t(Ctx().engine.srup_image_height(source.get()))},
                                     it->second.options.resize);
+            SkinWork const skin = SkinFor(m_current);
             RunStatusText().Text(Str(L"CopyStatus"));
             auto dispatcher = DispatcherQueue();
             co_await resume_background();
@@ -83,6 +84,7 @@ namespace winrt::SRUpscale::implementation
             try
             {
                 if (post.colorFix == ColorFix::AdaIN) post.stats = MeasureColorStats(*job);
+                skin.Make(post);
                 std::vector<uint8_t> rgb;
                 error = ComposeResult(*job, post, rgb);
                 if (error.Ok())

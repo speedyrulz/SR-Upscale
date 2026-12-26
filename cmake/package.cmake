@@ -1,6 +1,9 @@
 # The release archive: every file of the release folder except what is local to one machine (settings files,
-# logs, the models folder), under a top folder named like the archive.
-# Run by the package_release target: cmake -DSRC=<release folder> -DOUT_DIR=<folder> -DNAME=<name> -P package.cmake
+# logs, the models folder) and what was put there by an earlier build or a download: of res\signals the signals this
+# version ships (those of SIGNALS), of res\color and res\skin the one small model it uses, no styles, adapters or colorizers. With
+# OLD_COLOR, the build that compares, everything in those folders. All under a top folder named like the archive.
+# Run by the package_release target:
+#   cmake -DSRC=<release folder> -DOUT_DIR=<folder> -DNAME=<name> -DSIGNALS=<assets\signals> [-DOLD_COLOR=ON] -P package.cmake
 if(NOT IS_DIRECTORY "${SRC}")
     message(FATAL_ERROR "release folder ${SRC} not found; build the release preset first")
 endif()
@@ -11,7 +14,22 @@ file(REMOVE_RECURSE "${stage}")
 set(total 0)
 foreach(f IN LISTS files)
     string(TOLOWER "${f}" lf)
-    if(lf MATCHES "^models/" OR lf MATCHES "\\.(ini|log|tmp|running)$" OR lf MATCHES "(^|/)thumbs\\.db$")
+    set(local FALSE)
+    get_filename_component(name "${f}" NAME)
+    if(lf MATCHES "^models/" OR lf MATCHES "\\.(ini|log|tmp|running|part)$" OR lf MATCHES "(^|/)thumbs\\.db$")
+        set(local TRUE)
+    elseif(NOT OLD_COLOR)
+        if(lf MATCHES "^res/(adapters|colorize|styles)/")
+            set(local TRUE)
+        elseif(lf MATCHES "^res/color/" AND NOT lf STREQUAL "res/color/faded-prints-1.safetensors")
+            set(local TRUE)
+        elseif(lf MATCHES "^res/skin/" AND NOT lf STREQUAL "res/skin/skin-1.safetensors")
+            set(local TRUE)
+        elseif(lf MATCHES "^res/signals/" AND NOT EXISTS "${SIGNALS}/${name}")
+            set(local TRUE)
+        endif()
+    endif()
+    if(local)
         message(STATUS "left out: ${f}")
         continue()
     endif()
@@ -21,6 +39,17 @@ foreach(f IN LISTS files)
     math(EXPR total "${total} + ${size}")
     message(STATUS "${size}  ${f}")
 endforeach()
+if(NOT OLD_COLOR)
+    file(GLOB signals RELATIVE "${SIGNALS}" "${SIGNALS}/*.safetensors")
+    foreach(f IN LISTS signals)
+        if(NOT EXISTS "${stage}/${NAME}/res/signals/${f}")
+            message(FATAL_ERROR "res/signals/${f} is not in ${SRC}: run src\\app\\build-app.cmd first")
+        endif()
+    endforeach()
+endif()
+if(NOT EXISTS "${stage}/${NAME}/res/skin/skin-1.safetensors")
+    message(FATAL_ERROR "res/skin/skin-1.safetensors is not in ${SRC}: build the release preset first")
+endif()
 # An empty models folder, so that the application's default models folder exists in a fresh copy (its contents are
 # never packed).
 file(MAKE_DIRECTORY "${stage}/${NAME}/models")

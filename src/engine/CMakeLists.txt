@@ -34,7 +34,7 @@ add_library(srup_engine STATIC
     taef1_kernels.cu
     dit.cpp
     adapter.cpp
-    adapter_colorize.cpp
+    color_hold.cpp
     adapter_pass.cpp
     adapter_fields.cpp
     dit_kernels.cu
@@ -47,17 +47,22 @@ add_library(srup_engine STATIC
     linear_backend.cpp
     int8_attention.cpp
     tiling.cpp
+    area_plan.cpp
+    seam_texture.cpp
     wavelet.cpp
     api_memory.cpp
     api_query.cpp
     api_engine.cpp
     api_color.cpp
     api_colorize.cpp
+    colorize_apply.cpp
     api_adapter.cpp
     color_restore.cpp
     color_restore_kernels.cu
-    colorize.cpp
-    colorize_kernels.cu
+    api_skin.cpp
+    skin_tones.cpp
+    skin_finder.cpp
+    skin_finder_kernels.cu
     job.cpp
 )
 # Platform code, and what only the Windows build has (image files, metadata, records)
@@ -78,6 +83,15 @@ else()
         hash_linux.cpp
         image_load_linux.cpp)
 endif()
+
+# The earlier colour methods (old_color.h). The definition is for the C++ sources only: in the CUDA files it would change
+# nothing, and in the kernel libraries below the key of the kernel cache.
+if(SRUP_OLD_COLOR)
+    target_sources(srup_engine PRIVATE adapter_colorize.cpp api_colorize_model.cpp colorize.cpp colorize_kernels.cu)
+else()
+    target_sources(srup_engine PRIVATE api_old_color_off.cpp)
+endif()
+target_compile_definitions(srup_engine PUBLIC $<$<COMPILE_LANGUAGE:CXX>:SRUP_OLD_COLOR=$<BOOL:${SRUP_OLD_COLOR}>>)
 
 if(SRUP_FLASH_ATTENTION)
     # FlashAttention-2 forward, built from the pinned flash-attention sources with comfy-kitchen's

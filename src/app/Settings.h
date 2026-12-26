@@ -21,9 +21,15 @@ namespace srup_app
     enum class OutputFormat { Png = 0, Jpeg = 1, Webp = 2 }; // the result file type (JPEG: 4:4:4; WebP: lossless)
     // "Restore colors" (ColorRestore.h): when the colour model's correction of a faded print is applied after the model.
     enum class ColorRestoreMode { Never = 0, Auto = 1, Always = 2 };
-    // How a picture is cut into tiles (srup_tiling): fitted to the picture (896 to 1152 px a side, the default), or the
-    // 1024 grid of earlier versions, to reproduce their results.
-    enum class Tiling { Fitted = 0, Grid1024 = 1 };
+    // How a picture is cut into tiles (srup_tiling): fitted to the picture (the default; with Flash the whole picture in one
+    // pass, when the card has the memory), fitted and never in one pass, or as earlier versions did, to reproduce their
+    // results: the 1024 grid, and the fitted tiles of 0.4.0 and before. The files have the names (TilingName), not the numbers.
+    enum class Tiling { Fitted = 0, Grid1024 = 1, FittedTiles = 2, Fitted896 = 3 };
+    char const* TilingName(Tiling t);
+    bool ParseTiling(std::string_view name, Tiling& t); // false, and `t` as it was: not a name
+    // The least overlap: 96 pixels for the tiles fitted now, below which their seams show.
+    constexpr double kMinOverlap = 0.10;
+    constexpr double MinOverlap(Tiling t) { return t == Tiling::Grid1024 || t == Tiling::Fitted896 ? 0.05 : kMinOverlap; }
     // The arithmetic of the VAE (srup_vae_precision; the same numbers): FP16, the engine's default, or BF16, which gives
     // the results made before the FP16 VAE byte for byte. Chosen at load: a change loads the model again.
     enum class VaePrecision { Fp16 = 0, Bf16 = 1 };
@@ -67,6 +73,12 @@ namespace srup_app
         bool operator==(BucketSettings const&) const = default;
     };
 
+    // Skin tones (SkinTones.h): skin whose colour is too strong made calmer; Auto only where it is needed. As srup_skin_level.
+    enum class SkinTones { Off = 0, Auto = 1, Low = 2, Medium = 3, High = 4 };
+    // "off", "auto", "low", "medium", "high": in the settings file and in the record.
+    char const* SkinTonesKey(SkinTones level);
+    SkinTones SkinTonesFromKey(std::string_view key, SkinTones otherwise);
+
     // Options that change pixels and travel in the parameter record (with the engine choices).
     struct UpscaleOptions
     {
@@ -79,9 +91,11 @@ namespace srup_app
         SharpenMethod sharpenMethod = SharpenMethod::Bilateral;
         ColorFix colorFix = ColorFix::None;
         ColorRestoreMode colorRestore = ColorRestoreMode::Never;
-        std::string colorModel;  // the colour model's id ("faded-prints-1"); empty = the first one found
+        std::string colorModel;  // the id of the Color model list's entry ("signal-vintage-2"); empty = the first one found
         double keepTint = 0.0;   // 0..1, step 0.05: share of the original's tint given back by the colour restoration
         double contrast = 0.5;   // 0..1, step 0.05: of a guided colorizer (Adapters.h): from the photo's own tones to those it proposes
+        int32_t recolorStrength = 70; // 0..100 %: the colours of a photo painted from its own ones (MainWindow.Paint.cpp); Settings > Advanced
+        SkinTones skinTones = SkinTones::Auto;
         bool tone = false;       // Recover tones
         std::string toneModel;   // the tone adapter a result was made with, from its record; not a setting: the latest version here is used
         double toneHighlights = 1.0, toneShadows = 1.0; // 0..1.5, step 0.05
@@ -146,6 +160,9 @@ namespace srup_app
         std::wstring modelsFolder;              // empty = "models" beside the executable; relative = inside the application's folder
         std::wstring vaeFolder;                 // where the VAE was found or chosen; empty = not settled yet (searched)
         bool vaeFolderManual = false;           // chosen by hand: never searched again
+        // No control of its own, only in the file and in a build with the earlier colour methods (OldColor.h), for comparing: the id
+        // of the adapter for the tiles of painted photos, a signal or a LoRA; empty: the latest signal.
+        std::string upscaleAdapter;
 
         // Settings dialog: output
         OutputLocation outputLocation = OutputLocation::BesideImage;
@@ -174,9 +191,8 @@ namespace srup_app
         int32_t earlierVersions = 5;
         bool showFidelity = false;  // Settings, Advanced: the Fidelity slider. While it is hidden, options.fidelity is 0
         bool crashLog = false;      // SRUpscale.log beside the program (Settings, Advanced; CrashLog.h): off, no logs at all
-        double overlap = 0.25;      // 0.05..0.75, step 0.05
+        double overlap = 0.10;      // MinOverlap(tiling)..0.75, step 0.05; "tile_overlap" in the file (before 0.4.1 "overlap", 0.25 by default)
         Tiling tiling = Tiling::Fitted; // Settings, Advanced
-        int32_t tileCap = 64;       // on-demand preview tiles under the viewport, at most (the nearest when more show)
         // CPU threads for the work beside the GPU: the colour estimates of a picture (one model per thread) and the
         // viewer's redraw after a change of the operations (one tile per thread). Not in the dialog or the settings
         // file yet (a later "Advanced" setting).

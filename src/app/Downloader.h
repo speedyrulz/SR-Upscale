@@ -21,22 +21,22 @@ namespace srup_app
     // The files the application offers for download (UI design 7). The upscalers and the VAEs are one catalogue built in,
     // whose URLs name the upstream commit, so the files cannot change under the hashes. Everything for colours and tones
     // comes from the project's page (ModelPage.h, owner 2026-12-23) and is added as it is read there.
-    // Upscalers and the VAE go to the models and VAE folders; colorizers to the application's own colorize\ folder,
-    // where Colorizers::Scan lists them (owner, 2026-12-20: never the models folder), and adapters likewise to
-    // adapters\ (Adapters::Scan) and small colour restoration models to color\ (ColorModels::Load).
-    enum class DownloadKind { Upscaler, Vae, Colorizer, Adapter, ColorModel };
+    // Upscalers and the VAE go to the models and VAE folders; signals and styles to the application's own signals\ and styles\
+    // folders, where Adapters::Scan lists them (owner, 2026-12-20: never the models folder).
+    enum class DownloadKind { Upscaler, Vae, Signal, Style };
 
-    // What a file of the page is for: the headings of its list and of the Color model list, in this order. By job; the
-    // upscaler with an adapter first, then the small models that are fast and need no upscaler.
-    enum class PageGroup { None, Restore, RestoreFast, Colorize, ColorizeFast, Tones };
+    // What a file of the page is for: the headings of its list, in this order.
+    enum class PageGroup { None, Colors, Tones, Styles };
 
     // A file of the page that this version can run (ModelPage::Read).
     struct PageFile
     {
-        DownloadKind kind = DownloadKind::Adapter;
+        DownloadKind kind = DownloadKind::Signal;
         PageGroup group = PageGroup::None;
         std::string id;
-        std::wstring name, note; // from the file's own metadata
+        std::wstring name, note; // from the file's own metadata; the name with the model, as the Color model list has it
+        std::string look;        // the name as the file has it
+        int32_t variant = 0;     // srup_variant: the model it was made for
         std::wstring url, fileName;
         uint64_t bytes = 0;
         std::string sha256;
@@ -59,8 +59,15 @@ namespace srup_app
         wchar_t const* name = nullptr;
         wchar_t const* note = nullptr;
         PageGroup group = PageGroup::None;
+        int32_t variant = 0;
         int key = -1;
     };
+
+    // Whether two files of the page are one row of its list: a signal that is there for both models.
+    inline bool SameRow(DownloadFile const& a, DownloadFile const& b)
+    {
+        return a.kind == DownloadKind::Signal && b.kind == DownloadKind::Signal && a.group == b.group && std::string_view(a.id) == b.id;
+    }
 
     // The catalogue, in the order the lists show it: the suggested upscaler first, the VAE after the upscalers (it comes
     // with the first one). A download's key (Downloader::Request::key) is its index here; the page's files have their own.

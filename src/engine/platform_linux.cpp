@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -79,6 +80,11 @@ bool env_present(const wchar_t* name) { return !env_value(utf8_from_wide(name).c
 
 void sleep_ms(unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
+uint64_t tick_ms() {
+    const auto t = std::chrono::steady_clock::now().time_since_epoch();
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(t).count());
+}
+
 unsigned long current_thread_id() { return static_cast<unsigned long>(syscall(SYS_gettid)); }
 
 // Linux has no commit limit that the CUDA driver is known to run into.
@@ -86,6 +92,12 @@ bool commit_memory(uint64_t*, uint64_t*) { return false; }
 
 // There is no budget below the free memory: the driver does not move device memory to system memory.
 bool memory_budget_slack(long long*) { return false; }
+
+// The name with the version is the driver's own; without it, only a development package has it. In a container it is there
+// when the runtime puts it in (the capability "utility").
+void* open_nvml() { return dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL); }
+
+LibraryFunction library_function(void* library, const char* name) { return reinterpret_cast<LibraryFunction>(dlsym(library, name)); }
 
 namespace {
 

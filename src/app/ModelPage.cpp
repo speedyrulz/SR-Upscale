@@ -16,10 +16,18 @@ namespace srup_app
     namespace
     {
         constexpr wchar_t kRepository[] = L"aoleg/colorize";
+        // The folders of the page that this version reads, and the largest file taken from each. The others hold the files of
+        // earlier versions, which look for them there; nothing of them is asked for.
+        struct PageFolder
+        {
+            char const* path;
+            bool signals; // else styles
+            uint64_t largest;
+        };
+        constexpr PageFolder kFolders[] = {{"signals/", true, 16ull << 20}, {"adapters_v2/", false, 512ull << 20}};
         constexpr size_t kListLimit = 8u << 20;    // of the list; about 400 bytes a file
         constexpr size_t kFirstBytes = 128u << 10; // the first request for a header: enough for today's
         constexpr size_t kHeaderLimit = 4u << 20;  // of a header; today's have up to 104 KB
-        constexpr uint64_t kFileLimit = 8ull << 30;
 
         struct Handle
         {
@@ -114,9 +122,11 @@ namespace srup_app
         {
             std::string path, sha256;
             uint64_t bytes = 0;
+            bool signals = false; // of that folder
         };
 
-        // The page's answer: an array of {"type": "file", "path": ..., "size": ..., "lfs": {"oid": <SHA-256>, "size": ...}}.
+        // The page's answer: an array of {"type": "file", "path": ..., "size": ..., "lfs": {"oid": <SHA-256>, "size": ...}}. Of it
+        // the files of kFolders.
         bool ParseList(std::string const& text, std::vector<Listed>& out)
         {
             JsonValue root;
@@ -129,8 +139,10 @@ namespace srup_app
                 if (!path || path->type != JsonValue::Type::String || !oid || oid->type != JsonValue::Type::String || !size ||
                     size->type != JsonValue::Type::Number)
                     continue;
-                if (!PlainPath(path->string) || !IsSha256(oid->string) || !(size->number >= 16) || size->number > double(kFileLimit)) continue;
-                out.push_back({path->string, oid->string, uint64_t(size->number)});
+                if (!PlainPath(path->string) || !IsSha256(oid->string) || !(size->number >= 16)) continue;
+                for (PageFolder const& folder : kFolders)
+                    if (path->string.starts_with(folder.path) && size->number <= double(folder.largest))
+                        out.push_back({path->string, oid->string, uint64_t(size->number), folder.signals});
             }
             return true;
         }
@@ -182,54 +194,33 @@ namespace srup_app
 
     ModelPage::ModelPage(std::wstring userAgent, std::wstring host) : m_userAgent(std::move(userAgent)), m_host(std::move(host)) {}
 
-    // What a file is, from its header alone, with the code that lists the files here (Adapters, Colorizers, ColorModels).
+    // What a file is, from its header alone, with the code that lists the files here (Adapters).
     ModelPage::Verdict ModelPage::Identify(EngineApi const& api, std::wstring const& path, PageFile& f)
     {
         std::string const kind = SafetensorsMetadata(path, "srup.kind");
-        if (kind == "adapter")
+        if (kind != "signal" && kind != "adapter") // of an earlier method; or one of ours, of a kind made since
+            return kind.empty() || kind == "colorize" || kind == "color-restore" ? Verdict::Unusable : Verdict::NeedsNewer;
+        if (kind == "adapter") // a LoRA of an earlier method, which no newer version will use either
         {
-            srup_adapter_info info{};
-            api.srup_adapter_info_init(&info);
-            srup_status const st = api.srup_adapter_identify(path.c_str(), &info);
-            if (st != SRUP_OK) return st == SRUP_E_UNSUPPORTED_SETTING ? Verdict::NeedsNewer : Verdict::Unusable;
-            f.kind = DownloadKind::Adapter;
-            f.group = info.kind == SRUP_ADAPTER_TONE      ? PageGroup::Tones
-                      : info.kind == SRUP_ADAPTER_RESTORE ? PageGroup::Restore
-                                                          : PageGroup::Colorize;
-            f.id = info.id;
-            f.name = Wide(info.name);
-            f.note = Wide(info.description);
-            return Verdict::Usable;
+            std::string const recipe = SafetensorsMetadata(path, "recipe");
+            for (char const* const name : {"colorize-two-pass", "tone-fields", "restore-guided", "colorize-guided", "upscale-painted"})
+                if (recipe.find("\"" + std::string(name) + "\"") != std::string::npos) return Verdict::Unusable;
         }
-        if (kind == "colorize")
-        {
-            Colorizers::Entry e;
-            bool newer = false;
-            if (!Colorizers::Identify(path, e, &newer)) return newer ? Verdict::NeedsNewer : Verdict::Unusable;
-            f.kind = DownloadKind::Colorizer;
-            f.group = PageGroup::ColorizeFast;
-            f.id = e.id;
-            f.name = Wide(e.name.c_str());
-            f.note = Wide(e.description.c_str());
-            return Verdict::Usable;
-        }
-        if (kind == "color-restore")
-        {
-            if (SafetensorsMetadata(path, "srup.format") != "1") return Verdict::NeedsNewer;
-            srup_color_model* model = nullptr;
-            if (!api.srup_color_model_load || api.srup_color_model_load(path.c_str(), -1, &model) != SRUP_OK || !model) return Verdict::Unusable;
-            srup_color_model_info info{};
-            api.srup_color_model_info_init(&info);
-            bool const ok = api.srup_color_model_get_info(model, &info) == SRUP_OK && info.id[0];
-            api.srup_color_model_destroy(model);
-            if (!ok) return Verdict::Unusable;
-            f.kind = DownloadKind::ColorModel;
-            f.group = PageGroup::RestoreFast;
-            f.id = info.id;
-            f.name = Wide(info.name[0] ? info.name : info.id);
-            return Verdict::Usable;
-        }
-        return kind.empty() ? Verdict::Unusable : Verdict::NeedsNewer; // one of ours, of a kind made since
+        srup_adapter_info info{};
+        api.srup_adapter_info_init(&info);
+        srup_status const st = api.srup_adapter_identify(path.c_str(), &info);
+        if (st != SRUP_OK) return st == SRUP_E_UNSUPPORTED_SETTING ? Verdict::NeedsNewer : Verdict::Unusable;
+        bool const signal = info.form == SRUP_ADAPTER_SIGNAL;
+        if (info.kind == SRUP_ADAPTER_PAINT) f.group = signal ? PageGroup::Colors : PageGroup::Styles;
+        else if (info.kind == SRUP_ADAPTER_TONE && signal) f.group = PageGroup::Tones;
+        else return Verdict::Unusable; // a signal for the tiles, which comes with the application
+        f.kind = signal ? DownloadKind::Signal : DownloadKind::Style;
+        f.id = info.id;
+        f.look = info.name;
+        f.name = Wide(info.name);
+        f.note = Wide(info.description);
+        f.variant = info.variant;
+        return Verdict::Usable;
     }
 
     PageListing ModelPage::Read(EngineApi const& api)
@@ -290,8 +281,9 @@ namespace srup_app
             if (known->second.verdict == Verdict::NeedsNewer) ++out.newer;
             if (known->second.verdict != Verdict::Usable) continue;
             PageFile f = known->second.file;
-            // Listed twice, in two folders: once.
-            if (std::any_of(out.files.begin(), out.files.end(), [&](PageFile const& o) { return o.kind == f.kind && o.id == f.id; })) continue;
+            if ((f.kind == DownloadKind::Signal) != l.signals) continue; // in the other's folder
+            // There twice: once.
+            if (std::any_of(out.files.begin(), out.files.end(), [&](PageFile const& o) { return o.id == f.id && o.variant == f.variant; })) continue;
             f.url = url;
             f.fileName = std::wstring(l.path.begin() + std::ptrdiff_t(l.path.find_last_of('/') + 1), l.path.end()); // npos + 1 = 0
             f.bytes = l.bytes;
@@ -301,8 +293,15 @@ namespace srup_app
         std::stable_sort(out.files.begin(), out.files.end(), [](PageFile const& a, PageFile const& b) {
             if (a.group != b.group) return a.group < b.group;
             if (a.group == PageGroup::Tones) return LaterVersion(a.id, b.id); // the latest first: it is the one to have
-            return CompareStringOrdinal(a.name.c_str(), int(a.name.size()), b.name.c_str(), int(b.name.size()), TRUE) == CSTR_LESS_THAN;
+            return LookBefore(a.look, a.id, b.look, b.id); // as in the Color model list
         });
+        // The model at the end of the name, as in that list: not of a signal that is there for both.
+        std::vector<PageFile> const& files = out.files;
+        std::vector<bool> both;
+        for (PageFile const& f : files)
+            both.push_back(f.kind == DownloadKind::Signal && std::count_if(files.begin(), files.end(), [&](PageFile const& o) { return o.kind == f.kind && o.id == f.id; }) > 1);
+        for (size_t i = 0; i < out.files.size(); ++i)
+            if (!both[i]) out.files[i].name += Wide(ModelMark(out.files[i].variant));
         out.ok = true;
         return out;
     }

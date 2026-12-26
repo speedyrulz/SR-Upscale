@@ -157,6 +157,7 @@ class ColorEntry:
     name: str
     kind: str  # "restore-fast" | "colorize-fast" | "restore-adapter" | "colorize-adapter" | "tone-adapter"
     path: Path
+    signal: bool = False  # an adapter that is a signal, not a LoRA (engine 11 and later)
 
 
 _KIND_ORDER = ("restore-adapter", "restore-fast", "colorize-adapter", "colorize-fast", "tone-adapter")
@@ -184,12 +185,21 @@ def _safetensors(folder):
         return []
 
 
+def old_color_methods(app):
+    """Whether this app's engine has the earlier color methods; True when that cannot be told."""
+    library = _load_api(app) if app is not None else None
+    return library is None or library.old_color
+
+
 def list_colors(app):
     if app is None:
         return []
     res = Path(app) / "res"
     entries = []
-    for folder, wanted, kind in (("color", "color-restore", "restore-fast"), ("colorize", "colorize", "colorize-fast")):
+    folders = [("color", "color-restore", "restore-fast")]
+    if old_color_methods(app):  # an update leaves the colorizers in place, and the engine would refuse them
+        folders.append(("colorize", "colorize", "colorize-fast"))
+    for folder, wanted, kind in folders:
         for path in _safetensors(res / folder):
             meta = _metadata(path)
             id_ = str(meta.get("id", ""))
@@ -200,13 +210,17 @@ def list_colors(app):
             entries.append(ColorEntry(id_, str(meta.get("name") or id_), kind, path))
     library = _load_api(app)
     if library:
-        for path in _safetensors(res / "adapters"):
-            info = api.srup_adapter_info()
-            library.srup_adapter_info_init(C.byref(info))
-            if library.srup_adapter_identify(str(path), C.byref(info)) == api.OK and info.kind in _ADAPTER_KINDS:
-                id_ = info.id.decode("utf-8", "replace")
-                name = info.name.decode("utf-8", "replace") or id_
-                entries.append(ColorEntry(id_, name, _ADAPTER_KINDS[info.kind], path))
+        # res/signals (engine 11 and later): only the tone signals are of use here. Painting a photo and its upscale's
+        # tiles take steps the nodes do not have.
+        for folder, kinds in (("adapters", _ADAPTER_KINDS), ("signals", (api.ADAPTER_TONE,))):
+            for path in _safetensors(res / folder):
+                info = api.srup_adapter_info()
+                library.srup_adapter_info_init(C.byref(info))
+                # An engine without the earlier color methods refuses their adapters here: they are not listed.
+                if library.srup_adapter_identify(str(path), C.byref(info)) == api.OK and info.kind in kinds:
+                    id_ = info.id.decode("utf-8", "replace")
+                    name = info.name.decode("utf-8", "replace") or id_
+                    entries.append(ColorEntry(id_, name, _ADAPTER_KINDS[info.kind], path, info.form == api.FORM_SIGNAL))
     unique = {}
     for entry in entries:
         unique.setdefault((entry.kind, entry.id), entry)  # the app lists an id once
@@ -223,4 +237,7 @@ def _version(entry):
 
 
 def latest_tone(entries):
-    return max((e for e in entries if e.kind == "tone-adapter"), key=_version, default=None)
+    """The latest LoRA adapter, else the latest signal, as the app picks (MainWindow::InstalledTone): a build without
+    the earlier color methods lists signals only."""
+    tones = [e for e in entries if e.kind == "tone-adapter"]
+    return max([e for e in tones if not e.signal] or tones, key=_version, default=None)

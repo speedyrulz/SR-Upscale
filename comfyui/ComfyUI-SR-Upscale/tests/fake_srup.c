@@ -1,5 +1,6 @@
 /* A stand-in for srupengine.dll so that engine.py runs on Linux without a GPU: deterministic arithmetic instead of
-   models, and counters of the objects alive. Compiled against the real header, so signatures are checked. */
+   models, and counters of the objects alive. Compiled against the real header, so signatures are checked.
+   fake_set_version and fake_set_old_color make it an older engine, or one without the earlier color methods. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,9 @@
 enum { LIVE_ENGINE, LIVE_CANCEL, LIVE_IMAGE, LIVE_JOB, LIVE_COLOR, LIVE_COLORIZE, KINDS };
 static int live[KINDS], created[KINDS];
 static int delay_ms, lost, seen_grey = -1;
+static int version = SRUP_API_VERSION, old_color = 1;
+static int grid_tiling, job_tiling;
+static double grid_overlap, job_overlap;
 static float seen_values[4];
 static __thread char message[256];
 static __thread uint64_t need_bytes, free_bytes;
@@ -18,6 +22,12 @@ int fake_live(int kind) { return live[kind]; }
 int fake_created(int kind) { return created[kind]; }
 void fake_set_delay(int ms) { delay_ms = ms; }
 void fake_set_lost(int on) { lost = on; }
+void fake_set_version(int v) { version = v; }
+void fake_set_old_color(int on) { old_color = on; }
+/* the plan of the last grid and of the last job */
+int fake_tiling(int job) { return job ? job_tiling : grid_tiling; }
+double fake_overlap(int job) { return job ? job_overlap : grid_overlap; }
+static int newest(void) { return version >= 11; } /* 11 and 111: the fork's 9 has the structs of 8 */
 int fake_seen_grey(void) { return seen_grey; }
 /* what was shown to: 0 the adapter pass, 1 the colour adapter, 2 the small colour model, 3 the colouriser */
 float fake_value(int which) { return seen_values[which]; }
@@ -30,10 +40,11 @@ struct srup_cancel { volatile int requested; };
 struct srup_engine { srup_variant variant; char adapter[512]; };
 struct srup_image { int w, h; uint8_t* px; };
 struct srup_job { int w, h, scale; uint8_t* px; };
+struct srup_adapter_progress { int unused; };
 struct srup_color_model { int unused; };
 struct srup_colorize_model { int unused; };
 
-uint32_t srup_api_version(void) { return SRUP_API_VERSION; }
+uint32_t srup_api_version(void) { return version; }
 const char* srup_last_error_message(void) { return message; }
 void srup_last_error_memory(uint64_t* n, uint64_t* f) { *n = need_bytes, *f = free_bytes; }
 
@@ -47,7 +58,11 @@ static void narrow(const wchar_t* w, char* out, size_t n) {
     for (; w[i] && i + 1 < n; ++i) out[i] = (char)w[i];
     out[i] = 0;
 }
-static const char* base_name(const char* p) { const char* s = strrchr(p, '/'); return s ? s + 1 : p; }
+static const char* base_name(const char* p) {
+    const char *s = strrchr(p, '/'), *b = strrchr(p, '\\');
+    if (b && (!s || b > s)) s = b;
+    return s ? s + 1 : p;
+}
 
 void srup_file_info_init(srup_file_info* i) { memset(i, 0, sizeof *i); i->size = sizeof *i; }
 /* The file's name says what it is. */
@@ -72,8 +87,8 @@ srup_status srup_get_timesteps(const wchar_t* path, int32_t list, float* out, in
     return SRUP_OK;
 }
 
-srup_status srup_grid_compute(int32_t w, int32_t h, int32_t scale, double overlap, srup_grid* g) {
-    (void)overlap;
+srup_status srup_grid_compute_ex(int32_t w, int32_t h, int32_t scale, double overlap, srup_tiling tiling, srup_grid* g) {
+    grid_tiling = tiling, grid_overlap = overlap;
     g->width = w, g->height = h, g->scale = scale;
     g->output_width = w * scale, g->output_height = h * scale;
     g->cols = (w + 3) / 4, g->rows = (h + 3) / 4, g->tile_count = g->cols * g->rows;
@@ -94,10 +109,18 @@ srup_status srup_image_from_pixels(int32_t w, int32_t h, srup_pixel_format f, co
 }
 void srup_image_destroy(srup_image* i) { free(i->px), free(i), died(LIVE_IMAGE); }
 
-void srup_job_settings_init(srup_job_settings* s) { memset(s, 0, sizeof *s); s->size = sizeof *s; s->scale = 2; }
+/* As the engine does: it writes its whole struct, which for an older version is shorter. */
+void srup_job_settings_init(srup_job_settings* s) {
+    const size_t n = newest() ? sizeof *s : offsetof(srup_job_settings, upscale_adapter);
+    memset(s, 0, n);
+    s->size = (uint32_t)n, s->scale = 2;
+    s->overlap = newest() ? 0.10 : 0.25;
+    s->tiling = newest() ? SRUP_TILING_AREA : SRUP_TILING_FITTED;
+}
 srup_status srup_job_create(const srup_image* i, const srup_job_settings* s, srup_job** out) {
     if (s->scale != 1 && s->scale != 2 && s->scale != 4) return fail(SRUP_E_INVALID_ARGUMENT, "scale is 1, 2 or 4");
     if (s->timestep < 0) return fail(SRUP_E_INVALID_ARGUMENT, "timestep");
+    job_tiling = s->tiling, job_overlap = s->overlap;
     srup_job* j = calloc(1, sizeof *j);
     j->w = i->w, j->h = i->h, j->scale = s->scale, j->px = malloc((size_t)i->w * i->h * 3);
     memcpy(j->px, i->px, (size_t)i->w * i->h * 3);
@@ -182,8 +205,20 @@ srup_status srup_color_apply(const srup_color_transform* t, const srup_color_app
     return SRUP_OK;
 }
 
+static srup_status no_old_color(void) {
+    return fail(SRUP_E_UNSUPPORTED_SETTING, "this version does not have the earlier color methods");
+}
+srup_status srup_adapter_progress_create(srup_adapter_progress** out) {
+    *out = NULL;
+    if (!old_color) return no_old_color();
+    *out = calloc(1, sizeof **out);
+    return SRUP_OK;
+}
+void srup_adapter_progress_destroy(srup_adapter_progress* p) { free(p); }
+
 srup_status srup_colorize_model_load(const wchar_t* path, int32_t device, srup_colorize_model** out) {
     (void)path;
+    if (!old_color) return no_old_color();
     if (device < 0) return fail(SRUP_E_UNSUPPORTED_SETTING, "no CPU");
     *out = calloc(1, sizeof **out), born(LIVE_COLORIZE);
     return SRUP_OK;
@@ -215,13 +250,22 @@ srup_status srup_colorize_apply(const float* ab, int32_t aw, int32_t ah, const s
     return SRUP_OK;
 }
 
-void srup_adapter_info_init(srup_adapter_info* i) { memset(i, 0, sizeof *i); i->size = sizeof *i; }
+void srup_adapter_info_init(srup_adapter_info* i) {
+    const size_t n = newest() ? sizeof *i : offsetof(srup_adapter_info, form);
+    memset(i, 0, n);
+    i->size = (uint32_t)n;
+}
+/* "signal-..." is a signal; "modern" and "upscale" in a name are the kinds that paint a photo and fit its tiles. */
 srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out) {
     char p[512];
     narrow(path, p, sizeof p);
     const char* n = base_name(p);
-    if (strstr(n, "bad")) return fail(SRUP_E_UNSUPPORTED_FILE, "not an adapter");
-    out->kind = strstr(n, "tone") ? SRUP_ADAPTER_TONE : strstr(n, "restore") ? SRUP_ADAPTER_RESTORE : SRUP_ADAPTER_COLORIZE;
+    const int signal = strncmp(n, "signal-", 7) == 0;
+    if (strstr(n, "bad") || (signal && !newest())) return fail(SRUP_E_UNSUPPORTED_FILE, "not an adapter");
+    out->kind = strstr(n, "upscale") ? SRUP_ADAPTER_UPSCALE : strstr(n, "modern") ? SRUP_ADAPTER_PAINT
+              : strstr(n, "tone") ? SRUP_ADAPTER_TONE : strstr(n, "restore") ? SRUP_ADAPTER_RESTORE : SRUP_ADAPTER_COLORIZE;
+    if (!signal && !old_color && out->kind != SRUP_ADAPTER_PAINT) return no_old_color();
+    if (newest()) out->form = signal ? SRUP_ADAPTER_SIGNAL : SRUP_ADAPTER_LORA;
     snprintf(out->id, sizeof out->id, "%.*s", (int)strcspn(n, "."), n);
     out->first_long_side = 8, out->numbers[4] = 4, out->numbers[5] = 12;
     return SRUP_OK;

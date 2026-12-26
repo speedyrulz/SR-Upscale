@@ -1,19 +1,83 @@
 #include "tiling.h"
 
 #include <algorithm>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 
+#include "area_plan.h"
 #include "upscaler.h"
 
 namespace srup {
 
 namespace {
 constexpr int64_t kMaxTiles = 1000000;  // far more than any image needs (20000 x 20000 pixels at x4 and overlap 0.25 is about 11000)
+
+// The tiles of a plain grid, from the origins of its columns and rows in input pixels.
+void fill_grid(Grid& g, const std::vector<int>& lefts, const std::vector<int>& tops, int w, int h) {
+    g.rows = static_cast<int>(tops.size()), g.cols = static_cast<int>(lefts.size());
+    g.tile_w = w, g.tile_h = h;
+    g.tiles.reserve(tops.size() * lefts.size());
+    // the overlap of two neighbours i and i + 1
+    auto shared = [&](const std::vector<int>& pos, int i, int side) {
+        return i < 0 || i + 1 >= static_cast<int>(pos.size()) ? 0 : (pos[i] - pos[i + 1]) * g.scale + side;
+    };
+    for (int r = 0; r < g.rows; ++r)
+        for (int c = 0; c < g.cols; ++c)
+            g.tiles.push_back({{lefts[c] * g.scale, tops[r] * g.scale, w, h}, r, c, shared(tops, r - 1, h), shared(tops, r, h),
+                               shared(lefts, c - 1, w), shared(lefts, c, w)});
 }
 
+void fill_area(Grid& g) {
+    if (static_cast<double>(g.outW) * g.outH / kAreaMax > static_cast<double>(kMaxTiles)) throw std::invalid_argument("too many tiles");
+    const AreaPlan plan = plan_area(g.outW, g.outH, g.overlap);
+    int64_t count = 0;
+    std::vector<int> thickness;
+    for (const AreaStrip& s : plan.strips) count += s.count, thickness.push_back(s.thickness), g.cols = std::max(g.cols, s.count);
+    if (count > kMaxTiles) throw std::invalid_argument("too many tiles; lower the overlap");
+    g.rows = static_cast<int>(plan.strips.size());
+    g.tiles.reserve(static_cast<size_t>(count));
+    const int along = plan.columns ? g.outH : g.outW, across = plan.columns ? g.outW : g.outH;
+    const int seam = area_min_overlap(g.overlap);
+    const std::vector<int> begin = area_origins(across, thickness, g.scale, seam);
+    int64_t largest = 0;
+    int step = 0;  // the largest between two origins, output pixels
+    for (int i = 0; i < g.rows; ++i) {
+        const AreaStrip& s = plan.strips[i];
+        const std::vector<int> pos = area_origins(along, std::vector<int>(static_cast<size_t>(s.count), s.length), g.scale, seam);
+        const int before = i > 0 ? begin[i - 1] + thickness[i - 1] - begin[i] : 0;
+        const int after = i + 1 < g.rows ? begin[i] + s.thickness - begin[i + 1] : 0;
+        if (i > 0) step = std::max(step, begin[i] - begin[i - 1]);
+        for (int k = 0; k < s.count; ++k) {
+            const int prev = k > 0 ? pos[k - 1] + s.length - pos[k] : 0, next = k + 1 < s.count ? pos[k] + s.length - pos[k + 1] : 0;
+            if (k > 0) step = std::max(step, pos[k] - pos[k - 1]);
+            if (plan.columns) g.tiles.push_back({{begin[i], pos[k], s.thickness, s.length}, i, k, prev, next, before, after});
+            else g.tiles.push_back({{pos[k], begin[i], s.length, s.thickness}, i, k, before, after, prev, next});
+        }
+        if (const int64_t area = static_cast<int64_t>(s.thickness) * s.length; area > largest) {
+            largest = area;
+            g.tile_w = g.tiles.back().out.w, g.tile_h = g.tiles.back().out.h;
+        }
+    }
+    g.stride = step / g.scale;
+    int right = g.W, bottom = g.H;
+    for (const Tile& t : g.tiles) {
+        g.padX = std::max(g.padX, -t.out.x / g.scale), g.padY = std::max(g.padY, -t.out.y / g.scale);
+        right = std::max(right, (t.out.x + t.out.w) / g.scale), bottom = std::max(bottom, (t.out.y + t.out.h) / g.scale);
+    }
+    g.Wp = g.padX + right, g.Hp = g.padY + bottom;
+}
+}  // namespace
+
 const char* tiling_name(const Grid& g) {
-    return g.tiling == Tiling::Fitted ? "fitted-896-1152" : g.tiling == Tiling::Whole ? "whole" : "grid1024";
+    switch (g.tiling) {
+        case Tiling::Fitted: return "fitted-896-1152";
+        case Tiling::Whole: return "whole";
+        case Tiling::Area: return "fitted-area-2";
+        case Tiling::Grid1024: break;
+    }
+    return "grid1024";
 }
 
 int fitted_min_overlap(double overlap) { return std::max(1, static_cast<int>(overlap * 1024.0 + 0.5)); }
@@ -65,12 +129,13 @@ Grid make_grid(int W, int H, int scale, double overlap, Tiling tiling) {
     if (tiling == Tiling::Whole) {
         // one tile: the picture is its input and the result its output (no padding here: the Flash pipeline pads
         // its own copy); a flat window on all four sides
-        g.lq_w = W, g.lq_h = H;
-        g.tile_w = g.outW, g.tile_h = g.outH;
         g.Wp = W, g.Hp = H;
-        g.padW = g.outW, g.padH = g.outH;
-        g.tops = {0}, g.lefts = {0};
-        g.stride = 0;
+        fill_grid(g, {0}, {0}, g.outW, g.outH);
+        return g;
+    }
+    if (tiling == Tiling::Area) {
+        g.overlap = std::max(overlap, kAreaMinOverlap);
+        fill_area(g);
         return g;
     }
     if (tiling == Tiling::Fitted) {
@@ -84,18 +149,14 @@ Grid make_grid(int W, int H, int scale, double overlap, Tiling tiling) {
         };
         if (count(W) * count(H) > kMaxTiles) throw std::invalid_argument("too many tiles; lower the overlap");
         AxisPlan ax = fit_axis(W, scale, ov), ay = fit_axis(H, scale, ov);
-        g.lq_w = ax.tile, g.lq_h = ay.tile;
-        g.tile_w = ax.tile * scale, g.tile_h = ay.tile * scale;
         g.Wp = ax.padded, g.Hp = ay.padded;
-        g.padW = g.Wp * scale, g.padH = g.Hp * scale;
-        g.lefts = std::move(ax.pos), g.tops = std::move(ay.pos);
         g.stride = 1;
-        for (const auto* p : {&g.lefts, &g.tops})
+        for (const auto* p : {&ax.pos, &ay.pos})
             for (size_t i = 1; i < p->size(); ++i) g.stride = std::max(g.stride, (*p)[i] - (*p)[i - 1]);
+        fill_grid(g, ax.pos, ay.pos, ax.tile * scale, ay.tile * scale);
         return g;
     }
     const int lq = kTileOut / scale;
-    g.lq_w = g.lq_h = lq;
     // as Upscaler::run: int(lq * (1 - overlap)), at least 1
     g.stride = std::max(1, static_cast<int>(lq * (1.0 - overlap)));
     // A tiny overlap can round 1 - overlap to 1: the tiles would only touch, which leaves a seam.
@@ -103,7 +164,6 @@ Grid make_grid(int W, int H, int scale, double overlap, Tiling tiling) {
         throw std::invalid_argument("overlap too small: neighbouring tiles must share at least one pixel");
     g.Wp = std::max(W, lq);
     g.Hp = std::max(H, lq);
-    g.padW = g.Wp * scale, g.padH = g.Hp * scale;
     // Count the tiles (as tile_positions does) before building the positions: an overlap near 1 gives a stride of
     // 1 input pixel, which on a large image is billions of tiles.
     auto per_side = [&](int length) -> int64_t {
@@ -113,35 +173,59 @@ Grid make_grid(int W, int H, int scale, double overlap, Tiling tiling) {
         return n + ((n - 1) * g.stride + lq < length ? 1 : 0);
     };
     if (per_side(g.Hp) * per_side(g.Wp) > kMaxTiles) throw std::invalid_argument("too many tiles; lower the overlap");
-    g.tops = tile_positions(g.Hp, lq, g.stride);
-    g.lefts = tile_positions(g.Wp, lq, g.stride);
+    fill_grid(g, tile_positions(g.Wp, lq, g.stride), tile_positions(g.Hp, lq, g.stride), kTileOut, kTileOut);
     return g;
 }
 
-Rect Grid::input_rect(int index) const {
-    const int r = index / cols(), c = index % cols();
-    return Rect{lefts[c], tops[r], lq_w, lq_h};
+std::shared_ptr<const Grid> shared_grid(int W, int H, int scale, double overlap, Tiling tiling) {
+    using Key = std::tuple<int, int, int, double, Tiling>;
+    static std::mutex m;
+    static std::vector<std::pair<Key, std::shared_ptr<const Grid>>> kept;  // the latest first
+    constexpr size_t kKept = 4;
+    const Key key{W, H, scale, overlap, tiling};
+    std::lock_guard lk(m);
+    auto it = std::find_if(kept.begin(), kept.end(), [&](const auto& k) { return k.first == key; });
+    if (it == kept.end()) {
+        auto g = std::make_shared<const Grid>(make_grid(W, H, scale, overlap, tiling));
+        if (kept.size() == kKept) kept.pop_back();
+        it = kept.insert(kept.begin(), {key, std::move(g)});
+    }
+    std::rotate(kept.begin(), it, it + 1);
+    return kept.front().second;
 }
 
-Rect Grid::output_rect(int index) const {
-    const int r = index / cols(), c = index % cols();
-    return Rect{lefts[c] * scale, tops[r] * scale, tile_w, tile_h};
+Rect Grid::input_rect(int index) const {
+    const Rect& o = output_rect(index);
+    return Rect{o.x / scale + padX, o.y / scale + padY, o.w / scale, o.h / scale};
+}
+
+size_t Grid::pixels(int index) const {
+    const Rect& o = output_rect(index);
+    return static_cast<size_t>(o.w) * o.h;
+}
+
+uint64_t Grid::total_pixels() const {
+    uint64_t n = 0;
+    for (const Tile& t : tiles) n += static_cast<uint64_t>(t.out.w) * t.out.h;
+    return n;
+}
+
+std::vector<std::pair<int, int>> Grid::shapes() const {
+    std::vector<std::pair<int, int>> v;
+    for (const Tile& t : tiles)
+        if (const std::pair s(t.out.w, t.out.h); std::find(v.begin(), v.end(), s) == v.end()) v.push_back(s);
+    return v;
 }
 
 Rect Grid::visible_rect(int index) const {
-    Rect o = output_rect(index);
-    const int x1 = std::min(o.x + o.w, outW), y1 = std::min(o.y + o.h, outH);
-    return Rect{o.x, o.y, std::max(0, x1 - o.x), std::max(0, y1 - o.y)};
+    const Rect& o = output_rect(index);
+    const int x0 = std::max(o.x, 0), y0 = std::max(o.y, 0), x1 = std::min(o.x + o.w, outW), y1 = std::min(o.y + o.h, outH);
+    return Rect{x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
 }
 
 unsigned Grid::border(int index) const {
-    const int r = index / cols(), c = index % cols();
-    unsigned b = 0;
-    if (r == 0) b |= 1u;
-    if (r + 1 == rows()) b |= 2u;
-    if (c == 0) b |= 4u;
-    if (c + 1 == cols()) b |= 8u;
-    return b;
+    const Tile& t = tiles[static_cast<size_t>(index)];
+    return (t.top == 0 ? 1u : 0u) | (t.bottom == 0 ? 2u : 0u) | (t.left == 0 ? 4u : 0u) | (t.right == 0 ? 8u : 0u);
 }
 
 namespace {
@@ -153,8 +237,8 @@ uint64_t splitmix64(uint64_t x) {
 }
 }  // namespace
 
-uint64_t tile_seed(int64_t job_seed, int row, int col) {
-    const uint64_t pos = (static_cast<uint64_t>(static_cast<uint32_t>(row)) << 32) | static_cast<uint32_t>(col);
+uint64_t tile_seed(int64_t job_seed, int strip, int place) {
+    const uint64_t pos = (static_cast<uint64_t>(static_cast<uint32_t>(strip)) << 32) | static_cast<uint32_t>(place);
     return splitmix64(splitmix64(static_cast<uint64_t>(job_seed)) ^ pos);
 }
 

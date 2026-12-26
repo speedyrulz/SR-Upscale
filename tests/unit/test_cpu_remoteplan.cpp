@@ -163,13 +163,14 @@ TEST(plan_worker_image_is_named_by_digest)
 TEST(plan_gpu_steps_follow_the_settings)
 {
     for (RemoteColor kind : {RemoteColor::None, RemoteColor::Model, RemoteColor::Colorizer, RemoteColor::Adapter, RemoteColor::Restorer,
-                             RemoteColor::Missing})
+                             RemoteColor::Painter, RemoteColor::Missing})
         for (ColorRestoreMode mode : {ColorRestoreMode::Never, ColorRestoreMode::Auto, ColorRestoreMode::Always})
         {
             UpscaleOptions o;
             o.colorRestore = mode;
             GpuSteps const steps = GpuStepsOf(o, kind);
-            bool const heavy = kind == RemoteColor::Colorizer || kind == RemoteColor::Adapter || kind == RemoteColor::Restorer;
+            bool const heavy = kind == RemoteColor::Colorizer || kind == RemoteColor::Adapter || kind == RemoteColor::Restorer ||
+                               kind == RemoteColor::Painter;
             CHECK(steps.color == (heavy && mode != ColorRestoreMode::Never) && !steps.tone);
             CHECK(static_cast<bool>(steps) == steps.color);
         }
@@ -200,6 +201,24 @@ TEST(plan_without_gpu_steps_leaves_the_rest)
     expected = o;
     expected.colorRestore = ColorRestoreMode::Never;
     CHECK(WithoutGpuSteps(o, {false, true}) == expected);
+}
+
+// It is made of the finished result, on this PC's card.
+TEST(plan_skin_tones_need_a_card_here)
+{
+    for (SkinTones level : {SkinTones::Auto, SkinTones::High})
+    {
+        UpscaleOptions o;
+        o.skinTones = level;
+        UpscaleOptions const before = o;
+        CHECK(!WithoutSkin(o, 0) && !WithoutSkin(o, 1) && o == before);
+        CHECK(WithoutSkin(o, -1) && o.skinTones == SkinTones::Off);
+        o.skinTones = level;
+        CHECK(o == before); // nothing else was changed
+    }
+    UpscaleOptions off;
+    off.skinTones = SkinTones::Off;
+    CHECK(!WithoutSkin(off, -1) && !WithoutSkin(off, 0)); // nothing to tell of
 }
 
 TEST(plan_model_is_one_of_the_published_files)
@@ -251,11 +270,22 @@ TEST(plan_picture_sizes)
     CHECK(CheckSize(2000000000, 2000000000, 4) == PictureRefusal::TooLarge);
 }
 
+TEST(plan_refuses_more_tiles_than_the_machine_holds)
+{
+    int64_t const most = (int64_t{8} << 30) / 6; // the worker refuses when six bytes a pixel are more than 8 GiB
+    CHECK(CheckTiles(0) == PictureRefusal::None);
+    CHECK(CheckTiles(int64_t{1} << 28) == PictureRefusal::None); // the largest result, without overlap
+    CHECK(CheckTiles(most) == PictureRefusal::None);
+    CHECK(CheckTiles(most + 1) == PictureRefusal::TooManyTiles);
+}
+
 TEST(plan_low_bits_when_something_is_done_to_the_result)
 {
     CHECK(LowBitsFor(UpscaleOptions{}) == 8); // Sharpen 0.20
     UpscaleOptions plain;
     plain.sharpen = 0;
+    CHECK(LowBitsFor(plain) == 8); // Skin tones is on Auto
+    CHECK(WithoutSkin(plain, -1));
     CHECK(LowBitsFor(plain) == 0);
     UpscaleOptions o = plain;
     o.tone = true; // before the upscale
@@ -272,11 +302,48 @@ TEST(plan_low_bits_when_something_is_done_to_the_result)
     CHECK(LowBitsFor(o) == 8);
     o = plain, o.resize.mode = ResizeMode::Width;
     CHECK(LowBitsFor(o) == 0);
+    // Colours before the upscale are left out, and nothing of them is done to the result.
+    o = plain, o.colorRestore = ColorRestoreMode::Auto, o.colorModel = "signal-vintage-3";
+    CHECK(LowBitsFor(WithoutGpuSteps(o, GpuStepsOf(o, RemoteColor::Painter))) == 0);
+}
+
+TEST(plan_tiles_by_their_name)
+{
+    auto const name = [](srup_tiling t) { return std::string(WireTiling(t) ? WireTiling(t) : "none"); };
+    CHECK(name(SRUP_TILING_AREA) == "area" && name(SRUP_TILING_FITTED) == "fitted" && name(SRUP_TILING_GRID1024) == "grid1024");
+    CHECK(name(SRUP_TILING_WHOLE) == "none" && name(static_cast<srup_tiling>(99)) == "none");
+    CHECK(PictureFor(Planned(10, 10, 2, 1, 1.0), {0.1, SRUP_ATTENTION_FLASH2, SRUP_TILING_WHOLE, true, 0}, UpscaleOptions{}).tiling.empty()); // not others instead
+}
+
+TEST(plan_rents_only_for_tiles_the_worker_knows)
+{
+    for (bool area : {false, true})
+    {
+        CHECK(WorkerTakes(SRUP_TILING_FITTED, area) && WorkerTakes(SRUP_TILING_GRID1024, area));
+        CHECK(WorkerTakes(SRUP_TILING_AREA, area) == area);
+        CHECK(!WorkerTakes(SRUP_TILING_WHOLE, area) && !WorkerTakes(static_cast<srup_tiling>(99), area));
+    }
+    CHECK(WorkerTakes(SRUP_TILING_AREA) == kWorkerTakesArea);
+}
+
+// The keys as MainWindow::JobKey makes them.
+TEST(plan_paid_result_stays_whatever_the_colors)
+{
+    std::wstring const key = L"C:\\models\\int8.safetensors|2|4|0|0.100000|0|1|f|0|v0";
+    for (std::wstring const more : {L"", L"|grey", L"|grey?", L"|paint signal-vintage-3?,signal-upscale-3", L"|paint signal-modern-1,signal-upscale-3", L"|paint my-style,"})
+        CHECK(SameButColors(key + more, key));
+    // Anything else makes other tiles.
+    for (std::wstring const more : {L"|taef1", L"|tsignal-tones-2,1.000000,1.000000", L",512,512,0,0", L"|frame 12", L"1", L"|greyish", L"|painted", L"|", L"|grey|taef1"})
+        CHECK(!SameButColors(key + more, key));
+    CHECK(!SameButColors(key, key + L"|taef1") && !SameButColors(L"C:\\models\\bf16" + key.substr(14) + L"|grey", key) && !SameButColors(L"", key));
+    // With other steps before it, of the same tones and size.
+    std::wstring const toned = key + L"|tsignal-tones-2,1.000000,1.000000";
+    CHECK(SameButColors(toned + L"|paint signal-vintage-3,signal-upscale-3", toned) && !SameButColors(toned + L"|paint signal-vintage-3,signal-upscale-3", key));
 }
 
 TEST(plan_picture_takes_the_plan_and_the_choices)
 {
-    PictureChoices const choices{0.3, SRUP_ATTENTION_FLASH2, Tiling::Fitted, false, 1234};
+    PictureChoices const choices{0.3, SRUP_ATTENTION_FLASH2, SRUP_TILING_FITTED, false, 1234};
     UpscaleOptions o;
     o.creativity = 6;
     o.buckets.creativity = 2;
@@ -285,8 +352,11 @@ TEST(plan_picture_takes_the_plan_and_the_choices)
     CHECK(p.overlap == 0.3 && p.attention == "flash2" && p.tiling == "fitted" && !p.tilePipeline && p.seed == 1234);
     CHECK(p.lowBits == 8 && p.timestep == 0 && !p.exactInput && !p.pixels);
 
+    CHECK(PictureFor(Planned(10, 10, 2, 1, 1.0), {0.1, SRUP_ATTENTION_FLASH2, SRUP_TILING_AREA, true, 0}, o).tiling == "area");
+
     o.sharpen = 0;
-    PictureChoices other{0.25, SRUP_ATTENTION_MEA, Tiling::Grid1024, true, 0};
+    o.skinTones = SkinTones::Off;
+    PictureChoices other{0.25, SRUP_ATTENTION_MEA, SRUP_TILING_GRID1024, true, 0};
     p = PictureFor(Planned(10, 10, 2, 1, 1.0), other, o);
     CHECK(p.attention == "mea" && p.tiling == "grid1024" && p.tilePipeline && p.lowBits == 0);
     other.attention = SRUP_ATTENTION_INT8;
@@ -309,14 +379,15 @@ TEST(plan_limits_and_needs_of_a_run)
     std::vector<PlannedPicture> pictures{Planned(100, 200, 2, 3, 0.4), Planned(300, 100, 4, 2, 1.0), Planned(9000, 9000, 2, 99, 1.0)};
     pictures.back().refusal = PictureRefusal::TooLarge;
     RemoteLoad const load = LoadFor(RemoteModel::Flash, false, VaePrecision::Fp16, true);
-    VastNeeds const needs = NeedsFor(RemoteModel::Flash, load, pictures);
+    VastNeeds const needs = NeedsFor(RemoteModel::Flash, load, pictures, 0);
     CHECK(needs.job.pictures == 2 && needs.job.tiles == 4); // 3 * 0.4 + 2, rounded up
     CHECK(needs.job.bytesUp == 3 * (20000 + 30000));
     CHECK(needs.job.bytesDown == 4 * (20000 * 4 + 30000 * 16));
+    CHECK(NeedsFor(RemoteModel::Flash, load, pictures, 8).job.bytesDown == 6 * (20000 * 4 + 30000 * 16)); // the low bits do not shrink
     CHECK(needs.job.modelBytes == ModelBytes(load) && needs.job.modelFactor == 0.7);
     CHECK(needs.job.userUpMbit == 0 && needs.job.userDownMbit == 0);
     CHECK(needs.gpuRamMiB == 5800 && needs.diskGb == 30 && needs.maxMinutes == kRunMinutes && kRunMinutes == 240);
-    CHECK(NeedsFor(RemoteModel::Int8, load, {}).job.pictures == 0);
+    CHECK(NeedsFor(RemoteModel::Int8, load, {}, 8).job.pictures == 0);
 }
 
 TEST(plan_agreed_stays_within_the_limits)
@@ -390,7 +461,7 @@ TEST(plan_texts_about_machines_left)
     for (char const* name : {"RentBarOtherKeyNoId", "RentForgetTextNoId"}) CHECK(has(text(name), "{0}") && !has(text(name), "{1}"));
     for (char const* name : {"RentForgetText", "RentForgetTextNoId", "RemoteCloseLeftText"}) CHECK(has(text(name), "cost money"));
     for (char const* name : {"RentBarForget", "RentForgetTitle", "RentForgetYes", "RentForgetFailed", "RemoteCloseLeftTitle", "RemoteWatchdogUnknown",
-                             "RemoteInterrupted", "RemoteInterruptedGoOn"})
+                             "RemoteInterrupted", "RemoteInterruptedGoOn", "RemoteTilesHere", "RemoteSkinHere"})
         CHECK(!text(name).empty() && !has(text(name), "{"));
     for (char const* name : {"RemoteInterruptedSince", "RemoteInterruptedSaved"}) CHECK(has(text(name), "{0}"));
     CHECK(has(text("RemoteAskOffer"), "machine {5}"));

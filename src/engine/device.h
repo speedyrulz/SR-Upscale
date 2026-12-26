@@ -33,6 +33,9 @@ size_t device_used_bytes();  // total device memory in use (cudaMemGetInfo), all
 // Dedicated VRAM this process may still use (cudaMemGetInfo's free figure: on Windows (WDDM) it is exactly the
 // process's DXGI local-segment budget minus its usage, 0 once the usage is over the budget).
 size_t dedicated_free_bytes();
+// The memory of the card (CUDA ordinal) that no program holds, from the driver's own library (NVML), at most half a second
+// old; the figure above counts what other programs hold as free, since Windows would move it out. False when unknown.
+bool card_free_bytes(int device, uint64_t* bytes);
 // False in a dev build run with SRUP_TEST_NO_MEMORY_CHECK set: the dedicated-memory checks are off (tests).
 bool memory_checks_enabled();
 // The device's DXGI budget minus usage for this process, signed; works before a CUDA context exists. False if

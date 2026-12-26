@@ -1,5 +1,7 @@
 #include "Downloader.h"
 
+#include "srup.h"
+
 #include <windows.h>
 #include <bcrypt.h>
 #include <winhttp.h>
@@ -92,10 +94,11 @@ namespace srup_app
         h.own = std::move(f);
         PageFile const& o = h.own;
         h.file = {o.id.c_str(), nullptr, nullptr, o.kind, o.url.c_str(), o.fileName.c_str(), o.bytes, o.sha256.c_str(), 0,
-                  o.kind == DownloadKind::Adapter ? "int8" : nullptr, false};
+                  o.variant == SRUP_VARIANT_FLASH ? "flash-int8" : "int8", false};
         h.file.name = o.name.c_str();
         h.file.note = o.note.c_str();
         h.file.group = o.group;
+        h.file.variant = o.variant;
         h.file.key = kPageKeys + static_cast<int>(Held().size()) - 1;
         return h.file;
     }

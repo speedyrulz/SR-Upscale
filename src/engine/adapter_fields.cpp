@@ -280,7 +280,7 @@ float unit(float v) { return std::clamp(v, 0.0f, 1.0f); }
 
 }  // namespace
 
-void adapter_pass_input(const float* rgb, int width, int height, int w, int h, bool grey, float* out) {
+void adapter_pass_input(const float* rgb, int width, int height, int w, int h, SeenAs as, float* out) {
     if (width < 1 || height < 1 || w < 1 || h < 1) throw std::invalid_argument("adapter pass: empty picture");
     std::vector<uint8_t> px(static_cast<size_t>(width) * height * 3);
     rows(height, [&](int y) {
@@ -292,7 +292,11 @@ void adapter_pass_input(const float* rgb, int width, int height, int w, int h, b
         const uint8_t* p = px.data() + i * 3;
         float* o = out + i * 3;
         for (int c = 0; c < 3; ++c) o[c] = static_cast<float>(p[c]) / 255.0f;
-        if (!grey || (p[0] == p[1] && p[1] == p[2])) return;
+        if (as == SeenAs::Color || (p[0] == p[1] && p[1] == p[2])) return;
+        if (as == SeenAs::Mean) {
+            o[0] = o[1] = o[2] = (o[0] + o[1] + o[2]) / 3.0f;
+            return;
+        }
         float fy, a, b;
         lab_from_srgb(o[0], o[1], o[2], fy, a, b);
         // a neutral grey has Y = its linear value (the matrix's middle row adds up to 1)

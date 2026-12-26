@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "json.h"
+#include "old_color.h"
 #include "tiling.h"
 
 namespace srup {
@@ -24,6 +25,8 @@ constexpr KnownRecipe kRecipes[] = {
     {"tone-fields", AdapterKind::Tone, 1},
     {"restore-guided", AdapterKind::Restore, 1},
     {"colorize-guided", AdapterKind::Guided, 1},
+    {"paint-photo", AdapterKind::Paint, 1},
+    {"upscale-painted", AdapterKind::Upscale, 1},
 };
 
 std::string meta(const SafeTensors& st, const std::string& key) {
@@ -62,6 +65,7 @@ public:
         if (!v) bad(where_ + " has no \"" + key + "\"");
         return *v;
     }
+    bool has(const std::string& key) const { return j_.find(key) != nullptr; }
     void done() const {
         for (const auto& [k, v] : j_.object())
             if (!seen_.count(k)) unknown(where_ + " has the entry \"" + k + "\", which this version does not know");
@@ -81,6 +85,19 @@ Json parse(const std::string& text, const char* what) {
     }
 }
 
+void read_keep_broad(Fields& f, AdapterRecipe& r) {
+    Fields keep(f.get("keep_broad"), "recipe.keep_broad");
+    r.keep_sigma = keep.number("sigma", 8.0, 1024.0);
+    r.keep_gain = keep.number("gain", 0.1, 10.0);
+    keep.done();
+}
+
+void read_curve(Fields& f, AdapterRecipe& r) {
+    Fields curve(f.get("curve"), "recipe.curve");
+    r.curve_steps = curve.whole("steps", 9, 129);
+    curve.done();
+}
+
 AdapterRecipe read_recipe(const std::string& text) {
     if (text.empty()) bad("the file has no recipe");
     const Json j = parse(text, "recipe");
@@ -96,10 +113,26 @@ AdapterRecipe read_recipe(const std::string& text) {
     if (r.version > known->version)
         unknown("version " + std::to_string(r.version) + " of the recipe \"" + r.name + "\" needs a newer version of the program");
     r.strength = static_cast<float>(f.number("strength", 0.0, 4.0));
+    if (r.kind == AdapterKind::Upscale) {
+        const Json& scales = f.get("scales");
+        if (!scales.is_array() || scales.array().empty()) bad("recipe.scales is not a list of scales");
+        for (const Json& s : scales.array()) {
+            const double v = s.is_number() ? s.number() : 0.0;
+            if (v != 1.0 && v != 2.0 && v != 4.0) unknown("recipe.scales has a scale this version cannot run");
+            r.scales.push_back(static_cast<int>(v));
+        }
+        read_keep_broad(f, r);
+        f.done();
+        return r;
+    }
     if (!r.two_passes()) {
         Fields pass(f.get("pass"), "recipe.pass");
         r.first_t = static_cast<float>(pass.number("t", 1e-6, 1.0));
         r.first_long_side = pass.whole("long_side", 256, kFitCeiling);
+        if (r.kind == AdapterKind::Paint && pass.has("input")) {  // left out: it learnt photos in colour too
+            if (pass.text("input") != "grey") unknown("recipe.pass.input is outside what this version can run");
+            r.grey_only = true;
+        }
         pass.done();
     }
     if (r.kind == AdapterKind::Tone) {
@@ -118,6 +151,11 @@ AdapterRecipe read_recipe(const std::string& text) {
         Fields color(f.get("color"), "recipe.color");
         between("color", color, r.tone.color_from, r.tone.color_to);
         color.done();
+        f.done();
+        return r;
+    }
+    if (r.kind == AdapterKind::Paint) {
+        read_curve(f, r);
         f.done();
         return r;
     }
@@ -146,15 +184,8 @@ AdapterRecipe read_recipe(const std::string& text) {
     r.tile_overlap = tiles.whole("overlap", 16, r.tile_side / 2);
     r.min_long_side = tiles.whole("min_long_side", 0, 1 << 16);
     tiles.done();
-    Fields keep(f.get("keep_broad"), "recipe.keep_broad");
-    r.keep_sigma = keep.number("sigma", 8.0, 1024.0);
-    r.keep_gain = keep.number("gain", 0.1, 10.0);
-    keep.done();
-    if (r.kind == AdapterKind::Guided) {
-        Fields curve(f.get("curve"), "recipe.curve");
-        r.curve_steps = curve.whole("steps", 9, 129);
-        curve.done();
-    }
+    read_keep_broad(f, r);
+    if (r.kind == AdapterKind::Guided) read_curve(f, r);
     f.done();
     return r;
 }
@@ -162,7 +193,9 @@ AdapterRecipe read_recipe(const std::string& text) {
 }  // namespace
 
 AdapterInfo read_adapter_info(const SafeTensors& st) {
-    if (meta(st, "srup.kind") != "adapter") bad("not an adapter file (its metadata srup.kind is not \"adapter\")");
+    const std::string kind = meta(st, "srup.kind");
+    if (kind != "adapter" && kind != "signal")
+        bad("not an adapter file (its metadata srup.kind is not \"adapter\" or \"signal\")");
     const std::string format = meta(st, "srup.format");
     if (format != std::to_string(kFormat)) unknown("format \"" + format + "\" needs a newer version of the program");
     const std::string arch = meta(st, "srup.arch");
@@ -179,6 +212,19 @@ AdapterInfo read_adapter_info(const SafeTensors& st) {
     a.base_model = meta(st, "base_model");
     a.license = meta(st, "license");
     a.recipe = read_recipe(meta(st, "recipe"));
+
+    if (kind == "signal") {
+        a.form = AdapterForm::Signal;
+        if (a.recipe.two_passes() || a.recipe.kind == AdapterKind::Restore)
+            unknown("the recipe \"" + a.recipe.name + "\" is not run with a signal");
+        for (const char* t : {kSignalModulation, kSignalBias})
+            if (!st.has(t)) bad(std::string("the tensor ") + t + " is missing");
+        if (st.tensors().size() != 2) bad("a signal has two tensors, not " + std::to_string(st.tensors().size()));
+        return a;
+    }
+
+    if (!kOldColor && a.recipe.kind != AdapterKind::Paint)
+        unknown("\"" + a.id + "\" is for one of the earlier color methods (\"" + a.recipe.name + "\"), which this version does not have");
 
     const std::string alphas = meta(st, "alphas");
     if (alphas.empty()) bad("the file has no alphas");

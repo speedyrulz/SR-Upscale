@@ -91,14 +91,71 @@ namespace srup_app
         return EngineImageFromPixels(api, w, h, SRUP_FORMAT_RGB8, bytes.data(), size_t(w) * 3, error);
     }
 
-    std::shared_ptr<EngineJob> EngineJob::Create(EngineApi const& api, EngineImage image, srup_job_settings const& settings,
-                                                 EngineError& error, std::shared_ptr<EngineJob> first)
+    EngineImage PaintedImage(EngineApi const& api, EngineImage const& picture, AdapterFields const& paint, EngineError& error)
+    {
+        int32_t const w = api.srup_image_width(picture.get()), h = api.srup_image_height(picture.get());
+        std::vector<float> rgb = FloatPixels(api, picture.get());
+        for (size_t i = 0; i < rgb.size(); i += 3) rgb[i] = rgb[i + 1] = rgb[i + 2] = (rgb[i] + rgb[i + 1] + rgb[i + 2]) / 3.0f;
+        srup_colorize_apply_options co{};
+        co.size = sizeof(co);
+        co.strength = 1.0f;
+        error = CaptureError(api, api.srup_colorize_apply(paint.planes.data(), paint.width, paint.height, &co, rgb.data(), w, h));
+        if (!error.Ok()) return {};
+        std::vector<uint8_t> bytes(rgb.size());
+        for (size_t i = 0; i < rgb.size(); ++i) bytes[i] = uint8_t(std::clamp(rgb[i] * 255.0f + 0.5f, 0.0f, 255.0f));
+        return EngineImageFromPixels(api, w, h, SRUP_FORMAT_RGB8, bytes.data(), size_t(w) * 3, error);
+    }
+
+    srup_tiling TileChooser::Choose(int32_t width, int32_t height, int32_t scale, srup_tiling unknown, bool* crowded) const
+    {
+        if (crowded) *crowded = false;
+        std::shared_lock lock(m_mutex);
+        if (!m_engine) return unknown;
+        if (uint64_t(width) * uint64_t(height) * uint64_t(scale) * uint64_t(scale) >= m_most) return SRUP_TILING_AREA;
+        srup_tiling tiling = SRUP_TILING_AREA;
+        if (m_api.srup_engine_choose_tiling(m_engine, width, height, scale, SRUP_TILING_AREA, &tiling) != SRUP_OK) return SRUP_TILING_AREA;
+        if (int32_t fits = 1; tiling == SRUP_TILING_WHOLE && m_api.srup_engine_whole_fits_now(m_engine, width, height, scale, &fits) == SRUP_OK && !fits)
+        {
+            tiling = SRUP_TILING_AREA;
+            if (crowded) *crowded = true;
+        }
+        return tiling;
+    }
+
+    void TileChooser::NoRoomFor(srup_grid const& g)
+    {
+        m_most = uint64_t(g.output_width) * uint64_t(g.output_height);
+        ++m_decisions;
+    }
+
+    void TileChooser::Forget()
+    {
+        m_most = UINT64_MAX;
+        ++m_decisions;
+    }
+
+    void TileChooser::SetEngine(srup_engine* engine)
+    {
+        std::unique_lock lock(m_mutex);
+        m_engine = engine;
+        Forget();
+    }
+
+    std::shared_ptr<EngineJob> EngineJob::Create(EngineApi const& api, EngineImage image, srup_job_settings settings, EngineError& error,
+                                                 std::shared_ptr<EngineJob> first, std::shared_ptr<TileChooser const> chooser)
     {
         std::shared_ptr<EngineJob> job(new EngineJob(api));
+        if (chooser)
+        {
+            job->m_decided = chooser->Decisions(); // before it is asked
+            settings.tiling = chooser->Choose(api.srup_image_width(image.get()), api.srup_image_height(image.get()), settings.scale, SRUP_TILING_AREA, &job->m_crowded);
+        }
         error = CaptureError(api, api.srup_job_create(image.get(), &settings, &job->m_job));
         if (!error.Ok()) return {};
         job->m_image = std::move(image);
         job->m_first = std::move(first);
+        job->m_chooser = std::move(chooser);
+        job->m_upscaleAdapter = settings.upscale_adapter;
         job->m_grid.size = sizeof(srup_grid);
         error = CaptureError(api, api.srup_job_get_grid(job->m_job, &job->m_grid));
         if (!error.Ok()) return {};
@@ -110,15 +167,38 @@ namespace srup_app
         std::shared_ptr<EngineJob> job(new EngineJob(first->m_api));
         srup_grid const& g = first->m_grid;
         job->m_first = first;
+        job->m_chooser = first->m_chooser;
+        srup_tiling const tiling = job->m_chooser ? job->m_chooser->Choose(g.output_width, g.output_height, 4) : g.tiling;
         job->m_grid.size = sizeof(srup_grid);
-        error = CaptureError(first->m_api, first->m_api.srup_grid_compute_ex(g.output_width, g.output_height, 4, g.overlap, g.tiling, &job->m_grid));
+        error = CaptureError(first->m_api, first->m_api.srup_grid_compute_ex(g.output_width, g.output_height, 4, g.overlap, tiling, &job->m_grid));
         return error.Ok() ? job : nullptr;
+    }
+
+    EngineError EngineJob::HoldColors(AdapterFields const& paint, srup_adapter_info const* tiles)
+    {
+        srup_color_hold hold{};
+        m_api.srup_color_hold_init(&hold);
+        hold.ab = paint.planes.data();
+        hold.width = paint.width;
+        hold.height = paint.height;
+        if (tiles) hold.sigma = tiles->numbers[0], hold.gain = tiles->numbers[1];
+        return CaptureError(m_api, m_api.srup_job_hold_colors(m_job, &hold));
     }
 
     EngineJob::~EngineJob()
     {
         // No run can use the job here: a run holds a reference until it has returned.
         if (m_job) m_api.srup_job_destroy(m_job);
+    }
+
+    bool EngineJob::PlanStands() const
+    {
+        if (!m_chooser || !m_job || TilesDone() > 0) return true;
+        uint64_t const now = m_chooser->Decisions();
+        if (m_decided == now) return true;
+        if (m_chooser->Choose(m_grid.width, m_grid.height, m_grid.scale, m_grid.tiling) != m_grid.tiling) return false;
+        m_decided = now;
+        return true;
     }
 
     bool EngineJob::TileDone(int32_t index) const { return m_job && m_api.srup_job_tile_done(m_job, index) != 0; }
@@ -207,7 +287,7 @@ namespace srup_app
         };
     }
 
-    Engine::Engine(EngineApi const& api, Post post) : m_api(api), m_post(std::move(post)), m_alive(std::make_shared<bool>(true))
+    Engine::Engine(EngineApi const& api, Post post) : m_api(api), m_post(std::move(post)), m_chooser(std::make_shared<TileChooser>(api)), m_alive(std::make_shared<bool>(true))
     {
         m_worker = std::thread([this] { WorkerMain(); });
     }
@@ -343,10 +423,12 @@ namespace srup_app
     {
         if (m_engine)
         {
+            m_chooser->SetEngine(nullptr);
             m_api.srup_engine_destroy(m_engine);
             m_engine = nullptr;
             m_adapter.clear();
             m_adaptersUsed.clear();
+            m_upscaleAdapter.clear();
             ++m_load;
         }
         // The CUDA context goes too, so the process's GPU memory returns to about zero (engine API section 2).
@@ -405,6 +487,7 @@ namespace srup_app
                 if (status == SRUP_OK)
                 {
                     m_engine = engine;
+                    m_chooser->SetEngine(engine);
                     m_transformer = options.transformer;
                     ++m_load;
                 }
@@ -458,7 +541,15 @@ namespace srup_app
                 }
                 o.on_tile = &RunContext::Tile;
                 o.user = &context;
-                srup_status const status = m_api.srup_engine_run(m_engine, request.job->Get(), &o, token);
+                srup_status status = SRUP_OK;
+                if (!request.upscaleAdapter.empty() && request.upscaleAdapter != m_upscaleAdapter)
+                {
+                    m_upscaleAdapter.clear();
+                    status = m_api.srup_engine_set_upscale_adapter(m_engine, request.upscaleAdapter.c_str(), token);
+                    if (status == SRUP_OK) m_upscaleAdapter = request.upscaleAdapter;
+                }
+                if (shared->started) PostToUi([shared] { shared->started(); });
+                if (status == SRUP_OK) status = m_api.srup_engine_run(m_engine, request.job->Get(), &o, token);
                 result = CaptureError(m_api, status);
                 // A sticky CUDA error: the engine refuses further work and must be destroyed (engine API section 4).
                 if (status == SRUP_E_DEVICE_LOST) UnloadOnWorker(true);
@@ -735,12 +826,12 @@ namespace srup_app
         std::vector<float> rgb = FloatPixels(m_api, request.picture.get());
         if (EngineError const e = HealPending(m_api, request.tone, rgb, w, h); !e.Ok()) return e;
         fields.info = request.info;
-        fields.ownTint = request.grey;
+        fields.ownTint = request.grey && request.info.kind == SRUP_ADAPTER_TONE;
         // The size of the pass, until FieldsFromPass puts that of the fields there.
         if (EngineError const e = CaptureError(m_api, m_api.srup_adapter_first_size(&request.info, w, h, &fields.width, &fields.height)); !e.Ok()) return e;
         seen.resize(size_t(fields.width) * fields.height * 3);
         made.resize(seen.size());
-        if (request.grey)
+        if (request.grey && request.info.kind == SRUP_ADAPTER_TONE)
         {
             m_api.srup_tone_tint_init(&fields.tint);
             if (EngineError const e = CaptureError(m_api, m_api.srup_tone_measure_tint(&request.info, rgb.data(), w, h, &fields.tint)); !e.Ok()) return e;
@@ -757,7 +848,7 @@ namespace srup_app
         if (EngineError const e = CaptureError(m_api, m_api.srup_adapter_fields_size(&request.info, w, h, &fields.width, &fields.height, &planes)); !e.Ok())
             return e;
         fields.planes.resize(size_t(fields.width) * fields.height * planes);
-        bool const curve = request.info.kind == SRUP_ADAPTER_RESTORE || request.info.kind == SRUP_ADAPTER_GUIDED;
+        bool const curve = request.info.kind != SRUP_ADAPTER_TONE;
         if (curve) m_api.srup_restore_curve_init(&fields.curve);
         if (EngineError const e = CaptureError(m_api, m_api.srup_adapter_make_fields(&request.info, seen.data(), made.data(), w, h, fields.planes.data(),
                                                                                      fields.planes.size(), curve ? &fields.curve : nullptr));

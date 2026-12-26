@@ -26,6 +26,11 @@ namespace srup_app
     // photographs at 2.0 or less 0.2% -> 0.8%, mostly faded prints, but also a vivid photograph of mostly one hue (blue
     // sea and sky with a small red lighthouse: 3.14 -> 1.48). Black-and-white at or below kBwResidueMax.
     inline constexpr double kBwResidueMax = 2.0;
+    // Whether there is nothing left of a photo's colours that could tell a model anything (a signal, Adapters.h, which
+    // is then shown the photo in grey): black-and-white by the residue, and by the first measure alone nearly so. On 250
+    // old photos (2026-12-25) black-and-white and toned prints were at 2.3 or less there, and faded colour prints that
+    // the second measure takes for toned ones at 3.3 or more. A print toned so unevenly that it is above is shown as it is.
+    inline constexpr double kBwBandMax = 2.75;
     inline constexpr int32_t kBwReduceTo = 384;
     inline constexpr double kBwFarSideWeight = 4.0;
 
@@ -35,6 +40,7 @@ namespace srup_app
         double bandResidue = 0.0;   // colour left after each brightness band's tint
         double toneResidue = 0.0;   // colour across the mean tint plus kBwFarSideWeight x colour on its far side
         bool blackAndWhite = false; // residue <= kBwResidueMax
+        bool colourless = false;    // and bandResidue <= kBwBandMax
     };
 
     // Interleaved 8-bit RGB (stride in bytes). An empty image is not black-and-white.

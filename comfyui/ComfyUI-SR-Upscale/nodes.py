@@ -26,8 +26,11 @@ VIDEO_MODES = {"HD (1280x720)": "hd", "Full HD (1920x1080)": "fullhd"}
 SHARPEN_METHODS = {"Edge-aware (bilateral)": "bilateral", "Unsharp mask": "unsharp", "Deconvolution": "deconvolution",
                    "High pass": "highpass", "Wavelet / multiscale": "wavelet"}
 COLOR_FIXES = {"None": "none", "Wavelet": "wavelet", "AdaIN": "adain"}
+TILINGS = {"Auto": None, "Area": "area", "Fitted": "fitted"}
 COLOR_GROUPS = {"restore-adapter": "Restore (Kandinsky)", "restore-fast": "Restore (fast)",
                 "colorize-adapter": "Colorize (Kandinsky)", "colorize-fast": "Colorize (fast)"}
+# The groups an engine without the earlier color methods does not run.
+OLD_COLOR_GROUPS = "restore-adapter", "colorize-adapter", "colorize-fast"
 RESIZE_MODES = {"None": "none", "Width": "width", "Height": "height", "Width and height": "width_height",
                 "Longest side": "longest", "Shortest side": "shortest"}
 RESIZE_FITS = {"Proportional": "proportional", "Stretch": "stretch", "Crop": "crop"}
@@ -94,6 +97,24 @@ def _color_choices():
     entries = catalog.list_colors(app)
     return {f"{group}: {e.name} ({e.id})": e
             for kind, group in COLOR_GROUPS.items() for e in entries if e.kind == kind}
+
+
+def _color_missing(label):
+    """Why this color model is not in the list."""
+    app = catalog.find_app_folder()
+    old = any(str(label).startswith(COLOR_GROUPS[kind] + ":") for kind in OLD_COLOR_GROUPS)
+    if old and not catalog.old_color_methods(app):
+        return (f"Color model '{label}' is one of the earlier color methods, which this SR Upscale does not have. "
+                f"Pick a '{COLOR_GROUPS['restore-fast']}' model, or color the picture in the SR Upscale app.")
+    return f"Color model '{label}' is not installed. Pick one from the list."
+
+
+def _tone_missing(name):
+    """Why this tone adapter is not in the list."""
+    message = f"Tone adapter '{name}' is not installed."
+    if not catalog.old_color_methods(catalog.find_app_folder()):
+        message += " This SR Upscale runs tone signals only, not the earlier adapters: pick 'latest'."
+    return message
 
 
 def _tone_choices():
@@ -197,6 +218,10 @@ class SRUpscale:
                 "tones": ("SRUP_TONES", {"tooltip": "From SR Upscale: Recover Tones."}),
                 "colors": ("SRUP_COLORS", {"tooltip": "From SR Upscale: Restore Colors."}),
                 "resize": ("SRUP_RESIZE", {"tooltip": "From SR Upscale: Resize Before."}),
+                # Last, so that saved workflows keep their values.
+                "tiling": (list(TILINGS), {"default": "Auto",
+                           "tooltip": "How the picture is cut into tiles. Auto: the app's default tiles. Area: needs engine "
+                                      "11 or 111. Fitted: the tiles of earlier engines."}),
             },
         }
 
@@ -206,7 +231,7 @@ class SRUpscale:
     CATEGORY = CATEGORY
 
     def upscale(self, model, image, scale, creativity, fidelity, sharpen, sharpen_method, color_fix,
-                tones=None, colors=None, resize=None):
+                tones=None, colors=None, resize=None, tiling="Auto"):
         import comfy.model_management as mm
         from comfy.utils import ProgressBar
 
@@ -244,7 +269,7 @@ class SRUpscale:
                     progress.update_absolute(i * 1000 + done * 1000 // max(total, 1))
 
                 result = session.upscale(rgb8, factor, creativity, timestep, post, tones, colors, step=step,
-                                         interrupted=mm.processing_interrupted)
+                                         interrupted=mm.processing_interrupted, tiling=TILINGS[tiling])
                 if output is None:  # one allocation for the whole batch: video batches are large
                     output = torch.empty((count,) + result.shape, dtype=torch.float32)
                 output[i] = torch.from_numpy(np.ascontiguousarray(result, dtype=np.float32))
@@ -274,7 +299,7 @@ class SRUpscaleRecoverTones:
     def VALIDATE_INPUTS(cls, enabled=True, adapter=None):
         # A switched-off node must not fail because its adapter is not installed.
         if enabled and adapter not in (None, "latest") and adapter not in _tone_choices():
-            return f"Tone adapter '{adapter}' is not installed."
+            return _tone_missing(adapter)
         return True
 
     @classmethod
@@ -299,6 +324,8 @@ class SRUpscaleRecoverTones:
         else:
             entry = _tone_choices().get(adapter)
         if entry is None:
+            if adapter != "latest":
+                raise RuntimeError(_tone_missing(adapter))
             raise RuntimeError("No tone adapter installed. In the SR Upscale app: Settings > Models > "
                                "Choose adapters and color models.")
         return (engine.Tones(adapter=str(entry.path), highlights=highlights, shadows=shadows),)
@@ -330,7 +357,7 @@ class SRUpscaleRestoreColors:
         if mode != "Never" and color_model is not None and color_model not in _color_choices():
             if catalog.find_app_folder() is None:
                 return NOT_FOUND
-            return f"Color model '{color_model}' is not installed. Pick one from the list."
+            return _color_missing(color_model)
         return True
 
     RETURN_TYPES = ("SRUP_COLORS",)
@@ -344,7 +371,7 @@ class SRUpscaleRestoreColors:
         _require_app()
         entry = _color_choices().get(color_model)
         if entry is None:
-            raise RuntimeError(f"Color model '{color_model}' is not installed.")
+            raise RuntimeError(_color_missing(color_model))
         return (engine.Colors(mode=mode.lower(), entry=entry, keep_tone=keep_tone),)
 
 

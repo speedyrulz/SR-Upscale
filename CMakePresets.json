@@ -11,7 +11,18 @@
         "CMAKE_CXX_COMPILER": "cl",
         "CMAKE_CUDA_ARCHITECTURES": "86;89;120",
         "SRUP_RELEASE_DIR": "${sourceDir}/RELEASE",
-        "SRUP_TEST_SWITCHES": "OFF"
+        "SRUP_TEST_SWITCHES": "OFF",
+        "SRUP_OLD_COLOR": "OFF"
+      }
+    },
+    {
+      "name": "release-old-color",
+      "displayName": "Release with the earlier color methods, for comparison",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/release-old-color",
+      "cacheVariables": {
+        "SRUP_RELEASE_DIR": "${sourceDir}/RELEASE-old-color",
+        "SRUP_OLD_COLOR": "ON"
       }
     },
     {
@@ -50,6 +61,7 @@
   ],
   "buildPresets": [
     { "name": "release", "configurePreset": "release" },
+    { "name": "release-old-color", "configurePreset": "release-old-color" },
     { "name": "dev", "configurePreset": "dev" },
     { "name": "ci", "configurePreset": "ci" },
     { "name": "linux", "configurePreset": "linux", "jobs": 3 }

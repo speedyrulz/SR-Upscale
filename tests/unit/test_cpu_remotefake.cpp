@@ -17,6 +17,7 @@
 
 #include "../../src/app/RemoteFake.h"
 #include "../../src/app/RemotePlan.h"
+#include "../../src/engine/area_plan.h"
 #include "../../src/worker/tests/remote_common.h"
 #include "../../src/worker/wire_parts.h"
 #include "test.h"
@@ -60,6 +61,8 @@ namespace
     {
         int width = 0, height = 0, scale = 2, lowBits = 0, creativity = 4;
         bool webp = true;
+        std::string tiling = "fitted";
+        double overlap = 0.25;
     };
 
     std::vector<uint8_t> Pixels(Shape const& s, uint64_t id)
@@ -115,6 +118,7 @@ namespace
         std::map<uint64_t, std::vector<Kind>> last;
         std::map<uint64_t, RunProblem> problems;
         std::map<Kind, int> seen;
+        std::map<uint64_t, int64_t> tiles; // as the machine counts them
         std::vector<RunEvent> answers;
         std::vector<RemoteBinding> bindings;
         RunEvent ended;
@@ -146,6 +150,7 @@ namespace
             RunEvent e;
             if (!run.Next(e, ms)) return false;
             ++seen[e.kind];
+            if (e.kind == Kind::Running) tiles[e.picture] = e.total;
             if (e.kind == Kind::Done || e.kind == Kind::Failed || e.kind == Kind::NotDone) last[e.picture].push_back(e.kind), problems[e.picture] = e.problem;
             if (e.kind == Kind::Done)
             {
@@ -207,6 +212,7 @@ namespace
             RemotePicture& r = p.picture;
             r.width = s.width, r.height = s.height, r.scale = s.scale, r.lowBits = s.lowBits, r.creativity = s.creativity;
             r.webpInput = r.webpResult = s.webp;
+            r.tiling = s.tiling, r.overlap = s.overlap;
             r.pixels = [s, id] {
                 std::vector<uint8_t> const v = Pixels(s, id);
                 std::shared_ptr<uint8_t[]> out(new uint8_t[v.size()]);
@@ -247,6 +253,19 @@ TEST(fake_run)
     CHECK(o.Start({{33, 21, 1, 8, 0, false}, {25, 60, 4, 4, 8, false}}, o.Offers()) && o.Finish() && o.Count(Kind::Done) == 2 && o.Clean() && o.fake.Rented() == 2);
     CHECK(o.bindings.size() == 5 && o.bindings[3].timestep == 0.005f && o.bindings[4].timestep == 0.38f);
     CHECK(o.run.Shutdown());
+}
+
+// The tiles of 0.4.1, counted by the engine's own plan. Less than 0.10 of overlap counts as that. Narrow pictures: with
+// large ones a slow build is silent for so long that the connection counts as dead.
+TEST(fake_tiles_by_area)
+{
+    Owner o({}, 4000, 80);
+    CHECK(o.Start({{40, 30, 2, 0, 4, false, "area", 0.1}, {1600, 16, 2, 8, 4, false, "area", 0.1}, {1600, 16, 2, 8, 4, false, "area", 0.05},
+                   {1600, 16, 2, 8, 4, false, "fitted", 0.25}}, o.Offers()));
+    CHECK(o.Finish() && o.Count(Kind::Done) == 4 && o.Clean() && o.fake.Rented() == 1);
+    int64_t planned = 0;
+    for (srup::AreaStrip const& s : srup::plan_area(3200, 32, 0.1).strips) planned += s.count;
+    CHECK(o.tiles[1] == 1 && planned > 1 && planned != 4 && o.tiles[2] == planned && o.tiles[3] == planned && o.tiles[4] == 4);
 }
 
 TEST(fake_models)

@@ -25,13 +25,11 @@ namespace winrt::SRUpscale::implementation
 {
     namespace
     {
-        // The Color model list's download rows, in place of a model's id (which never has a "?").
-        constexpr char kDownloadRestorers[] = "?restorers";
+        // The Color model list's download row, in place of an id (which never has a "?").
         constexpr char kDownloadAdapters[] = "?adapters";
-        constexpr char kDownloadColorizers[] = "?colorizers";
 
-        // The colorizers offered for download, in the application's words: the short name for a list row while the file is
-        // not here, and one line on the look (the files' own lines tell of papers and weights).
+        // The colorizers (of the earlier methods, OldColor.h) in the application's words: the short name for a list row while the
+        // file is not here, and one line on the look (the files' own lines tell of papers and weights).
         struct ColorizerText
         {
             std::string_view id;
@@ -219,6 +217,7 @@ namespace winrt::SRUpscale::implementation
         ColorFixCombo().SelectedIndex(static_cast<int32_t>(o.colorFix));
         // Restore colors: the drop-down lists Auto, Always, Never.
         ColorRestoreCombo().SelectedIndex(o.colorRestore == ColorRestoreMode::Auto ? 0 : o.colorRestore == ColorRestoreMode::Always ? 1 : 2);
+        SkinTonesCombo().SelectedIndex(static_cast<int32_t>(o.skinTones));
         ResizeModeCombo().SelectedIndex(static_cast<int32_t>(o.resize.mode));
         ResizeWidthBox().Value(o.resize.width);
         ResizeHeightBox().Value(o.resize.height);
@@ -242,50 +241,72 @@ namespace winrt::SRUpscale::implementation
 
     // ---- Restore colors ----------------------------------------------------------------------------------------
 
-    // The colour models of res\color\, loaded on the CPU (a millisecond or two each) once the engine is there.
+    // What the Color model list and Recover tones have to offer, once the engine is there: the signals of res\signals\ and the
+    // styles of res\styles\, listed from their files' headers. And the small model of res\color\ that tells Auto whether a photo is
+    // faded, loaded on the CPU (a millisecond or two).
     void MainWindow::LoadColorModels()
     {
         auto models = std::make_shared<ColorModels>();
-        models->Load(Ctx().engine, Ctx().exeDir + L"color\\");
+        models->Load(Ctx().engine, Ctx().exeDir + L"color\\", !kOldColor);
         m_colorModels = models;
-        // The colorizers of res\colorize\, listed from their files; each loads on the card at its first use, and is
-        // freed whenever the upscaler's cards are released (before the upscaler loads, on Eject, on closing).
         auto colorizers = std::make_shared<Colorizers>();
-        colorizers->Scan(Ctx().engine, ColorizeFolder() + L"\\");
         m_colorizers = colorizers;
-        // The colour adapters of res\adapters\: the upscaler runs them (MainWindow.Color.cpp).
         auto adapters = std::make_shared<Adapters>();
-        adapters->Scan(Ctx().engine, AdapterFolder() + L"\\");
+        adapters->Scan(Ctx().engine, SignalFolder() + L"\\", Adapters::Folder::Signals);
+        adapters->Scan(Ctx().engine, StyleFolder() + L"\\", Adapters::Folder::Styles);
         m_adapters = adapters;
-        if (m_engine) m_engine->SetReleaseGuard([colorizers](std::function<void()> const& release) { colorizers->ReleaseAround(release); });
+        if constexpr (kOldColor)
+        {
+            // The colorizers of res\colorize\, listed from their files; each loads on the card at its first use, and is
+            // freed whenever the upscaler's cards are released (before the upscaler loads, on Eject, on closing).
+            colorizers->Scan(Ctx().engine, ColorizeFolder() + L"\\");
+            // The colour adapters of res\adapters\: the upscaler runs them (MainWindow.Color.cpp).
+            adapters->Scan(Ctx().engine, AdapterFolder() + L"\\", Adapters::Folder::Earlier);
+        }
+        LoadSkinFinder();
+        if (m_engine)
+            m_engine->SetReleaseGuard([colorizers, finder = m_skinFinder](std::function<void()> const& release) {
+                colorizers->ReleaseAround([&] { finder->ReleaseAround(release); });
+            });
+        RenewColorChoice();
         UpdateColorUi();
     }
 
-    // The group's controls: the model list (disabled while it has one entry), the note under it on the selected entry,
-    // Keep tint only while the mode is on, and the whole group off with a note when there is no colour model.
+    // A choice of an earlier version, none or one of its methods: the list's first entry instead. With it Always becomes Auto,
+    // this once: a small model hardly changed a good colour photo, a signal repaints it.
+    void MainWindow::RenewColorChoice()
+    {
+        auto& o = Ctx().settings.options;
+        if (kOldColor || IsSignalOrStyle(o.colorModel)) return;
+        auto const choices = ColorChoices(m_adapters->Entries());
+        o.colorModel = choices.empty() ? std::string() : choices.front().id;
+        if (o.colorRestore != ColorRestoreMode::Always) return;
+        o.colorRestore = ColorRestoreMode::Auto;
+        bool const was = std::exchange(m_loading, true);
+        ColorRestoreCombo().SelectedIndex(0);
+        m_loading = was;
+    }
+
+    // The group's controls: the model list, the note under it on the selected entry, Contrast (and Keep tone, of the earlier
+    // methods) where the entry has it.
     void MainWindow::UpdateColorUi()
     {
         bool const was = m_loading;
         m_loading = true;
         auto const& o = Ctx().settings.options;
-        size_t const count = m_colorModels ? m_colorModels->Entries().size() : 0;
-        size_t const colorizers = m_colorizers ? m_colorizers->Entries().size() : 0;
-        size_t const adapters = m_adapters ? m_adapters->Entries().size() : 0;
-        ColorKind const kind = SelectedColorKind();
-        // Adapters are made for the 4B model: off, saying so, while Flash is chosen.
+        // A signal or a style is made for one model: shown, but off, while another is chosen or there is no graphics card. The
+        // note under the list says why.
         ModelFile const* const upscaler = SelectedModel();
-        bool const flash = upscaler && upscaler->info.variant != SRUP_VARIANT_4B;
-        // The entries by what they do, for that decides which pictures Auto changes: what restores faded colours, then what
-        // colorizes. Each in two groups, the upscaler with an adapter and the small models that are fast, under a heading
-        // that cannot be chosen. What needs a graphics card or the 4B model is listed without it, but off, and the heading
-        // says why. A group whose files are downloaded has a row that leads there while none is here. Short texts: the pane
-        // is narrow.
+        int32_t const model = upscaler ? upscaler->info.variant : SRUP_VARIANT_4B;
+        bool const flash = model != SRUP_VARIANT_4B, gpu = ColorizeDevice() >= 0;
+        if (m_adapters) m_adapters->UseModel(model);
+        ColorKind const kind = SelectedColorKind();
         struct Row
         {
             hstring text;
             std::string id;
             bool enabled;
-            bool grouped = true;
+            bool grouped = false;
             hstring tip{};
         };
         std::vector<Row> rows;
@@ -293,52 +314,62 @@ namespace winrt::SRUpscale::implementation
         // stays when another entry is chosen (no rebuild from the list's own SelectionChanged, see below).
         if (kind == ColorKind::Missing) m_missingColor = o.colorModel;
         bool const missing = !m_missingColor.empty() && ColorKindOf(m_missingColor) == ColorKind::Missing;
-        PageGroup lostGroup = PageGroup::None; // the group it belongs to, when that is known
         hstring lostRow;
         if (missing)
         {
             ColorizerText const* const text = FindColorizerText(m_missingColor);
-            DownloadFile const* const file = FindDownload(m_missingColor);
-            lostGroup = text ? PageGroup::ColorizeFast : file ? file->group : PageGroup::None;
-            lostRow = StrF(L"ColorModelMissing", {text ? std::wstring(Str(text->name)) : file ? PageRowName(*file) : std::wstring(to_hstring(m_missingColor))});
+            lostRow = StrF(L"ColorModelMissing", {text ? std::wstring(Str(text->name)) : MissingColorName(m_missingColor)});
         }
-        bool const gpu = ColorizeDevice() >= 0;
-        hstring above; // the last heading: without a graphics card what colorizes has one for both groups
-        auto const addGroup = [&](PageGroup group, hstring const& heading, std::vector<Row> const& entries, hstring const& download, char const* downloadId) {
-            bool const lost = missing && lostGroup == group;
-            if (entries.empty() && !lost && !downloadId) return;
-            if (heading != above) rows.push_back({heading, std::string(), false, false});
-            above = heading;
-            rows.insert(rows.end(), entries.begin(), entries.end());
-            if (lost) rows.push_back({lostRow, m_missingColor, false});
-            if (entries.empty() && downloadId) rows.push_back({download, downloadId, gpu});
-        };
-        std::vector<Row> restorers, restorersFast, colorizing, colorizingFast;
-        if (count > 0)
-            for (auto const& e : m_colorModels->Entries()) restorersFast.push_back({to_hstring(e.name), e.id, true});
-        if (adapters > 0)
-            for (auto const& e : m_adapters->Entries())
+        // The colour signals first, without a heading; then the styles under theirs, which cannot be chosen.
+        std::vector<ColorChoice> const choices = m_adapters ? ColorChoices(m_adapters->Entries()) : std::vector<ColorChoice>();
+        for (bool const style : {false, true})
+        {
+            bool heading = style;
+            for (auto const& c : choices)
             {
-                if (e.info.kind == SRUP_ADAPTER_RESTORE)
-                    restorers.push_back({to_hstring(e.info.name), e.info.id, gpu && !flash, true,
-                                         StrF(L"RestorerTip", {std::wstring(to_hstring(e.info.description))})});
-                else if (e.info.kind == SRUP_ADAPTER_COLORIZE) colorizing.push_back({to_hstring(e.info.name), e.info.id, gpu && !flash});
-                else if (e.info.kind == SRUP_ADAPTER_GUIDED) colorizing.push_back({to_hstring(e.info.name), e.info.id, gpu && !flash, true, Str(L"GuidedTip")});
+                if (c.style != style) continue;
+                if (std::exchange(heading, false)) rows.push_back({Str(L"GroupStyles"), std::string(), false});
+                rows.push_back({to_hstring(c.name), c.id, gpu && c.RunsOn(model), false, to_hstring(c.description)});
             }
-        if (colorizers > 0)
-            for (auto const& e : m_colorizers->Entries())
-            {
-                ColorizerText const* const text = FindColorizerText(e.id);
-                colorizingFast.push_back({to_hstring(e.name), e.id, gpu, true, StrF(L"ColorizerTip", {std::wstring(text ? Str(text->look) : to_hstring(e.description))})});
-            }
-        addGroup(PageGroup::Restore, !gpu ? Str(L"GroupRestoreNoGpu") : flash ? Str(L"GroupRestoreNot4B") : PageGroupName(PageGroup::Restore), restorers,
-                 Str(L"ColorDownloadKandinsky"), kDownloadRestorers);
-        addGroup(PageGroup::RestoreFast, PageGroupName(PageGroup::RestoreFast), restorersFast, {}, nullptr);
-        addGroup(PageGroup::Colorize, !gpu ? Str(L"GroupColorizeNoGpu") : flash ? Str(L"GroupColorizeNot4B") : PageGroupName(PageGroup::Colorize), colorizing,
-                 Str(L"ColorDownloadKandinsky"), kDownloadAdapters);
-        addGroup(PageGroup::ColorizeFast, gpu ? PageGroupName(PageGroup::ColorizeFast) : Str(L"GroupColorizeNoGpu"), colorizingFast,
-                 Str(L"ColorDownloadDDColor"), kDownloadColorizers);
-        if (missing && (lostGroup == PageGroup::None || lostGroup == PageGroup::Tones)) rows.push_back({lostRow, m_missingColor, false, false});
+            if (missing && (style ? !m_missingColor.starts_with("signal-") : m_missingColor.starts_with("signal-"))) rows.push_back({lostRow, m_missingColor, false});
+        }
+        if (m_adapters && choices.empty()) rows.push_back({Str(L"ColorDownloadKandinsky"), kDownloadAdapters, gpu});
+        if constexpr (kOldColor)
+        {
+            // The earlier methods below them, by what they do, for that decides which pictures Auto changes: what restores faded
+            // colours, then what colorizes. Each in two groups, the upscaler with an adapter and the small models that are
+            // fast, under a heading that says why when its entries are off.
+            hstring above; // the last heading: without a graphics card what colorizes has one for both groups
+            auto const addGroup = [&](hstring const& heading, std::vector<Row> const& entries) {
+                if (entries.empty()) return;
+                if (heading != above) rows.push_back({heading, std::string(), false});
+                above = heading;
+                rows.insert(rows.end(), entries.begin(), entries.end());
+            };
+            std::vector<Row> restorers, restorersFast, colorizing, colorizingFast;
+            if (m_colorModels)
+                for (auto const& e : m_colorModels->Entries()) restorersFast.push_back({to_hstring(e.name), e.id, true, true});
+            if (m_adapters)
+                for (auto const& e : m_adapters->Entries())
+                {
+                    hstring const name = to_hstring(e.info.name);
+                    bool const runs = gpu && !flash;
+                    if (e.info.kind == SRUP_ADAPTER_RESTORE)
+                        restorers.push_back({name, e.info.id, runs, true, StrF(L"RestorerTip", {std::wstring(to_hstring(e.info.description))})});
+                    else if (e.info.kind == SRUP_ADAPTER_COLORIZE) colorizing.push_back({name, e.info.id, runs, true});
+                    else if (e.info.kind == SRUP_ADAPTER_GUIDED) colorizing.push_back({name, e.info.id, runs, true, Str(L"GuidedTip")});
+                }
+            if (m_colorizers)
+                for (auto const& e : m_colorizers->Entries())
+                {
+                    ColorizerText const* const text = FindColorizerText(e.id);
+                    colorizingFast.push_back({to_hstring(e.name), e.id, gpu, true, StrF(L"ColorizerTip", {std::wstring(text ? Str(text->look) : to_hstring(e.description))})});
+                }
+            addGroup(Str(!gpu ? L"GroupRestoreNoGpu" : flash ? L"GroupRestoreNot4B" : L"GroupRestore"), restorers);
+            addGroup(Str(L"GroupRestoreFast"), restorersFast);
+            addGroup(Str(!gpu ? L"GroupColorizeNoGpu" : flash ? L"GroupColorizeNot4B" : L"GroupColorize"), colorizing);
+            addGroup(Str(gpu ? L"GroupColorizeFast" : L"GroupColorizeNoGpu"), colorizingFast);
+        }
         // Rebuilt only when the entries change: this runs from the list's own SelectionChanged, and taking the
         // ComboBoxItem being selected out of the list there brings XAML down (0xc000027b).
         std::wstring key;
@@ -365,35 +396,43 @@ namespace winrt::SRUpscale::implementation
             if (!chosen.empty() && m_colorModelIds[i] == chosen) selected = int32_t(i);
         if (ColorModelCombo().SelectedIndex() != selected) ColorModelCombo().SelectedIndex(selected);
         bool const on = o.colorRestore != ColorRestoreMode::Never;
-        // Before the engine has loaded the list is not known yet: the controls stay usable and keep their settings.
-        bool const none = m_colorModels && count + colorizers + adapters == 0;
-        ColorRestoreCombo().IsEnabled(!none);
         ColorModelCombo().IsEnabled(on && std::any_of(rows.begin(), rows.end(), [&](Row const& r) { return !r.id.empty() && r.id != chosen; }));
-        KeepTintSlider().IsEnabled(on && !none);
-        KeepTintValueBox().IsEnabled(on && !none);
-        // A guided colorizer makes every colour anew: nothing of the photo's own to keep, but it proposes a contrast.
-        Adapters::Entry const* const adapter = kind == ColorKind::Adapter ? m_adapters->Find(o.colorModel) : nullptr;
-        bool const guided = adapter && adapter->info.kind == SRUP_ADAPTER_GUIDED;
-        KeepTintRow().Visibility(guided ? Visibility::Collapsed : Visibility::Visible);
-        ContrastRow().Visibility(guided ? Visibility::Visible : Visibility::Collapsed);
+        KeepTintSlider().IsEnabled(on);
+        KeepTintValueBox().IsEnabled(on);
+        // Colours painted anew keep nothing of the photo's own, but a contrast is proposed with them; not by a style that never
+        // sees a photo's colours.
+        Adapters::Entry const* const adapter = m_adapters ? m_adapters->Find(o.colorModel) : nullptr;
+        bool const paints = !kOldColor || kind == ColorKind::Painter || (kind == ColorKind::Adapter && adapter->info.kind == SRUP_ADAPTER_GUIDED);
+        bool const greyOnly = kind == ColorKind::Painter && adapter->GreyOnly();
+        KeepTintRow().Visibility(paints ? Visibility::Collapsed : Visibility::Visible);
+        ContrastRow().Visibility(paints && !greyOnly ? Visibility::Visible : Visibility::Collapsed);
         ContrastSlider().IsEnabled(on);
         ContrastValueBox().IsEnabled(on);
-        ColorRestoreNoModel().Visibility(none ? Visibility::Visible : Visibility::Collapsed);
-        // One line on the look of what colorizes, and the model it needs; or that the colour step is off for want of the
-        // file.
+        // One line on the look, on what the entry is for, and why it is off; or that the colour step is off for want of the file.
         std::wstring note;
-        if (on && kind == ColorKind::Adapter)
+        auto const add = [&note](hstring const& text) {
+            if (!note.empty() && !text.empty()) note += L" ";
+            note += text;
+        };
+        if (on && kind == ColorKind::Painter)
         {
-            std::wstring const look = std::wstring(to_hstring(m_adapters->Find(o.colorModel)->info.description));
-            note = (look.empty() ? look : look + L" ") + std::wstring(Str(flash ? L"AdapterNoteFlash" : L"AdapterNote"));
+            add(to_hstring(adapter->info.description));
+            if (greyOnly) add(Str(L"StyleNoteGrey"));
+            if (!gpu) add(Str(L"ToneNoteNoGpu"));
+            else if (adapter->info.variant != model) add(Str(L"AdapterNoteFlash"));
         }
-        else if (on && kind == ColorKind::Restorer) note = std::wstring(Str(flash ? L"RestorerNoteFlash" : L"AdapterNote"));
+        else if (on && kind == ColorKind::Adapter)
+        {
+            add(to_hstring(adapter->info.description));
+            add(Str(flash ? L"AdapterNoteFlash" : L"AdapterNote"));
+        }
+        else if (on && kind == ColorKind::Restorer) add(Str(flash ? L"RestorerNoteFlash" : L"AdapterNote"));
         else if (on && kind == ColorKind::Colorizer)
         {
             ColorizerText const* const text = FindColorizerText(o.colorModel);
-            note = std::wstring(text ? Str(text->look) : to_hstring(m_colorizers->Find(o.colorModel)->description));
+            add(text ? Str(text->look) : to_hstring(m_colorizers->Find(o.colorModel)->description));
         }
-        else if (on && kind == ColorKind::Missing) note = std::wstring(StrF(L"ColorModelMissingNote", {MissingColorName(o.colorModel)}));
+        else if (on && kind == ColorKind::Missing) add(StrF(L"ColorModelMissingNote", {MissingColorName(o.colorModel)}));
         ColorModelNote().Text(note);
         ColorModelNote().Visibility(note.empty() ? Visibility::Collapsed : Visibility::Visible);
         m_loading = was;
@@ -456,7 +495,7 @@ namespace winrt::SRUpscale::implementation
         StopColoring([this](ColorRun const& c) { return c.waiters.empty() && !StepWanted(c); });
         std::vector<std::wstring> wanted;
         if (Ctx().settings.options.colorRestore != ColorRestoreMode::Never)
-            for (Adapters::Entry const* a : {SelectedAdapter(), SelectedRestorer()})
+            for (Adapters::Entry const* a : {SelectedAdapter(), SelectedRestorer(), PainterIn(Ctx().settings.options)})
                 if (a) wanted.push_back(a->path);
         if (Adapters::Entry const* const kept = m_running && m_runItem ? AdapterFor(m_runItem) : nullptr) wanted.push_back(kept->path); // of the file under way
         if (Adapters::Entry const* const tone = ToneAdapter()) wanted.push_back(tone->path);
@@ -755,6 +794,11 @@ namespace winrt::SRUpscale::implementation
         auto& o = Ctx().settings.options;
         if (combo == SharpenMethodCombo()) o.sharpenMethod = static_cast<SharpenMethod>(i);
         else if (combo == ColorFixCombo()) o.colorFix = static_cast<ColorFix>(i);
+        else if (combo == SkinTonesCombo())
+        {
+            o.skinTones = static_cast<SkinTones>(i);
+            ReleaseSkinFinder();
+        }
         else if (combo == ColorRestoreCombo() || combo == ColorModelCombo())
         {
             std::wstring const jobs = JobKey(0); // of the pictures
@@ -784,7 +828,7 @@ namespace winrt::SRUpscale::implementation
         else if (combo == ResizeFitCombo()) o.resize.fit = static_cast<FitMode>(i);
         else if (combo == ResizeConditionCombo()) o.resize.condition = static_cast<ResizeCondition>(i);
         UpdateResizeUi();
-        if (combo == SharpenMethodCombo() || combo == ColorFixCombo()) OnPostOptionsChanged(true);
+        if (combo == SharpenMethodCombo() || combo == ColorFixCombo() || combo == SkinTonesCombo()) OnPostOptionsChanged(true);
         else OnJobOptionsChanged();
     }
 
@@ -796,7 +840,7 @@ namespace winrt::SRUpscale::implementation
         });
     }
 
-    // A download row of the Color model list: the model stays the one it was. Chosen in the open list the row opens the
+    // The download row of the Color model list: the model stays the one it was. Chosen in the open list the row opens the
     // downloads; the arrow keys over the closed list, which choose every row they come to, step over it.
     void MainWindow::OnColorDownloadRow(int32_t row)
     {
@@ -806,14 +850,10 @@ namespace winrt::SRUpscale::implementation
             if (!self || self->m_closing || size_t(row) >= self->m_colorModelIds.size()) return;
             ComboBox const combo = self->ColorModelCombo();
             auto const& ids = self->m_colorModelIds;
-            std::string const& chosen = ids[size_t(row)];
-            PageGroup const wanted = chosen == kDownloadRestorers  ? PageGroup::Restore
-                                     : chosen == kDownloadAdapters ? PageGroup::Colorize
-                                                                   : PageGroup::ColorizeFast;
             self->UpdateColorUi();
             if (open)
             {
-                self->OpenSettings(true, false, wanted);
+                self->OpenSettings(true, false, PageGroup::Colors);
                 return;
             }
             int32_t const step = row > combo.SelectedIndex() ? 1 : -1;

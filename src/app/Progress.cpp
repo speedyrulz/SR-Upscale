@@ -31,6 +31,20 @@ namespace srup_app
         return p;
     }
 
+    ProgressFile PreviewProgress(int64_t first, int64_t firstDone, int64_t inView, int64_t inViewDone, int64_t leftOut)
+    {
+        ProgressFile f;
+        f.tiles = first + std::max(inViewDone, inView - leftOut); // the view may have moved since they were left out
+        f.tilesDone = firstDone + inViewDone;
+        return f;
+    }
+
+    int64_t PreviewRoom(uint64_t free, uint64_t reserve, uint64_t tileBytes)
+    {
+        uint64_t const spare = free > reserve ? free - reserve : 0;
+        return std::max<int64_t>(64, int64_t(spare / std::max<uint64_t>(1, tileBytes)));
+    }
+
     double SecondsLeft(ProgressCount const& p, double secondsPerTile, double secondsPerWrite)
     {
         double s = std::max(0.0, secondsPerTile) * p.workLeft;

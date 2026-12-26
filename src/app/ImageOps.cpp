@@ -215,12 +215,18 @@ namespace srup_app
             }
         }
 
+        // What Wavelet adds to a pixel, as a change of its lightness alone.
+        void ToLightness(float* rgb, size_t pixels)
+        {
+            for (size_t i = 0; i < pixels * 3; i += 3) rgb[i] = rgb[i + 1] = rgb[i + 2] = 0.299f * rgb[i] + 0.587f * rgb[i + 1] + 0.114f * rgb[i + 2];
+        }
+
         constexpr int kFineLevels = 5; // up to here the Wavelet color fix works on every pixel
 
         // The Wavelet color fix with a wider split (16x): image + low(bicubic - image). What is added is so smooth that it is
         // made of square cells of pixels, on which the split is the usual one. The cells lie on the whole picture's grid, so a
         // picture composed in parts has no seams.
-        void AddLowOfDifference(FloatImage& image, FloatImage const& bicubic, int levels, ImagePlace const& place)
+        void AddLowOfDifference(FloatImage& image, FloatImage const& bicubic, int levels, ImagePlace const& place, bool lightness)
         {
             int32_t const by = 1 << (levels - kFineLevels), w = image.w, h = image.h;
             int32_t const cx = place.x / by, cy = place.y / by; // the first cell
@@ -251,6 +257,7 @@ namespace srup_app
                     }
                 }
             });
+            if (lightness) ToLightness(low.px.data(), size_t(low.w) * low.h);
             for (int i = 0; i < kFineLevels; ++i) low = AtrousBlur(low, 1 << i);
             // Between the cells' centres it goes on evenly.
             auto at = [by](int32_t position, int32_t first, int32_t count, int32_t& i0, int32_t& i1) {
@@ -378,11 +385,16 @@ namespace srup_app
         }
         bool const haveBicubic = bicubic.w == image.w && bicubic.h == image.h && !bicubic.px.empty();
 
-        if (post.colorFix == ColorFix::Wavelet && haveBicubic && post.waveletLevels > kFineLevels) AddLowOfDifference(image, bicubic, post.waveletLevels, place);
+        if (post.colorFix == ColorFix::Wavelet && haveBicubic && post.waveletLevels > kFineLevels) AddLowOfDifference(image, bicubic, post.waveletLevels, place, post.waveletLightness);
         else if (post.colorFix == ColorFix::Wavelet && haveBicubic)
         {
             // The model's detail over the original's low frequencies: high(model) + low(bicubic).
             FloatImage lowModel = image, lowRef = bicubic;
+            if (post.waveletLightness)
+            {
+                ToLightness(lowModel.px.data(), size_t(image.w) * image.h);
+                ToLightness(lowRef.px.data(), size_t(image.w) * image.h);
+            }
             for (int i = 0; i < post.waveletLevels; ++i)
             {
                 lowModel = AtrousBlur(lowModel, 1 << i);
@@ -447,11 +459,31 @@ namespace srup_app
         tone.apply(f.planes.data(), f.width, f.height, &to, rgb, width, height);
     }
 
+    std::wstring SkinStep::Key() const
+    {
+        return std::to_wstring(mapId) + L"," + std::to_wstring(correction.level) + L"," + std::to_wstring(correction.factor) + L"," + std::to_wstring(correction.hue);
+    }
+
+    static void ApplyColors(ColorStep const& color, float* rgb, int32_t width, int32_t height, ImagePlace const& place);
+
     void ApplyColorStep(ColorStep const& color, float* rgb, int32_t width, int32_t height, ImagePlace const& place)
     {
         if (!rgb || width < 1 || height < 1) return;
         ApplyToneStep(color.tone, rgb, width, height, place);
-        if (!color.Colors()) return;
+        if (color.Colors()) ApplyColors(color, rgb, width, height, place);
+        if (color.skin.Active())
+            color.skin.apply(color.skin.map.get(), &color.skin.correction, rgb, width, height, place.x, place.y, place.fullWidth, place.fullHeight);
+    }
+
+    // Restore colors alone.
+    static void ApplyColors(ColorStep const& color, float* rgb, int32_t width, int32_t height, ImagePlace const& place)
+    {
+        if (color.contrasted)
+        {
+            color.contrasted(color.curve ? &color.curve->curve : nullptr, float(std::clamp(color.contrast, 0.0, 1.0)),
+                             float(std::clamp(color.strength, 0.0, 1.0)), rgb, width, height);
+            return;
+        }
         size_t const n = size_t(width) * height;
         if (color.restore)
         {
@@ -486,7 +518,7 @@ namespace srup_app
         if (share < 1) original.assign(rgb, rgb + n * 3);
         srup_colorize_apply_options co{};
         co.size = sizeof(co);
-        co.strength = 1.0f;
+        co.strength = float(std::clamp(color.strength, 0.0, 1.0));
         co.curve = color.curve ? &color.curve->curve : nullptr;
         co.contrast = float(std::clamp(color.contrast, 0.0, 1.0));
         co.x = place.x;

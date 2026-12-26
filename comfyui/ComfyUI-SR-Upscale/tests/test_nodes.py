@@ -82,7 +82,8 @@ class Session:
     def timesteps(self):
         return {"x1": [0.1] * 9, "x2": [0.2] * 9, "x4": [0.4] * 9, "baked": [0.1, 0.2]}
 
-    def upscale(self, rgb8, scale, creativity, timestep, post, tones, colors, step=None, interrupted=None):
+    def upscale(self, rgb8, scale, creativity, timestep, post, tones, colors, step=None, interrupted=None, tiling=None):
+        self.tiling = tiling
         if self.cancel:
             raise Cancelled("cancelled")
         self.log.append("upscale")
@@ -121,6 +122,7 @@ class NodeTests(unittest.TestCase):
         self.session = Session()
         self.ini = {"model": "models/b.safetensors"}  # relative, as the app stores its own
         self.pre_calls, self.timestep_args = [], None
+        self.old_color = True
 
         api = module(f"{PACKAGE}.api", SRUpError=SRUpError, Cancelled=Cancelled, load=lambda path: ("api", path))
         catalog = module(
@@ -132,6 +134,7 @@ class NodeTests(unittest.TestCase):
             list_vaes=lambda app, extra: {"vae.safetensors": app / "models" / "vae.safetensors"},
             auto_vae=lambda app, extra: app / "models" / "vae.safetensors",
             list_colors=lambda app: [] if app is None else ENTRIES,
+            old_color_methods=lambda app: self.old_color,
             latest_tone=lambda entries: next((e for e in entries if e.kind == "tone-adapter"), None))
         engine = module(
             f"{PACKAGE}.engine", ModelConfig=ModelConfig, Tones=Tones, Colors=Colors, Post=Post,
@@ -302,6 +305,32 @@ class NodeTests(unittest.TestCase):
         colors = node().make("Always", spec[0][3], 0.3)[0]
         self.assertEqual((colors.mode, colors.entry.id, colors.keep_tone), ("always", "dd", 0.3))
         self.assertIsNone(node().make("Never", spec[0][0], 0.0)[0])
+
+    def test_missing_because_of_the_earlier_color_methods(self):
+        colors, tones = self.nodes.SRUpscaleRestoreColors, self.nodes.SRUpscaleRecoverTones
+        labels = ["Restore (Kandinsky): Gone (g)", "Colorize (Kandinsky): Gone (g)", "Colorize (fast): Gone (g)"]
+        for label in labels:
+            self.assertIn("not installed", colors.VALIDATE_INPUTS("Auto", label))
+        self.old_color = False
+        for label in labels:
+            self.assertIn("earlier color methods", colors.VALIDATE_INPUTS("Auto", label))
+            with self.assertRaisesRegex(RuntimeError, "earlier color methods"):
+                colors().make("Auto", label, 0.0)
+            self.assertIs(colors.VALIDATE_INPUTS("Never", label), True)
+        self.assertIn("not installed", colors.VALIDATE_INPUTS("Auto", "Restore (fast): Gone (g)"))
+        self.assertIn("pick 'latest'", tones.VALIDATE_INPUTS(True, "Gone"))
+        with self.assertRaisesRegex(RuntimeError, "pick 'latest'"):
+            tones().make(True, 1.0, 1.0, "Gone")
+
+    def test_tiling(self):
+        node = self.nodes.SRUpscale.INPUT_TYPES()
+        self.assertEqual(list(node["optional"])[-1], "tiling")  # last: saved workflows keep their values
+        self.assertEqual(node["optional"]["tiling"][0], ["Auto", "Area", "Fitted"])
+        for label, wanted in (("Auto", None), ("Area", "area"), ("Fitted", "fitted")):
+            self.upscale(torch.zeros(1, 2, 2, 3), tiling=label)
+            self.assertEqual(self.session.tiling, wanted)
+        self.upscale(torch.zeros(1, 2, 2, 3))  # a workflow saved before there was the input
+        self.assertIsNone(self.session.tiling)
 
     def test_resize(self):
         node = self.nodes.SRUpscaleResizeBefore()

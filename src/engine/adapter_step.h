@@ -36,7 +36,7 @@ public:
         Stopwatch sw;
         SRUP_CUDA(cudaMemcpy(in_.get(), p.data(), n * 4, cudaMemcpyHostToDevice));
         vae_.encode(in_.as<float>(), H, W, mode_.as<bf16>(), z_.as<float>(), s);
-        tr_.predict(z_.as<float>(), lh, lw, t, v_.as<float>(), s, true);
+        tr_.predict(z_.as<float>(), lh, lw, t, v_.as<float>(), s, AdapterUse::Photo);
         dit_correct(z_.as<float>(), v_.as<float>(), t, zo_.as<float>(), lat, s);
         vae_.decode(zo_.as<float>(), lh, lw, out_.as<float>(), s);
         if (dump) dump->add_f32("rgb_in", {3, H, W}, p);

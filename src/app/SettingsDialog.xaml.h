@@ -65,8 +65,8 @@ namespace winrt::SRUpscale::implementation
         void OnTilePipelineToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnOverlapChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const&);
         void OnOverlapBoxChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
+        void OnRecolorStrengthChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnVersionsChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
-        void OnTileCapChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnGpuClicked(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnRemoteKeySave(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnRemoteKeyTest(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -79,6 +79,7 @@ namespace winrt::SRUpscale::implementation
 
     private:
         void LoadFromSettings();
+        void ShowOverlap();
         void RefreshModels();
         void UpdateDownloadRows();
         void RefreshDownloadChoice();
@@ -103,6 +104,7 @@ namespace winrt::SRUpscale::implementation
         std::vector<int> m_offered;
         // The list of adapters and colour models: a check box for each file of the project's page, under its group's
         // heading. The marks are kept by catalogue key, so that the list can be built again.
+        std::vector<srup_app::DownloadFile const*> RowFiles(srup_app::DownloadFile const& f) const;
         std::optional<srup_app::PageGroup> m_wanted; // the group it is to open at
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_openTimer{nullptr}; // while it waits to be shown
         std::wstring m_pageShown;                    // the files and their states, as listed

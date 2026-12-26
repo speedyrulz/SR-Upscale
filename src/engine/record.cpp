@@ -37,7 +37,8 @@ constexpr const char* kRecordTitle = "SR Upscale parameters";
 constexpr const char* kSoftwareName = "SR Upscale";
 // 1.1: "upscale.tiling" (a record without it is from the 1024 grid) and "model.variant"
 // 1.2: "vae.precision" ("fp16", "bf16"; a record without it is from the BF16 VAE)
-constexpr int kMajor = 1, kMinor = 2;
+// 1.3: "upscale.adapter" (the tiles ran with it) and "upscale.hold_colors"; only where there is one
+constexpr int kMajor = 1, kMinor = 3;
 constexpr uint64_t kMaxRecordBytes = 1u << 20;  // a record chunk larger than this is treated as damaged
 
 uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0) {
@@ -622,7 +623,14 @@ srup_status srup_job_record(const srup_job* job, const srup_record_extra* xin, s
         j += "  \"upscale\": {\"scale\": " + std::to_string(s.scale);
         if (s.timestep <= 0.0f) j += ", \"creativity\": " + std::to_string(s.creativity);
         j += ", \"timestep\": " + numf(b.timestep) + ", \"seed\": " + std::to_string(s.seed) +
-             ", \"overlap\": " + num(s.overlap) + ", \"tiling\": " + q(tiling_name(g)) + "},\n";
+             ", \"overlap\": " + num(s.overlap) + ", \"tiling\": " + q(tiling_name(g));
+        if (!b.upscale_adapter.empty())
+            j += ", \"adapter\": {\"model\": " + q(b.upscale_adapter) + ", \"name\": " + q(b.upscale_adapter_name) + ", \"recipe\": " +
+                 q(b.upscale_recipe) + ", \"recipe_version\": " + std::to_string(b.upscale_recipe_version) + ", \"sha256\": " +
+                 q(b.upscale_adapter_sha256) + "}";
+        if (const ColorHold* h = J.held())
+            j += ", \"hold_colors\": {\"sigma\": " + num(h->sigma()) + ", \"gain\": " + numf(h->gain()) + "}";
+        j += "},\n";
         j += "  \"model\": {\"name\": " + q(b.transformer_name) + ", \"kind\": \"transformer\", \"generation\": \"" +
              (b.transformer.generation == SRUP_GEN_A ? "A" : "B") + "\", \"variant\": \"" +
              (b.transformer.variant == SRUP_VARIANT_FLASH ? "Flash"

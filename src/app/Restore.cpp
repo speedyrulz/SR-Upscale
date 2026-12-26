@@ -285,7 +285,8 @@ namespace srup_app
             r.overlap = ov->number;
         }
         r.tilingName = StringOr(root.Path({"upscale", "tiling"}));
-        r.tiling = r.tilingName.rfind("fitted", 0) == 0 ? Tiling::Fitted : Tiling::Grid1024;
+        if (JsonValue const* first = root.Path({"options", "first_pass", "tiling"}); first && first->type == JsonValue::Type::String)
+            r.tilingName = StringOr(first);
         // options.denoise (development builds only) is ignored: Denoise was dropped on 2026-12-17.
         o.fidelity = NumberOr(root.Path({"options", "fidelity"}), o.fidelity);
         o.sharpen = NumberOr(root.Path({"options", "sharpen", "amount"}), o.sharpen);
@@ -312,6 +313,15 @@ namespace srup_app
         }
         // Of a guided colorizer's result: with the colours it made.
         o.contrast = std::clamp(NumberOr(root.Path({"options", "colorize", "contrast"}), UpscaleOptions{}.contrast), 0.0, 1.0);
+        // Recolor strength: of a photo painted from its own colours. The application writes a contrast for these alone; the command
+        // line writes 0 for a black-and-white photo, with the strength it always has.
+        if (JsonValue const* cz = root.Path({"options", "colorize"}); cz && cz->Find("before_upscale") && cz->Find("contrast"))
+        {
+            double const strength = NumberOr(cz->Find("strength"), 1.0);
+            if (o.colorRestore != ColorRestoreMode::Never || NumberOr(cz->Find("contrast"), 0.0) > 0 || strength != 1)
+                r.recolorStrength = int32_t(std::lround(std::clamp(strength, 0.0, 1.0) * 100));
+        }
+        if (r.recolorStrength >= 0) o.recolorStrength = r.recolorStrength;
         // Recover tones (Adapters.h). A record made before it, or with it off, has none.
         if (JsonValue const* t = root.Path({"options", "tone"}); t && t->type == JsonValue::Type::Object)
         {
@@ -320,6 +330,8 @@ namespace srup_app
             o.toneHighlights = std::clamp(NumberOr(t->Find("highlights"), 1.0), 0.0, 1.5);
             o.toneShadows = std::clamp(NumberOr(t->Find("shadows"), 1.0), 0.0, 1.5);
         }
+        // Skin tones (SkinTones.h). A record made before it, or with it off, has none.
+        o.skinTones = SkinTonesFromKey(StringOr(root.Path({"options", "skin_tones", "mode"})), SkinTones::Off);
         // Colorize as the command line records it, with no Restore colors of its own: the colorizer, always applied.
         if (JsonValue const* cz = root.Path({"options", "colorize"}); cz && cz->type == JsonValue::Type::Object && o.colorRestore == ColorRestoreMode::Never)
         {
@@ -369,6 +381,7 @@ namespace srup_app
         r.modelFingerprint = StringOr(root.Path({"model", "fingerprint"}));
         r.modelPrecision = StringOr(root.Path({"model", "precision"}));
         r.modelGeneration = StringOr(root.Path({"model", "generation"}));
+        r.modelVariant = StringOr(root.Path({"model", "variant"}));
         r.engineAttention = StringOr(root.Path({"engine", "attention"}));
         r.engineInt8 = StringOr(root.Path({"engine", "int8_path"}));
         r.vaePrecision = StringOr(root.Path({"vae", "precision"}), "bf16") == "fp16" ? "fp16" : "bf16";
@@ -378,11 +391,20 @@ namespace srup_app
         Settings limits;
         limits.options = o;
         limits.overlap = r.overlap;
+        limits.tiling = Tiling::Grid1024; // of the plans' ranges the widest: which plan it is, TilingOf says later
         limits.showFidelity = true; // as recorded; whether it is shown is the window's affair (ApplyDroppedSettings)
         limits.Normalize();
         o = limits.options;
         if (r.hasOverlap) r.overlap = limits.overlap;
         return true;
+    }
+
+    Tiling TilingOf(RecordSettings const& r, Tiling now, bool oneTile)
+    {
+        auto begins = [&](char const* name) { return r.tilingName.rfind(name, 0) == 0; };
+        if (begins("whole")) return Tiling::Fitted;
+        if (begins("fitted-area")) return (r.modelVariant == "Flash" && !oneTile) || now == Tiling::FittedTiles ? Tiling::FittedTiles : Tiling::Fitted;
+        return begins("fitted") ? Tiling::Fitted896 : Tiling::Grid1024;
     }
 
     std::string Sha256OfFile(std::wstring const& path)

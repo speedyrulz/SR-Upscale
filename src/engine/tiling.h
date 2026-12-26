@@ -1,7 +1,10 @@
-// The tile grid of an upscale (CPU only): the reference pipeline's 1024 grid, or tiles fitted to the picture.
+// The tiles of an upscale (CPU only): fitted to the picture by their area (area_plan.h) or, as earlier versions had them,
+// with sides from 896 to 1152; the reference pipeline's 1024 grid; or the whole picture at once.
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <vector>
 
 namespace srup {
@@ -12,38 +15,47 @@ constexpr int kTileOut = 1024;  // output tile edge of the 1024 grid (128 x 128 
 constexpr int kFitFloor = 896;
 constexpr int kFitCeiling = 1152;
 constexpr int kFitStep = 32;  // even latent token sides, the VAE's rule
-constexpr int kMaxTileOut = kFitCeiling;  // the largest tile side of any plan (buffers are sized for it)
+constexpr int kMaxTileOut = kFitCeiling;  // no tile is larger than its square (buffers are sized for it)
 
 struct Rect {
     int x = 0, y = 0, w = 0, h = 0;
 };
 
 // Whole: one tile, the whole picture (Flash only, flash_pipeline.h): the engine takes it for a fitted job when the
-// picture fits the card (api_memory.h), or when it is asked for.
-enum class Tiling { Fitted = 0, Grid1024 = 1, Whole = 2 };  // srup_tiling
+// picture fits the card (api_memory.h), or when it is asked for. Fitted: the fitted tiles of version 0.4.0 and earlier;
+// Area: today's.
+enum class Tiling { Fitted = 0, Grid1024 = 1, Whole = 2, Area = 3 };  // srup_tiling
+
+struct Tile {
+    Rect out;                  // output pixels, on whole input pixels; may reach past the picture (Area: on all sides)
+    int strip = 0, place = 0;  // the grids' row and column; Area: the strip (a row or a column) and the place in it
+    // the overlap with the neighbour on each side, in output pixels; 0: the picture's edge
+    int top = 0, bottom = 0, left = 0, right = 0;
+};
 
 struct Grid {
     Tiling tiling = Tiling::Grid1024;  // the plan this grid was made with
-    int tile_w = kTileOut, tile_h = kTileOut;  // output tile size
-    int lq_w = 0, lq_h = 0;  // input tile size, tile_w / scale x tile_h / scale
+    // Every tile in the order of its index: the grids' row by row, Area's strip by strip. Their sizes differ with Area.
+    std::vector<Tile> tiles;
+    int rows = 0, cols = 0;  // Area: the strips, and the most tiles of one
+    int tile_w = kTileOut, tile_h = kTileOut;  // the tile with the largest area (output pixels)
     int W = 0, H = 0;  // input size
     int scale = 0;
-    double overlap = 0;
+    double overlap = 0;    // Area: at least kAreaMinOverlap
     int stride = 0;  // input pixels between tile origins (fitted: the largest step of either axis)
-    int Wp = 0, Hp = 0;          // input padded (replicate) to at least one tile
+    int Wp = 0, Hp = 0;          // input padded to hold every tile
+    int padX = 0, padY = 0;      // of it, input pixels left of the picture and above it (Area only)
     int outW = 0, outH = 0;      // W * scale, H * scale (the result)
-    int padW = 0, padH = 0;      // Wp * scale, Hp * scale
-    std::vector<int> tops, lefts;  // tile origins in the padded input
-    int rows() const { return static_cast<int>(tops.size()); }
-    int cols() const { return static_cast<int>(lefts.size()); }
-    int count() const { return rows() * cols(); }
-    size_t tile_pixels() const { return static_cast<size_t>(tile_w) * tile_h; }
+    int count() const { return static_cast<int>(tiles.size()); }
 
-    // tile index = row * cols + col
-    Rect input_rect(int index) const;
-    Rect output_rect(int index) const;   // tile_w x tile_h in output pixels (may reach into the padding)
+    Rect input_rect(int index) const;    // crop of the padded input
+    const Rect& output_rect(int index) const { return tiles[static_cast<size_t>(index)].out; }
     Rect visible_rect(int index) const;  // output_rect clipped to the result
-    // border sides of a tile: bit 0 top, 1 bottom, 2 left, 3 right (the window is flat on those halves)
+    size_t pixels(int index) const;      // output_rect's
+    uint64_t total_pixels() const;       // of all tiles
+    // the sizes that occur (width, height), each once, in the order of the tiles
+    std::vector<std::pair<int, int>> shapes() const;
+    // border sides of a tile: bit 0 top, 1 bottom, 2 left, 3 right (its blend weight is flat there)
     unsigned border(int index) const;
 };
 
@@ -62,11 +74,14 @@ AxisPlan fit_axis(int L, int scale, int min_overlap, int floor = kFitFloor, int 
 int fitted_min_overlap(double overlap);
 
 // Throws std::invalid_argument on a bad size, scale or overlap.
-Grid make_grid(int W, int H, int scale, double overlap, Tiling tiling = Tiling::Grid1024);
-// The plan's name in the record: "fitted-896-1152", "grid1024" or "whole".
+Grid make_grid(int W, int H, int scale, double overlap, Tiling tiling);
+// The same, shared: the last few plans are kept, for callers that ask about one tile after the other. Thread-safe.
+std::shared_ptr<const Grid> shared_grid(int W, int H, int scale, double overlap, Tiling tiling);
+// The plan's name in the record: "fitted-area-2", "fitted-896-1152", "grid1024" or "whole". (Versions up to 0.4.0 read
+// every name that begins with "fitted" as their own fitted tiles.)
 const char* tiling_name(const Grid& g);
 
-// Per-tile seed from a job seed and the tile's grid position (splitmix64); reserved for per-tile noise.
-uint64_t tile_seed(int64_t job_seed, int row, int col);
+// Per-tile seed from a job seed and the tile's strip and place in it (splitmix64); reserved for per-tile noise.
+uint64_t tile_seed(int64_t job_seed, int strip, int place);
 
 }  // namespace srup

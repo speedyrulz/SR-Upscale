@@ -34,6 +34,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/engine/metadata.cpp
     ${SRUP_ROOT}/src/engine/record_xmp.cpp
     ${SRUP_ROOT}/src/engine/hash.cpp
+    ${SRUP_ROOT}/src/engine/area_plan.cpp
     # the worker protocol, shared with the application
     ${SRUP_ROOT}/src/worker/wire_json.cpp
     ${SRUP_ROOT}/src/worker/wire_frame.cpp

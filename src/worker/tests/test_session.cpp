@@ -721,6 +721,13 @@ TEST(session_picture_fields) {
     h.set("new_field", Json::array());
     more.send(h);
     CHECK(text(more.until("state").header, "state") == "receiving");
+    for (const char* tiling : {"area", "grid1024", "whole"}) {
+        h = good;
+        h.set("id", tiling), h.set("tiling", tiling), h.set("overlap", 0.001);
+        more.send(h);
+        const Json state = more.until("state").header;
+        CHECK(text(state, "id") == tiling && text(state, "state") == "receiving");
+    }
 }
 
 TEST(session_cancel_in_every_state) {

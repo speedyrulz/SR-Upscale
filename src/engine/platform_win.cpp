@@ -48,6 +48,8 @@ bool env_present(const wchar_t* name) {
 
 void sleep_ms(unsigned ms) { Sleep(ms); }
 
+uint64_t tick_ms() { return GetTickCount64(); }
+
 unsigned long current_thread_id() { return GetCurrentThreadId(); }
 
 bool commit_memory(uint64_t* available, uint64_t* total) {
@@ -89,6 +91,12 @@ bool memory_budget_slack(long long* slack) {
     }
     f->Release();
     return ok;
+}
+
+void* open_nvml() { return LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); }
+
+LibraryFunction library_function(void* library, const char* name) {
+    return reinterpret_cast<LibraryFunction>(GetProcAddress(static_cast<HMODULE>(library), name));
 }
 
 namespace {

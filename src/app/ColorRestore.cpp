@@ -10,12 +10,15 @@
 #include <cstring>
 #include <thread>
 
+#include "Colorize.h"
 #include "Grey.h"
 
 namespace srup_app
 {
     namespace
     {
+        constexpr std::string_view kDetector = "faded-prints-1";
+
         std::string Number(double v)
         {
             char buf[32];
@@ -76,6 +79,11 @@ namespace srup_app
         return estimate && ColorWeight(mode, *estimate) >= 0.5 ? 1.0 : 0.0;
     }
 
+    double PaintWeight(ColorRestoreMode mode, double residue, ColorEstimate const* estimate, bool greyOnly)
+    {
+        return greyOnly ? (ColorizeWeight(mode, residue) >= 0.5 ? 1.0 : 0.0) : GuidedWeight(mode, residue, estimate);
+    }
+
     char const* ColorRestoreKey(ColorRestoreMode mode)
     {
         return mode == ColorRestoreMode::Auto ? "auto" : mode == ColorRestoreMode::Always ? "always" : "never";
@@ -111,13 +119,19 @@ namespace srup_app
                AdapterJson(adapter) + ", \"before_upscale\": true}";
     }
 
+    std::string PaintRecordJson(AdapterFields const& adapter, double strength, double const* contrast, bool afterTone)
+    {
+        return "{\"model\": " + JsonString(adapter.info.id) + ", \"strength\": " + Number(strength) + AdapterJson(adapter) + ", \"before_upscale\": true" +
+               (contrast ? ", \"contrast\": " + Number(*contrast) : std::string()) + (afterTone ? ", \"after_tone\": true}" : "}");
+    }
+
     ColorModels::~ColorModels()
     {
         for (auto& e : m_entries)
             if (e.model && m_api && m_api->srup_color_model_destroy) m_api->srup_color_model_destroy(e.model);
     }
 
-    size_t ColorModels::Load(EngineApi const& api, std::wstring const& folder)
+    size_t ColorModels::Load(EngineApi const& api, std::wstring const& folder, bool detectorOnly)
     {
         m_api = &api;
         if (!api.srup_color_model_load) return 0;
@@ -142,7 +156,7 @@ namespace srup_app
             if (api.srup_color_model_load(e.path.c_str(), -1, &e.model) != SRUP_OK || !e.model) continue;
             srup_color_model_info info{};
             api.srup_color_model_info_init(&info);
-            if (api.srup_color_model_get_info(e.model, &info) != SRUP_OK)
+            if (api.srup_color_model_get_info(e.model, &info) != SRUP_OK || (detectorOnly && std::string_view(info.id) != kDetector))
             {
                 api.srup_color_model_destroy(e.model);
                 continue;
@@ -160,6 +174,13 @@ namespace srup_app
             m_entries.push_back(std::move(e));
         }
         return m_entries.size();
+    }
+
+    ColorModels::Entry const* ColorModels::Detector() const
+    {
+        for (auto const& e : m_entries)
+            if (e.id == kDetector) return &e;
+        return nullptr;
     }
 
     ColorModels::Entry const* ColorModels::Find(std::string const& id) const

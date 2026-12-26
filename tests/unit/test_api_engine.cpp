@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "safetensors.h"
@@ -242,11 +244,52 @@ TEST(grid_with_too_many_tiles_is_rejected_quickly) {
     CHECK(srup_grid_compute(100000, 100000, 4, 0.999, &g) == SRUP_E_INVALID_ARGUMENT);
 }
 
+// ---- the version, and tiles fitted by their area (SRUP_TILING_AREA) -------------------------------------------------
+
+TEST(the_api_version_is_upstreams_and_100) {
+    static_assert(SRUP_API_VERSION == 100 + SRUP_UPSTREAM_API_VERSION && SRUP_UPSTREAM_API_VERSION == 11);
+    CHECK(srup_api_version() == SRUP_API_VERSION);
+}
+
+TEST(area_tiles_cover_the_result_and_their_pixels_add_up) {
+    for (const auto& [w, h, scale] : {std::array{700, 600, 4}, std::array{1100, 600, 2}, std::array{3000, 1000, 1}, std::array{100, 100, 2}}) {
+        srup_grid g{}, tiny{}, more{};
+        g.size = tiny.size = more.size = sizeof g;
+        CHECK(srup_grid_compute_ex(w, h, scale, 0.10, SRUP_TILING_AREA, &g) == SRUP_OK);
+        CHECK(g.tiling == SRUP_TILING_AREA && g.output_width == w * scale && g.output_height == h * scale);
+        int64_t pixels = 0;
+        std::vector<uint8_t> covered(static_cast<size_t>(g.output_width) * g.output_height, 0);
+        for (int i = 0; i < g.tile_count; ++i) {
+            srup_tile_info t{};
+            t.size = sizeof t;
+            CHECK(srup_grid_tile(&g, i, 0, &t) == SRUP_OK);
+            pixels += static_cast<int64_t>(t.output.width) * t.output.height;
+            CHECK(t.output.width * t.output.height <= 1152 * 1152 && t.output.width <= 1456 && t.output.height <= 1456);
+            for (int y = std::max(t.output.y, 0); y < std::min(t.output.y + t.output.height, g.output_height); ++y)
+                for (int x = std::max(t.output.x, 0); x < std::min(t.output.x + t.output.width, g.output_width); ++x)
+                    covered[static_cast<size_t>(y) * g.output_width + x] = 1;
+        }
+        CHECK(pixels == g.tile_pixels);
+        CHECK(std::find(covered.begin(), covered.end(), 0) == covered.end());
+        // a smaller overlap counts as 0.10
+        CHECK(srup_grid_compute_ex(w, h, scale, 0.001, SRUP_TILING_AREA, &tiny) == SRUP_OK);
+        CHECK(tiny.tile_count == g.tile_count && tiny.tile_pixels == g.tile_pixels && tiny.rows == g.rows && tiny.cols == g.cols);
+        CHECK(srup_grid_compute_ex(w, h, scale, 0.25, SRUP_TILING_AREA, &more) == SRUP_OK);
+        CHECK(more.tile_pixels >= g.tile_pixels);
+    }
+}
+
+TEST(a_new_jobs_tiles_are_fitted_by_area_with_an_overlap_of_a_tenth) {
+    srup_job_settings s;
+    srup_job_settings_init(&s);
+    CHECK(s.tiling == SRUP_TILING_AREA && s.overlap == 0.10 && s.upscale_adapter[0] == 0);
+}
+
 // ---- B3: no black seam at a small overlap; E8: a region that wraps ------------------------------------------------
 
 namespace {
 
-srup_job* make_grey_job(int w, int h, double overlap) {
+srup_job* make_grey_job(int w, int h, double overlap, srup_tiling tiling = SRUP_TILING_FITTED, const char* adapter = "") {
     std::vector<uint8_t> px(static_cast<size_t>(w) * h * 3, 128);
     srup_image* img = nullptr;
     CHECK(srup_image_from_pixels(w, h, SRUP_FORMAT_RGB8, px.data(), static_cast<size_t>(w) * 3, &img) == SRUP_OK);
@@ -254,6 +297,8 @@ srup_job* make_grey_job(int w, int h, double overlap) {
     srup_job_settings_init(&s);
     s.scale = 2;
     s.overlap = overlap;
+    s.tiling = tiling;
+    std::memcpy(s.upscale_adapter, adapter, std::strlen(adapter) + 1);
     srup_job* job = nullptr;
     const srup_status st = srup_job_create(img, &s, &job);
     srup_image_destroy(img);
@@ -277,8 +322,9 @@ TEST(bicubic_blend_of_a_uniform_image_has_no_seam_at_a_small_overlap) {
         if (job) srup_job_destroy(job);
         srup_image_destroy(img);
     }
-    for (double overlap : {0.001, 0.25}) {
-        srup_job* job = make_grey_job(1100, 600, overlap);
+    for (const auto& [overlap, tiling] : {std::pair{0.001, SRUP_TILING_FITTED}, std::pair{0.25, SRUP_TILING_FITTED},
+                                          std::pair{0.001, SRUP_TILING_AREA}, std::pair{0.25, SRUP_TILING_AREA}}) {
+        srup_job* job = make_grey_job(1100, 600, overlap, tiling);
         if (!job) return;
         srup_grid g{};
         g.size = sizeof g;
@@ -584,9 +630,9 @@ TEST(image_load_prefers_an_icc_lookup_table_to_the_matrix) {
 
 namespace {
 
-// A tile of one BF16 value in -1..1.
-std::unique_ptr<uint16_t[]> flat_tile(const srup::Job& job, float value) {
-    const size_t n = 3 * job.grid().tile_pixels();
+// Tile i of one BF16 value in -1..1.
+std::unique_ptr<uint16_t[]> flat_tile(const srup::Job& job, int i, float value) {
+    const size_t n = 3 * job.grid().pixels(i);
     auto t = std::make_unique<uint16_t[]>(n);
     uint32_t bits = 0;
     std::memcpy(&bits, &value, 4);
@@ -623,7 +669,7 @@ float flat_blend_error(int W, int H, double overlap, bool first_tile_only) {
     s.tiling = SRUP_TILING_GRID1024;
     srup::Job job(px.data(), W, H, s);
     CHECK(job.grid().count() >= 4);
-    for (int i = 0; i < (first_tile_only ? 1 : job.grid().count()); ++i) job.store(i, flat_tile(job, 0.0f));
+    for (int i = 0; i < (first_tile_only ? 1 : job.grid().count()); ++i) job.store(i, flat_tile(job, i, 0.0f));
     const srup_rect r = first_tile_only ? srup_rect{0, 0, 1024, 1024} : srup_rect{0, 0, W, H};
     float worst = 0.0f;
     for (float v : blend_f32(job, first_tile_only ? SRUP_BLEND_PARTIAL : SRUP_BLEND_FINAL, r))
@@ -646,28 +692,37 @@ TEST(partial_blend_has_no_dark_corner_next_to_missing_tiles) {
 
 // ---- a partial blend with every tile present equals the final blend -----------------------------------------------
 
-TEST(partial_blend_of_a_complete_flash_job_equals_the_final_blend) {
-    const int W = 700, H = 600;  // 2 x 2 tiles at x2 on the 1024 grid
+namespace {
+
+void check_partial_blend_of_a_flash_job(srup_tiling tiling, int W, int H) {
     std::vector<uint8_t> px(static_cast<size_t>(W) * H * 3);
     for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint8_t>((i / 3 % W) / 4);
     srup_job_settings s;
     srup_job_settings_init(&s);
     s.scale = 2;
-    s.tiling = SRUP_TILING_GRID1024;
+    s.overlap = 0.25;
+    s.tiling = tiling;
     srup::Job job(px.data(), W, H, s);
     job.binding.bound = true;
     job.binding.vae_precision = SRUP_VAE_BF16;
     job.binding.transformer.variant = SRUP_VARIANT_FLASH;
     const int count = job.grid().count();
-    CHECK(count == 4);
-    for (int i = 0; i + 1 < count; ++i) job.store(i, flat_tile(job, 0.25f * i - 0.5f));
+    CHECK(tiling == SRUP_TILING_AREA ? count >= 3 : count == 4);
+    for (int i = 0; i + 1 < count; ++i) job.store(i, flat_tile(job, i, 0.25f * i - 0.5f));
     const srup_rect all{0, 0, W * 2, H * 2}, first{0, 0, 400, 100};
     // the last tile is missing: the whole picture is the tiles as they are, a region away from the gap is final
     const std::vector<float> gap = blend_f32(job, SRUP_BLEND_PARTIAL, all);
     CHECK(gap[0] == 0.25f);
     CHECK(blend_f32(job, SRUP_BLEND_PARTIAL, first) == blend_f32(job, SRUP_BLEND_FINAL, first));
-    job.store(count - 1, flat_tile(job, 0.25f));
+    job.store(count - 1, flat_tile(job, count - 1, 0.25f));
     CHECK(blend_f32(job, SRUP_BLEND_PARTIAL, all) == blend_f32(job, SRUP_BLEND_FINAL, all));
+}
+
+}  // namespace
+
+TEST(partial_blend_of_a_complete_flash_job_equals_the_final_blend) {
+    check_partial_blend_of_a_flash_job(SRUP_TILING_GRID1024, 700, 600);  // 2 x 2 tiles at x2
+    check_partial_blend_of_a_flash_job(SRUP_TILING_AREA, 700, 1100);
 }
 
 // ---- a model layer from another machine (srup_job_import_layer) ---------------------------------------------------
@@ -700,7 +755,7 @@ void finish_job(srup_job* job, const srup_layer_source& s, const char* transform
     b.timestep = s.timestep;
     b.attention = s.attention;
     b.vae_precision = s.vae_precision;
-    for (int i = 0; i < job->job->grid().count(); ++i) job->job->store(i, flat_tile(*job->job, 0.0f));
+    for (int i = 0; i < job->job->grid().count(); ++i) job->job->store(i, flat_tile(*job->job, i, 0.0f));
 }
 
 }  // namespace
@@ -778,5 +833,106 @@ TEST(an_imported_layer_is_checked_before_the_job_changes) {
     CHECK(srup_job_import_layer(job, &s, px.data(), 1200, 0, nullptr) == SRUP_E_INVALID_ARGUMENT);  // names no model
     CHECK(srup_job_import_layer(job, nullptr, px.data(), 1200, 0, nullptr) == SRUP_E_INVALID_ARGUMENT);
     CHECK(srup_job_tiles_done(job) == 0 && !job->job->binding.bound);
+    CHECK(srup_job_destroy(job) == SRUP_OK);
+}
+
+namespace {
+
+// A source every job of make_grey_job takes.
+struct AnySource : srup_layer_source {
+    srup_file_info t, v;
+    AnySource(const AnySource&) = delete;
+    explicit AnySource(srup_variant variant) {
+        srup_layer_source_init(this);
+        srup_file_info_init(&t), srup_file_info_init(&v);
+        transformer = &t, vae = &v;
+        t.kind = SRUP_FILE_TRANSFORMER, v.kind = SRUP_FILE_VAE;
+        const std::string print = "sha256:" + std::string(64, 'c');
+        std::memcpy(t.fingerprint, print.c_str(), print.size() + 1);
+        std::memcpy(v.fingerprint, print.c_str(), print.size() + 1);
+        t.generation = SRUP_GEN_B, t.variant = variant, t.file_bytes = v.file_bytes = 5;
+        v.vae_layout = SRUP_VAE_BFL;
+        transformer_name = "t.safetensors", vae_name = "v.safetensors", attention = "flash2";
+        timestep = 0.15f;  // creativity 4 at x2
+    }
+};
+
+}  // namespace
+
+// Both layers of a job with an imported layer are whole, whatever the mode asks for.
+TEST(a_partial_blend_with_an_imported_layer_is_the_final_one) {
+    for (const srup_tiling tiling : {SRUP_TILING_FITTED, SRUP_TILING_AREA})
+        for (const srup_variant variant : {SRUP_VARIANT_4B, SRUP_VARIANT_FLASH}) {
+            const int w = 1100, h = 700, W = 2 * w, H = 2 * h;
+            std::vector<uint8_t> picture(static_cast<size_t>(w) * h * 3);
+            for (size_t i = 0; i < picture.size(); ++i) picture[i] = static_cast<uint8_t>(i * 2654435761u >> 24);
+            srup_image* img = nullptr;
+            CHECK(srup_image_from_pixels(w, h, SRUP_FORMAT_RGB8, picture.data(), static_cast<size_t>(w) * 3, &img) == SRUP_OK);
+            srup_job_settings s;
+            srup_job_settings_init(&s);
+            s.tiling = tiling;
+            srup_job *job = nullptr, *empty = nullptr;
+            CHECK(srup_job_create(img, &s, &job) == SRUP_OK && srup_job_create(img, &s, &empty) == SRUP_OK);
+            srup_image_destroy(img);
+            CHECK(job->job->grid().count() > 1);
+            const AnySource source(variant);
+            std::vector<uint16_t> px(static_cast<size_t>(3) * W * H);
+            for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint16_t>(i * 40503u);
+            CHECK(srup_job_import_layer(job, &source, px.data(), static_cast<size_t>(W) * 6, 8, nullptr) == SRUP_OK);
+
+            for (const srup_rect r : {srup_rect{0, 0, W, H}, srup_rect{901, 333, 700, 901}}) {
+                const size_t n = static_cast<size_t>(r.width) * r.height;
+                const auto blend = [&](const srup_job* of, srup_layer layer, srup_blend_mode mode, uint8_t covered) {
+                    std::vector<float> out(3 * n, -1.0f);
+                    std::vector<uint8_t> coverage(n, 9);
+                    srup_blend_options o;
+                    srup_blend_options_init(&o);
+                    o.region = r, o.layer = layer, o.mode = mode, o.format = SRUP_FORMAT_RGB_F32;
+                    o.pixels = out.data(), o.stride = static_cast<size_t>(r.width) * 12;
+                    o.coverage = coverage.data(), o.coverage_stride = static_cast<size_t>(r.width);
+                    CHECK(srup_job_blend(of, &o, nullptr) == SRUP_OK);
+                    CHECK(o.mode == mode);
+                    CHECK(coverage == std::vector<uint8_t>(n, covered));
+                    return out;
+                };
+                for (const srup_layer layer : {SRUP_LAYER_MODEL, SRUP_LAYER_BICUBIC})
+                    CHECK(blend(job, layer, SRUP_BLEND_PARTIAL, 1) == blend(job, layer, SRUP_BLEND_FINAL, 1));
+                // the bicubic layer is the one of a job without the import, which in partial mode has nothing yet
+                CHECK(blend(job, SRUP_LAYER_BICUBIC, SRUP_BLEND_PARTIAL, 1) == blend(empty, SRUP_LAYER_BICUBIC, SRUP_BLEND_FINAL, 1));
+                blend(empty, SRUP_LAYER_BICUBIC, SRUP_BLEND_PARTIAL, 0);
+            }
+            CHECK(srup_job_destroy(job) == SRUP_OK && srup_job_destroy(empty) == SRUP_OK);
+        }
+}
+
+TEST(the_job_of_a_painted_photo_takes_no_imported_layer) {
+    const AnySource source(SRUP_VARIANT_4B);
+    const std::vector<uint16_t> px(static_cast<size_t>(3) * 200 * 200, 0x8000);
+    const auto import = [&](srup_job* job) { return srup_job_import_layer(job, &source, px.data(), 1200, 0, nullptr); };
+    const std::vector<float> ab(2 * 5 * 5, 20.0f);
+    srup_color_hold hold;
+    srup_color_hold_init(&hold);
+    hold.ab = ab.data(), hold.width = hold.height = 5;
+
+    srup_job* job = make_grey_job(100, 100, 0.10, SRUP_TILING_AREA, "painted-1");  // names an adapter
+    CHECK(import(job) == SRUP_E_UNSUPPORTED_SETTING);
+    CHECK(srup_job_tiles_done(job) == 0 && !job->job->binding.bound && !job->job->imported() && !job->job->running);
+    CHECK(srup_job_destroy(job) == SRUP_OK);
+
+    job = make_grey_job(100, 100, 0.10, SRUP_TILING_AREA);
+    CHECK(srup_job_hold_colors(job, &hold) == SRUP_OK);
+    CHECK(import(job) == SRUP_E_UNSUPPORTED_SETTING);
+    CHECK(srup_job_tiles_done(job) == 0 && !job->job->binding.bound && !job->job->imported() && job->job->holds_colors());
+    CHECK(srup_job_hold_colors(job, nullptr) == SRUP_OK);  // no longer
+    CHECK(import(job) == SRUP_OK && job->job->imported());
+    CHECK(srup_job_hold_colors(job, &hold) == SRUP_E_UNSUPPORTED_SETTING);
+    CHECK(!job->job->holds_colors() && !job->job->running);
+    CHECK(srup_job_hold_colors(job, nullptr) == SRUP_OK);
+    std::vector<uint8_t> out(3 * 200 * 200);
+    srup_blend_options o;
+    srup_blend_options_init(&o);
+    o.pixels = out.data(), o.stride = 600;
+    CHECK(srup_job_blend(job, &o, nullptr) == SRUP_OK);
+    CHECK(out == std::vector<uint8_t>(out.size(), 0x80));
     CHECK(srup_job_destroy(job) == SRUP_OK);
 }

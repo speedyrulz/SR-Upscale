@@ -48,6 +48,11 @@ namespace srup_app
     // engine's own final blend, byte for byte.
     EngineError ComposeResult(EngineJob const& job, PostOptions const& post, std::vector<uint8_t>& rgb, srup_cancel* cancel = nullptr);
 
+    // The same no longer than `longest` on its long side, each pixel the average of those it covers; a smaller result as it is. In bands:
+    // the whole one is never in memory. And of 8-bit RGB (rows of width * 3 bytes).
+    EngineError ComposeReduced(EngineJob const& job, PostOptions const& post, int32_t longest, FloatImage& out);
+    FloatImage ReducedCopy(uint8_t const* rgb, int32_t width, int32_t height, int32_t longest);
+
     // AdaIN's statistics (UI design 5.3): the model output's over the tiles present, and the input's over the same area
     // (with every tile present, the whole picture), sampled.
     ColorStats MeasureColorStats(EngineJob const& job);

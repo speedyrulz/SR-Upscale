@@ -9,7 +9,8 @@ real ComfyUI.
 ## Requirements
 
 - ComfyUI running natively on Windows. WSL and Linux do not work.
-- SR Upscale 0.5.0, installed, with at least one model downloaded in the app.
+- SR Upscale, installed, with at least one model downloaded in the app. The nodes run with engine API versions 7, 8,
+  9 (this fork's 0.5.0), 11 (the original author's 0.4.1) and 111 (this fork's 0.6.0).
 - A GeForce RTX 30-series card or newer.
 
 ## Install
@@ -38,6 +39,7 @@ ComfyUI, then pick your picture and your model.
 | Fidelity | SR Upscale | `fidelity` |
 | Sharpen, method | SR Upscale | `sharpen`, `sharpen_method` |
 | Color fix | SR Upscale | `color_fix` |
+| Tiling | SR Upscale | `tiling` (Auto is the app's default) |
 | Recover tones, Highlights, Shadows | SR Upscale: Recover Tones | `enabled`, `highlights`, `shadows`, `adapter` |
 | Restore colors | SR Upscale: Restore Colors | `mode` |
 | Color model | SR Upscale: Restore Colors | `color_model` |
@@ -64,6 +66,25 @@ ComfyUI, then pick your picture and your model.
 Download adapters and color models in the app: Settings > Models > Choose adapters and color models. Then restart
 ComfyUI or refresh the page. Tone adapters and the Kandinsky color adapters need the 4B model, not Flash.
 
+## Engine 11 and 111 (the original's 0.4.1, this fork's 0.6.0)
+
+These replaced the earlier color methods with signals. Their normal build does not have DDColor (Colorize (fast)), the
+Kandinsky color adapters or the earlier tone adapters, and the nodes work like this with it:
+
+- **Recover Tones** runs the tone signal that comes with the app (`res/signals`). A workflow that names one of the
+  earlier tone adapters is refused: set `adapter` to `latest`.
+- **Restore Colors** offers only the Restore (fast) models, which restore faded colors. The nodes cannot colorize
+  black-and-white pictures with these versions, and they do not run the new color signals: use the app for that.
+- A workflow that names a color model of an earlier method is refused with a message that says so.
+
+A build of the engine with the earlier color methods (the app's `old-color` build) offers them as before.
+
+## Tiling
+
+`tiling` on SR Upscale is **Auto**, the app's default tiles: fitted by area with engine 11 and later, fitted
+tiles before that. **Area** needs engine 11 or 111. **Fitted** cuts the picture as earlier versions did (the original's
+0.4.0, this fork's 0.5.0); pick it to get an earlier result of a workflow again.
+
 ## Videos
 
 Load and encode videos with ComfyUI's own nodes: Load Video, Get Video Components, SR Upscale, Create Video, Save
@@ -86,8 +107,9 @@ Set `gpus` to `0,1` (or `all`) and the two cards share the tiles of each picture
 On Windows, ComfyUI shows only the first card to its nodes unless you start it with `--cuda-device all`. Add that to the
 line that starts ComfyUI, for example in `run_nvidia_gpu.bat`. Without it, `all` means one card.
 
-A picture whose result is at most 1152 pixels on both sides is a single tile, which only one card can work on. The
-adapters (tones, Kandinsky colors) always run on the first card in the list.
+A small picture is a single tile, which only one card can work on: a result of at most 1152 pixels on both sides with
+fitted tiles, or of about that area with area tiling. The adapters (tones, Kandinsky colors) always run on the first
+card in the list.
 
 ## Memory
 
@@ -100,6 +122,8 @@ workflow runs out of memory, turn it off.
 
 - Resize before: Auto (training buckets).
 - The app's parameter record in saved files, so the app cannot restore settings from them.
-- Tile overlap and tiling (the app's defaults are used) and the INT8 variants.
+- One pass for the whole picture: with a Flash model the app can do that instead of tiles, so its result can differ.
+- Tile overlap (the app's default for the tiling is used), the 1024 grid and the INT8 variants.
+- The color signals and styles, and Skin tones (engine 11 and 111).
 - Saving black-and-white pictures as greyscale files, and copying the source file's EXIF data.
 - The app's output folders and file name suffixes. Use `filename_prefix`.

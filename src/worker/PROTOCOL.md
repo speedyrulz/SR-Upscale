@@ -52,7 +52,7 @@ Every part has `sha256` (lower-case hex) of its data as sent.
 | --- | --- | --- |
 | `hello` | `protocol` (1), `app` (version text) | First frame. Another protocol number: `error` code `version`, then close |
 | `load` | `model`: `int8`, `flash-int8` or `bf16`; `vae`: `vae` or `taef1`; `vae_precision`: `fp16` or `bf16`; `int8_path`: `auto`, `fused` or `dequant` | Downloads if needed, then loads. The same settings again: `loaded` at once. Refused (`busy`) while pictures are queued or running with other settings |
-| `picture` | `id`, `width`, `height`, `sha256` (of the raw RGB pixels), `scale`, `creativity`, `timestep`, `overlap`, `attention`: `default`, `flash2`, `mea` or `int8`; `exact_input` (bool), `seed`, `tiling`: `fitted`, `grid1024` or `whole`; `tile_pipeline` (bool), `low_bits`, `codec` wanted for the result | Announces a picture |
+| `picture` | `id`, `width`, `height`, `sha256` (of the raw RGB pixels), `scale`, `creativity`, `timestep`, `overlap`, `attention`: `default`, `flash2`, `mea` or `int8`; `exact_input` (bool), `seed`, `tiling`: `area`, `fitted`, `grid1024` or `whole`; `tile_pipeline` (bool), `low_bits`, `codec` wanted for the result | Announces a picture |
 | `picture_part` | `id`, `index`, `codec`, `sha256`; data | One input part |
 | `get` | `id`, `parts` (list of indices) | Asks for result parts again |
 | `ack` | `id` | The result is safely stored: forget it. Also for an unknown id |
@@ -65,8 +65,11 @@ Every part has `sha256` (lower-case hex) of its data as sent.
 Ranges: `scale` 1, 2 or 4; `creativity` 0 to 8; `overlap` between 0 and 1, both excluded; `timestep` 0 to 1,000,000; `n` and `seed` are
 integers. A value outside its range or list is `error` code `invalid`; an unknown part codec is `bad_part`.
 
-`tiling` is taken literally: `fitted` always means tiles. The application's own "whole picture if the card is large enough" is the
-client's choice to make, from `welcome.gpu`, by asking for `whole`.
+`tiling` is taken literally: `area` and `fitted` always mean tiles. The application's own "whole picture if the card is large
+enough" is the client's choice to make, from `welcome.gpu`, by asking for `whole`. `area` is tiles fitted by their area, which differ
+in size, and an `overlap` below 0.10 counts as 0.10 with it; `fitted` is the tiles of application versions up to 0.5.0. A worker from
+before `area` answers it with `error` code `invalid`, and nothing else in the protocol differs, so its number is still 1; `welcome.api`
+is 111 or more from a worker that knows it (9 before).
 
 An input part the worker already has is ignored. `get` before the result is there, or with an index that does not exist, is `invalid`.
 `ack` of an unfinished picture forgets it, like `cancel`. `cancel` does not stop a load.

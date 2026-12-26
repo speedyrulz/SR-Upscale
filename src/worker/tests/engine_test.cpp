@@ -52,6 +52,7 @@ srup_job* empty_job(const srup_image* img, int scale, srup_tiling tiling) {
     srup_job_settings set;
     srup_job_settings_init(&set);
     set.scale = scale, set.tiling = tiling;
+    if (tiling != SRUP_TILING_AREA) set.overlap = 0.25;
     srup_job* job = nullptr;
     CHECK(srup_job_create(img, &set, &job) == SRUP_OK);
     return job;
@@ -64,8 +65,8 @@ srup_job* tiled_job(const srup_image* img, int scale, srup_tiling tiling, srup_v
     job->job->binding.transformer.variant = variant;
     std::vector<uint16_t> values(4096);  // some beyond [0, 1] after the wavelet step
     for (uint16_t& f : values) f = f64_to_f16(static_cast<double>(rng() % 20001) / 10000.0 - 1.0);
-    const size_t n = 3 * job->job->grid().tile_pixels();
     for (int i = 0; i < job->job->grid().count(); ++i) {
+        const size_t n = 3 * job->job->grid().pixels(i);
         auto t = std::make_unique<uint16_t[]>(n);
         for (size_t k = 0; k < n; ++k) t[k] = values[rng() % values.size()];
         job->job->store(i, std::move(t));
@@ -80,8 +81,12 @@ TEST(engine_blend_in_parts) {
     const int w = 700, h = 600, scale = 4;
     std::mt19937 rng(2);
     srup_image* img = noise_image(w, h, rng);
-    for (const srup_variant variant : {SRUP_VARIANT_4B, SRUP_VARIANT_FLASH}) {
-        srup_job* job = tiled_job(img, scale, SRUP_TILING_FITTED, variant, rng);
+    struct { srup_variant variant; srup_tiling tiling; } const cases[] = {{SRUP_VARIANT_4B, SRUP_TILING_FITTED},
+                                                                          {SRUP_VARIANT_FLASH, SRUP_TILING_FITTED},
+                                                                          {SRUP_VARIANT_4B, SRUP_TILING_AREA},
+                                                                          {SRUP_VARIANT_FLASH, SRUP_TILING_AREA}};
+    for (const auto& c : cases) {
+        srup_job* job = tiled_job(img, scale, c.tiling, c.variant, rng);
         const wire::PartGrid grid{w * scale, h * scale};
         std::vector<uint8_t> whole(static_cast<size_t>(3) * grid.width * grid.height);
         srup_blend_options o;
@@ -188,7 +193,9 @@ TEST(engine_imported_layer) {
     const srup_rect odd[] = {{0, 0, 1, 1}, {1, 3, 641, 77}, {811, 1001, 1337, 999}, {grid.width - 5, grid.height - 3, 5, 3}};
     struct { srup_variant variant; srup_tiling tiling; } const cases[] = {{SRUP_VARIANT_4B, SRUP_TILING_FITTED},
                                                                           {SRUP_VARIANT_FLASH, SRUP_TILING_FITTED},
-                                                                          {SRUP_VARIANT_FLASH, SRUP_TILING_WHOLE}};
+                                                                          {SRUP_VARIANT_FLASH, SRUP_TILING_WHOLE},
+                                                                          {SRUP_VARIANT_4B, SRUP_TILING_AREA},
+                                                                          {SRUP_VARIANT_FLASH, SRUP_TILING_AREA}};
     for (const auto& c : cases) {
         srup_job* there = tiled_job(img, scale, c.tiling, c.variant, rng);
         const std::vector<uint8_t> whole = blended<uint8_t>(there, all, SRUP_FORMAT_RGB8);
@@ -327,6 +334,26 @@ TEST(engine_import_refuses) {
     CHECK(import(good) == SRUP_E_UNSUPPORTED_SETTING);
     CHECK(import(Source(SRUP_VARIANT_FLASH)) == SRUP_OK);
     CHECK(srup_job_destroy(job) == SRUP_OK);
+
+    // the job of a painted photo: its tiles need an adapter, or its colours are held
+    const std::vector<float> ab(2 * 4 * 4, 10.0f);
+    srup_color_hold hold;
+    srup_color_hold_init(&hold);
+    hold.ab = ab.data(), hold.width = hold.height = 4;
+    job = empty_job(img, 4, SRUP_TILING_AREA);
+    CHECK(srup_job_hold_colors(job, &hold) == SRUP_OK);
+    CHECK(import(good) == SRUP_E_UNSUPPORTED_SETTING);
+    CHECK(srup_job_hold_colors(job, nullptr) == SRUP_OK);
+    CHECK(import(good) == SRUP_OK);
+    CHECK(srup_job_hold_colors(job, &hold) == SRUP_E_UNSUPPORTED_SETTING && !job->job->holds_colors());
+    CHECK(srup_job_destroy(job) == SRUP_OK);
+    srup_job_settings painted;
+    srup_job_settings_init(&painted);
+    painted.scale = 4;
+    std::memcpy(painted.upscale_adapter, "painted-1", 10);
+    CHECK(srup_job_create(img, &painted, &job) == SRUP_OK);
+    CHECK(import(good) == SRUP_E_UNSUPPORTED_SETTING);
+    CHECK(srup_job_destroy(job) == SRUP_OK);
     srup_image_destroy(img);
 
     img = noise_image(2049, 16, r2);  // beyond Flash's limits for a whole picture
@@ -400,6 +427,11 @@ TEST(engine_backend_checks_settings) {
     CHECK(b->check(s, &tiles).ok() && tiles == 25);
     s.tiling = "whole";
     CHECK(b->check(s, &tiles).ok() && tiles == 1);
+    s.tiling = "area", s.overlap = 0.10;
+    CHECK(b->check(s, &tiles).ok() && tiles > 1 && tiles < 25);
+    const int least = tiles;
+    s.overlap = 1e-20;  // counts as 0.10
+    CHECK(b->check(s, &tiles).ok() && tiles == least);
     s.tiling = "grid1024", s.overlap = 1e-20;
     CHECK(b->check(s, &tiles).code == "invalid");
     s.width = s.height = 4096;  // the largest result: 16384 x 16384
@@ -407,6 +439,11 @@ TEST(engine_backend_checks_settings) {
     CHECK(b->check(s, &tiles).ok());
     s.overlap = 0.9;
     CHECK(b->check(s, &tiles).code == "too_large");
+    s.tiling = "area";
+    CHECK(!b->check(s, &tiles).ok());
+    s.overlap = 0.10;
+    CHECK(b->check(s, &tiles).ok());
+    s.tiling = "grid1024";
     s.overlap = 0.9999;
     CHECK(!b->check(s, &tiles).ok());
     Cancel cancelled;
