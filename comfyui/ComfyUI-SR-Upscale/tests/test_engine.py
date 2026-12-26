@@ -421,10 +421,13 @@ class SessionTest(unittest.TestCase):
         loads = self.fake.fake_created(ENGINE)
         lazy = replace(self.config, keep_loaded=False)
         self.assertFalse(self.session.needs_load(lazy))
+        lazy = replace(lazy, attention="int8")  # a setting of the job
+        self.assertFalse(self.session.needs_load(lazy))
         self.session.ensure(lazy)
         self.run_upscale()
         self.run_upscale()  # upscale itself never ejects
         self.assertEqual((self.fake.fake_created(ENGINE), self.fake.fake_live(ENGINE)), (loads, 1))
+        self.assertEqual(self.fake.fake_attention(), api.ATTENTION["int8"])
         fractions = []
         changed = replace(self.config, vae_precision="bf16")
         self.assertTrue(self.session.needs_load(changed))
@@ -472,7 +475,7 @@ class SessionTest(unittest.TestCase):
         with self.assertRaises(Stop):
             self.run_upscale(interrupted=stop)
         with self.assertRaises(Stop):
-            self.session.ensure(replace(self.config, attention="mea"), progress=stop)
+            self.session.ensure(replace(self.config, vae_precision="bf16"), progress=stop)
         self.assertTrue(self.session.needs_load(self.config))
 
     def test_load_failure_and_memory(self):

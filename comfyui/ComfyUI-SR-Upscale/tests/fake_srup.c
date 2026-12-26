@@ -12,7 +12,7 @@ enum { LIVE_ENGINE, LIVE_CANCEL, LIVE_IMAGE, LIVE_JOB, LIVE_COLOR, LIVE_COLORIZE
 static int live[KINDS], created[KINDS];
 static int delay_ms, lost, seen_grey = -1;
 static int version = SRUP_API_VERSION, old_color = 1;
-static int grid_tiling, job_tiling;
+static int grid_tiling, job_tiling, job_attention;
 static double grid_overlap, job_overlap;
 static float seen_values[4];
 static __thread char message[256];
@@ -27,6 +27,7 @@ void fake_set_old_color(int on) { old_color = on; }
 /* the plan of the last grid and of the last job */
 int fake_tiling(int job) { return job ? job_tiling : grid_tiling; }
 double fake_overlap(int job) { return job ? job_overlap : grid_overlap; }
+int fake_attention(void) { return job_attention; }
 static int newest(void) { return version >= 11; } /* 11 and 1011: the fork's 9 has the structs of 8 */
 int fake_seen_grey(void) { return seen_grey; }
 /* what was shown to: 0 the adapter pass, 1 the colour adapter, 2 the small colour model, 3 the colouriser */
@@ -120,7 +121,7 @@ void srup_job_settings_init(srup_job_settings* s) {
 srup_status srup_job_create(const srup_image* i, const srup_job_settings* s, srup_job** out) {
     if (s->scale != 1 && s->scale != 2 && s->scale != 4) return fail(SRUP_E_INVALID_ARGUMENT, "scale is 1, 2 or 4");
     if (s->timestep < 0) return fail(SRUP_E_INVALID_ARGUMENT, "timestep");
-    job_tiling = s->tiling, job_overlap = s->overlap;
+    job_tiling = s->tiling, job_overlap = s->overlap, job_attention = s->attention;
     srup_job* j = calloc(1, sizeof *j);
     j->w = i->w, j->h = i->h, j->scale = s->scale, j->px = malloc((size_t)i->w * i->h * 3);
     memcpy(j->px, i->px, (size_t)i->w * i->h * 3);

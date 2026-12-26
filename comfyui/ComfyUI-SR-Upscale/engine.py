@@ -255,7 +255,8 @@ class Session:
 
     def needs_load(self, config):
         with self._lock:
-            return self._engine is None or replace(self._config, keep_loaded=config.keep_loaded) != config
+            return self._engine is None or replace(self._config, keep_loaded=config.keep_loaded,
+                                                   attention=config.attention) != config
 
     @_on_own_thread
     def ensure(self, config, progress=None, interrupted=None):
