@@ -1817,6 +1817,7 @@ int cmd_upscale_batch(const Opts& o) {
         if (!fs::is_directory(out_dir, ec)) throw UsageError("the output folder " + o.get("out-dir") + " cannot be made", false);
     }
     Stopwatch sw_all;
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);  // the PC stays awake until the command ends
     const LoadedEngine le = load_engine(o, s);
     int done = 0, failed = 0, tiles = 0;
     double tile_s = 0;
