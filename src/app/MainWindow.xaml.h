@@ -626,6 +626,8 @@ namespace winrt::SRUpscale::implementation
         bool PaidStands(uint64_t id) const;
         bool RemoteQueued(uint64_t id) const; // its result is being saved, or waits for that
         void DropPaid(uint64_t id);
+        size_t HeldResults() const;
+        void RemoteHeldChanged();
         srup_app::PaidKeys PaidOfOtherSettings(std::vector<uint64_t> const& ids) const;
         winrt::fire_and_forget AskToReplace(srup_app::PaidKeys paid, RunAnswer answer, std::wstring notice);
         void SavePaidFirst(srup_app::PaidKeys const& paid, RunAnswer answer);
@@ -1108,6 +1110,8 @@ namespace winrt::SRUpscale::implementation
         // What the last run says when files of it have no result, and the picture and settings it is shown for: until another
         // picture or other settings, the next add or run.
         std::wstring m_runNote, m_runNoteKey;
+        std::wstring m_heldNote; // the m_runNote that says how many paid results are kept (RemoteEndHeld),
+        size_t m_heldNoted = 0;  // and that number: another one, and it is taken away (RemoteHeldChanged)
         std::wstring m_scanNote; // the last scan's note for the status line (tree copies left out), until the next add or run
         std::set<std::wstring> m_reportsFailed; // report files that could not be written in this run (said once)
         std::map<std::wstring, std::set<std::string>> m_reportSkipped; // per report: sources listed as skipped already

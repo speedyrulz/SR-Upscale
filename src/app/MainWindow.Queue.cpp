@@ -573,6 +573,7 @@ namespace winrt::SRUpscale::implementation
         ShowItem(m_current);
         UpdateQueueSummary();
         MessageBar().IsOpen(false);
+        RemoteHeldChanged();
     }
 
     void MainWindow::RemoveItem(uint64_t id)
@@ -604,6 +605,7 @@ namespace winrt::SRUpscale::implementation
         RefreshQueueRows();
         ShowItem(m_current);
         UpdateQueueSummary();
+        RemoteHeldChanged();
         QueueList().Focus(FocusState::Keyboard);
     }
 

@@ -844,6 +844,7 @@
   <data name="RemoteAskSearching" xml:space="preserve"><value>Looking for a GPU...</value></data>
   <data name="RemoteAskMachine" xml:space="preserve"><value>GPU (choose another here)</value></data>
   <data name="RemoteAskOffer" xml:space="preserve"><value>{0}, {1} GB, {2} an hour, about {3} in all{4}, machine {5}</value></data>
+  <data name="RemoteAskEstimateOne" xml:space="preserve"><value>1 picture, about {0} and {1} in all. This is an estimate.</value></data>
   <data name="RemoteAskEstimate" xml:space="preserve"><value>{0} pictures, about {1} and {2} in all. This is an estimate.</value></data>
   <data name="RemoteAskLimit" xml:space="preserve"><value>The run ends at {0} or after {1} at the latest, also when pictures are left. The amount is set in Settings &gt; Remote.</value></data>
   <data name="RemoteAskOther" xml:space="preserve"><value>If this GPU is taken or does not work, another one is used: at most {0} an hour, and by its estimate at most {1} in all.</value></data>
@@ -905,6 +906,7 @@
   <data name="RemoteWatchdogUnknown" xml:space="preserve"><value>The rented GPU does not say whether it can destroy itself if the connection breaks. Keep SR Upscale open until the run has ended.</value></data>
   <data name="RemoteFirstGpu" xml:space="preserve"><value>The first GPU ({0}, machine {1}) did not work. {2} SR Upscale tries another one.</value></data>
   <data name="RemoteImportFailed" xml:space="preserve"><value>The result could not be read: {0}</value></data>
+  <data name="RemoteEndDoneOne" xml:space="preserve"><value>1 picture done in {0} for about {1}.</value></data>
   <data name="RemoteEndDone" xml:space="preserve"><value>{0} pictures done in {1} for about {2}.</value></data>
   <data name="RemoteEndSome" xml:space="preserve"><value>{0} of {1} pictures done in {2} for about {3}.</value></data>
   <data name="RemoteEndHeld" xml:space="preserve"><value>Results kept because this PC did not have the memory for them: {0}. Click Upscale to save them.</value></data>
