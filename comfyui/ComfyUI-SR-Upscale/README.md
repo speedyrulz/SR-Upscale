@@ -81,7 +81,7 @@ A build of the engine with the earlier color methods (the app's `old-color` buil
 
 ## Tiling
 
-`tiling` on SR Upscale is **Auto**, which is the app's default: tiles fitted by area with engine 11 and later, fitted
+`tiling` on SR Upscale is **Auto**, the app's default tiles: fitted by area with engine 11 and later, fitted
 tiles before that. **Area** needs engine 11 or 111. **Fitted** cuts the picture as earlier versions did (the original's
 0.4.0, this fork's 0.5.0); pick it to get an earlier result of a workflow again.
 
@@ -122,6 +122,7 @@ workflow runs out of memory, turn it off.
 
 - Resize before: Auto (training buckets).
 - The app's parameter record in saved files, so the app cannot restore settings from them.
+- One pass for the whole picture: with a Flash model the app can do that instead of tiles, so its result can differ.
 - Tile overlap (the app's default for the tiling is used), the 1024 grid and the INT8 variants.
 - The color signals and styles, and Skin tones (engine 11 and 111).
 - Saving black-and-white pictures as greyscale files, and copying the source file's EXIF data.

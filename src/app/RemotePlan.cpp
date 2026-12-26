@@ -15,6 +15,7 @@ namespace srup_app
         // The worker's limits (src/worker/worker.h).
         constexpr int kSide = 65536;
         constexpr int64_t kPixelsIn = int64_t{1} << 26, kPixelsOut = int64_t{1} << 28;
+        constexpr int64_t kTileBytes = int64_t{8} << 30; // kMaxTileBytes of engine_backend.cpp, at six bytes a pixel
     }
 
     // ---- which steps need the graphics card here -----------------------------------------------------------------
@@ -84,6 +85,8 @@ namespace srup_app
         if (area * scale * scale > kPixelsOut) return PictureRefusal::ResultTooLarge;
         return PictureRefusal::None;
     }
+
+    PictureRefusal CheckTiles(int64_t tilePixels) { return tilePixels > kTileBytes / 6 ? PictureRefusal::TooManyTiles : PictureRefusal::None; }
 
     int LowBitsFor(UpscaleOptions const& o)
     {

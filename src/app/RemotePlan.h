@@ -52,7 +52,7 @@ namespace srup_app
 
     // ---- the pictures --------------------------------------------------------------------------------------------
 
-    enum class PictureRefusal { None, Unreadable, TooLarge, ResultTooLarge, TooSmall };
+    enum class PictureRefusal { None, Unreadable, TooLarge, ResultTooLarge, TooManyTiles, TooSmall };
 
     struct PlannedPicture
     {
@@ -65,6 +65,7 @@ namespace srup_app
 
     // What the worker takes: 8192 x 8192 in and 16384 x 16384 out, as areas, and no side over 65536.
     PictureRefusal CheckSize(int width, int height, int scale);
+    PictureRefusal CheckTiles(int64_t tilePixels); // of all tiles together (srup_grid): the machine holds them in memory
     int LowBitsFor(UpscaleOptions const& o); // of the result: 8 when anything is done to it here, else 0
 
     // The tiles by their name in PROTOCOL.md; null: a machine is not asked for them.

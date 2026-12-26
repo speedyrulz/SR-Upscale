@@ -48,7 +48,7 @@ extern "C" {
    this fork, up to its version 0.5.0, was upstream's 8 and the import.) */
 enum { SRUP_UPSTREAM_API_VERSION = SRUP_API_VERSION };
 #undef SRUP_API_VERSION
-#define SRUP_API_VERSION (100 + SRUP_UPSTREAM_API_VERSION)
+#define SRUP_API_VERSION 111 /* a plain number, for #if; a unit test compares it with the one above */
 
 /* Most devices one engine can use (srup_engine_options.devices). */
 #define SRUP_MAX_DEVICES 8

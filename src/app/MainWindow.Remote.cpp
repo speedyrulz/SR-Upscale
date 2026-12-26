@@ -105,6 +105,7 @@ namespace winrt::SRUpscale::implementation
             {
             case PictureRefusal::TooLarge: return std::wstring(Str(L"RemoteTooLarge"));
             case PictureRefusal::ResultTooLarge: return std::wstring(Str(L"RemoteResultTooLarge"));
+            case PictureRefusal::TooManyTiles: return std::wstring(Str(L"RemoteTooManyTiles"));
             case PictureRefusal::None:
             case PictureRefusal::Unreadable:
             case PictureRefusal::TooSmall: break; // TooSmall has its own, with the tier
@@ -510,6 +511,8 @@ namespace winrt::SRUpscale::implementation
             p.refusal = PictureRefusal::Unreadable;
             return made;
         }
+        p.refusal = CheckTiles(static_cast<int64_t>(grid.tile_pixels));
+        if (p.refusal != PictureRefusal::None) return made;
         p.tiles = grid.tile_count;
         if (grid.tile_count > 0 && grid.tile_pixels > 0) p.tileArea = double(grid.tile_pixels) / grid.tile_count / (1024.0 * 1024.0); // on average
         return made;

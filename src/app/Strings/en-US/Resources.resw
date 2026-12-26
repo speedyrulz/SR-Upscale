@@ -862,6 +862,7 @@
   <data name="RemoteAskTestGo" xml:space="preserve"><value>Start the test</value></data>
   <data name="RemoteTooLarge" xml:space="preserve"><value>Too large for a rented GPU (at most 67 megapixels)</value></data>
   <data name="RemoteResultTooLarge" xml:space="preserve"><value>The result is too large for a rented GPU (at most 268 megapixels)</value></data>
+  <data name="RemoteTooManyTiles" xml:space="preserve"><value>Too many tiles for a rented GPU. Lower Tile overlap (Settings &gt; Engine).</value></data>
   <data name="RemoteLinePreparing" xml:space="preserve"><value>Preparing the connection</value></data>
   <data name="RemoteLineRenting" xml:space="preserve"><value>Renting {0}</value></data>
   <data name="RemoteLineStarting" xml:space="preserve"><value>Waiting for the {0} to start</value></data>

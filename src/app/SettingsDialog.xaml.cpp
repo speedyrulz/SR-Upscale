@@ -90,7 +90,7 @@ namespace winrt::SRUpscale::implementation
         {
             hstring const name = unbox_value<hstring>(TilingCombo().Items().GetAt(i).as<ComboBoxItem>().Tag());
             if (name == to_hstring(TilingName(s.tiling))) TilingCombo().SelectedIndex(int32_t(i));
-            else if (name == to_hstring(TilingName(Tiling::Fitted896))) TilingCombo().Items().RemoveAt(i);
+            else if (kWorkerTakesArea && name == to_hstring(TilingName(Tiling::Fitted896))) TilingCombo().Items().RemoveAt(i); // else RemoteTilesHere names it
         }
         VaePrecisionCombo().SelectedIndex(static_cast<int32_t>(s.vaePrecision)); // in the order of VaePrecision
         VersionsBox().Value(s.earlierVersions);

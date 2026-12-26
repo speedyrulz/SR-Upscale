@@ -289,7 +289,7 @@
         <ScrollViewer x:Name="AdvancedPanel" Grid.Row="1" Visibility="Collapsed">
             <StackPanel Spacing="12" MaxWidth="640" HorizontalAlignment="Left">
                 <ComboBox x:Name="TilingCombo" x:Uid="TilingCombo" Width="300" HorizontalAlignment="Left" SelectionChanged="OnTilingChanged">
-                    <!-- Tag: the setting's name (TilingName). The last one is there only while it is in use. -->
+                    <!-- Tag: the setting's name (TilingName). The last one is there only while it is in use, or a rented GPU needs it. -->
                     <ComboBoxItem x:Uid="TilingFitted" Tag="fitted" />
                     <ComboBoxItem x:Uid="TilingFittedTiles" Tag="fitted_tiles" />
                     <ComboBoxItem x:Uid="TilingGrid1024" Tag="grid1024" />

@@ -220,7 +220,7 @@ class SRUpscale:
                 "resize": ("SRUP_RESIZE", {"tooltip": "From SR Upscale: Resize Before."}),
                 # Last, so that saved workflows keep their values.
                 "tiling": (list(TILINGS), {"default": "Auto",
-                           "tooltip": "How the picture is cut into tiles. Auto: the app's default. Area: needs engine "
+                           "tooltip": "How the picture is cut into tiles. Auto: the app's default tiles. Area: needs engine "
                                       "11 or 111. Fitted: the tiles of earlier engines."}),
             },
         }

@@ -270,6 +270,15 @@ TEST(plan_picture_sizes)
     CHECK(CheckSize(2000000000, 2000000000, 4) == PictureRefusal::TooLarge);
 }
 
+TEST(plan_refuses_more_tiles_than_the_machine_holds)
+{
+    int64_t const most = (int64_t{8} << 30) / 6; // the worker refuses when six bytes a pixel are more than 8 GiB
+    CHECK(CheckTiles(0) == PictureRefusal::None);
+    CHECK(CheckTiles(int64_t{1} << 28) == PictureRefusal::None); // the largest result, without overlap
+    CHECK(CheckTiles(most) == PictureRefusal::None);
+    CHECK(CheckTiles(most + 1) == PictureRefusal::TooManyTiles);
+}
+
 TEST(plan_low_bits_when_something_is_done_to_the_result)
 {
     CHECK(LowBitsFor(UpscaleOptions{}) == 8); // Sharpen 0.20
