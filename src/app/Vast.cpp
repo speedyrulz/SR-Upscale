@@ -178,7 +178,8 @@ namespace srup_app
             int const s = r.status;
             if (s >= 200 && s < 300) return json ? VastError{} : Failed(Kind::BadReply, {}, s);
             if (s == 429) return Failed(Kind::Busy, text, s);
-            if (s == 401) return Failed(Kind::KeyRejected, text, s);
+            // The search is documented to answer 404 to a key that is not known.
+            if (s == 401 || (s == 404 && text.find("Invalid user key") != std::string::npos)) return Failed(Kind::KeyRejected, text, s);
             if (s == 404 || s == 410) return Failed(Kind::NotFound, text, s);
             if (s >= 400 && s < 500)
             {

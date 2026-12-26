@@ -325,6 +325,19 @@ TEST(vast_key_test_accepts_a_restricted_key)
     r.all = true;
     VastError const e = client.TestKey(a, b.cancel);
     CHECK(e.kind == Kind::KeyRejected && e.text == "no per mission");
+
+    // The answer that vast.ai documents for a search with a key it does not know.
+    struct Unknown : FakeVast
+    {
+        using FakeVast::FakeVast;
+        VastReply Call(char const*, std::string const&, std::string const&, VastStop const&) override
+        {
+            return Answer(404, R"({"success":false,"error":"auth_error","msg":"Invalid user key"})");
+        }
+    };
+    Unknown u(b.clock);
+    std::vector<VastOffer> o;
+    CHECK(VastClient(u, b.clock, b.journal).Search(Needs(), VastLimits{}, o, b.cancel).kind == Kind::KeyRejected);
 }
 
 TEST(vast_journal_survives_damage)
