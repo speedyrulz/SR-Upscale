@@ -75,6 +75,17 @@ target_compile_options(srup_unit_cpu PRIVATE /utf-8 /permissive- /W3)
 target_link_libraries(srup_unit_cpu PRIVATE webp bcrypt shlwapi winhttp advapi32 ws2_32 ole32 windowscodecs propsys)
 add_test(NAME srup_unit_cpu COMMAND srup_unit_cpu)
 
+# The app's side of the video module, compiled only: without FFmpeg and the module's library, the App workflow builds
+# the app with the test backend in its place, and an error here showed first in a release.
+add_library(srup_app_video OBJECT
+    ${SRUP_ROOT}/src/app/ModuleVideo.cpp
+    ${SRUP_ROOT}/src/app/EngineBridge.cpp
+    ${SRUP_ROOT}/src/video/F0Processor.cpp)
+target_include_directories(srup_app_video PRIVATE ${SRUP_ROOT}/include ${SRUP_ROOT}/src ${SRUP_ROOT}/src/app)
+target_compile_definitions(srup_app_video PRIVATE SRUP_HAVE_VIDEO_MODULE=1 SRUP_STATIC NOMINMAX WIN32_LEAN_AND_MEAN
+                                                  UNICODE _UNICODE)
+target_compile_options(srup_app_video PRIVATE /utf-8 /permissive- /bigobj /W4)
+
 if(TARGET srup_engine)
     file(GLOB SRUP_API_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test_api_*.cpp)
     if(SRUP_API_TESTS)
