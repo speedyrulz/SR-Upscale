@@ -214,6 +214,14 @@ int cmd_video(const std::vector<std::string>& args) {
         if (!a.quiet) std::printf("rewritten as a standard MP4\n");
         return 0;
     }
+    if (!exists) {  // Job::Create checks both too; here it is before the models load, which takes seconds
+        const bool source = GetFileAttributesW(spec.source.c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (!source || (!a.overwrite && GetFileAttributesW(spec.output.c_str()) != INVALID_FILE_ATTRIBUTES)) {
+            std::fprintf(stderr, source ? "error: %s exists already; --overwrite replaces it\n" : "error: %s does not exist\n",
+                         source ? a.out.c_str() : a.in.c_str());
+            return 1;
+        }
+    }
     // A job continues with its own source and mode, whatever is typed: another input is refused, not left out unsaid.
     std::string started;  // what the job was started with: it goes on with the same tiles
     if (JobDescription was; exists && InspectJob(jobFile, was)) {
