@@ -21,11 +21,11 @@
 
 namespace srup_app
 {
-    // The published worker, by digest. 0.4.0
+    // The published worker, by digest. 0.6.0
     inline constexpr char kWorkerImage[] =
-        "ghcr.io/speedyrulz/srup-worker@sha256:12c294460fa178264bc631f1f679ad0b9fe578129147826d49d98686e6b89707";
+        "ghcr.io/speedyrulz/srup-worker@sha256:e6cfa591cf3871bc9eaf9037e5fd99c0731ee26ed6804e1897eeb08f1077a8f5";
     // Whether that one knows the tiles of 0.4.1 (`area`). As long as it does not, no machine is rented for them (WorkerTakes).
-    inline constexpr bool kWorkerTakesArea = false;
+    inline constexpr bool kWorkerTakesArea = true;
 
     // ---- which steps need the graphics card here -----------------------------------------------------------------
 
