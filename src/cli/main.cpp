@@ -1767,7 +1767,8 @@ int cmd_upscale_batch(const Opts& o) {
         for (int n = 1;; ++n) {
             fs::path out = dir / srup_app::NumberedResultName(stem, n, ext);
             std::error_code ec;
-            if (!overwrite && fs::exists(out, ec) && result_of_another(out, it.in, in_sha)) continue;
+            // the input itself, reached by another path (a junction, a mapped drive), is neither its result nor replaced
+            if (fs::exists(out, ec) && (same_file(out, it.in) || (!overwrite && result_of_another(out, it.in, in_sha)))) continue;
             if (reserved.insert(path_key(out)).second) {
                 it.out = std::move(out);
                 break;
