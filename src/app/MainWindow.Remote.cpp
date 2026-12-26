@@ -889,7 +889,9 @@ namespace winrt::SRUpscale::implementation
         {
             Agreed const agreed = AgreedFor(*offer, d->setup->limits);
             stand = ChosenFirst(d->offers, d->chosen, agreed).size() > 1;
-            d->estimate.Text(StrF(L"RemoteAskEstimate", {std::to_wstring(d->plans.size() - refused), Duration(offer->estimate.seconds), Money(offer->estimate.cost)}));
+            size_t const count = d->plans.size() - refused;
+            std::wstring const time = Duration(offer->estimate.seconds), cost = Money(offer->estimate.cost);
+            d->estimate.Text(count == 1 ? StrF(L"RemoteAskEstimateOne", {time, cost}) : StrF(L"RemoteAskEstimate", {std::to_wstring(count), time, cost}));
             d->limit.Text(StrF(L"RemoteAskLimit", {Money(agreed.total), Duration(kRunMinutes * 60)}));
             d->other.Text(StrF(L"RemoteAskOther", {Money(agreed.perHour), Money(agreed.estimate)}));
         }
@@ -1482,8 +1484,31 @@ namespace winrt::SRUpscale::implementation
         {
         }
         WriteRemoteResult();
+        Try([&] { RemoteHeldChanged(); });
         Try([&] { UpdateRemoteUi(); });
         Try([&] { RemoteCloseChanged(); });
+    }
+
+    // The number of results kept because there was no memory to import them.
+    size_t MainWindow::HeldResults() const
+    {
+        return static_cast<size_t>(std::count_if(m_work.begin(), m_work.end(), [](auto const& w) { return w.second.held != nullptr; }));
+    }
+
+    // A kept result has been imported, or has gone with its picture: what the window still says about it is taken away.
+    void MainWindow::RemoteHeldChanged()
+    {
+        size_t const held = HeldResults();
+        Try([&] { // each on its own: the memory may be short, and the one is not to keep the other
+            if (held || !MessageBar().IsOpen()) return;
+            hstring const shown = MessageBar().Message();
+            if (shown == Str(L"RemoteHeldFirst") || shown == Str(L"RemoteHeldAgain")) MessageBar().IsOpen(false);
+        });
+        if (!m_heldNoted || held == m_heldNoted) return;
+        if (m_runNote == m_heldNote) m_runNote.clear();
+        UpdateRunEstimate();
+        m_heldNoted = 0; // last: until the line has been written anew, the next change tries again
+        m_heldNote.clear();
     }
 
     // The result of `failed`, which has left m_remoteDone and m_remoteNow, is not in a job. When only the memory for it was missing
@@ -1541,6 +1566,7 @@ namespace winrt::SRUpscale::implementation
         catch (...) // no memory for the words
         {
         }
+        Try([&] { RemoteHeldChanged(); });
         if (ofRun) Try([&] { RemoteNotSaved(); }); // one from before says nothing about this run
         NextRemoteResult();
         Try([&] { UpdateRemoteUi(); });
@@ -1873,7 +1899,7 @@ namespace winrt::SRUpscale::implementation
         else
         {
             std::wstring const good = std::to_wstring(m_remoteGood), time = Duration(state.seconds), cost = Money(state.cost);
-            std::wstring done(m_remoteGood == m_remoteAll ? StrF(L"RemoteEndDone", {good, time, cost})
+            std::wstring done(m_remoteGood == m_remoteAll ? (m_remoteAll == 1 ? StrF(L"RemoteEndDoneOne", {time, cost}) : StrF(L"RemoteEndDone", {good, time, cost}))
                                                           : StrF(L"RemoteEndSome", {good, std::to_wstring(m_remoteAll), time, cost}));
             if (m_remoteSkipped)
             {
@@ -1884,9 +1910,8 @@ namespace winrt::SRUpscale::implementation
             say(m_remoteNotWritten ? std::wstring(Str(L"RemoteEndNotWritten")) : reason);
             say(std::wstring(Str(m_remoteEndConfirmed ? L"RemoteEndGone" : L"RemoteEndNotGone")));
         }
-        if (size_t const held = static_cast<size_t>(std::count_if(m_work.begin(), m_work.end(), [](auto const& w) { return w.second.held != nullptr; }));
-            held && !m_remoteNotWritten)
-            say(std::wstring(StrF(L"RemoteEndHeld", {std::to_wstring(held)})));
+        size_t const held = m_remoteNotWritten ? 0 : HeldResults();
+        if (held) say(std::wstring(StrF(L"RemoteEndHeld", {std::to_wstring(held)})));
         say(waiting);
         say(first);
 
@@ -1901,6 +1926,9 @@ namespace winrt::SRUpscale::implementation
             RunStatusText().Text(text);
             m_runNote = text;
             m_runNoteKey = std::to_wstring(m_current) + L"|" + JobKey(); // else the estimate takes its place at once
+            m_heldNoted = 0; // first: the text may not fit in memory
+            m_heldNote = text;
+            m_heldNoted = held;
         }
         // The message: only what went wrong. After a success or a Stop that is the first machine alone.
         bool const failed = why != RunError::None && why != RunError::Stopped && why != RunError::Cancelled;
