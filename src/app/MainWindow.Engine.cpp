@@ -54,9 +54,11 @@ namespace winrt::SRUpscale::implementation
             });
 
         // A start before this one that did not close (a crash, or ended from outside): noted in the log, and said once
-        // when Windows recorded a crash for it. Reads the Windows event log: off the UI thread.
+        // when Windows recorded a crash for it. Reads the Windows event log: off the UI thread. What such a start had
+        // pasted is deleted.
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher) -> fire_and_forget {
             co_await resume_background();
+            RemoveForgottenPastes();
             if (ReviewEarlierEnds() == 0) co_return;
             dispatcher.TryEnqueue([weak] {
                 auto self = weak.get();

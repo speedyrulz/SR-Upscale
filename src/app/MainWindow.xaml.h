@@ -903,7 +903,8 @@ namespace winrt::SRUpscale::implementation
         // Pictures through the clipboard (MainWindow.Clipboard.cpp).
         winrt::fire_and_forget CopyResult();
         winrt::fire_and_forget PastePicture(Windows::ApplicationModel::DataTransfer::DataPackageView content);
-        std::wstring PasteFolder() const;
+        static std::wstring PasteFolder();
+        static void RemoveForgottenPastes();
         void RemovePastedFiles();
         uint32_t m_pasteCounter = 0;
         std::set<std::wstring> m_pastedPaths; // pictures pasted in this session, as files in PasteFolder()
