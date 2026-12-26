@@ -70,3 +70,32 @@ TEST(imageops_edge_aware_sharpening_adds_what_the_bilateral_filter_removes)
         CHECK(LargestDifference(got, from) > 0.0f || w * h == 1);
     }
 }
+
+TEST(imageops_wavelet_color_fix_swaps_the_low_frequencies)
+{
+    for (auto const& [w, h] : kSizes)
+    {
+        FloatImage const image = Picture(w, h, 1), bicubic = Picture(w, h, 2);
+        FloatImage low[2] = {image, bicubic};
+        for (FloatImage& l : low)
+            for (int d = 1; d <= 16; d *= 2)
+            {
+                FloatImage const from = l;
+                for (int32_t y = 0; y < h; ++y)
+                    for (int32_t x = 0; x < w; ++x)
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            float sum = 0;
+                            for (int dy = -1; dy <= 1; ++dy)
+                                for (int dx = -1; dx <= 1; ++dx) sum += (dy ? 0.25f : 0.5f) * (dx ? 0.25f : 0.5f) * At(from, x + dx * d, y + dy * d)[k];
+                            l.px[(size_t(y) * w + x) * 3 + k] = sum;
+                        }
+            }
+        FloatImage expected = image, got = image;
+        for (size_t i = 0; i < expected.px.size(); ++i) expected.px[i] += low[1].px[i] - low[0].px[i];
+        PostOptions post;
+        post.colorFix = ColorFix::Wavelet;
+        ApplyOperations(post, got, bicubic);
+        CHECK(LargestDifference(got, expected) < 1e-5f);
+    }
+}

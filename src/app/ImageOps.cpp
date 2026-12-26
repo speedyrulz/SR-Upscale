@@ -26,27 +26,27 @@ namespace srup_app
         }
 
         // Separable convolution with a symmetric kernel (weights[0] is the centre), taps `dilation` pixels apart,
-        // edges repeated.
-        void Convolve(FloatImage const& in, FloatImage& out, std::vector<float> const& weights, int32_t dilation)
+        // edges repeated. `out` can be `in`; `tmp` is a picture of the same size to work in.
+        void Convolve(FloatImage const& in, FloatImage& out, FloatImage& tmp, std::vector<float> const& weights, int32_t dilation)
         {
-            int32_t const r = int32_t(weights.size()) - 1, w = in.w, h = in.h;
-            FloatImage tmp = SameSize(in);
+            int32_t const r = int32_t(weights.size()) - 1, w = in.w, h = in.h, reach = r * dilation;
             ParallelFor(h, [&](int32_t y0, int32_t y1) {
+                std::vector<float> line((size_t(w) + 2 * reach) * 3); // the row, its edges repeated
+                float* const s = line.data() + size_t(reach) * 3;
                 for (int32_t y = y0; y < y1; ++y)
                 {
-                    float const* s = in.Row(y);
+                    float const* from = in.Row(y);
+                    std::copy(from, from + size_t(w) * 3, s);
+                    for (int32_t i = 1; i <= reach; ++i)
+                        for (int c = 0; c < 3; ++c) s[c - i * 3] = from[c], s[(w - 1 + i) * 3 + c] = from[(w - 1) * 3 + c];
                     float* d = tmp.Row(y);
-                    for (int32_t x = 0; x < w; ++x)
+                    for (int32_t i = 0; i < w * 3; ++i) d[i] = s[i] * weights[0];
+                    for (int32_t k = 1; k <= r; ++k)
                     {
-                        float acc[3] = {s[x * 3] * weights[0], s[x * 3 + 1] * weights[0], s[x * 3 + 2] * weights[0]};
-                        for (int32_t k = 1; k <= r; ++k)
-                        {
-                            int32_t const a = std::max(0, x - k * dilation), b = std::min(w - 1, x + k * dilation);
-                            for (int c = 0; c < 3; ++c) acc[c] += weights[k] * (s[a * 3 + c] + s[b * 3 + c]);
-                        }
-                        d[x * 3] = acc[0];
-                        d[x * 3 + 1] = acc[1];
-                        d[x * 3 + 2] = acc[2];
+                        float const* a = s - size_t(k) * dilation * 3;
+                        float const* b = s + size_t(k) * dilation * 3;
+                        float const wk = weights[k];
+                        for (int32_t i = 0; i < w * 3; ++i) d[i] += wk * (a[i] + b[i]);
                     }
                 }
             });
@@ -84,8 +84,8 @@ namespace srup_app
 
         FloatImage Gaussian(FloatImage const& in, double sigma)
         {
-            FloatImage out = SameSize(in);
-            Convolve(in, out, GaussianWeights(sigma, GaussianRadius(sigma)), 1);
+            FloatImage out = SameSize(in), tmp = SameSize(in);
+            Convolve(in, out, tmp, GaussianWeights(sigma, GaussianRadius(sigma)), 1);
             return out;
         }
 
@@ -93,8 +93,8 @@ namespace srup_app
         // StableSR colour fix, edges repeated).
         FloatImage AtrousBlur(FloatImage const& in, int32_t dilation)
         {
-            FloatImage out = SameSize(in);
-            Convolve(in, out, {0.5f, 0.25f}, dilation);
+            FloatImage out = SameSize(in), tmp = SameSize(in);
+            Convolve(in, out, tmp, {0.5f, 0.25f}, dilation);
             return out;
         }
 
@@ -274,7 +274,8 @@ namespace srup_app
                 }
             });
             if (lightness) ToLightness(low.px.data(), size_t(low.w) * low.h);
-            for (int i = 0; i < kFineLevels; ++i) low = AtrousBlur(low, 1 << i);
+            FloatImage tmp = SameSize(low);
+            for (int i = 0; i < kFineLevels; ++i) Convolve(low, low, tmp, {0.5f, 0.25f}, 1 << i);
             // Between the cells' centres it goes on evenly.
             auto at = [by](int32_t position, int32_t first, int32_t count, int32_t& i0, int32_t& i1) {
                 float const p = std::clamp((float(position % by) + 0.5f) / float(by) - 0.5f + float(position / by - first), 0.0f, float(count - 1));
@@ -411,10 +412,11 @@ namespace srup_app
                 ToLightness(lowModel.px.data(), size_t(image.w) * image.h);
                 ToLightness(lowRef.px.data(), size_t(image.w) * image.h);
             }
+            FloatImage tmp = SameSize(image); // one for all levels
             for (int i = 0; i < post.waveletLevels; ++i)
             {
-                lowModel = AtrousBlur(lowModel, 1 << i);
-                lowRef = AtrousBlur(lowRef, 1 << i);
+                Convolve(lowModel, lowModel, tmp, {0.5f, 0.25f}, 1 << i);
+                Convolve(lowRef, lowRef, tmp, {0.5f, 0.25f}, 1 << i);
             }
             ParallelFor(image.h, [&](int32_t y0, int32_t y1) {
                 for (size_t k = size_t(y0) * image.w * 3, e = size_t(y1) * image.w * 3; k < e; ++k)
