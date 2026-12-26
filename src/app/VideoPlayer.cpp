@@ -216,7 +216,9 @@ namespace srup_app
                 for (;;)
                 {
                     VideoFrame a;
-                    if (m_after->Next(a) != ReadResult::Ok) return {};
+                    ReadResult r = m_after->Next(a);
+                    if (r == ReadResult::NotYet) r = m_after->Next(a); // where the file ended when opened: it has grown since
+                    if (r != ReadResult::Ok) return {};
                     m_afterLast = a;
                     double const t = m_afterInfo.timeBase.Seconds(a.pts);
                     if (std::abs(t - want) <= tol) return checked(a);

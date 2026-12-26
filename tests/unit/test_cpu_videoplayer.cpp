@@ -205,3 +205,18 @@ TEST(player_pairs_the_frames_of_a_variable_rate)
     }
     CHECK(wrong == 0);
 }
+
+// The output grows while it is played: its reader stops once where the file ended before, and reads on when asked again.
+TEST(player_goes_on_where_the_output_ended_before)
+{
+    auto after = Steady(20);
+    after->readable = after->limit = 9;
+    VideoPlayer p(Steady(20), after);
+    Settle(p);
+    int without = 0;
+    CHECK(PlayOn(p, [&](VideoPlayer::Pair const& pair) {
+              if (pair.before.pts == 1) after->readable = 19;
+              without += pair.after.Empty();
+          }) == 19);
+    CHECK(without == 0);
+}
