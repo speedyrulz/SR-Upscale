@@ -13,6 +13,10 @@ on:
     paths:
       - 'src/engine/**'
       - 'src/cli/**'
+      - 'src/dll/**'
+      - 'src/app/ResultNames.*' # these three: compiled into the command-line program
+      - 'src/app/Grey.*'
+      - 'src/app/Version.*'
       - 'src/video/**'
       - 'include/**'
       - 'tests/unit/**'
@@ -29,6 +33,10 @@ on:
     paths:
       - 'src/engine/**'
       - 'src/cli/**'
+      - 'src/dll/**'
+      - 'src/app/ResultNames.*' # these three: compiled into the command-line program
+      - 'src/app/Grey.*'
+      - 'src/app/Version.*'
       - 'src/video/**'
       - 'include/**'
       - 'tests/unit/**'
