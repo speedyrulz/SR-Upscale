@@ -782,6 +782,11 @@ namespace srup_video
             uint8_t* planes[4] = {out.data[0], out.data[1], out.data[2], nullptr};
             int strides[4] = {int(out.stride[0]), int(out.stride[1]), int(out.stride[2]), 0};
             sws_scale(sws_, f->data, f->linesize, 0, f->height, planes, strides);
+            // A = 255: the video's own transparency is not shown, as a job does not read it either.
+            AVPixFmtDescriptor const* desc = av_pix_fmt_desc_get(AVPixelFormat(f->format));
+            if (opt_.format == PixelFormat::Bgra32 && desc && (desc->flags & AV_PIX_FMT_FLAG_ALPHA))
+                for (int32_t y = 0; y < out.height; ++y)
+                    for (int32_t x = 0; x < out.width; ++x) out.data[0][y * out.stride[0] + 4 * x + 3] = 255;
             out.pts = f->pts;
             out.duration = f->duration > 0 ? f->duration : 0;
             out.timeBase = info_.timeBase;
