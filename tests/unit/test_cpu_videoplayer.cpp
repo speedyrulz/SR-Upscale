@@ -171,3 +171,37 @@ TEST(player_play_at_the_end_says_there_is_nothing_to_play)
     CHECK(PlayOn(q) == 9);
     CHECK(!q.Play(0));
 }
+
+// Still for long, then 60 frames a second: far less than a quarter of the average frame lies between two frames.
+TEST(player_pairs_the_frames_of_a_variable_rate)
+{
+    auto screen = [] {
+        auto s = std::make_shared<ListSource>();
+        for (int64_t t = 0; t < 10000; t += 1000)
+            for (int64_t i = 0; i < 10; ++i) s->pts.push_back(t + (i * 50 + 1) / 3);
+        s->info.timeBase = {1, 1000};
+        s->info.frameRate = 10;
+        s->info.variableFrameRate = true;
+        s->info.durationPts = 10000;
+        s->info.frameCount = 100;
+        return s;
+    };
+    VideoPlayer p(screen(), screen());
+    Settle(p);
+    int wrong = 0;
+    auto check = [&](VideoPlayer::Pair const& pair) { wrong += pair.after.Empty() || pair.after.pts != pair.before.pts; };
+    for (int i = 0; i < 30; ++i)
+    {
+        check(p.Current());
+        p.Step(1);
+        Settle(p);
+    }
+    CHECK(wrong == 0);
+    for (double t = 5.001; t < 5.16; t += 0.01)
+    {
+        p.Seek(t);
+        Settle(p);
+        check(p.Current());
+    }
+    CHECK(wrong == 0);
+}

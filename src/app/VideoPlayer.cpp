@@ -38,9 +38,14 @@ namespace srup_app
         return 1.0 / 25;
     }
 
-    // Two timestamps of the two sources name the same frame when they are within a quarter of a frame: the writer keeps
-    // the source's timestamps, but the output's container may hold them in another time base.
-    double VideoPlayer::Tolerance() const { return FrameSeconds() / 4; }
+    // Two timestamps of the two sources name the same frame when they differ by no more than the output's container
+    // rounds: the writer keeps the source's timestamps, but the container may hold them in another time base. A quarter
+    // of a frame at most, and not that alone: with a variable rate two frames can be closer than a quarter of the average.
+    double VideoPlayer::Tolerance() const
+    {
+        double const unit = m_after ? 1.5 * m_afterInfo.timeBase.Seconds(1) : 0.0;
+        return std::min(FrameSeconds() / 4, std::max(0.002, unit));
+    }
 
     bool VideoPlayer::Matches(VideoFrame const& before, VideoFrame const& after) const
     {
