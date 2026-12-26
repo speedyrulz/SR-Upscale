@@ -178,7 +178,8 @@ namespace winrt::SRUpscale::implementation
         w.y = wp.rcNormalPosition.top;
         w.width = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
         w.height = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
-        w.maximized = wp.showCmd == SW_SHOWMAXIMIZED || IsZoomed(m_hwnd);
+        w.maximized = wp.showCmd == SW_SHOWMAXIMIZED || IsZoomed(m_hwnd) ||
+                      (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED)); // closed from the taskbar
     }
 
     // ---- theme -------------------------------------------------------------------------------------------------
