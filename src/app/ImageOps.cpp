@@ -1,5 +1,7 @@
 #include "ImageOps.h"
 
+#include <emmintrin.h>
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -108,34 +110,48 @@ namespace srup_app
             constexpr int kLut = 4096; // range weight over the squared luma difference, 0..1 in kLut steps
             std::vector<float> range(kLut);
             for (int i = 0; i < kLut; ++i) range[i] = float(std::exp(-0.5 * (double(i) / kLut) / (sigmaR * sigmaR)));
+            size_t const wide = size_t(w) + 2 * radius + 4; // a row, its edges repeated; 4 more, as the luma is read in fours
             ParallelFor(h, [&](int32_t y0, int32_t y1) {
+                // The rows around y, each made once: red, green, blue and a 1 (its sum is the weights'), and apart the luma.
+                std::vector<float> pixels(side * wide * 4), lumas(side * wide);
+                auto const slot = [&](int32_t y) { return size_t((y + side) % side) * wide; };
+                auto const load = [&](int32_t y) {
+                    float const* row = in.Row(std::clamp(y, 0, h - 1));
+                    float *p = pixels.data() + slot(y) * 4, *l = lumas.data() + slot(y);
+                    for (int32_t x = -radius; x < w + radius; ++x, p += 4)
+                    {
+                        float const* c = row + std::clamp(x, 0, w - 1) * 3;
+                        p[0] = c[0], p[1] = c[1], p[2] = c[2], p[3] = 1;
+                        *l++ = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+                    }
+                };
+                for (int32_t y = y0 - radius; y < y0 + radius; ++y) load(y);
+                __m128 const steps = _mm_set1_ps(float(kLut)), last = _mm_set1_ps(float(kLut - 1));
                 for (int32_t y = y0; y < y1; ++y)
                 {
+                    load(y + radius);
                     float* d = out.Row(y);
+                    float const *rows[16], *luma[16]; // `side` of them (7)
+                    for (int32_t i = 0; i < side; ++i) rows[i] = pixels.data() + slot(y - radius + i) * 4, luma[i] = lumas.data() + slot(y - radius + i);
                     for (int32_t x = 0; x < w; ++x)
                     {
-                        float const* c = in.Row(y) + x * 3;
-                        float const yc = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
-                        float acc[3] = {0, 0, 0}, wsum = 0;
-                        for (int32_t dy = -radius; dy <= radius; ++dy)
+                        __m128 const yc = _mm_set1_ps(luma[radius][x + radius]);
+                        __m128 acc = _mm_setzero_ps();
+                        for (int32_t dy = 0; dy < side; ++dy)
                         {
-                            float const* row = in.Row(std::clamp(y + dy, 0, h - 1));
-                            float const* sp = spatial.data() + size_t(dy + radius) * side + radius;
-                            for (int32_t dx = -radius; dx <= radius; ++dx)
+                            float const *p = rows[dy] + size_t(x) * 4, *l = luma[dy] + x, *sp = spatial.data() + size_t(dy) * side;
+                            alignas(16) int32_t idx[16];
+                            for (int32_t i = 0; i < side; i += 4)
                             {
-                                float const* p = row + std::clamp(x + dx, 0, w - 1) * 3;
-                                float const diff = 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2] - yc;
-                                int const idx = std::min(kLut - 1, int(diff * diff * kLut));
-                                float const wt = sp[dx] * range[idx];
-                                acc[0] += wt * p[0];
-                                acc[1] += wt * p[1];
-                                acc[2] += wt * p[2];
-                                wsum += wt;
+                                __m128 const diff = _mm_sub_ps(_mm_loadu_ps(l + i), yc);
+                                _mm_store_si128(reinterpret_cast<__m128i*>(idx + i), _mm_cvttps_epi32(_mm_min_ps(_mm_mul_ps(_mm_mul_ps(diff, diff), steps), last)));
                             }
+                            for (int32_t i = 0; i < side; ++i)
+                                acc = _mm_add_ps(acc, _mm_mul_ps(_mm_set1_ps(sp[i] * range[size_t(idx[i])]), _mm_loadu_ps(p + i * 4)));
                         }
-                        d[x * 3] = acc[0] / wsum;
-                        d[x * 3 + 1] = acc[1] / wsum;
-                        d[x * 3 + 2] = acc[2] / wsum;
+                        alignas(16) float sum[4];
+                        _mm_store_ps(sum, acc);
+                        for (int c = 0; c < 3; ++c) d[x * 3 + c] = sum[c] / sum[3];
                     }
                 }
             });
