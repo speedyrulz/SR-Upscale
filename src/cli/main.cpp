@@ -904,7 +904,7 @@ struct PhotoAdapter {
 
 // Reads the adapter's header; it must be of this kind.
 void read_photo_adapter(PhotoAdapter& a, srup_adapter_kind kind) {
-    if (!is_adapter(a.file, a.info, kind)) throw std::runtime_error(srup_last_error_message());
+    if (!is_adapter(a.file, a.info, kind)) throw std::runtime_error(a.file + " cannot be used: " + srup_last_error_message());
 }
 
 // The official VAE for an engine that runs TAEF1.
@@ -1906,7 +1906,8 @@ int cmd_upscale(const std::vector<std::string>& args) {
     srup_adapter_info tiles;  // --upscale-adapter
     srup_adapter_info_init(&tiles);
     if (o.has("upscale-adapter")) {
-        if (!is_adapter(o.get("upscale-adapter"), tiles, SRUP_ADAPTER_UPSCALE)) throw std::runtime_error(srup_last_error_message());
+        if (!is_adapter(o.get("upscale-adapter"), tiles, SRUP_ADAPTER_UPSCALE))
+            throw std::runtime_error(o.get("upscale-adapter") + " cannot be used: " + srup_last_error_message());
         const uint32_t bit = s.js.scale == 1 ? SRUP_SCALE_X1 : s.js.scale == 2 ? SRUP_SCALE_X2 : SRUP_SCALE_X4;
         if (tiles.scales & bit) std::memcpy(s.js.upscale_adapter, tiles.id, sizeof tiles.id);
         else std::printf("note: %s is not made for x%d; the tiles run without it\n", tiles.id, s.js.scale);
@@ -1916,7 +1917,7 @@ int cmd_upscale(const std::vector<std::string>& args) {
     // --gpu: one device as before (the single `device`), or several (a copy of the models on each)
     s.gpus = o.has("gpu") ? parse_gpu_list(o.get("gpu")) : std::vector<int>{0};
     if (!kOldColor && o.has("colorize") && !is_adapter(o.get("colorize"), chroma.info))
-        throw UsageError(o.get("colorize") + " is not a signal or style for this version", false);
+        throw UsageError(o.get("colorize") + " cannot be used: " + srup_last_error_message(), false);
     if (o.has("colorize") && is_adapter(o.get("colorize"), chroma.info)) {
         for (const char* k : {"colorize-tone", "colorize-local", "colorize-local-batch", "colorize-after-run", "colorize-keep-loaded"})
             if (o.has(k)) throw UsageError(std::string("--") + k + " is not for an adapter of the upscaler", false);
