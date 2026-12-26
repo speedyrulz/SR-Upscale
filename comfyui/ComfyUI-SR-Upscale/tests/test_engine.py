@@ -455,6 +455,25 @@ class SessionTest(unittest.TestCase):
         with self.assertRaises(api.Cancelled):
             self.run_upscale(interrupted=lambda: True)
 
+    def test_the_end_of_comfyui_cancels_the_running_picture(self):
+        self.addCleanup(engine._closing.clear)
+        self.fake.fake_set_delay(300)
+        running, errors = threading.Event(), []
+
+        def work():
+            try:
+                self.run_upscale(step=lambda *_: running.set())
+            except BaseException as e:
+                errors.append(type(e))
+
+        worker = threading.Thread(target=work)
+        worker.start()
+        running.wait()
+        engine._close()  # waits for the engine: 5 more tiles would take 1.5 s
+        worker.join()
+        self.assertEqual(errors, [api.Cancelled])
+        self.assertEqual(self.fake.fake_live(ENGINE), 0)
+
     def test_cancel_while_loading(self):
         self.session.eject()
         self.fake.fake_set_delay(500)

@@ -102,21 +102,24 @@ def _fp(array):
     return array.ctypes.data_as(FP)
 
 
+_closing = threading.Event()  # ComfyUI is ending: cancels what runs
+
+
 class _Cancel:
     """A fresh cancel token for one operation, the thread that watches `interrupted`, and what callbacks raised
     (ctypes would swallow it)."""
 
     def __init__(self, library, interrupted):
-        self.api, self.interrupted, self.error = library, interrupted, None
+        self.api, self.error = library, None
+        self.interrupted = lambda: _closing.is_set() or (interrupted is not None and interrupted())
         self.token = C.c_void_p()
         self._done = threading.Event()
         self._thread = None
 
     def __enter__(self):
         self.api.check(self.api.srup_cancel_create(C.byref(self.token)), "cancel token")
-        if self.interrupted:
-            self._thread = threading.Thread(target=self._watch, daemon=True)
-            self._thread.start()
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+        self._thread.start()
         return self
 
     def __exit__(self, *_):
@@ -149,7 +152,7 @@ class _Cancel:
         if self.error:
             raise self.error
         self.api.check(status, what)
-        if self.api.srup_cancel_requested(self.token) or (self.interrupted and self.interrupted()):
+        if self.api.srup_cancel_requested(self.token) or self.interrupted():
             raise Cancelled()
 
 
@@ -601,5 +604,9 @@ class Session:
 
 
 SESSION = Session()
-# Not on its own thread: none can be started while Python shuts down.
-atexit.register(Session.eject.__wrapped__, SESSION)
+
+
+@atexit.register
+def _close():
+    _closing.set()  # or eject would wait until the running picture is finished
+    Session.eject.__wrapped__(SESSION)  # not on its own thread: none can be started while Python shuts down
