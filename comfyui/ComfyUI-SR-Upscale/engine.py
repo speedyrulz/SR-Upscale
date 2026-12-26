@@ -346,7 +346,8 @@ class Session:
                     return self._upscale(cancel, rgb8, scale, creativity, timestep, post, tones, colors, step, tiling)
                 except SRUpError as e:
                     if e.status == api.E_DEVICE_LOST:
-                        self.eject()  # the engine refuses all further work: the next run loads a new one
+                        # The engine refuses all further work. A new one can too: such an error stays in the process.
+                        self.eject()
                     raise
 
     def _upscale(self, cancel, rgb8, scale, creativity, timestep, post, tones, colors, step, tiling):

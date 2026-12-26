@@ -401,7 +401,7 @@ class SessionTest(unittest.TestCase):
     def test_lost_device_unloads(self):
         self.run_upscale(colors=self.colors_of("colorize-fast"))
         self.fake.fake_set_lost(1)
-        with self.assertRaisesRegex(api.SRUpError, "the GPU is gone"):
+        with self.assertRaisesRegex(api.SRUpError, "the GPU is gone.*restart ComfyUI"):
             self.run_upscale(colors=self.colors_of("colorize-fast"))
         self.assertTrue(self.session.needs_load(self.config))
         self.assertEqual((self.fake.fake_live(ENGINE), self.fake.fake_live(COLORIZE)), (0, 0))
