@@ -462,7 +462,7 @@ class SRUpscaleSave:
             elif ext == "jpg":
                 picture.convert("RGB").save(path, quality=jpeg_quality, subsampling=0)
             else:
-                picture.save(path, lossless=True, quality=100)
+                picture.save(path, lossless=True, quality=0, method=0)  # quality is the effort here: level 0, as the app
 
         with ThreadPoolExecutor(max_workers=files_in_parallel) as pool:
             list(pool.map(write, range(len(files))))  # list() re-raises a writer's error

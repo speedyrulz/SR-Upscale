@@ -437,6 +437,11 @@ class NodeTests(unittest.TestCase):
                     self.assertEqual(json.loads(picture.text["workflow"]), {"a": 1})
                     self.assertEqual(json.loads(picture.text["prompt"]), {"1": {}})
 
+    def test_webp_effort(self):
+        with mock.patch.object(Image.Image, "save") as save:
+            self.save(torch.zeros(1, 2, 2, 3), format="WebP (lossless)")
+        self.assertEqual(save.call_args.kwargs, dict(lossless=True, quality=0, method=0))  # as the app
+
     def test_save_without_metadata(self):
         self.metadata_off = True
         name = self.save(torch.zeros(1, 2, 2, 3))["ui"]["images"][0]["filename"]
