@@ -85,7 +85,7 @@ Licences and notices for all of these are in `THIRD_PARTY_NOTICES.md` and the `l
 
 ## How to use
 
-Get the zip from [Releases](https://github.com/aoleg/SR-Upscale/releases), unzip it anywhere, launch `SRUpscale.exe`. Nothing is installed; settings go into `SRUpscale.ini` beside it. The executables are not code-signed, so Windows SmartScreen may complain on the first start: More info, Run anyway. Or right-click the zip before unpacking, Properties, Unblock.
+Get the zip from [Releases](https://github.com/speedyrulz/SR-Upscale/releases), unzip it anywhere, launch `SRUpscale.exe`. Nothing is installed; settings go into `SRUpscale.ini` beside it. The executables are not code-signed, so Windows SmartScreen may complain on the first start: More info, Run anyway. Or right-click the zip before unpacking, Properties, Unblock.
 
 Choose where the weights go. If you already have the weights downloaded somewhere, like your ComfyUI `diffusion_models` folder, point SR Upscale to that folder (Choose folder... in the model list); it looks through its subfolders too. It tries to find the VAE automatically: in the models folder itself, then in a `vae` folder up to three levels above it, which is where ComfyUI and SwarmUI keep it. Or just click to download the weights into the tool's own `models` folder; a model download fetches the VAE too if there is none. Downloads can be paused and resumed, and each file is checked against its SHA-256 when it is done.
 
