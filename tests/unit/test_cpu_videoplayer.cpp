@@ -249,3 +249,17 @@ TEST(player_survives_a_frame_without_memory)
     video->noMemory = false;
     CHECK(PlayOn(p) == 99); // there is again: it goes on from there
 }
+
+// The window opens the player again at the position of the one before, twice in a row when a job is cancelled.
+TEST(player_position_is_the_one_asked_for_until_a_frame_is_there)
+{
+    auto video = Steady(100);
+    video->hold = true;
+    VideoPlayer p(video, nullptr);
+    CHECK(p.PositionSeconds() == 0);
+    p.Seek(2);
+    CHECK(p.PositionSeconds() == 2);
+    video->hold = false;
+    Settle(p);
+    CHECK(std::fabs(p.PositionSeconds() - 2) < 1e-9);
+}

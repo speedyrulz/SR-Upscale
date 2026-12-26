@@ -61,7 +61,7 @@ namespace srup_app
         bool Busy() const;
 
         double DurationSeconds() const;
-        double PositionSeconds() const; // the shown frame's start, from the first frame
+        double PositionSeconds() const; // the shown frame's start, from the first frame (before one is shown: as asked for)
         // The end of the processed range in seconds from the first frame (the end of its last frame): 0 = nothing.
         double ProcessedSeconds() const;
         bool Growing() const { return m_after && m_after->Growing(); }
@@ -111,6 +111,7 @@ namespace srup_app
 
         // UI thread only.
         Pair m_current;
+        double m_asked = 0;          // the last Seek's
         uint64_t m_serial = 0;
         bool m_playing = false;
         double m_clockStart = 0;     // seconds of the frame shown when play started

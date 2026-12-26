@@ -64,7 +64,7 @@ namespace srup_app
 
     double VideoPlayer::PositionSeconds() const
     {
-        if (m_current.before.Empty()) return 0;
+        if (m_current.before.Empty()) return m_asked;
         return m_info.timeBase.Seconds(m_current.before.pts) - m_info.StartSeconds();
     }
 
@@ -93,8 +93,9 @@ namespace srup_app
     void VideoPlayer::Seek(double seconds)
     {
         Pause();
+        m_asked = std::max(0.0, seconds);
         // The frame on screen at that time: the last one starting at or before it (a microsecond of slack for rounding).
-        int64_t const pts = m_info.timeBase.FromSeconds(m_info.StartSeconds() + std::max(0.0, seconds) + 1e-6);
+        int64_t const pts = m_info.timeBase.FromSeconds(m_info.StartSeconds() + m_asked + 1e-6);
         {
             std::lock_guard lock(m_mutex);
             // While the user drags along the timeline only the latest position matters.
