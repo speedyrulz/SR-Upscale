@@ -586,7 +586,7 @@ void put_adapter(srup_engine& e, EngineSlot& sl, const std::filesystem::path& pa
         }
     } catch (const std::exception& ex) {
         if (dynamic_cast<const CudaError*>(&ex) || dynamic_cast<const Cancelled*>(&ex) || dynamic_cast<const DeviceOutOfMemory*>(&ex) ||
-            dynamic_cast<const std::bad_alloc*>(&ex))
+            dynamic_cast<const std::bad_alloc*>(&ex) || dynamic_cast<const HostOutOfMemory*>(&ex))
             throw;
         throw ApiError(SRUP_E_UNSUPPORTED_FILE, std::string("cannot use the adapter: ") + ex.what());
     }
@@ -966,6 +966,8 @@ void load_slot(EngineSlot& s, const LoadPlan& p, LoadMonitor* monitor) {
     } catch (const CudaError&) {
         throw;
     } catch (const std::bad_alloc&) {
+        throw;
+    } catch (const HostOutOfMemory&) {
         throw;
     } catch (const std::exception& ex) {
         throw ApiError(SRUP_E_UNSUPPORTED_FILE, std::string("cannot load the model: ") + ex.what());

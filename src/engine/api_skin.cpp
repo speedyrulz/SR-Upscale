@@ -77,6 +77,8 @@ srup_status srup_skin_model_load(const wchar_t* path, int32_t device, srup_skin_
             throw;
         } catch (const std::bad_alloc&) {
             throw;
+        } catch (const HostOutOfMemory&) {
+            throw;
         } catch (const std::exception& e) {
             return api_fail(SRUP_E_UNSUPPORTED_FILE, std::string("skin finder: ") + e.what());
         }
