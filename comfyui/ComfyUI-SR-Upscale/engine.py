@@ -348,7 +348,7 @@ class Session:
         library = self._api
         area = library.area_tiles if tiling is None else tiling == "area"
         if area and not library.area_tiles:
-            raise SRUpError("Area tiling needs engine API version 11 or 111 (the original SR Upscale 0.4.1, this "
+            raise SRUpError("Area tiling needs engine API version 11 or 1011 (the original SR Upscale 0.4.1, this "
                             "fork's 0.6.0): set tiling to Auto or Fitted.")
         overlap, tiling = (_OVERLAP_AREA, api.TILING_AREA) if area else (_OVERLAP, api.TILING_FITTED)
         h, w = rgb8.shape[:2]

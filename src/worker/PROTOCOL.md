@@ -69,7 +69,7 @@ integers. A value outside its range or list is `error` code `invalid`; an unknow
 enough" is the client's choice to make, from `welcome.gpu`, by asking for `whole`. `area` is tiles fitted by their area, which differ
 in size, and an `overlap` below 0.10 counts as 0.10 with it; `fitted` is the tiles of application versions up to 0.5.0. A worker from
 before `area` answers it with `error` code `invalid`, and nothing else in the protocol differs, so its number is still 1; `welcome.api`
-is 111 or more from a worker that knows it (9 before).
+is 111 (the image of 0.6.0) or more from a worker that knows it (9 before).
 
 An input part the worker already has is ignored. `get` before the result is there, or with an index that does not exist, is `invalid`.
 `ack` of an unfinished picture forgets it, like `cancel`. `cancel` does not stop a load.

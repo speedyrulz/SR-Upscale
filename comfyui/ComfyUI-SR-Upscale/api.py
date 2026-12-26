@@ -1,4 +1,4 @@
-"""ctypes mirror of include/srup.h (API versions 7 to 9, 11 and 111): only what the nodes use.
+"""ctypes mirror of include/srup.h (API versions 7 to 9, 11 and 1011): only what the nodes use.
 
 srup_device_release is deliberately not bound: it calls cudaDeviceReset, which would destroy PyTorch's CUDA context.
 """
@@ -8,8 +8,8 @@ import threading
 
 # Later versions add fields at the end of structs. Those must be here: the engine's _init functions write the whole struct.
 # An older engine leaves them 0 and does not read them. 9 is this fork's SR Upscale 0.5.0, 11 the original author's 0.4.1,
-# 111 (100 + 11) this fork's build of that with srup_job_import_layer: the same structs.
-API_VERSIONS = 7, 8, 9, 11, 111
+# 1011 (1000 + 11) this fork's build of that with srup_job_import_layer: the same structs.
+API_VERSIONS = 7, 8, 9, 11, 1011
 AREA_VERSION = 11  # from here on tiles fitted by area are the default, with _OVERLAP_AREA (engine.py)
 
 OK, CANCELLED, E_DEVICE_OUT_OF_MEMORY, E_DEVICE_LOST = 0, 1, 14, 16
