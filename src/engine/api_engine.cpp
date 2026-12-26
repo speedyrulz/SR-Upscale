@@ -1078,9 +1078,11 @@ void run_on_devices(srup_engine& e, srup_job* job, const srup_run_options& o, fl
     // Each device's growth gate is held from its check until its first tile is computed (its working memory is
     // allocated by then), so that a colouriser on the same card does not take the memory meanwhile.
     // With the tile pipeline (where its memory is free) a device works on two tiles at a time and asks for the next.
-    std::vector<std::unique_ptr<GrowthGate>> gates(e.slots.size());
-    std::vector<char> pipelined(e.slots.size(), 0);
-    for (size_t k = 0; k < e.slots.size(); ++k) {
+    // A device beyond the number of tiles left gets none: it is not checked, and may be full.
+    const size_t devices = std::min<size_t>(e.slots.size(), std::max(1, g.count() - J.done()));
+    std::vector<std::unique_ptr<GrowthGate>> gates(devices);
+    std::vector<char> pipelined(devices, 0);
+    for (size_t k = 0; k < devices; ++k) {
         EngineSlot& sl = *e.slots[k];
         try {
             select_device(sl.device);
@@ -1171,7 +1173,7 @@ void run_on_devices(srup_engine& e, srup_job* job, const srup_run_options& o, fl
                 rethrow_with_prefix(std::current_exception(), device_label(sl));
             }
         };
-    run_tile_dispatch(static_cast<int>(e.slots.size()), total, h);
+    run_tile_dispatch(static_cast<int>(devices), total, h);
 }
 
 }  // namespace
