@@ -43,6 +43,7 @@ extern "C" srup_status srup_image_load(const wchar_t* path, srup_image** out) {
         img->meta = extract_metadata(bytes.data(), bytes.size());
         try {
             img->img = load_image_srgb_memory(bytes.data(), bytes.size(), file_name_utf8(path));
+            img->meta.converted = img->img.from_profile;
         } catch (const std::bad_alloc&) {
             throw;
         } catch (const std::exception& ex) {

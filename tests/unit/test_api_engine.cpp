@@ -696,6 +696,30 @@ TEST(image_load_converts_a_matrix_profile_as_its_formula_says) {
     CHECK(wrong == 0);
 }
 
+TEST(a_result_of_a_photo_in_adobe_rgb_says_that_it_is_srgb) {
+    // The source has the profile, and EXIF with the colour space 0xFFFF (not sRGB).
+    srup_image* source = nullptr;
+    CHECK(srup_image_load(wpath(data_file("adobe_rgb.png")).c_str(), &source) == SRUP_OK);
+    if (!source) return;
+    const std::wstring p = wpath(scratch_dir() / "from_adobe_rgb.jpg");
+    const std::vector<uint8_t> px(64 * 64 * 3, 128);
+    srup_image_write_options o;
+    srup_image_write_options_init(&o);
+    o.path = p.c_str();
+    o.file_type = SRUP_FILE_TYPE_JPEG;
+    o.width = o.height = 64;
+    o.format = SRUP_FORMAT_RGB8;
+    o.pixels = px.data();
+    o.stride = 64 * 3;
+    o.metadata_source = source;
+    CHECK(srup_image_write(&o) == SRUP_OK);
+    srup_image_destroy(source);
+    const std::vector<uint8_t> file = srup::read_file_bytes(p);
+    const uint8_t tag[10] = {0xA0, 0x01, 0, 3, 0, 0, 0, 1, 0, 1};  // ColorSpace, SHORT, count 1: sRGB
+    CHECK(std::search(file.begin(), file.end(), tag, tag + 10) != file.end());
+    CHECK(DeleteFileW(p.c_str()));
+}
+
 // ---- blends of flat tiles -----------------------------------------------------------------------------------------
 
 #include "job.h"

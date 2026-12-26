@@ -18,6 +18,7 @@ struct RgbImage {
     // what happened to colours that the user should know about (a profile that could not be applied, CMYK without
     // a profile); empty for ordinary files
     std::vector<std::string> notes;
+    bool from_profile = false;  // converted to sRGB with the file's own colour profile
 };
 
 // Failures that the C interface reports with their own codes.

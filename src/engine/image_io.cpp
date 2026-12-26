@@ -526,6 +526,7 @@ RgbImage load_image_srgb_memory(const uint8_t* data, size_t size, const std::str
                                 "of printed colours");
         }
         if (!done) cmyk_plain_to_rgb(px, img);
+        img.from_profile = done;
     } else {
         img = read_rgb24(frame.Get());
         if (has_icc && !srgb) {
@@ -545,11 +546,13 @@ RgbImage load_image_srgb_memory(const uint8_t* data, size_t size, const std::str
                 why = "a " + space_name(space) + " profile does not describe " + (gray ? "gray" : "RGB") + " pixels";
             }
             if (!ok) img.notes.push_back(fallback(why));
+            img.from_profile = ok;
         }
     }
     if (orientation <= 1) return img;  // most files: no copy of the whole image
     RgbImage out = apply_orientation(img, orientation);
     out.notes = std::move(img.notes);
+    out.from_profile = img.from_profile;
     return out;
 }
 

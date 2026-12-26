@@ -230,6 +230,26 @@ TEST(exif_first_ifd_gets_the_result_size)
     CHECK(r.exif[30] == (480 & 0xFF) && r.exif[31] == (480 >> 8));
 }
 
+// Pixels that were converted from Adobe RGB are sRGB; those of a file without a profile are as the tag says.
+TEST(exif_color_space_is_srgb_after_a_conversion)
+{
+    for (bool converted : {false, true})
+    {
+        SourceMetadata m;
+        m.converted = converted;
+        m.exif = ExifWithOneEntry(0x8769, 4, 26);
+        Put16(m.exif, 26, 1);
+        PutEntry(m.exif, 28, 0xA001, 3, 0xFFFF);
+        Put32(m.exif, 40, 0);
+        m.xmp = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:Description exif:ColorSpace=\"65535\"/></x:xmpmeta>";
+        ResultMetadata const r = result_metadata(m, 640, 480);
+        CHECK(r.exif.size() == m.exif.size());
+        if (r.exif.size() != m.exif.size()) return;
+        CHECK((r.exif[36] | r.exif[37] << 8) == (converted ? 1 : 0xFFFF));
+        CHECK(r.xmp.find(converted ? "ColorSpace=\"1\"" : "ColorSpace=\"65535\"") != std::string::npos);
+    }
+}
+
 // An orientation stored as LONG is applied to the pixels, so the copy must say 1, like one stored as SHORT.
 TEST(exif_orientation_stored_as_long_is_applied_and_reset)
 {
