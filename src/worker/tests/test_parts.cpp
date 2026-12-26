@@ -5,10 +5,12 @@
 #include <cstring>
 #include <limits>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include <webp/encode.h>
 
+#include "hash.h"
 #include "test.h"
 #include "wire_parts.h"
 
@@ -171,4 +173,26 @@ TEST(hash_text) {
     CHECK(sha256_hex("abc", 3) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     CHECK(is_sha256_hex(sha256_hex("", 0)) && !is_sha256_hex("") && !is_sha256_hex(std::string(64, 'A')) &&
           !is_sha256_hex(std::string(63, 'a')));
+}
+
+// Byte i is i * 131 % 251, handed over in pieces of 1, 2, 3, ... bytes; the digests are from Python's hashlib.
+TEST(hash_of_lengths_around_the_block_size) {
+    static const std::pair<size_t, const char*> cases[] = {
+        {1, "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"},
+        {55, "11f49e5a3251c91547c7644471ddfa847b9e36a6954aabae2a87dc61be2d5385"},
+        {56, "33cb953b70ac5a397072fc05e14d2b08ab5ed46b6865b11ae77ac1b17f1cddc8"},
+        {63, "355c1534642bdaf0e0e99390b6d787b6d6d0cc15f8e9e3a67c1fcbe448f65592"},
+        {64, "9f58228f097f7a046a6db122f2d085f84825639bcc63daac24249c0b67b070d8"},
+        {65, "e82b5233d4f301688c99e32b40ac033adb94efea7aee69fba504ed55ac7499a9"},
+        {119, "15de28e2d7ddf5d8c342f539a9981781704f02b012a215e392e8104184a2cf83"},
+        {128, "de31d577fbd072c038b6c4eb9c8dd203bda7b963dbd0f1065354f2513b0fcb4e"},
+        {5000, "8d9eeb0f219cd0369a0a96b7c71ed0618016fded828739a130d57211f49964e2"}};
+    for (const auto& [n, digest] : cases) {
+        std::vector<uint8_t> v(n);
+        for (size_t i = 0; i < n; ++i) v[i] = static_cast<uint8_t>(i * 131 % 251);
+        CHECK(sha256_hex(v.data(), n) == digest);
+        srup::Sha256 pieces;
+        for (size_t at = 0, k = 1; at < n; at += k, k = std::min(k + 1, n - at)) pieces.update(v.data() + at, k);
+        CHECK(pieces.hex() == digest);
+    }
 }
