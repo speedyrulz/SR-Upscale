@@ -597,7 +597,10 @@ namespace srup_video
                     ++behind_;
                     if (behind_ >= kBehindMost && (forward_ >= kBehindMost || !atStart_) && info_.startPts != kNoTimestamp &&
                         pts <= info_.startPts + 2 * kBehindMost * FrameDuration())
+                    {
                         startsAgain_ = true;
+                        return Pull::End;
+                    }
                     continue;
                 }
                 behind_ = 0;
