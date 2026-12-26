@@ -201,6 +201,9 @@ namespace srup_video
             info.fieldOrder = FieldOrderOf(cp->field_order);
             info.timeBase = ToRational(st->time_base);
             AVRational rate = ValidQ(st->avg_frame_rate) ? st->avg_frame_rate : st->r_frame_rate;
+            // Raw DV: the average is the clock's rate (60000), not the frames'.
+            if (ValidQ(st->r_frame_rate) && av_cmp_q(rate, av_inv_q(st->time_base)) == 0 && av_cmp_q(rate, st->r_frame_rate) > 0)
+                rate = st->r_frame_rate;
             info.frameRate = ValidQ(rate) ? ToRational(rate) : Rational{};
             info.variableFrameRate = ValidQ(st->avg_frame_rate) && ValidQ(st->r_frame_rate) &&
                                      av_cmp_q(st->avg_frame_rate, st->r_frame_rate) != 0;
