@@ -27,7 +27,7 @@ void fake_set_old_color(int on) { old_color = on; }
 /* the plan of the last grid and of the last job */
 int fake_tiling(int job) { return job ? job_tiling : grid_tiling; }
 double fake_overlap(int job) { return job ? job_overlap : grid_overlap; }
-static int newest(void) { return version >= 11; } /* 11 and 111: the fork's 9 has the structs of 8 */
+static int newest(void) { return version >= 11; } /* 11 and 1011: the fork's 9 has the structs of 8 */
 int fake_seen_grey(void) { return seen_grey; }
 /* what was shown to: 0 the adapter pass, 1 the colour adapter, 2 the small colour model, 3 the colouriser */
 float fake_value(int which) { return seen_values[which]; }

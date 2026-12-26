@@ -10,7 +10,7 @@ real ComfyUI.
 
 - ComfyUI running natively on Windows. WSL and Linux do not work.
 - SR Upscale, installed, with at least one model downloaded in the app. The nodes run with engine API versions 7, 8,
-  9 (this fork's 0.5.0), 11 (the original author's 0.4.1) and 111 (this fork's 0.6.0).
+  9 (this fork's 0.5.0), 11 (the original author's 0.4.1) and 1011 (this fork's 0.6.0).
 - A GeForce RTX 30-series card or newer.
 
 ## Install
@@ -66,7 +66,7 @@ ComfyUI, then pick your picture and your model.
 Download adapters and color models in the app: Settings > Models > Choose adapters and color models. Then restart
 ComfyUI or refresh the page. Tone adapters and the Kandinsky color adapters need the 4B model, not Flash.
 
-## Engine 11 and 111 (the original's 0.4.1, this fork's 0.6.0)
+## Engine 11 and 1011 (the original's 0.4.1, this fork's 0.6.0)
 
 These replaced the earlier color methods with signals. Their normal build does not have DDColor (Colorize (fast)), the
 Kandinsky color adapters or the earlier tone adapters, and the nodes work like this with it:
@@ -82,7 +82,7 @@ A build of the engine with the earlier color methods (the app's `old-color` buil
 ## Tiling
 
 `tiling` on SR Upscale is **Auto**, the app's default tiles: fitted by area with engine 11 and later, fitted
-tiles before that. **Area** needs engine 11 or 111. **Fitted** cuts the picture as earlier versions did (the original's
+tiles before that. **Area** needs engine 11 or 1011. **Fitted** cuts the picture as earlier versions did (the original's
 0.4.0, this fork's 0.5.0); pick it to get an earlier result of a workflow again.
 
 ## Videos
@@ -124,6 +124,6 @@ workflow runs out of memory, turn it off.
 - The app's parameter record in saved files, so the app cannot restore settings from them.
 - One pass for the whole picture: with a Flash model the app can do that instead of tiles, so its result can differ.
 - Tile overlap (the app's default for the tiling is used), the 1024 grid and the INT8 variants.
-- The color signals and styles, and Skin tones (engine 11 and 111).
+- The color signals and styles, and Skin tones (engine 11 and 1011).
 - Saving black-and-white pictures as greyscale files, and copying the source file's EXIF data.
 - The app's output folders and file name suffixes. Use `filename_prefix`.

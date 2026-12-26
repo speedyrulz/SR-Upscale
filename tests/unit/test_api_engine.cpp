@@ -246,8 +246,8 @@ TEST(grid_with_too_many_tiles_is_rejected_quickly) {
 
 // ---- the version, and tiles fitted by their area (SRUP_TILING_AREA) -------------------------------------------------
 
-TEST(the_api_version_is_upstreams_and_100) {
-    static_assert(SRUP_API_VERSION == 100 + SRUP_UPSTREAM_API_VERSION && SRUP_UPSTREAM_API_VERSION == 11);
+TEST(the_api_version_is_upstreams_and_1000) {
+    static_assert(SRUP_API_VERSION == 1000 + SRUP_UPSTREAM_API_VERSION && SRUP_UPSTREAM_API_VERSION == 11);
     CHECK(srup_api_version() == SRUP_API_VERSION);
 }
 

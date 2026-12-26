@@ -43,12 +43,12 @@ extern "C" {
                                  an overlap of 0.10: a caller that needs an older plan names it, and the overlap with it;
                                  LoRA adapters that paint (srup_adapter_info.variant, .pass_input);
                               11: skin tones (srup_skin_model_load, srup_skin_find, srup_skin_measure, srup_skin_apply) */
-/* The number this engine reports: 100 + upstream's, for upstream's interface plus srup_job_import_layer (a model layer
-   computed on another machine). So 111 is upstream's 11, and no build of upstream's is ever taken for this one. (9 of
-   this fork, up to its version 0.5.0, was upstream's 8 and the import.) */
+/* The number this engine reports: 1000 + upstream's, for upstream's interface plus srup_job_import_layer (a model layer
+   computed on another machine). So 1011 is upstream's 11. Upstream keeps 1000 to 1999 free for this fork, so no build of
+   upstream's is ever taken for this one. (9 of this fork, up to its version 0.5.0, was upstream's 8 and the import.) */
 enum { SRUP_UPSTREAM_API_VERSION = SRUP_API_VERSION };
 #undef SRUP_API_VERSION
-#define SRUP_API_VERSION 111 /* a plain number, for #if; a unit test compares it with the one above */
+#define SRUP_API_VERSION 1011 /* a plain number, for #if; a unit test compares it with the one above */
 
 /* Most devices one engine can use (srup_engine_options.devices). */
 #define SRUP_MAX_DEVICES 8
@@ -546,7 +546,7 @@ SRUP_API void srup_run_options_init(srup_run_options* o);
    different devices can differ slightly in their pixels (other kernels per GPU architecture). */
 SRUP_API srup_status srup_engine_run(srup_engine* e, srup_job* job, const srup_run_options* o, srup_cancel* cancel);
 
-/* ---- a model layer from another machine (not in upstream's interface: SRUP_API_VERSION above 100) ------------------- */
+/* ---- a model layer from another machine (not in upstream's interface: SRUP_API_VERSION above 1000) ------------------- */
 
 /* The model that computed an imported layer: what srup_job_record writes. Texts are UTF-8 and copied. */
 typedef struct srup_layer_source {

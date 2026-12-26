@@ -198,7 +198,7 @@ class SessionTest(unittest.TestCase):
                     self.run_upscale(tiling="area")
                     self.assertEqual(self.plan(), [(api.TILING_AREA, 0.10)] * 2)
                 else:
-                    with self.assertRaisesRegex(api.SRUpError, "needs engine API version 11 or 111"):
+                    with self.assertRaisesRegex(api.SRUpError, "needs engine API version 11 or 1011"):
                         self.run_upscale(tiling="area")
                 signals = [e.id for e in catalog.list_colors(self.app) if e.signal]
                 self.assertEqual(signals, ["signal-tones-2"] if area else [])
