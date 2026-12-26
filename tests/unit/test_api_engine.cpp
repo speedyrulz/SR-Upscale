@@ -556,7 +556,7 @@ TEST(device_info_has_a_uuid_field_and_rejects_a_bad_index) {
 
 namespace {
 
-srup_status write_grey_result(const std::wstring& path, srup_file_type type) {
+srup_status write_grey_result(const std::wstring& path, srup_file_type type, uint32_t flags = 0) {
     const std::vector<uint8_t> px(8 * 8 * 3, 128);
     srup_image_write_options o;
     srup_image_write_options_init(&o);
@@ -566,6 +566,7 @@ srup_status write_grey_result(const std::wstring& path, srup_file_type type) {
     o.format = SRUP_FORMAT_RGB8;
     o.pixels = px.data();
     o.stride = 8 * 3;
+    o.flags = flags;
     return srup_image_write(&o);
 }
 
@@ -583,6 +584,37 @@ TEST(image_write_takes_names_and_paths_close_to_the_windows_limits) {
             CHECK(st == SRUP_OK);
             CHECK(DeleteFileW(p.c_str()));
         }
+}
+
+// ---- a file that cannot be saved or loaded: the message says why --------------------------------------------------
+
+#include "image_write.h"
+
+namespace {
+
+bool message_has(const char* text) {
+    const std::string m = srup_last_error_message();
+    std::printf("  %s\n", m.c_str());
+    return m.find(text) != std::string::npos;
+}
+
+// Opened as another program might hold it: nothing else can read or replace it.
+HANDLE hold(const std::wstring& path) { return CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); }
+
+}  // namespace
+
+TEST(a_failed_save_names_the_file_and_the_reason) {
+    const std::wstring p = wpath(scratch_dir() / "held.img");
+    for (srup_file_type type : {SRUP_FILE_TYPE_PNG, SRUP_FILE_TYPE_JPEG, SRUP_FILE_TYPE_WEBP}) {
+        CHECK(write_grey_result(p, type) == SRUP_OK);
+        const HANDLE held = hold(p);
+        CHECK(held != INVALID_HANDLE_VALUE);
+        CHECK(write_grey_result(p, type, SRUP_WRITE_OVERWRITE) == SRUP_E_IO);
+        CHECK(message_has("held.img: "));
+        CloseHandle(held);
+        CHECK(DeleteFileW(p.c_str()));
+    }
+    CHECK(srup::why_failed(ERROR_DISK_FULL) == ": the disk is full");
 }
 
 TEST(safetensors_closes_a_file_with_a_malformed_entry) {
