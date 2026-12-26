@@ -213,6 +213,23 @@ TEST(exif_sub_ifd_gets_the_result_size)
     CHECK(r.exif[66] == (480 & 0xFF) && r.exif[67] == (480 >> 8));
 }
 
+// Some phones write the size in the first IFD too.
+TEST(exif_first_ifd_gets_the_result_size)
+{
+    SourceMetadata m;
+    m.exif = {'I', 'I', 42, 0};
+    Put32(m.exif, 4, 8);
+    Put16(m.exif, 8, 2);
+    PutEntry(m.exif, 10, 0x0100, 4, 4000);
+    PutEntry(m.exif, 22, 0x0101, 3, 3000);
+    Put32(m.exif, 34, 0);
+    ResultMetadata const r = result_metadata(m, 640, 480);
+    CHECK(r.exif.size() == m.exif.size());
+    if (r.exif.size() != m.exif.size()) return;
+    CHECK(r.exif[18] == (640 & 0xFF) && r.exif[19] == (640 >> 8));
+    CHECK(r.exif[30] == (480 & 0xFF) && r.exif[31] == (480 >> 8));
+}
+
 // An orientation stored as LONG is applied to the pixels, so the copy must say 1, like one stored as SHORT.
 TEST(exif_orientation_stored_as_long_is_applied_and_reset)
 {
