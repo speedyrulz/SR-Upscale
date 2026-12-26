@@ -168,7 +168,8 @@ namespace vast_fake
             if (path.starts_with("/api/v0/asks/"))
             {
                 auto const ask = asks.find(std::stoll(path.substr(13)));
-                if (ask == asks.end() || ask->second.taken) return Answer(404, R"({"success":false,"error":"no_such_ask","msg":"gone"})");
+                if (ask == asks.end() || ask->second.taken)
+                    return Answer(404, R"({"success":false,"error":"invalid_args","msg":"error 404/3603: no_such_ask Instance type by id 10 is not available."})");
                 if (Ours() > 0) ++second;
                 srup::Json const j = srup::Json::parse(body);
                 Machine m{j["label"].str(), false, ask->second.machine, ask->second.price, clock.ms + showDelay, clock.ms + runDelay};

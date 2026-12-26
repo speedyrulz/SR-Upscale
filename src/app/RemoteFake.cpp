@@ -859,7 +859,8 @@ namespace srup_app
             if (m_script.unclear && !std::exchange(m_lost, true)) return {VastReply::State::Unknown, 0, {}, "TEST: the reply is lost"};
             if (m_script.taken && !m_firstTaken) m_firstTaken = offer;
             auto const c = std::find_if(std::begin(kCards), std::end(kCards), [&](Card const& x) { return x.offer == offer; });
-            if (c == std::end(kCards) || !Free(*c)) return Answer(404, No("no_such_ask"));
+            if (c == std::end(kCards) || !Free(*c))
+                return Answer(404, Object({{"success", false}, {"error", "invalid_args"}, {"msg", "error 404/3603: no_such_ask TEST: the offer is taken"}}));
             std::optional<Json> const asked = Json::parse(body);
             Machine m;
             m.label = asked ? TextOf(*asked, "label") : std::string();

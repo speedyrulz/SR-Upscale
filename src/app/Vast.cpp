@@ -1084,8 +1084,9 @@ namespace srup_app
             {
                 m_journal.Close(asked.Label());
                 if (cancel) return Failed(Kind::Cancelled);
-                std::string code;
-                if (error.kind == Kind::NotFound && Get(*json, "error", code) && code == "no_such_ask")
+                // Taken by somebody else: the word stands in "error" (410) or only in "msg" (404).
+                auto const gone = [&](char const* key) { std::string t; return Get(*json, key, t) && t.find("no_such_ask") != std::string::npos; };
+                if (words && (gone("error") || gone("msg")))
                 {
                     last = Failed(Kind::Taken, error.text, error.status);
                     continue;

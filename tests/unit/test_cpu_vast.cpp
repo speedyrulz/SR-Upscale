@@ -456,7 +456,26 @@ TEST(vast_start_takes_the_next_offer_three_times)
     Bench c;
     for (auto& a : c.vast.asks) a.second.taken = true;
     s = c.Go();
-    CHECK(s.error.kind == Kind::Taken && s.error.text == "gone" && !s.rental && c.vast.Count("PUT") == 3 && c.journal.entries.empty());
+    CHECK(s.error.kind == Kind::Taken && s.error.text.find("not available") != std::string::npos && !s.rental && c.vast.Count("PUT") == 3 && c.journal.entries.empty());
+
+    // The other answer that vast.ai documents for it.
+    struct Late : FakeVast
+    {
+        using FakeVast::FakeVast;
+        VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& c) override
+        {
+            VastReply r = FakeVast::Call(method, path, body, c);
+            if (r.status == 404) r = Answer(410, R"({"success":false,"error":"no_such_ask","msg":"error 410/3907: no_such_ask Instance type 10 is no longer available."})");
+            return r;
+        }
+    };
+    Bench d;
+    Late v(d.clock);
+    v.asks = d.vast.asks;
+    v.asks[10].taken = true;
+    VastClient client(v, d.clock, d.journal);
+    s = client.Start(d.start, d.cancel);
+    CHECK(!s.error && s.offer.id == 11 && v.Count("PUT") == 2);
 }
 
 TEST(vast_start_reads_the_ignored_list_before_every_request)
