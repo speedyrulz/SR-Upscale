@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <charconv>
 #include <functional>
+#include <future>
 #include <map>
 #include <set>
 
@@ -1330,13 +1331,10 @@ struct UpscaleResult {
     srup_engine_memory mem{};
 };
 
-// The tiles of one prepared picture, then the blend, the parameter record and the file `out`. With --colorize,
+// The tiles of one prepared picture; finish_picture makes the file of them. With --colorize,
 // `chroma` holds the colour predicted before the engine loaded, or `colorize_now` predicts it after the run.
-// `tone`: the adapter the picture was healed with (heal_prepared), for the record; `restore`: the fields that are laid on the
-// result. Empty without --tone, --restore.
-UpscaleResult upscale_picture(const Opts& o, srup_engine* eng, bool auto_tiling, Prepared& p, const std::string& in,
-                              const std::string& out, const OutputType& out_type, SourceChroma& chroma, const PhotoAdapter& tone,
-                              const PhotoAdapter& restore, const std::function<void()>& colorize_now) {
+UpscaleResult upscale_picture(const Opts& o, srup_engine* eng, bool auto_tiling, Prepared& p, SourceChroma& chroma,
+                              const std::function<void()>& colorize_now) {
     UpscaleResult r;
     srup_image* img = p.img.get();
     {  // fitted tiles: the engine may take the whole picture at once instead (Flash, by the card's total memory)
@@ -1392,13 +1390,23 @@ UpscaleResult upscale_picture(const Opts& o, srup_engine* eng, bool auto_tiling,
     }
     r.mem.size = sizeof r.mem;
     api_check(srup_engine_get_memory(eng, &r.mem), "memory");
+    return r;
+}
 
+// What comes after the tiles of upscale_picture: the blend, the parameter record and the file `out`.
+// `tone`: the adapter the picture was healed with (heal_prepared), for the record; `restore`: the fields that are laid on the
+// result. Empty without --tone, --restore.
+void finish_picture(const Opts& o, srup_engine* eng, Prepared& p, UpscaleResult& r, const std::string& in, const std::string& out,
+                    const OutputType& out_type, SourceChroma& chroma, const PhotoAdapter& tone, const PhotoAdapter& restore,
+                    srup_cancel* cancel) {
+    srup_image* img = p.img.get();
+    srup_job* job = p.job.get();
     srup_grid g{};
     g.size = sizeof g;
     api_check(srup_job_get_grid(job, &g), "grid");
     const int H = g.output_height, W = g.output_width;
     r.W = W, r.H = H;
-    sw = Stopwatch();
+    Stopwatch sw;
     RgbImage res;
     res.width = W;
     res.height = H;
@@ -1413,7 +1421,7 @@ UpscaleResult upscale_picture(const Opts& o, srup_engine* eng, bool auto_tiling,
         bo.format = SRUP_FORMAT_RGB_F32;
         bo.pixels = fres.data();
         bo.stride = static_cast<size_t>(W) * 12;
-        api_check(srup_job_blend(job, &bo, g_ctrl_c), "blend");
+        api_check(srup_job_blend(job, &bo, cancel), "blend");
         if (chroma.adapter && !chroma.painted) predict_adapter_chroma(chroma, eng, o.get("colorize"), adapter_vae_option(o), g.tiling, fres, W, H);
         if (restore.given()) {
             Stopwatch sa;
@@ -1441,7 +1449,7 @@ UpscaleResult upscale_picture(const Opts& o, srup_engine* eng, bool auto_tiling,
         bo.format = SRUP_FORMAT_RGB8;
         bo.pixels = res.rgb.data();
         bo.stride = static_cast<size_t>(W) * 3;
-        api_check(srup_job_blend(job, &bo, g_ctrl_c), "blend");
+        api_check(srup_job_blend(job, &bo, cancel), "blend");
     }
     r.t_blend = sw.seconds();
     sw = Stopwatch();
@@ -1522,7 +1530,6 @@ UpscaleResult upscale_picture(const Opts& o, srup_engine* eng, bool auto_tiling,
         w.write(upath(o.get("out-tensor")));
     }
     r.t_save = sw.seconds();
-    return r;
 }
 
 // The single-picture report: sizes, the time of each step, per tile, and GPU memory.
@@ -1826,42 +1833,64 @@ int cmd_upscale_batch(const Opts& o) {
     SourceChroma none;
     const PhotoAdapter no_adapter;
     const std::function<void()> no_colorize;
-    for (size_t i = 0; i < todo.size() && !stopped; ++i) {
+    // Each result is blended and written on another thread while the tiles of the next picture are computed, one at a time.
+    // That thread alone counts and reports; `stopped` and the counts are read here only after `saved`.
+    std::future<void> saving;
+    const auto saved = [&] {
+        if (saving.valid()) saving.get();
+        return !stopped;
+    };
+    for (size_t i = 0; i < todo.size(); ++i) {
         const BatchItem& it = *todo[i];
         const std::string in = utf8_from_wide(it.in.wstring()), out = utf8_from_wide(it.out.wstring());
         const std::string name = utf8_from_wide(it.in.filename().wstring());
         char head[48];
         std::snprintf(head, sizeof head, "[%zu/%zu] ", i + 1, todo.size());
         Stopwatch sw;
-        bool computing = false;
+        const auto p = std::make_shared<Prepared>();
+        const auto r = std::make_shared<UpscaleResult>();
+        std::exception_ptr error;
         try {
             std::error_code ec;
             fs::create_directories(it.out.parent_path(), ec);
             probe_output(it.out);
-            Prepared p = prepare_picture(in, s.js, out_type, name + ": ");
-            computing = true;
-            const UpscaleResult r = upscale_picture(o, le.eng.get(), s.auto_tiling, p, in, out, out_type, none, no_adapter, no_adapter, no_colorize);
-            ++done;
-            unsaved = 0;
-            tiles += r.tt.tiles;
-            tile_s += r.t_tiles;
-            std::printf("%s%s -> %s: %dx%d -> %dx%d, %s, %.1f s\n", head, name.c_str(), out.c_str(), p.W0, p.H0, r.W,
-                        r.H, r.whole ? "whole picture" : count_text(r.tt.tiles, "tile", "tiles").c_str(), sw.seconds());
-        } catch (const ApiFailure& e) {
-            stopped = e.status == SRUP_CANCELLED || e.status == SRUP_E_DEVICE_LOST;
-            if (!stopped) ++failed;
-            std::fprintf(stderr, "%s%s: %s: %s\n", head, name.c_str(), stopped ? "stopped" : "failed", e.what());
-            if (computing && e.status == SRUP_E_IO && ++unsaved == 2) {
-                stopped = true;
-                std::fprintf(stderr, "two results in a row could not be saved in %s: is the disk full? Run the same command again to go on\n",
-                             o.get("out-dir").c_str());
-            }
-        } catch (const std::exception& e) {
-            ++failed;
-            std::fprintf(stderr, "%s%s: failed: %s\n", head, name.c_str(), e.what());
+            *p = prepare_picture(in, s.js, out_type, name + ": ");
+            *r = upscale_picture(o, le.eng.get(), s.auto_tiling, *p, none, no_colorize);
+        } catch (...) {
+            error = std::current_exception();
         }
-        std::fflush(stdout);
+        if (!saved()) break;
+        saving = std::async(std::launch::async, [&, in, out, name, head, sw, p, r, error] {
+            try {
+                if (error) std::rethrow_exception(error);
+                // without the token of Ctrl+C: what is computed is saved
+                finish_picture(o, le.eng.get(), *p, *r, in, out, out_type, none, no_adapter, no_adapter, nullptr);
+                ++done;
+                unsaved = 0;
+                tiles += r->tt.tiles;
+                tile_s += r->t_tiles;
+                std::printf("%s%s -> %s: %dx%d -> %dx%d, %s, %.1f s\n", head, name.c_str(), out.c_str(), p->W0, p->H0, r->W,
+                            r->H, r->whole ? "whole picture" : count_text(r->tt.tiles, "tile", "tiles").c_str(), sw.seconds());
+            } catch (const ApiFailure& e) {
+                stopped = e.status == SRUP_CANCELLED || e.status == SRUP_E_DEVICE_LOST;
+                if (!stopped) ++failed;
+                std::fprintf(stderr, "%s%s: %s: %s\n", head, name.c_str(), stopped ? "stopped" : "failed", e.what());
+                if (!error && e.status == SRUP_E_IO && ++unsaved == 2) {
+                    stopped = true;
+                    std::fprintf(stderr, "two results in a row could not be saved in %s: is the disk full? Run the same command again to go on\n",
+                                 o.get("out-dir").c_str());
+                }
+            } catch (const std::exception& e) {
+                ++failed;
+                std::fprintf(stderr, "%s%s: failed: %s\n", head, name.c_str(), e.what());
+            }
+            std::fflush(stdout);
+        });
+        // a failure, which may end the batch, and a large result, of which two would need too much memory: not side by side
+        const bool large = p->job && static_cast<int64_t>(p->W0) * p->H0 * s.js.scale * s.js.scale > (int64_t{100} << 20);
+        if ((error || large) && !saved()) break;
     }
+    saved();
     const int not_done = static_cast<int>(todo.size()) - done - failed;
     std::printf("%s: %d upscaled, %d already there, %d failed", stopped ? "stopped" : "done", done, already, failed);
     if (not_done) std::printf(", %d not done", not_done);
@@ -1989,8 +2018,8 @@ int cmd_upscale(const std::vector<std::string>& args) {
         if (o.has("colorize") && !chroma.adapter) healed = image_of(f, p.W0, p.H0);
         if (colorize_source) colorize_now();
     }
-    const UpscaleResult r = upscale_picture(o, le.eng.get(), s.auto_tiling, p, o.positional[0], o.positional[1], out_type, chroma, tone,
-                                            restore, colorize_now);
+    UpscaleResult r = upscale_picture(o, le.eng.get(), s.auto_tiling, p, chroma, colorize_now);
+    finish_picture(o, le.eng.get(), p, r, o.positional[0], o.positional[1], out_type, chroma, tone, restore, g_ctrl_c);
     print_upscale_report(o, s, p, le, r, chroma, sw_all.seconds());
     return 0;
 }
