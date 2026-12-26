@@ -255,16 +255,17 @@ TEST(fake_run)
     CHECK(o.run.Shutdown());
 }
 
-// The tiles of 0.4.1, counted by the engine's own plan. Less than 0.10 of overlap counts as that.
+// The tiles of 0.4.1, counted by the engine's own plan. Less than 0.10 of overlap counts as that. Narrow pictures: with
+// large ones a slow build is silent for so long that the connection counts as dead.
 TEST(fake_tiles_by_area)
 {
-    Owner o({}, 400, 80);
-    CHECK(o.Start({{40, 30, 2, 0, 4, true, "area", 0.1}, {1000, 700, 2, 8, 4, true, "area", 0.1}, {1000, 700, 2, 8, 4, true, "area", 0.05},
-                   {1000, 700, 2, 8, 4, true, "fitted", 0.25}}, o.Offers()));
+    Owner o({}, 4000, 80);
+    CHECK(o.Start({{40, 30, 2, 0, 4, false, "area", 0.1}, {1600, 16, 2, 8, 4, false, "area", 0.1}, {1600, 16, 2, 8, 4, false, "area", 0.05},
+                   {1600, 16, 2, 8, 4, false, "fitted", 0.25}}, o.Offers()));
     CHECK(o.Finish() && o.Count(Kind::Done) == 4 && o.Clean() && o.fake.Rented() == 1);
     int64_t planned = 0;
-    for (srup::AreaStrip const& s : srup::plan_area(2000, 1400, 0.1).strips) planned += s.count;
-    CHECK(o.tiles[1] == 1 && planned > 1 && o.tiles[2] == planned && o.tiles[3] == planned && o.tiles[4] == 4);
+    for (srup::AreaStrip const& s : srup::plan_area(3200, 32, 0.1).strips) planned += s.count;
+    CHECK(o.tiles[1] == 1 && planned > 1 && planned != 4 && o.tiles[2] == planned && o.tiles[3] == planned && o.tiles[4] == 4);
 }
 
 TEST(fake_models)
