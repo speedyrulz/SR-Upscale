@@ -235,6 +235,12 @@ namespace srup_app
         m_haveResult = true;
     }
 
+    bool VideoPlayer::Superseded() const
+    {
+        std::lock_guard lock(m_mutex);
+        return m_stop || std::any_of(m_cmds.begin(), m_cmds.end(), [](Cmd const& c) { return c.kind == CmdKind::Seek; });
+    }
+
     void VideoPlayer::Execute(Cmd const& cmd)
     {
         VideoFrame b;
@@ -272,7 +278,16 @@ namespace srup_app
         else
         {
             int64_t target = shown;
-            for (int i = 0; i < -cmd.step; ++i)
+            int back = -cmd.step;
+            double const unit = m_info.timeBase.Seconds(1);
+            // Several at once (the key held down): each step decodes from the keyframe before it, so with frames of even
+            // length one seek goes all the way, to the middle of the frame that many back.
+            if (back > 1 && !m_info.variableFrameRate && unit > 0)
+            {
+                target = std::max(m_info.startPts + 1, shown - int64_t(std::llround((back - 0.5) * FrameSeconds() / unit)) + 1);
+                back = 1;
+            }
+            for (int i = 0; i < back && !Superseded(); ++i)
             {
                 VideoFrame p;
                 if (m_before->Seek(target - 1, p) != ReadResult::Ok) break;

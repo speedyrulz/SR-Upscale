@@ -1,0 +1,148 @@
+// Tests of the viewer's video player without the drawing (src/app/VideoPlayer.cpp), on sources that hold no pictures.
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <new>
+#include <thread>
+#include <vector>
+
+#include "VideoPlayer.h"
+#include "test.h"
+
+using namespace srup_app;
+
+namespace {
+
+// The frames of a video by their timestamps, and what was asked of it.
+struct ListSource final : FrameSource
+{
+    FrameSourceInfo info;
+    std::vector<int64_t> pts;
+    std::atomic<int64_t> readable{INT64_MAX};
+    std::atomic<int> seeks{0}, nexts{0};
+    std::atomic<bool> hold{false};     // the reads wait
+    std::atomic<bool> noMemory{false}; // the reads fail as a frame buffer that cannot be allocated does
+    int64_t limit = INT64_MAX;         // as sv::Reader: up to here when it was opened, further from the next call on
+    bool atLimit = false;
+    size_t next = 0;
+
+    FrameSourceInfo const& Info() const override { return info; }
+    int64_t ReadableUntil() const override { return readable; }
+    ReadResult Next(VideoFrame& out) override
+    {
+        ++nexts;
+        return Read(out);
+    }
+    ReadResult Seek(int64_t at, VideoFrame& out) override
+    {
+        ++seeks;
+        for (next = 0; next + 1 < pts.size() && pts[next + 1] <= at;) ++next;
+        return Read(out);
+    }
+    ReadResult Read(VideoFrame& out)
+    {
+        while (hold) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (noMemory) throw std::bad_alloc();
+        if (next >= pts.size()) return ReadResult::EndOfStream;
+        if (atLimit) limit = readable;
+        atLimit = pts[next] > limit;
+        if (atLimit) return ReadResult::NotYet;
+        out.pts = pts[next++];
+        out.image = std::make_shared<HostImage>();
+        return ReadResult::Ok;
+    }
+};
+
+// `frames` frames at 25 per second.
+std::shared_ptr<ListSource> Steady(int64_t frames, int32_t width = 640, int32_t height = 360)
+{
+    auto s = std::make_shared<ListSource>();
+    for (int64_t i = 0; i < frames; ++i) s->pts.push_back(i);
+    s->info.width = width;
+    s->info.height = height;
+    s->info.frameRate = 25;
+    s->info.durationPts = s->info.frameCount = frames;
+    return s;
+}
+
+template <class F> bool Within10s(F const& done)
+{
+    for (auto const end = std::chrono::steady_clock::now() + std::chrono::seconds(10); !done();)
+    {
+        if (std::chrono::steady_clock::now() > end) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// Until what was asked for is shown.
+void Settle(VideoPlayer& p)
+{
+    CHECK(Within10s([&] {
+        p.Tick(0);
+        return !p.Busy() && !p.Current().before.Empty();
+    }));
+}
+
+// Plays from the frame shown, the clock going on by a frame with each one: the number of frames shown.
+int PlayOn(VideoPlayer& p, std::function<void(VideoPlayer::Pair const&)> const& shown = {})
+{
+    if (!p.Play(0)) return 0;
+    int n = 0;
+    CHECK(Within10s([&] {
+        uint64_t const was = p.Serial();
+        p.Tick((n + 1) * 0.04 + 0.001);
+        if (p.Serial() != was)
+        {
+            ++n;
+            if (shown) shown(p.Current());
+        }
+        return !p.Playing();
+    }));
+    return n;
+}
+
+}  // namespace
+
+// Left held down: the repeats that come while the picture for the first is still being decoded are one jump.
+TEST(player_steps_back_held_down_are_one_seek)
+{
+    auto video = Steady(100);
+    VideoPlayer p(video, nullptr);
+    p.Seek(2);
+    Settle(p);
+    int const before = video->seeks;
+    video->hold = true;
+    p.Step(-1);
+    CHECK(Within10s([&] { return video->seeks > before; }));
+    for (int i = 0; i < 29; ++i) p.Step(-1);
+    video->hold = false;
+    Settle(p);
+    CHECK(p.Current().before.pts == 20);
+    CHECK(video->seeks == before + 2);
+    // More steps than there are frames: the first one.
+    for (int i = 0; i < 40; ++i) p.Step(-1);
+    Settle(p);
+    CHECK(p.Current().before.pts == 0);
+}
+
+// Frames of uneven length are stepped back one at a time, until something else is asked for.
+TEST(player_steps_back_end_when_the_user_goes_elsewhere)
+{
+    auto video = Steady(100);
+    video->info.variableFrameRate = true;
+    VideoPlayer p(video, nullptr);
+    p.Seek(2);
+    Settle(p);
+    int const before = video->seeks;
+    video->hold = true;
+    p.Step(-1);
+    CHECK(Within10s([&] { return video->seeks > before; }));
+    for (int i = 0; i < 29; ++i) p.Step(-1);
+    p.Seek(3);
+    video->hold = false;
+    Settle(p);
+    CHECK(p.Current().before.pts == 75);
+    CHECK(video->seeks == before + 2);
+}

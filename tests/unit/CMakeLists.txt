@@ -49,6 +49,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/Gpus.cpp
     ${SRUP_ROOT}/src/app/Restore.cpp
     ${SRUP_ROOT}/src/app/Progress.cpp
+    ${SRUP_ROOT}/src/app/VideoPlayer.cpp
     ${SRUP_ROOT}/src/app/SendTo.cpp
     ${SRUP_ROOT}/src/app/Queue.cpp
     ${SRUP_ROOT}/src/app/ResultNames.cpp

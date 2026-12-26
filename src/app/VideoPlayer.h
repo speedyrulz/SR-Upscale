@@ -80,6 +80,7 @@ namespace srup_app
 
         void WorkerMain();
         void Execute(Cmd const& cmd);
+        bool Superseded() const; // the player closes, or a seek waits: the command in hand no longer matters
         // Reads the after frame of `before` (after source, worker thread).
         VideoFrame PairAfter(VideoFrame const& before);
         bool Matches(VideoFrame const& before, VideoFrame const& after) const;
