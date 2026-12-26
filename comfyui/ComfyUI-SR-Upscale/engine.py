@@ -19,6 +19,7 @@ from .api import Cancelled, SRUpError, FP
 _OVERLAP = 0.25  # fitted tiles
 _OVERLAP_AREA = 0.10  # tiles fitted by area (engine 11 and later)
 _BW_RESIDUE_MAX = 2.0  # src/app/Grey.h: at or below, black-and-white
+_BW_BAND_MAX = 2.75  # and for a signal by the first measure too: else a faded colour photo
 _COLORIZE_ALL, _COLORIZE_NONE = 2.0, 2.6  # src/app/Colorize.h
 _MONOCHROME_RESIDUAL = 1.0  # src/app/ColorRestore.h
 
@@ -398,7 +399,9 @@ class Session:
         # The colour models get it healed in full, whatever the sliders say (Engine.cpp HealInFull).
         photo, full = rgb8, None
         if toned:
-            grey = ops.bw_residue(rgb8) <= _BW_RESIDUE_MAX
+            left, band = ops.bw_measure(rgb8)
+            signal = _adapter_info(library, tones.adapter).form == api.FORM_SIGNAL
+            grey = left <= _BW_RESIDUE_MAX and not (signal and band > _BW_BAND_MAX)
             photo, full = self._heal(cancel, rgb8, tones, grey, bool(kind))
             tick()
 

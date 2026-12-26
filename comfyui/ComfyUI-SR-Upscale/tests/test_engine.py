@@ -310,6 +310,21 @@ class SessionTest(unittest.TestCase):
         self.run_upscale(tones=self.tones())
         self.assertEqual(self.fake.fake_seen_grey(), 1)
 
+    def test_a_signal_sees_a_faded_print_in_its_colours(self):
+        # One hue left, in different strengths: black-and-white by the residue, not by the first measure alone.
+        self.rgb[...] = 120
+        self.rgb[:, ::2] = 136, 114, 118
+        residue, band = ops.bw_measure(self.rgb)
+        self.assertLess(residue, 2.0)
+        self.assertGreater(band, 2.75)
+        signal = str(self.app / "res" / "signals" / "signal-tones-2.safetensors")
+        for adapter, grey in ((self.tones().adapter, 1), (signal, 0)):
+            self.run_upscale(tones=engine.Tones(adapter, 1.0, 0.0))
+            self.assertEqual(self.fake.fake_seen_grey(), grey)
+        self.rgb[...] = 90
+        self.run_upscale(tones=engine.Tones(signal, 1.0, 0.0))
+        self.assertEqual(self.fake.fake_seen_grey(), 1)
+
     def test_restore_fast(self):
         kind = "restore-fast"
         self.assertAlmostEqual(self.added(self.run_upscale(colors=self.colors_of(kind)), 1), 0.1, 5)

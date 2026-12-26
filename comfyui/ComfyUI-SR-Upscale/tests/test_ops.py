@@ -132,10 +132,10 @@ class AgainstCpp(unittest.TestCase):
             grey = np.repeat(noise[:, :, :1], 3, axis=2)
             sepia = np.clip(grey * np.array([1.0, 0.86, 0.66]) + rng.normal(0, 2, grey.shape), 0, 255).astype(np.uint8)
             for rgb in (noise, grey, sepia):
-                got = ops.bw_residue(rgb)
-                want = float(self.run_ref("bw", w, h, self.file("image", rgb)))
-                note("bw_residue", abs(got - want))
-                self.assertAlmostEqual(got, want, delta=1e-12)
+                self.assertEqual(ops.bw_residue(rgb), ops.bw_measure(rgb)[0])
+                for got, want in zip(ops.bw_measure(rgb), self.run_ref("bw", w, h, self.file("image", rgb)).split()):
+                    note("bw_measure", abs(got - float(want)))
+                    self.assertAlmostEqual(got, float(want), delta=1e-12)
 
     def check_resize(self, rgb, mode, width, height, fit, condition):
         h, w = rgb.shape[:2]
