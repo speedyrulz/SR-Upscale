@@ -56,6 +56,9 @@ namespace winrt::SRUpscale::implementation
     DroppedResult ReadDroppedResult(std::wstring const& path); // any thread
     bool HasResultRecord(std::wstring const& path);           // any thread
 
+    // From a worker thread: `f` on the window's, for what the window waits for. As long as there is no memory for that it tries again.
+    void TellWindow(Microsoft::UI::Dispatching::DispatcherQueue const& window, Microsoft::UI::Dispatching::DispatcherQueueHandler const& f) noexcept;
+
     // The options of a picture upscaled on a rented GPU in place of the user's, while its result is saved or reported: saving
     // reads the settings. Everything between the two ends runs through on the UI thread: it must not wait, nor open a window.
     // `test`: with the stand-in for vast.ai; a made-up result gets a name of its own and never lands in a tree copy.
@@ -63,12 +66,12 @@ namespace winrt::SRUpscale::implementation
     {
     public:
         WithOptions(srup_app::Settings& settings, srup_app::UpscaleOptions const& options, bool test)
-            : m_settings(settings), m_options(settings.options), m_suffix(settings.suffix), m_location(settings.outputLocation)
+            : m_settings(settings), m_options(options), m_suffix(test ? settings.suffix + L"_TEST" : settings.suffix), m_location(settings.outputLocation)
         {
-            settings.options = options;
-            if (!test) return;
-            settings.suffix += L"_TEST";
-            if (settings.outputLocation == srup_app::OutputLocation::TreeCopy) settings.outputLocation = srup_app::OutputLocation::BesideImage;
+            static_assert(std::is_nothrow_swappable_v<srup_app::UpscaleOptions>);
+            std::swap(settings.options, m_options); // nothing throws once the user's are touched: they would not come back
+            settings.suffix.swap(m_suffix);
+            if (test && settings.outputLocation == srup_app::OutputLocation::TreeCopy) settings.outputLocation = srup_app::OutputLocation::BesideImage;
         }
         ~WithOptions()
         {
@@ -555,6 +558,7 @@ namespace winrt::SRUpscale::implementation
             std::shared_ptr<srup_app::EngineJob> job;
             srup_app::EngineError error;
             std::atomic<bool> ready{false};
+            bool noThread = false; // it has not begun; known when ImportInBackground returns
         };
         // What the user has answered when a paid result would be replaced (AskToReplace): the run starts again from the top with it.
         struct RunAnswer
@@ -604,8 +608,9 @@ namespace winrt::SRUpscale::implementation
         bool RemoteLetsGo(uint64_t id); // for Remove and Clear: false when the row has to stay
         void ForgetRemoteItem(uint64_t id, bool cancelled); // cancelled: it was never of the run
         void NextRemoteResult();
-        static winrt::fire_and_forget ImportInBackground(winrt::weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher,
-                                                         std::shared_ptr<ImportBox> box);
+        static winrt::fire_and_forget ImportInBackground(Microsoft::UI::Dispatching::DispatcherQueue dispatcher, std::shared_ptr<ImportBox> box,
+                                                         Microsoft::UI::Dispatching::DispatcherQueueHandler over);
+        // None of these throws, down to OnRemoteWritten: each result comes to its end, and the next one is taken.
         void OnRemoteImported();
         void RemoteNotImported(RemoteDone failed, srup_app::EngineError const& error);
         void AnswerRemote(uint64_t id, srup_app::RunTicket ticket, bool saved, bool onDisk);
@@ -641,6 +646,7 @@ namespace winrt::SRUpscale::implementation
         void UpdateRentBar(srup_app::RunState const& state);
         winrt::fire_and_forget AskToForget(int64_t id, std::string label); // `id` 0: not known
         void PaceRemoteTimer(srup_app::RunState const& state);
+        void StartRemoteTimer(bool often);
         void ShowStartNote(std::wstring text, bool crash);
         void ShowProblem(std::wstring const& text, Microsoft::UI::Xaml::Controls::InfoBarSeverity severity, srup_app::RunProblem const& problem);
         void OpenRemoteSettings() { OpenSettings(false, false, {}, true); }
@@ -839,11 +845,16 @@ namespace winrt::SRUpscale::implementation
         void UpdateUpscaleUi();
         void RefreshRow(uint64_t id);
         ITaskbarList3* Taskbar();
-        bool SaveResult(uint64_t id); // true when its PNG is being written
+        // True when its PNG is being written: OnResultWritten comes then. When it throws, nothing is written nor will be; so does
+        // WriteResult.
+        bool SaveResult(uint64_t id);
+        static srup_app::EngineError CaughtError() noexcept; // in a catch: what was thrown
         // format: the file type to write (automatic saves: the one set in Settings; Save as: the one chosen).
         void WriteResult(uint64_t id, std::wstring const& path, srup_app::OutputFormat format, bool saveAs);
         void OnResultWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, srup_app::EngineError const& e, bool saveAs,
                              srup_app::SidecarCopy const& sidecars);
+        void TakeWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, srup_app::EngineError const& e, bool saveAs,
+                         srup_app::SidecarCopy const& sidecars); // OnResultWritten's
         bool CanSaveCurrent() const;
         void SyncAfter();
         // keepShown: the old side stays until the new patches cover it; recolor: first the instant answer from

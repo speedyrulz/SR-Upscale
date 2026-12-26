@@ -1414,7 +1414,26 @@ namespace winrt::SRUpscale::implementation
         {
             RefreshModelMemory();
             ResyncComplete(id);
-            m_pipeline.RunEnded(id, true, SaveResult(id));
+            bool writing = false;
+            try
+            {
+                writing = SaveResult(id);
+            }
+            catch (...) // as one that could not be written: its job stays
+            {
+                item->state = ItemState::Failed;
+                EngineError const failed = CaughtError();
+                try
+                {
+                    item->error = StrF(L"ErrorWrite", {std::wstring(to_hstring(failed.message))});
+                    AppendReport(id, "failed", item->error);
+                    RefreshRow(id);
+                }
+                catch (...) // no memory for the words
+                {
+                }
+            }
+            m_pipeline.RunEnded(id, true, writing);
             return PumpRun(); // the PNG is written behind while the next file runs
         }
         m_pipeline.RunEnded(id, false, false);
@@ -1917,14 +1936,74 @@ namespace winrt::SRUpscale::implementation
             UpdateUpscaleUi();
             return false;
         }
+        size_t const names = m_reserved.size();
         std::wstring const path = ResultPathFor(*item, m_reserved);
-        item->state = ItemState::Saving;
-        if (m_running && id != m_remoteWriting) m_runWrites.insert(id); // a kept remote result is not this run's
-        m_writeStarted[id] = std::chrono::steady_clock::now();
-        RefreshRow(id);
-        UpdateRunProgress();
-        WriteResult(id, path, Ctx().settings.outputFormat, false);
+        ItemState const before = item->state;
+        try
+        {
+            item->state = ItemState::Saving;
+            if (m_running && id != m_remoteWriting) m_runWrites.insert(id); // a kept remote result is not this run's
+            m_writeStarted[id] = std::chrono::steady_clock::now();
+            RefreshRow(id);
+            UpdateRunProgress();
+            WriteResult(id, path, Ctx().settings.outputFormat, false);
+        }
+        catch (...)
+        {
+            item->state = before;
+            m_runWrites.erase(id);
+            m_writeStarted.erase(id);
+            if (m_reserved.size() > names) std::erase_if(m_reserved, [&](std::wstring const& name) { return SamePath(name, path); });
+            throw;
+        }
         return true;
+    }
+
+    // Without the memory for the words: only the status.
+    EngineError MainWindow::CaughtError() noexcept
+    {
+        EngineError e;
+        e.status = SRUP_E_INTERNAL;
+        try
+        {
+            try
+            {
+                throw;
+            }
+            catch (std::bad_alloc const&)
+            {
+                e.status = SRUP_E_HOST_OUT_OF_MEMORY;
+                e.message = ToUtf8(Str(L"ErrorNoHostMemory"));
+            }
+            catch (std::exception const& ex)
+            {
+                e.message = ex.what();
+            }
+            catch (hresult_error const& ex)
+            {
+                e.message = ToUtf8(ex.message());
+            }
+        }
+        catch (...)
+        {
+        }
+        return e;
+    }
+
+    void TellWindow(Microsoft::UI::Dispatching::DispatcherQueue const& window, Microsoft::UI::Dispatching::DispatcherQueueHandler const& f) noexcept
+    {
+        for (;;)
+        {
+            try
+            {
+                window.TryEnqueue(f); // false: the window is closed
+                return;
+            }
+            catch (...)
+            {
+                Sleep(200);
+            }
+        }
     }
 
     void MainWindow::WriteResult(uint64_t id, std::wstring const& path, OutputFormat format, bool saveAs)
@@ -1933,19 +2012,41 @@ namespace winrt::SRUpscale::implementation
         ItemWork& w = m_work[id];
         if (!item || !w.job) return;
         if (saveAs) TakeColorChoice(id); // of a rented GPU's result
+        struct Pending
+        {
+            std::set<uint64_t>& writes;
+            uint64_t const id;
+            bool handedOver = false; // OnResultWritten comes, and takes it out
+            Pending(std::set<uint64_t>& all, uint64_t number) : writes(all), id(number) { all.insert(number); }
+            ~Pending()
+            {
+                if (!handedOver) writes.erase(id);
+            }
+        } pending(m_writesPending, ++m_writeCounter);
+        // How it ends, and the window's part of that: made here, for afterwards there may be no memory left.
+        struct Written
+        {
+            EngineError e;
+            SidecarCopy copied;
+            bool skinFailed = false; // the result is written without it
+            bool noThread = false;   // it has not begun
+        };
+        auto const written = std::make_shared<Written>();
+        Microsoft::UI::Dispatching::DispatcherQueueHandler const over = [weak = get_weak(), written, id, pendingId = pending.id, path, key = w.key, saveAs] {
+            auto self = weak.get();
+            if (!self) return;
+            if (auto it = self->m_work.find(id); it != self->m_work.end()) it->second.skinFailed = written->skinFailed;
+            self->OnResultWritten(id, pendingId, path, key, written->e, saveAs, written->copied);
+        };
         Adapters::Entry const* const adapter = AdapterFor(id);
         bool const uncoloured = w.greyed && !(adapter && w.chroma.count(ColorKey(id, adapter->info.id))); // of a photo in colour
         if (NeedsPass(id) || uncoloured || JobWaits(w))
         {
             // Never a result without what was asked for: whoever saves has seen to it (OnRunDone, WithColors).
-            uint64_t const pendingId = ++m_writeCounter;
-            m_writesPending.insert(pendingId);
-            EngineError e;
-            e.status = SRUP_E_INTERNAL;
-            e.message = "the adapter has not run on this picture";
-            DispatcherQueue().TryEnqueue([weak = get_weak(), id, pendingId, path, key = w.key, e, saveAs] {
-                if (auto self = weak.get()) self->OnResultWritten(id, pendingId, path, key, e, saveAs, {});
-            });
+            written->e.status = SRUP_E_INTERNAL;
+            written->e.message = "the adapter has not run on this picture";
+            DispatcherQueue().TryEnqueue(over);
+            pending.handedOver = true;
             return;
         }
         // The folder of a mirrored subfolder may not exist yet.
@@ -2008,20 +2109,25 @@ namespace winrt::SRUpscale::implementation
             if (!m_treeSources) m_treeSources = std::make_unique<FolderFiles>(m_extensions);
             sidecars = m_treeSources->SidecarsOf(item->path);
         }
-        uint64_t const pendingId = ++m_writeCounter;
-        m_writesPending.insert(pendingId);
-        [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, uint64_t pendingId, std::wstring path,
-           std::shared_ptr<EngineJob> job, EngineImage source, PostOptions post, std::string options, std::string name, PixelSize sourceSize,
-           std::wstring key, OutputFormat format, int32_t jpegQuality, bool greyAsGrey, std::vector<std::wstring> sidecars, bool saveAs,
+        [](Microsoft::UI::Dispatching::DispatcherQueue dispatcher, Microsoft::UI::Dispatching::DispatcherQueueHandler over, std::shared_ptr<Written> written,
+           std::wstring path, std::shared_ptr<EngineJob> job, EngineImage source, PostOptions post, std::string options, std::string name, PixelSize sourceSize,
+           OutputFormat format, int32_t jpegQuality, bool greyAsGrey, std::vector<std::wstring> sidecars, bool saveAs,
            PixelSize bucket, PixelSize back, int8_t knownBw, SkinWork skin) -> fire_and_forget {
-            co_await resume_background();
+            try
+            {
+                co_await resume_background();
+            }
+            catch (...) // still in WriteResult, which looks at this next
+            {
+                written->noThread = true;
+                co_return;
+            }
             EngineApi const& api = Ctx().engine;
             // Out of memory here (a large result while other files are prepared) fails this file only: the window
             // always hears of the write, so the run goes on.
-            EngineError e;
+            EngineError& e = written->e;
             srup_record* record = nullptr;
-            SidecarCopy copied;
-            bool skinFailed = false; // the result is written without it
+            bool& skinFailed = written->skinFailed;
             try
             {
                 std::vector<uint8_t> rgb;
@@ -2102,39 +2208,40 @@ namespace winrt::SRUpscale::implementation
                 rgb.shrink_to_fit();
                 grey.clear();
                 grey.shrink_to_fit();
-                if (e.Ok() && !sidecars.empty()) copied = CopySidecars(sidecars, std::filesystem::path(path).parent_path().wstring());
+                if (e.Ok() && !sidecars.empty()) written->copied = CopySidecars(sidecars, std::filesystem::path(path).parent_path().wstring());
             }
-            catch (std::bad_alloc const&)
+            catch (...)
             {
-                e = EngineError{};
-                e.status = SRUP_E_HOST_OUT_OF_MEMORY;
-                e.message = ToUtf8(Str(L"ErrorNoHostMemory"));
-            }
-            catch (std::exception const& ex)
-            {
-                e = EngineError{};
-                e.status = SRUP_E_INTERNAL;
-                e.message = ex.what();
-            }
-            catch (hresult_error const& ex)
-            {
-                e = EngineError{};
-                e.status = SRUP_E_INTERNAL;
-                e.message = ToUtf8(ex.message());
+                e = CaughtError();
             }
             if (record) api.srup_record_destroy(record);
-            dispatcher.TryEnqueue([=] {
-                auto self = weak.get();
-                if (!self) return;
-                if (auto it = self->m_work.find(id); it != self->m_work.end()) it->second.skinFailed = skinFailed;
-                self->OnResultWritten(id, pendingId, path, key, e, saveAs, copied);
-            });
-        }(get_weak(), DispatcherQueue(), id, pendingId, path, w.job, w.source, post, options, name, sourceSize, w.key, format, jpegQuality,
+            TellWindow(dispatcher, over);
+        }(DispatcherQueue(), over, written, path, w.job, w.source, post, options, name, sourceSize, format, jpegQuality,
           greyAsGrey, std::move(sidecars), saveAs, bucket, back, knownBw, SkinFor(id));
+        if (written->noThread) throw std::bad_alloc();
+        pending.handedOver = true;
     }
 
+    // Whatever is thrown here: for a result of a rented GPU the next one is taken, and its machine hears of this one.
     void MainWindow::OnResultWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, EngineError const& e, bool saveAs,
                                      SidecarCopy const& sidecars)
+    {
+        bool const ofRemote = !saveAs && id == m_remoteWriting; // MainWindow.Remote.cpp
+        try
+        {
+            TakeWritten(id, pendingId, path, key, e, saveAs, sidecars);
+        }
+        catch (...)
+        {
+            if (!ofRemote) throw;
+            // On the disk, but the names could not be noted: it still counts as one that is only in memory, and is asked about.
+            if (QueueItem* const item = m_queue.Find(id); item && item->state == ItemState::Saving) item->state = ItemState::Failed;
+        }
+        if (ofRemote) OnRemoteWritten(id, e);
+    }
+
+    void MainWindow::TakeWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, EngineError const& e, bool saveAs,
+                                 SidecarCopy const& sidecars)
     {
         m_writesPending.erase(pendingId);
         if (m_closing) return;
@@ -2149,9 +2256,10 @@ namespace winrt::SRUpscale::implementation
             else ShowMessage(StrF(L"MsgSaveFailed", {FileNameOf(path), std::wstring(to_hstring(e.message))}), InfoBarSeverity::Error);
             if (item && e.Ok() && (item->state == ItemState::Finished || UnsavedRented(id)))
             {
+                std::wstring file = path, made = key; // copied before anything says Saved: there may be no memory for it
                 item->state = ItemState::Saved;
-                item->outputPath = path;
-                item->resultKey = key;
+                item->outputPath.swap(file);
+                item->resultKey.swap(made);
                 item->error.clear(); // of a remote result that could not be written before
                 RefreshRow(id);
             }
@@ -2172,7 +2280,6 @@ namespace winrt::SRUpscale::implementation
         if (!item)
         {
             if (ofRun) PumpRun();
-            if (ofRemote) OnRemoteWritten(id, e);
             return;
         }
         // The report reads the settings: for a remote result those it was made with.
@@ -2184,9 +2291,10 @@ namespace winrt::SRUpscale::implementation
         };
         if (e.Ok())
         {
+            std::wstring file = path, made = key; // copied before anything says Saved: there may be no memory for it
             item->state = ItemState::Saved;
-            item->outputPath = path;
-            item->resultKey = key;
+            item->outputPath.swap(file);
+            item->resultKey.swap(made);
             item->doneEarlier = false;
             item->error.clear();
             item->detail = work != m_work.end() && work->second.automatic ? AutoDetail(work->second.plan) : std::wstring();
@@ -2214,7 +2322,6 @@ namespace winrt::SRUpscale::implementation
         if (id == m_current) SyncAfter();
         UpdateUpscaleUi();
         if (ofRun) PumpRun(); // its place in flight is free: the next file can be decoded
-        if (ofRemote) OnRemoteWritten(id, e);
     }
 
     bool MainWindow::CurrentViewOnly() const
@@ -2270,7 +2377,24 @@ namespace winrt::SRUpscale::implementation
         s.lastSaveFolder = std::filesystem::path(path).parent_path().wstring();
         // A colour adapter's colours may have to be made first (seconds on the card, with progress and Cancel).
         WithColors(m_current, [this, id = m_current, path, format](EngineError const& e) {
-            if (e.Ok()) WriteResult(id, path, format, true);
+            if (e.Ok())
+            {
+                try
+                {
+                    WriteResult(id, path, format, true);
+                }
+                catch (...) // nothing is written
+                {
+                    EngineError const failed = CaughtError();
+                    try
+                    {
+                        ShowMessage(StrF(L"MsgSaveFailed", {FileNameOf(path), std::wstring(to_hstring(failed.message))}), InfoBarSeverity::Error);
+                    }
+                    catch (...) // no memory for the words
+                    {
+                    }
+                }
+            }
             else if (e.Cancelled()) ShowMessage(StrF(L"MsgSaveCancelled", {FileNameOf(path)}), InfoBarSeverity::Informational);
             else ShowMessage(StrF(L"MsgSaveFailed", {FileNameOf(path), std::wstring(ColoringErrorText(e))}), InfoBarSeverity::Error);
         });

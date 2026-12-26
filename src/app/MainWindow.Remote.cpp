@@ -149,6 +149,19 @@ namespace winrt::SRUpscale::implementation
             if (!text.empty()) text += between;
             text += more;
         }
+
+        // What is shown, mostly: when there is no memory for it, what comes after it matters more.
+        template <typename F>
+        void Try(F const& f) noexcept
+        {
+            try
+            {
+                f();
+            }
+            catch (...)
+            {
+            }
+        }
     }
 
     // ---- the controller ----------------------------------------------------------------------------------------
@@ -246,13 +259,19 @@ namespace winrt::SRUpscale::implementation
             if (m_remoteTimer) m_remoteTimer.Stop();
             return;
         }
+        StartRemoteTimer(often);
+    }
+
+    void MainWindow::StartRemoteTimer(bool often)
+    {
         if (!m_remoteTimer)
         {
-            m_remoteTimer = DispatcherQueue().CreateTimer();
-            m_remoteTimer.IsRepeating(true);
-            m_remoteTimer.Tick([weak = get_weak()](auto const&, auto const&) {
+            auto const timer = DispatcherQueue().CreateTimer();
+            timer.IsRepeating(true);
+            timer.Tick([weak = get_weak()](auto const&, auto const&) {
                 if (auto self = weak.get()) self->OnRemoteTick();
             });
+            m_remoteTimer = timer;
         }
         Windows::Foundation::TimeSpan const pace = std::chrono::seconds(often ? 1 : 5);
         if (m_remoteTimer.IsRunning() && m_remoteTimer.Interval() == pace) return;
@@ -613,94 +632,102 @@ namespace winrt::SRUpscale::implementation
     fire_and_forget MainWindow::StartRemoteRun(std::vector<uint64_t> ids, std::wstring notice, PaidKeys replace)
     {
         auto strong = get_strong();
-        struct Asking
-        {
-            MainWindow& window;
-            explicit Asking(MainWindow& w) : window(w) { w.m_remoteAsking = true; }
-            ~Asking()
-            {
-                window.m_remoteAsking = false;
-                if (!window.m_closing) window.UpdateUpscaleUi();
-            }
-        } const asking(*this);
-        UpdateUpscaleUi();
-        if (!notice.empty()) // the plan of the tree copy has marked files that are done
-        {
-            RefreshQueueRows();
-            UpdateQueueSummary();
-        }
-        if (RemoteBackend() == RemoteMode::Refused)
-        {
-            ShowMessage(Str(L"RemoteBackendUnknown"), InfoBarSeverity::Error);
-            co_return;
-        }
-        if (SixteenHere()) co_return;
-        std::shared_ptr<RemoteSetup const> const setup = ReadRemoteSetup(ids);
-        if (TilesHere(*setup)) co_return;
-        VastKeyState const key = RemoteKey();
-        if (key == VastKeyState::Failed)
-        {
-            ShowMessage(Str(L"RemoteKeyUnreadable"), InfoBarSeverity::Error);
-            co_return;
-        }
-        if (key == VastKeyState::None)
-        {
-            ContentDialogResult answer = ContentDialogResult::None;
-            try
-            {
-                ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteNoKeyTitle"), Str(L"RemoteNoKeyText"));
-                dialog.PrimaryButtonText(Str(L"RemoteNoKeyOpen"));
-                answer = co_await dialog.ShowAsync();
-            }
-            catch (hresult_error const&)
-            {
-                co_return; // another dialog is open
-            }
-            if (!m_closing && answer == ContentDialogResult::Primary) OpenRemoteSettings();
-            co_return;
-        }
-        EnsureRemote();
-        if (!m_remote)
-        {
-            ShowMessage(Str(ErrorTextId(RunError::Internal)), InfoBarSeverity::Error);
-            co_return;
-        }
-        if (!m_remote->State().unsettled.empty() || RemoteJournalHasRentals())
-        {
-            ShowMessage(Str(m_remoteLeftProblem.kind == RunError::JournalInUse ? ErrorTextId(RunError::JournalInUse) : std::wstring_view(L"RemoteUnsettledFirst")),
-                        InfoBarSeverity::Warning);
-            LookForLeftovers();
-            co_return;
-        }
-        if (setup->steps)
-        {
-            ContentDialogResult answer = ContentDialogResult::None;
-            try
-            {
-                ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteStepsTitle"), StrF(L"RemoteStepsText", {GpuStepsText(setup->steps)}));
-                dialog.PrimaryButtonText(Str(L"RemoteStepsGo"));
-                answer = co_await dialog.ShowAsync();
-            }
-            catch (hresult_error const&)
-            {
-                co_return;
-            }
-            if (m_closing || !m_remote || answer != ContentDialogResult::Primary) co_return;
-        }
-        std::shared_ptr<RemoteDialog> const asked = OpenRemoteDialog(setup, ids);
-        ContentDialogResult answer = ContentDialogResult::None;
         try
         {
-            answer = co_await asked->dialog.ShowAsync();
+            struct Asking
+            {
+                MainWindow& window;
+                explicit Asking(MainWindow& w) : window(w) { w.m_remoteAsking = true; }
+                ~Asking()
+                {
+                    window.m_remoteAsking = false;
+                    if (!window.m_closing) Try([&] { window.UpdateUpscaleUi(); });
+                }
+            } const asking(*this);
+            UpdateUpscaleUi();
+            if (!notice.empty()) // the plan of the tree copy has marked files that are done
+            {
+                RefreshQueueRows();
+                UpdateQueueSummary();
+            }
+            if (RemoteBackend() == RemoteMode::Refused)
+            {
+                ShowMessage(Str(L"RemoteBackendUnknown"), InfoBarSeverity::Error);
+                co_return;
+            }
+            if (SixteenHere()) co_return;
+            std::shared_ptr<RemoteSetup const> const setup = ReadRemoteSetup(ids);
+            if (TilesHere(*setup)) co_return;
+            VastKeyState const key = RemoteKey();
+            if (key == VastKeyState::Failed)
+            {
+                ShowMessage(Str(L"RemoteKeyUnreadable"), InfoBarSeverity::Error);
+                co_return;
+            }
+            if (key == VastKeyState::None)
+            {
+                ContentDialogResult answer = ContentDialogResult::None;
+                try
+                {
+                    ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteNoKeyTitle"), Str(L"RemoteNoKeyText"));
+                    dialog.PrimaryButtonText(Str(L"RemoteNoKeyOpen"));
+                    answer = co_await dialog.ShowAsync();
+                }
+                catch (hresult_error const&)
+                {
+                    co_return; // another dialog is open
+                }
+                if (!m_closing && answer == ContentDialogResult::Primary) OpenRemoteSettings();
+                co_return;
+            }
+            EnsureRemote();
+            if (!m_remote)
+            {
+                ShowMessage(Str(ErrorTextId(RunError::Internal)), InfoBarSeverity::Error);
+                co_return;
+            }
+            if (!m_remote->State().unsettled.empty() || RemoteJournalHasRentals())
+            {
+                ShowMessage(Str(m_remoteLeftProblem.kind == RunError::JournalInUse ? ErrorTextId(RunError::JournalInUse) : std::wstring_view(L"RemoteUnsettledFirst")),
+                            InfoBarSeverity::Warning);
+                LookForLeftovers();
+                co_return;
+            }
+            if (setup->steps)
+            {
+                ContentDialogResult answer = ContentDialogResult::None;
+                try
+                {
+                    ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteStepsTitle"), StrF(L"RemoteStepsText", {GpuStepsText(setup->steps)}));
+                    dialog.PrimaryButtonText(Str(L"RemoteStepsGo"));
+                    answer = co_await dialog.ShowAsync();
+                }
+                catch (hresult_error const&)
+                {
+                    co_return;
+                }
+                if (m_closing || !m_remote || answer != ContentDialogResult::Primary) co_return;
+            }
+            std::shared_ptr<RemoteDialog> const asked = OpenRemoteDialog(setup, ids);
+            ContentDialogResult answer = ContentDialogResult::None;
+            try
+            {
+                answer = co_await asked->dialog.ShowAsync();
+            }
+            catch (hresult_error const&)
+            {
+            }
+            asked->stop->store(true);
+            m_remoteDialog = nullptr;
+            if (m_closing || !m_remote) co_return;
+            if (answer == ContentDialogResult::Primary && asked->Offer() && asked->model) BeginRemoteRun(*asked, *setup, notice, replace);
+            else if (asked->NoneLeft()) RefusePictures(asked->plans, *setup);
         }
-        catch (hresult_error const&)
+        catch (...) // nothing is rented: once a run has begun, BeginRemoteRun does not throw
         {
+            if (auto const open = std::exchange(m_remoteDialog, nullptr)) open->stop->store(true); // it was not shown
+            if (!m_closing) Try([&] { ShowMessage(Str(ErrorTextId(RunError::Internal)), InfoBarSeverity::Error); });
         }
-        asked->stop->store(true);
-        m_remoteDialog = nullptr;
-        if (m_closing || !m_remote) co_return;
-        if (answer == ContentDialogResult::Primary && asked->Offer() && asked->model) BeginRemoteRun(*asked, *setup, notice, replace);
-        else if (asked->NoneLeft()) RefusePictures(asked->plans, *setup);
     }
 
     // The confirmation, open from the first moment: it reads the pictures, then looks for a GPU.
@@ -910,7 +937,23 @@ namespace winrt::SRUpscale::implementation
             if (!kept.empty()) ShowMessage(hstring(kept), InfoBarSeverity::Informational);
             return;
         }
-        switch (m_remote->Start(std::move(request)))
+        // What the run needs here is made before it begins: from then on it costs money, and nothing may be thrown.
+        std::wstring said = notice;
+        AddTo(said, kept, L" ");
+        if (setup.skinLeftOut) AddTo(said, std::wstring(Str(L"RemoteSkinHere")), L" ");
+        std::wstring model = setup.model;
+        StartRemoteTimer(true); // it sees to the run's events too. Without a run it stops at its next tick
+        RunStart started = RunStart::Closing;
+        try
+        {
+            started = m_remote->Start(std::move(request));
+        }
+        catch (...) // it has not begun; to be sure of that
+        {
+            m_remote->Stop(true);
+            throw;
+        }
+        switch (started)
         {
         case RunStart::Ok: break;
         case RunStart::Busy: ShowMessage(Str(L"RemoteStillDestroying"), InfoBarSeverity::Warning); return;
@@ -920,16 +963,18 @@ namespace winrt::SRUpscale::implementation
         }
 
         // As StartRun begins a run here.
-        StopPreview();
-        StopColoring();
-        DropStaleJobs();
-        if (items.size() > 1 || !items.count(m_current)) DropVersions();
-        MessageBar().IsOpen(false);
-        std::wstring said = notice;
-        AddTo(said, kept, L" ");
-        if (setup.skinLeftOut) AddTo(said, std::wstring(Str(L"RemoteSkinHere")), L" ");
+        Try([&] { StopPreview(); });
+        Try([&] { StopColoring(); });
+        Try([&] { DropStaleJobs(); });
+        Try([&] {
+            if (items.size() > 1 || !items.count(m_current)) DropVersions();
+        });
+        Try([&] {
+            MessageBar().IsOpen(false);
+            if (!said.empty()) ShowMessage(hstring(said), InfoBarSeverity::Informational);
+        });
+        // The run as events, Stop and closing know it: nothing here throws.
         m_remoteSkinTold = setup.skinLeftOut;
-        if (!said.empty()) ShowMessage(hstring(said), InfoBarSeverity::Informational);
         m_runNote.clear();
         m_reportsFailed.clear();
         m_scanNote.clear();
@@ -941,14 +986,14 @@ namespace winrt::SRUpscale::implementation
         m_remoteEnded = m_remoteEndConfirmed = m_remoteNotWritten = m_remoteStopping = false;
         m_remoteEndProblem = {};
         m_remoteBad = 0;
-        m_remoteItems = std::move(items);
+        m_remoteItems.swap(items);
         m_remoteAll = m_remoteItems.size();
         m_remoteGood = m_remoteSkipped = 0;
         m_remoteGivenBack.clear();
         m_remoteFirstTold = m_remoteHeldTold = false;
         m_remoteTiles = m_remoteTilesDone = 0;
         m_remoteWithout = setup.steps;
-        m_remoteModel = setup.model;
+        m_remoteModel.swap(model);
         m_remotePlanStop = nullptr;
         m_remoteBatches.clear();
         m_remotePlanning = false;
@@ -965,12 +1010,12 @@ namespace winrt::SRUpscale::implementation
                 item->tileDone = 0;
             }
         }
-        RefusePictures(asked.plans, setup);
-        RefreshQueueRows();
-        UpdateQueueSummary();
-        UpdateModelUi();
-        UpdateUpscaleUi();
-        UpdateRemoteUi();
+        Try([&] { RefusePictures(asked.plans, setup); });
+        Try([&] { RefreshQueueRows(); });
+        Try([&] { UpdateQueueSummary(); });
+        Try([&] { UpdateModelUi(); });
+        Try([&] { UpdateUpscaleUi(); });
+        Try([&] { UpdateRemoteUi(); });
     }
 
     // Reads no settings but those of `setup`.
@@ -1126,10 +1171,20 @@ namespace winrt::SRUpscale::implementation
                 refused.push_back(p);
                 continue;
             }
-            RemoteItem r;
-            RunPicture picture = MakeRunPicture(p.picture, setup, r);
-            if (!m_remoteRunning || m_remote->Add(std::move(picture)) != RunAdd::Taken)
+            bool taken = false;
+            try
             {
+                RemoteItem& r = m_remoteItems[id]; // there before the run has the picture: without it the result would be lost
+                taken = m_remoteRunning && m_remote->Add(MakeRunPicture(p.picture, setup, r)) == RunAdd::Taken;
+            }
+            catch (...)
+            {
+                m_remoteItems.erase(id);
+                throw;
+            }
+            if (!taken)
+            {
+                m_remoteItems.erase(id);
                 late = true; // it stays Waiting
                 continue;
             }
@@ -1138,7 +1193,6 @@ namespace winrt::SRUpscale::implementation
             item->error.clear();
             item->tileCount = static_cast<int32_t>(p.picture.tiles);
             item->tileDone = 0;
-            m_remoteItems[id] = std::move(r);
             RefreshRow(id);
         }
         RefusePictures(refused, setup);
@@ -1285,8 +1339,9 @@ namespace winrt::SRUpscale::implementation
     // RemoteNotImported or OnRemoteWritten.
     void MainWindow::NextRemoteResult()
     {
+        static_assert(std::is_nothrow_move_constructible_v<RemoteDone>);
         if (m_closing || m_remoteNow) return;
-        while (!m_remoteDone.empty())
+        while (!m_remoteNow && !m_remoteDone.empty()) // PostSaveFirst can have started another
         {
             m_remoteNow = std::move(m_remoteDone.front());
             m_remoteDone.pop_front();
@@ -1322,8 +1377,10 @@ namespace winrt::SRUpscale::implementation
                 box->held = m_remoteNow->held;
                 m_work.try_emplace(id);
                 m_remoteImport = box;
-                ImportInBackground(get_weak(), DispatcherQueue(), std::move(box));
-                under = true;
+                ImportInBackground(DispatcherQueue(), box, [weak = get_weak()] {
+                    if (auto self = weak.get()) self->OnRemoteImported();
+                });
+                under = !box->noThread;
             }
             catch (...)
             {
@@ -1335,34 +1392,36 @@ namespace winrt::SRUpscale::implementation
             RemoteNotImported(*std::exchange(m_remoteNow, std::nullopt), none);
             return;
         }
-        if (m_remoteRunning && m_remoteEnded) FinishRemoteRun();
+        if (!m_remoteNow && m_remoteRunning && m_remoteEnded) Try([&] { FinishRemoteRun(); });
     }
 
-    fire_and_forget MainWindow::ImportInBackground(weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, std::shared_ptr<ImportBox> box)
+    // `over`: OnRemoteImported, made while there was memory for it.
+    fire_and_forget MainWindow::ImportInBackground(Microsoft::UI::Dispatching::DispatcherQueue dispatcher, std::shared_ptr<ImportBox> box,
+                                                   Microsoft::UI::Dispatching::DispatcherQueueHandler over)
     {
         try
         {
             co_await resume_background();
+        }
+        catch (...) // still in NextRemoteResult, which looks at this next
+        {
+            box->noThread = true;
+            co_return;
+        }
+        try
+        {
             std::shared_ptr<HeldRaw> const held = std::move(box->held); // given up at the end of this: the job has the pixels
             held->TakeMade();
             if (RemoteImportFails()) box->error.status = SRUP_E_HOST_OUT_OF_MEMORY;
             else box->job = ImportRemote(Ctx().engine, held->made.input, held->made.js, held->result, box->error);
         }
-        catch (...) // no thread, or no memory for it
+        catch (...) // no memory for it
         {
             box->job.reset();
             box->error.status = SRUP_E_HOST_OUT_OF_MEMORY;
         }
-        box->ready = true;
-        try
-        {
-            dispatcher.TryEnqueue([weak] {
-                if (auto self = weak.get()) self->OnRemoteImported();
-            });
-        }
-        catch (...) // OnRemoteTick sees it
-        {
-        }
+        box->ready = true; // OnRemoteTick may see it first
+        TellWindow(dispatcher, over);
     }
 
     // The import is over: its thread says so, or OnRemoteTick has seen it.
@@ -1423,8 +1482,8 @@ namespace winrt::SRUpscale::implementation
         {
         }
         WriteRemoteResult();
-        UpdateRemoteUi();
-        RemoteCloseChanged();
+        Try([&] { UpdateRemoteUi(); });
+        Try([&] { RemoteCloseChanged(); });
     }
 
     // The result of `failed`, which has left m_remoteDone and m_remoteNow, is not in a job. When only the memory for it was missing
@@ -1438,7 +1497,7 @@ namespace winrt::SRUpscale::implementation
         HeldRaw* const raw = failed.held.get(); // null: there was no memory even for that (OnRemoteEvent)
         if (raw)
         {
-            raw->TakeMade(); // when it did not come to its thread
+            Try([&] { raw->TakeMade(); }); // when it did not come to its thread
             raw->made.job.reset();
         }
         QueueItem* const item = m_queue.Find(id);
@@ -1482,10 +1541,10 @@ namespace winrt::SRUpscale::implementation
         catch (...) // no memory for the words
         {
         }
-        if (ofRun) RemoteNotSaved(); // one from before says nothing about this run
+        if (ofRun) Try([&] { RemoteNotSaved(); }); // one from before says nothing about this run
         NextRemoteResult();
-        UpdateRemoteUi();
-        RemoteCloseChanged();
+        Try([&] { UpdateRemoteUi(); });
+        Try([&] { RemoteCloseChanged(); });
         PostSaveFirst();
     }
 
@@ -1508,19 +1567,28 @@ namespace winrt::SRUpscale::implementation
         ForgetRemoteItem(id, false);
     }
 
-    // Saves the result of m_remoteNow, whose job is in m_work, on the way every result takes.
+    // Saves the result of m_remoteNow, whose job is in m_work, on the way every result takes. OnRemoteWritten ends it in any case:
+    // from here, or when it is written.
     void MainWindow::WriteRemoteResult()
     {
         uint64_t const id = m_remoteNow->id;
-        m_work[id].colorLeftOut = m_remoteNow->colorLeftOut;
-        m_work[id].leftOut = m_remoteNow->without;
         m_remoteWriting = id;
         bool writing = false;
+        EngineError failed;
+        try
         {
+            ItemWork& w = m_work[id];
+            w.colorLeftOut = m_remoteNow->colorLeftOut;
+            w.leftOut = m_remoteNow->without;
             WithOptions const its(Ctx().settings, m_remoteNow->options, RemoteBackend() == RemoteMode::Test);
             writing = SaveResult(id);
         }
-        UpdateUpscaleUi(); // whether the result shown can be saved: with the user's options again
+        catch (...)
+        {
+            failed = CaughtError();
+        }
+        if (!failed.Ok()) return OnResultWritten(id, 0, {}, {}, failed, false, {}); // as any write that has failed
+        Try([&] { UpdateUpscaleUi(); }); // whether the result shown can be saved: with the user's options again
         if (!writing) OnRemoteWritten(id, {}, false); // it waits for Save as, as a result made here
     }
 
@@ -1539,11 +1607,11 @@ namespace winrt::SRUpscale::implementation
             m_remoteBad = 0;
             if (ofRun) ++m_remoteGood;
         }
-        else RemoteNotSaved();
-        RefreshRow(id);
+        else Try([&] { RemoteNotSaved(); });
+        Try([&] { RefreshRow(id); });
         NextRemoteResult();
-        UpdateRemoteUi();
-        RemoteCloseChanged();
+        Try([&] { UpdateRemoteUi(); });
+        Try([&] { RemoteCloseChanged(); });
         PostSaveFirst();
     }
 
@@ -1637,31 +1705,22 @@ namespace winrt::SRUpscale::implementation
             results.push_back(std::move(d));
             waits.emplace(id, key);
         }
-        m_saveFirst.Begin(std::move(waits));
+        static_assert(std::is_nothrow_move_assignable_v<RunAnswer>);
+        m_saveFirst.Begin(std::move(waits)); // from here on nothing is thrown: OnSaveFirst has to come, and end this
         m_saveFirstRun = std::move(answer);
         m_remoteAsking = true; // no other run meanwhile
-        auto const missed = [&] { // what is not on its way is not saved: nothing starts
-            for (auto const& p : paid)
-                if (!RemoteQueued(p.first)) m_saveFirst.Written(p.first, false);
-        };
         try
         {
             for (RemoteDone& d : results) m_remoteDone.push_back(std::move(d));
         }
-        catch (...)
+        catch (...) // what is not on its way is not saved: nothing starts
         {
-            missed();
+            for (auto const& p : paid)
+                if (!RemoteQueued(p.first)) m_saveFirst.Written(p.first, false);
         }
-        try
-        {
-            NextRemoteResult(); // also when not all are on their way: those that are must come through
-        }
-        catch (...)
-        {
-            missed();
-        }
-        UpdateUpscaleUi();
-        UpdateRemoteUi();
+        NextRemoteResult(); // also when not all are on their way: those that are must come through
+        Try([&] { UpdateUpscaleUi(); });
+        Try([&] { UpdateRemoteUi(); });
         PostSaveFirst();
     }
 
@@ -1687,19 +1746,27 @@ namespace winrt::SRUpscale::implementation
     {
         SaveFirst::Step const step = m_saveFirst.Now();
         if (m_closing || (step != SaveFirst::Step::Go && step != SaveFirst::Step::Stop)) return;
-        PaidKeys const saved = m_saveFirst.End();
-        RunAnswer answer = std::exchange(m_saveFirstRun, {});
         m_remoteAsking = false;
-        UpdateUpscaleUi();
-        if (step == SaveFirst::Step::Stop)
+        try
         {
-            ShowMessage(Str(L"RemoteReplaceNotSaved"), InfoBarSeverity::Error);
-            return;
+            PaidKeys const saved = m_saveFirst.End(); // over, even if this throws
+            RunAnswer answer = std::exchange(m_saveFirstRun, {});
+            UpdateUpscaleUi();
+            if (step == SaveFirst::Step::Stop)
+            {
+                ShowMessage(Str(L"RemoteReplaceNotSaved"), InfoBarSeverity::Error);
+                return;
+            }
+            if (PictureRun() || m_videoRunning || m_remoteClose.Closing()) return;
+            for (auto const& [id, key] : saved)
+                if (QueueItem const* const item = m_queue.Find(id); item && SaveFirst::Again(item->resultKey, key, SameSettings(id, key))) answer.again.push_back(id);
+            StartRun(answer);
         }
-        if (PictureRun() || m_videoRunning || m_remoteClose.Closing()) return;
-        for (auto const& [id, key] : saved)
-            if (QueueItem const* const item = m_queue.Find(id); item && SaveFirst::Again(item->resultKey, key, SameSettings(id, key))) answer.again.push_back(id);
-        StartRun(answer);
+        catch (...) // what is saved is saved; the next click starts the run
+        {
+            Try([&] { UpdateUpscaleUi(); });
+            Try([&] { ShowMessage(Str(ErrorTextId(RunError::Internal)), InfoBarSeverity::Error); });
+        }
     }
 
     // Of `ids`, the pictures that can be removed and would take a paid result with them.
