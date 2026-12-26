@@ -230,6 +230,72 @@ namespace srup_app
         }
         return {};
     }
+
+    namespace
+    {
+        // Another machine may do better: not for what this PC, the account, the worker's image or the pictures cause.
+        bool OfTheMachine(RunError e)
+        {
+            switch (e)
+            {
+            case RunError::MachineGone:
+            case RunError::MachineStopped:
+            case RunError::StartTimeout:
+            case RunError::StartFailed:
+            case RunError::HostKey:
+            case RunError::SshRejected:
+            case RunError::NoConnection:
+            case RunError::WorkerProtocol:
+            case RunError::ModelDownload:
+            case RunError::ModelLoad:
+            case RunError::DeviceLost:
+            case RunError::MachineOutOfMemory:
+            case RunError::EngineFailing:
+            case RunError::NoProgress:
+            case RunError::WorkerRestarts: return true;
+            case RunError::None:
+            case RunError::Cancelled:
+            case RunError::Stopped:
+            case RunError::CostLimit:
+            case RunError::TimeLimit:
+            case RunError::NotSaved:
+            case RunError::NoKey:
+            case RunError::SshKeys:
+            case RunError::Internal:
+            case RunError::BadRequest:
+            case RunError::Network:
+            case RunError::Busy:
+            case RunError::KeyRejected:
+            case RunError::NoCredit:
+            case RunError::NotFound:
+            case RunError::VastRejected:
+            case RunError::VastServer:
+            case RunError::VastBadReply:
+            case RunError::IgnoredList:
+            case RunError::Journal:
+            case RunError::JournalInUse:
+            case RunError::OpenRental:
+            case RunError::NoOffer:
+            case RunError::OffersTaken:
+            case RunError::RentUnclear:
+            case RunError::WrongMachine:
+            case RunError::PriceChanged:
+            case RunError::NoSshProgram:
+            case RunError::WorkerVersion:
+            case RunError::WorkerRefused:
+            case RunError::NoPixels:
+            case RunError::PictureSettings:
+            case RunError::PictureTooLarge:
+            case RunError::PictureOutOfMemory:
+            case RunError::PictureEngine:
+            case RunError::PictureDamaged:
+            case RunError::PictureEndsWorker:
+            case RunError::NoMemoryHere:
+            case RunError::PictureRefused: break;
+            }
+            return false;
+        }
+    }
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #else
@@ -266,6 +332,26 @@ namespace srup_app
         return std::clamp(static_cast<double>(tilesDone) / static_cast<double>(tilesAll), 0.0, 1.0);
     }
 
+    RemoteTrouble TroubleOf(RunState const& s)
+    {
+        if (!s.running || s.connected) return RemoteTrouble::None;
+        if (s.phase == RunPhase::Connecting) return s.detail.empty() ? RemoteTrouble::None : RemoteTrouble::NotYet;
+        // Loading begins with the connection.
+        bool const after = s.phase == RunPhase::Loading || s.phase == RunPhase::Working || s.phase == RunPhase::Fetching;
+        return after ? RemoteTrouble::Lost : RemoteTrouble::None;
+    }
+
+    EndMachines EndMachinesOf(RunState const& s, RunError why)
+    {
+        EndMachines told;
+        told.last = s.machines > 0 && OfTheMachine(why);
+        // With one machine and the same reason no second one could be had: the reason of the end is the first one's.
+        told.first = s.firstFault && !(s.machines < 2 && why == s.firstFault.kind);
+        return told;
+    }
+
+    bool CreditMayHelp(RunError e) { return e == RunError::NoCredit || e == RunError::MachineStopped; }
+
     std::wstring Money(double dollars)
     {
         if (!(dollars > 0)) dollars = 0;
@@ -273,6 +359,14 @@ namespace srup_app
         auto const cents = static_cast<int64_t>(std::ceil(std::min(dollars, 1e12) * 100 - 1e-6));
         int64_t const rest = cents % 100;
         return L"$" + std::to_wstring(cents / 100) + (rest < 10 ? L".0" : L".") + std::to_wstring(rest);
+    }
+
+    // ---- the settings --------------------------------------------------------------------------------------------
+
+    Settings SettingsToSave(Settings now, RemoteSettings const& ofFile, bool test)
+    {
+        if (test) now.remote = ofFile;
+        return now;
     }
 
     // ---- machines left -------------------------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 #include "RemoteRun.h"
+#include "RunRecord.h"
 
 #include <algorithm>
 #include <atomic>
@@ -130,6 +131,43 @@ namespace srup_app
 
         RunProblem Map(VastError const& e) { return {Map(e.kind), e.status, {}, e.text}; }
 
+        // ---- words for the record: nothing of others without Redacted
+
+        std::string Said(std::string const& foreign) { return foreign.empty() ? std::string() : ": " + Redacted(foreign); }
+
+        std::string Words(RunProblem const& p)
+        {
+            std::string s = p.kind == RunError::None ? "everything is done" : RunErrorName(p.kind);
+            if (p.status != 0) s += ", HTTP " + std::to_string(p.status);
+            if (!p.code.empty()) s += ", the worker's code " + Redacted(p.code, 60);
+            return s + Said(p.text);
+        }
+
+        std::string Dollars(double value) // "$0.0123", whatever the system's language
+        {
+            auto const n = static_cast<int64_t>(std::clamp(std::isfinite(value) ? value : 0, 0.0, 1e9) * 10000 + 0.5);
+            std::string const rest = std::to_string(n % 10000);
+            return "$" + std::to_string(n / 10000) + "." + std::string(4 - rest.size(), '0') + rest;
+        }
+
+        char const* Words(RunPhase phase) // null: not worth a line
+        {
+            switch (phase)
+            {
+            case RunPhase::Idle:
+            case RunPhase::Looking:
+            case RunPhase::Renting: break; // has lines of its own
+            case RunPhase::Preparing: return "Preparing another machine";
+            case RunPhase::Starting: return "The machine is starting";
+            case RunPhase::Connecting: return "Connecting";
+            case RunPhase::Loading: return "Loading the model";
+            case RunPhase::Working: return "Working";
+            case RunPhase::Fetching: return "Ending: waiting for results on their way";
+            case RunPhase::Destroying: return "Destroying the machine";
+            }
+            return nullptr;
+        }
+
         // Another machine may do better. Not for what our own side, the worker's image or the pictures cause.
         bool MachinesFault(RunError e)
         {
@@ -190,6 +228,68 @@ namespace srup_app
         };
     }
 
+    char const* RunErrorName(RunError error)
+    {
+        switch (error)
+        {
+        case RunError::None: return "None";
+        case RunError::Cancelled: return "Cancelled";
+        case RunError::Stopped: return "Stopped";
+        case RunError::CostLimit: return "CostLimit";
+        case RunError::TimeLimit: return "TimeLimit";
+        case RunError::NotSaved: return "NotSaved";
+        case RunError::NoKey: return "NoKey";
+        case RunError::SshKeys: return "SshKeys";
+        case RunError::MachineGone: return "MachineGone";
+        case RunError::MachineStopped: return "MachineStopped";
+        case RunError::Internal: return "Internal";
+        case RunError::BadRequest: return "BadRequest";
+        case RunError::Network: return "Network";
+        case RunError::Busy: return "Busy";
+        case RunError::KeyRejected: return "KeyRejected";
+        case RunError::NoCredit: return "NoCredit";
+        case RunError::NotFound: return "NotFound";
+        case RunError::VastRejected: return "VastRejected";
+        case RunError::VastServer: return "VastServer";
+        case RunError::VastBadReply: return "VastBadReply";
+        case RunError::IgnoredList: return "IgnoredList";
+        case RunError::Journal: return "Journal";
+        case RunError::JournalInUse: return "JournalInUse";
+        case RunError::OpenRental: return "OpenRental";
+        case RunError::NoOffer: return "NoOffer";
+        case RunError::OffersTaken: return "OffersTaken";
+        case RunError::RentUnclear: return "RentUnclear";
+        case RunError::StartTimeout: return "StartTimeout";
+        case RunError::StartFailed: return "StartFailed";
+        case RunError::WrongMachine: return "WrongMachine";
+        case RunError::PriceChanged: return "PriceChanged";
+        case RunError::HostKey: return "HostKey";
+        case RunError::NoSshProgram: return "NoSshProgram";
+        case RunError::SshRejected: return "SshRejected";
+        case RunError::NoConnection: return "NoConnection";
+        case RunError::WorkerVersion: return "WorkerVersion";
+        case RunError::WorkerProtocol: return "WorkerProtocol";
+        case RunError::ModelDownload: return "ModelDownload";
+        case RunError::ModelLoad: return "ModelLoad";
+        case RunError::DeviceLost: return "DeviceLost";
+        case RunError::MachineOutOfMemory: return "MachineOutOfMemory";
+        case RunError::EngineFailing: return "EngineFailing";
+        case RunError::NoProgress: return "NoProgress";
+        case RunError::WorkerRestarts: return "WorkerRestarts";
+        case RunError::WorkerRefused: return "WorkerRefused";
+        case RunError::NoPixels: return "NoPixels";
+        case RunError::PictureSettings: return "PictureSettings";
+        case RunError::PictureTooLarge: return "PictureTooLarge";
+        case RunError::PictureOutOfMemory: return "PictureOutOfMemory";
+        case RunError::PictureEngine: return "PictureEngine";
+        case RunError::PictureDamaged: return "PictureDamaged";
+        case RunError::PictureEndsWorker: return "PictureEndsWorker";
+        case RunError::NoMemoryHere: return "NoMemoryHere";
+        case RunError::PictureRefused: return "PictureRefused";
+        }
+        return "Unknown";
+    }
+
     int RunMinutes(double seconds)
     {
         if (!(seconds > 0)) seconds = 0;
@@ -201,7 +301,8 @@ namespace srup_app
     class RemoteRun::Impl
     {
     public:
-        explicit Impl(RunHost host) : m_host(std::move(host)), m_clock(m_host.clock ? *m_host.clock : m_systemClock)
+        explicit Impl(RunHost host)
+            : m_host(std::move(host)), m_clock(m_host.clock ? *m_host.clock : m_systemClock), m_record(m_host.records)
         {
             m_thread = std::thread([this] { Loop(); });
         }
@@ -324,6 +425,7 @@ namespace srup_app
             empty.swap(request.pictures);
             run.request = std::move(request);
             std::swap(m_run, run);
+            m_recording = false;
             Changed();
             return RunStart::Ok;
         }
@@ -373,6 +475,8 @@ namespace srup_app
         {
             Lock lock(*this);
             if (!m_run.active) return;
+            if (atOnce && !m_run.atOnce) Note([] { return "Stop was asked for, at once: no result is waited for"; });
+            else if (!m_run.stop) Note([] { return "Stop was asked for: only results on their way are waited for"; });
             m_run.stop = true;
             m_run.atOnce = m_run.atOnce || atOnce;
         }
@@ -380,6 +484,7 @@ namespace srup_app
         bool Shutdown(int64_t waitMs)
         {
             std::unique_lock lock(m_mutex);
+            if (m_run.active && !m_closing) Note([] { return "The application closes"; });
             m_closing = m_yield = true;
             if (m_run.active) m_run.stop = m_run.atOnce = true;
             for (std::shared_ptr<Op> const& o : m_ops) o->cancel = true;
@@ -399,6 +504,7 @@ namespace srup_app
             if (m_destroying && !r.active) s.phase = RunPhase::Destroying; // also while it waits for a search to end
             s.running = r.active, s.taking = r.active && r.accepting;
             s.rented = r.open, s.connected = r.connected, s.watchdog = r.watchdog, s.limit = r.limit, s.end = r.end;
+            s.firstFault = r.firstFault, s.firstOffer = r.firstOffer;
             int64_t const now = m_clock.NowMs();
             if (!r.machines.empty())
             {
@@ -468,6 +574,8 @@ namespace srup_app
             };
             std::map<std::string, File> files; // of the model, as it downloads them
             bool loads = false;                // it was told to
+            bool connecting = false, connected = false; // so far it has come
+            std::string trouble, troubleBefore;         // the last two of the connection, as the record has them
             RemoteTraffic traffic{};
         };
 
@@ -490,7 +598,8 @@ namespace srup_app
             std::vector<Command> commands; // for the session
             size_t finished = 0, failed = 0, notDone = 0;
             int64_t answeredMs = 0;
-            RunProblem end;
+            RunProblem end, firstFault;
+            VastOffer firstOffer; // of the machine with `firstFault`
 
             std::vector<Machine> machines;
             bool open = false;                // the last of them may exist
@@ -606,11 +715,90 @@ namespace srup_app
             }
         }
 
+        // A line for the record, once it has begun: `words` makes it. In the order of what happens, since the lock is held. The
+        // disk is not waited for.
+        template <typename F>
+        void Note(F const& words, bool last = false) noexcept
+        {
+            if (!m_recording) return;
+            try
+            {
+                m_record.Write(m_clock.UnixSeconds(), words(), last);
+            }
+            catch (...) // no memory: a line less
+            {
+            }
+        }
+
+        // A machine is asked for; for the first one of a run the record begins.
+        void NoteRenting(VastOffer const& offer) noexcept
+        {
+            if (!m_recording)
+            {
+                m_record.Begin(m_clock.UnixSeconds());
+                m_recording = true;
+                char const* const kind = m_host.test ? ": a TEST run, nothing is really rented" : ": a run on a rented machine";
+                Note([&] { return "SR Upscale " + m_host.version + kind; });
+                Note([&] {
+                    return std::to_string(m_run.pictures.size()) + " pictures, at most " + Dollars(m_run.limit) + " and " +
+                           std::to_string(m_run.minutes) + " minutes, " + std::to_string(m_run.request.offers.size()) + " offers";
+                });
+            }
+            Note([&] {
+                return "Asking for vast.ai machine " + std::to_string(offer.machine) + ": " + Redacted(offer.gpuName, 60) + ", " +
+                       Dollars(offer.perHour) + " per hour";
+            });
+        }
+
+        // Why there is no connection. Two addresses may take turns, each with its own problem: neither is news again.
+        void NoteTrouble(Machine& m, char const* what, std::string const& text, bool always) noexcept
+        {
+            if (!m_recording) return;
+            try
+            {
+                std::string words = Redacted(text);
+                bool const news = words != m.trouble && words != m.troubleBefore;
+                if (always || news) Note([&] { return what + (words.empty() ? words : ": " + words); });
+                if (words == m.trouble) return;
+                m.troubleBefore = std::move(m.trouble);
+                m.trouble = std::move(words);
+            }
+            catch (...)
+            {
+            }
+        }
+
+        void NoteEnd(RunProblem const& end, bool confirmed) noexcept
+        {
+            Note([&] { return "The run has ended: " + Words(end); }, true);
+            if (!m_run.machines.empty() && m_run.machines.back().connecting && !m_run.machines.back().connected)
+                Note([&] {
+                    std::string const& why = m_run.machines.back().trouble;
+                    return "The last machine was never connected. The last problem: " + (why.empty() ? "none was seen yet" : why);
+                }, true);
+            Note([&] {
+                return "Pictures: " + std::to_string(m_run.finished) + " saved, " + std::to_string(m_run.pictures.size()) +
+                       " received and not saved yet, " + std::to_string(m_run.failed) + " failed, " + std::to_string(m_run.notDone) + " not done";
+            }, true);
+            Note([&] {
+                int64_t const now = m_clock.NowMs();
+                std::string s = std::to_string(m_run.machines.size()) + " machines";
+                if (!m_run.machines.empty())
+                {
+                    int64_t const gone = m_run.machines.back().goneMs;
+                    s += ", " + std::to_string(((gone ? gone : now) - m_run.machines.front().askedMs) / 1000) + " seconds";
+                }
+                return s + ", about " + Dollars(Cost(now));
+            }, true);
+            Note([&] { return confirmed ? "No machine of this run is left" : "A MACHINE MAY STILL BE RUNNING: it is not confirmed destroyed"; }, true);
+        }
+
         void SetPhase(RunPhase phase, std::string detail = {}, int64_t done = 0, int64_t total = 0) noexcept
         {
             bool const news = m_phase != phase;
             m_phase = phase, m_detail = std::move(detail), m_done = done, m_total = total;
             if (news) Changed();
+            if (char const* const words = Words(phase); news && words && m_run.active) Note([&] { return words; });
         }
 
         static double Bytes(Machine const& m, double model)
@@ -875,6 +1063,9 @@ namespace srup_app
                 Lock lock(*this);
                 auto const it = std::find_if(m_debts.begin(), m_debts.end(), [&](Debt const& d) { return d.number == debt.number; });
                 if (debt.ofRun && gone && !m_run.machines.empty()) m_run.machines.back().goneMs = m_clock.NowMs(), m_run.open = false;
+                if (debt.ofRun && gone) Note([] { return "The machine is destroyed, and vast.ai confirms it"; }, true);
+                else if (debt.ofRun && !debt.tried)
+                    Note([&] { return "The machine is NOT confirmed destroyed, and it is tried again: " + Words(debt.last); }, true);
                 // The first try for a run's machine is told by the run's Ended.
                 auto const tell = [&](uint64_t number) {
                     RunEvent e;
@@ -940,6 +1131,7 @@ namespace srup_app
                 e.kind = Kind::Ended, e.problem = end, e.confirmed = confirmed;
                 SetPhase(RunPhase::Idle);
                 Push(std::move(e));
+                NoteEnd(end, confirmed);
                 m_run.active = m_run.connected = false;
             });
         }
@@ -979,6 +1171,8 @@ namespace srup_app
                 }
                 first = end;
                 Lock lock(*this);
+                m_run.firstFault = end, m_run.firstOffer = m_run.machines.back().offer;
+                Note([&] { return "This machine is given up for another one: " + Words(end); });
                 m_run.bySession.clear();
                 m_run.waiting.clear();
                 std::vector<std::pair<uint64_t, uint64_t>> order;
@@ -1192,8 +1386,18 @@ namespace srup_app
                 {
                     Machine& m = m_run.machines.back();
                     if (rented) m.offer = started.offer;
-                    else if (!started.earlier.empty()) m.goneMs = m_clock.NowMs();
-                    else m_run.machines.pop_back(); // refused
+                    else if (!started.earlier.empty())
+                    {
+                        m.goneMs = m_clock.NowMs();
+                        Note([] { return "The machine is destroyed, and vast.ai confirms it"; }, true);
+                    }
+                    else
+                    {
+                        m_run.machines.pop_back(); // refused
+                        Note([] { return "It was not rented"; });
+                    }
+                    if (rented && !started.error)
+                        Note([&] { return started.direct ? "It has a direct address" : "It has only vast.ai's proxy, no direct address"; });
                 }
                 // One that was never shown may still turn up: no other one then.
                 bool const seen = m_run.machines.size() > before && m_run.machines.back().seen;
@@ -1210,6 +1414,7 @@ namespace srup_app
                 m_run.commands.clear(); // of a session before
                 m_run.watchdog = RemoteMachine::Watchdog::Unknown; // of a machine before
                 m_run.computedMs = -1;
+                m_run.machines.back().connecting = true;
                 load = m_run.request.load;
             }
             making.to = std::move(started.ssh);
@@ -1235,10 +1440,15 @@ namespace srup_app
                 m_run.tried.insert(e.offer.machine);
                 m_run.machines.reserve(before + 1);
                 // Nothing throws from here on.
-                if (m_run.machines.size() > before) m_run.machines.pop_back(); // the one before was refused
+                if (m_run.machines.size() > before)
+                {
+                    m_run.machines.pop_back(); // the one before was refused
+                    Note([] { return "It was not rented"; });
+                }
                 m_run.machines.push_back(std::move(m));
                 m_run.rental = std::move(rental);
                 m_run.open = true;
+                NoteRenting(e.offer);
                 SetPhase(RunPhase::Renting);
                 return;
             }
@@ -1249,7 +1459,11 @@ namespace srup_app
                 m_run.rental = *e.rental;
                 m.id = e.rental->Id(), m.label = e.rental->Label();
             }
-            if (e.kind == VastEvent::Kind::Rented) SetPhase(RunPhase::Starting);
+            if (e.kind == VastEvent::Kind::Rented)
+            {
+                Note([&] { return "Rented: instance " + std::to_string(m.id) + ", " + Dollars(m.offer.perHour) + " per hour"; });
+                SetPhase(RunPhase::Starting);
+            }
             else if (e.kind == VastEvent::Kind::Destroying) SetPhase(RunPhase::Destroying);
             else if (e.kind == VastEvent::Kind::Waiting)
             {
@@ -1345,7 +1559,8 @@ namespace srup_app
                     if (arrived || received - counted >= kFetchBytes) fetchUntil = now + pause, counted = received;
                     EndPictures(lock, *end, !m_run.atOnce && now < std::min(fetchUntil, fetchMost) && !Beyond(now, kDestroyS));
                     if (std::none_of(m_run.pictures.begin(), m_run.pictures.end(), [](auto const& p) { return p.second.stage == Stage::Given; })) return *end;
-                    SetPhase(RunPhase::Fetching);
+                    // Without a connection, why it was lost stays.
+                    SetPhase(RunPhase::Fetching, m_run.connected ? std::string() : std::move(m_detail));
                     continue;
                 }
 
@@ -1456,9 +1671,15 @@ namespace srup_app
                 {
                     e.kind = Kind::Watchdog, e.watchdog = event.machine.watchdog;
                     Push(std::move(e));
+                    bool const noKey = event.machine.watchdog == RemoteMachine::Watchdog::NoKey;
+                    Note([&] {
+                        return noKey ? "The machine cannot destroy itself: its watchdog has no key" : "The machine cannot destroy itself: its watchdog fails";
+                    });
                 }
                 m_run.watchdog = event.machine.watchdog;
-                m_run.connected = machine.loads = true;
+                m_run.connected = machine.loads = machine.connected = true;
+                Note([] { return "Connected"; });
+                m_detail.clear();
                 m_run.connectedAt = std::chrono::steady_clock::now();
                 if (m_phase == RunPhase::Connecting) SetPhase(RunPhase::Loading);
                 else Changed();
@@ -1467,6 +1688,13 @@ namespace srup_app
                 m_run.connected = false;
                 m_run.computedMs = -1;
                 for (auto& [id, p] : m_run.pictures) p.at.beganMs = -1;
+                NoteTrouble(machine, "The connection was lost", event.text, true);
+                m_detail = std::move(event.text), m_done = m_total = 0;
+                Changed();
+                return false;
+            case K::Trying:
+                NoteTrouble(machine, "No connection", event.text, false);
+                m_detail = std::move(event.text);
                 Changed();
                 return false;
             case K::Loading:
@@ -1547,6 +1775,10 @@ namespace srup_app
                 lock.trash.reserve(1);
                 Push(std::move(e));
                 ++m_run.failed;
+                Note([&] { // not which one
+                    return std::string("A picture failed: ") + RunErrorName(Map(event.failure)) +
+                           (event.code.empty() ? "" : ", the worker's code " + Redacted(event.code, 60));
+                });
                 m_run.bySession.erase(known);
                 lock.trash.push_back(m_run.pictures.extract(it));
                 return false;
@@ -1575,6 +1807,8 @@ namespace srup_app
         RunPhase m_phase = RunPhase::Idle;
         std::string m_detail;
         int64_t m_done = 0, m_total = 0;
+        RunRecord m_record;
+        bool m_recording = false; // a file for `m_run` has begun
 
         int64_t m_retryAt = 0; // Loop's
         bool m_lastTry = false;

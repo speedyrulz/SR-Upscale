@@ -857,6 +857,16 @@ namespace srup_app
             line.writer = std::thread([this, &line] { Write(line); });
         }
 
+        // Tells why there is still no connection, if that is news.
+        void TellTrying()
+        {
+            if (m_over || m_problem.empty() || m_problem == m_toldProblem) return;
+            m_toldProblem = m_problem;
+            RemoteEvent e;
+            e.kind = Kind::Trying, e.text = m_problem;
+            Push(std::move(e));
+        }
+
         // No connection, or one that ended before a byte: the link knows why.
         void NotConnected()
         {
@@ -866,6 +876,7 @@ namespace srup_app
             if (why == RemoteLink::Failure::Rejected) m_rejected = m_problem;
             if (why == RemoteLink::Failure::HostKey) EndNow(RemoteEnd::HostKey, {}, m_problem);
             else if (why == RemoteLink::Failure::NoProgram) EndNow(RemoteEnd::NoProgram, {}, m_problem);
+            else TellTrying();
             m_nextTry = Now() + m_pause;
             m_pause = std::min(2 * m_pause, kPauseMostMs);
         }
@@ -901,6 +912,7 @@ namespace srup_app
             {
                 m_welcomed = false;
                 m_lostAt = Now();
+                m_toldProblem = m_problem;
                 RemoteEvent e;
                 e.kind = Kind::Lost, e.text = m_problem;
                 Push(std::move(e));
@@ -910,6 +922,7 @@ namespace srup_app
                 NotConnected();
                 return;
             }
+            else TellTrying();
             m_nextTry = Now() + m_pause;
             m_pause = std::min(2 * m_pause, kPauseMostMs);
         }
@@ -1613,6 +1626,7 @@ namespace srup_app
         bool m_welcomed = false; // the line works
         bool m_connectedOnce = false;
         std::string m_problem;                 // of the latest connection
+        std::string m_toldProblem;             // the last one that the owner was told
         std::optional<std::string> m_rejected; // the text, when our key was refused since a connection last worked
         int64_t m_lostAt = 0, m_nextTry = 0, m_pause = kPauseFirstMs;
         std::optional<int64_t> m_writeFailedAt;

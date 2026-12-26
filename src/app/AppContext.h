@@ -23,6 +23,7 @@ namespace srup_app
         std::wstring launcherPath; // the program to start again (pinning, relaunch): the launcher, or this exe
         std::wstring settingsPath; // homeDir + kSettingsFileName
         Settings settings;
+        RemoteSettings remoteOfFile; // settings.remote as loaded: what the test mode saves (SettingsToSave in RemotePlan.h)
         bool settingsWritable = true;
         // Crash log on in the settings, but the program's folder could not be written at start: why (the window says
         // so; the setting is off for this run). Empty otherwise.

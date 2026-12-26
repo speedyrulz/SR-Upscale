@@ -187,7 +187,7 @@ namespace srup_app
             struct Plan
             {
                 int64_t tileMs = 150;
-                bool cut = false, failSecond = false;
+                bool cut = false, failSecond = false, noModel = false, noKey = false, dead = false;
                 std::string gpu;
                 int64_t memory = 0;
             };
@@ -410,7 +410,9 @@ namespace srup_app
                     tell("load", i, 2);
                     if (!Pause(lock, 150, always)) return;
                 }
-                m_loading = false, m_loaded = true;
+                m_loading = false;
+                if (m_plan.noModel) return Refuse("engine");
+                m_loaded = true;
                 SayLoaded();
             }
             void SayLoaded()
@@ -569,6 +571,9 @@ namespace srup_app
                 else if (f.type == "ack" || f.type == "cancel")
                 {
                     if (there) m_pictures.erase(known);
+                    if (f.type != "ack" || !m_plan.dead) return;
+                    m_awayUntil = INT64_MAX;
+                    Drop();
                 }
                 else if (f.type != "picture_part" && f.type != "get") Refuse("unknown_type");
                 else if (!there) Refuse("unknown_id", id);
@@ -588,7 +593,8 @@ namespace srup_app
             {
                 Json pictures = Json::array();
                 for (auto const& [id, p] : m_pictures) pictures.add(StateOf(*p));
-                Say(Object({{"type", "welcome"}, {"protocol", wire::kProtocol}, {"worker", "TEST"}, {"api", SRUP_API_VERSION}, {"boot", "TEST"}, {"watchdog", "ok"},
+                Say(Object({{"type", "welcome"}, {"protocol", wire::kProtocol}, {"worker", "TEST"}, {"api", SRUP_API_VERSION},
+                            {"boot", "TEST"}, {"watchdog", m_plan.noKey ? "no_key" : "ok"},
                             {"gpu", Object({{"name", m_plan.gpu}, {"memory", m_plan.memory}, {"compute", "TEST"}, {"driver", "TEST"}})},
                             {"limits", Object({{"pictures", 8}, {"pixels_in", kPixelsIn}, {"pixels_out", kPixelsOut}, {"result_bytes", int64_t{4} << 30}})},
                             {"loaded", m_loaded ? m_load : Json()}, {"pictures", std::move(pictures)}}));
@@ -779,6 +785,7 @@ namespace srup_app
             int64_t machine = 0;
             double perHour = 0;
             int64_t runsAt = 0;
+            bool exited = false;
             std::optional<int64_t> firstTry; // to destroy it
             std::shared_ptr<Worker> worker;  // none: of an earlier start
         };
@@ -825,6 +832,8 @@ namespace srup_app
 
         VastReply Rent(int64_t offer, std::string const& body)
         {
+            if (m_script.nocredit) return Answer(400, No("TEST: insufficient credit"));
+            if (m_script.unclear && !std::exchange(m_lost, true)) return {VastReply::State::Unknown, 0, {}, "TEST: the reply is lost"};
             if (m_script.taken && !m_firstTaken) m_firstTaken = offer;
             auto const c = std::find_if(std::begin(kCards), std::end(kCards), [&](Card const& x) { return x.offer == offer; });
             if (c == std::end(kCards) || !Free(*c)) return Answer(404, No("no_such_ask"));
@@ -835,6 +844,9 @@ namespace srup_app
             m.machine = c->machine, m.perHour = c->perHour, m.runsAt = m_clock->NowMs() + kStartMs;
             Worker::Plan plan;
             plan.tileMs = m_tileMs, plan.cut = m_script.cut, plan.failSecond = m_script.failpicture;
+            bool const first = m_rented == 0;
+            m.exited = m_script.nostart && first;
+            plan.noModel = m_script.nomodel && first, plan.dead = m_script.dead && first, plan.noKey = m_script.nowatchdog;
             plan.gpu = c->name, plan.memory = int64_t{c->ram} << 20;
             m.worker = std::make_shared<Worker>(m_clock, std::move(plan));
             int64_t const id = m_nextId++;
@@ -846,7 +858,8 @@ namespace srup_app
         // Addresses that lead nowhere (RFC 5737, RFC 2606).
         Json Show(int64_t id, Machine const& m) const
         {
-            bool const runs = m_clock->NowMs() >= m.runsAt;
+            bool const runs = !m.exited && m_clock->NowMs() >= m.runsAt;
+            char const* const says = runs ? "TEST: it runs" : m.exited ? "TEST: it has exited" : "TEST: it starts";
             Json ports;
             if (runs)
             {
@@ -854,8 +867,9 @@ namespace srup_app
                 bound.add(Object({{"HostIp", "0.0.0.0"}, {"HostPort", std::to_string(PortOf(id))}}));
                 ports = Object({{"22/tcp", std::move(bound)}});
             }
-            return Object({{"id", id}, {"label", m.label}, {"machine_id", m.machine}, {"actual_status", runs ? "running" : "loading"},
-                           {"status_msg", runs ? "TEST: it runs" : "TEST: it starts"}, {"dph_total", m.perHour}, {"public_ipaddr", "192.0.2.1"},
+            return Object({{"id", id}, {"label", m.label}, {"machine_id", m.machine},
+                           {"actual_status", runs ? "running" : m.exited ? "exited" : "loading"},
+                           {"status_msg", says}, {"dph_total", m.perHour}, {"public_ipaddr", "192.0.2.1"},
                            {"ssh_host", "ssh.invalid"}, {"ssh_port", PortOf(id)}, {"ports", std::move(ports)}});
         }
 
@@ -866,6 +880,7 @@ namespace srup_app
         int64_t m_nextId = 1001;
         int m_rented = 0;
         std::optional<int64_t> m_firstTaken;
+        bool m_lost = false; // the reply to a rental
     };
 
     class RemoteFake::AccountTransport : public VastTransport
@@ -921,6 +936,12 @@ namespace srup_app
             s.leftover = s.leftover || word == "leftover";
             s.slow = s.slow || word == "slow";
             s.failpicture = s.failpicture || word == "failpicture";
+            s.nostart = s.nostart || word == "nostart";
+            s.nomodel = s.nomodel || word == "nomodel";
+            s.nowatchdog = s.nowatchdog || word == "nowatchdog";
+            s.nocredit = s.nocredit || word == "nocredit";
+            s.unclear = s.unclear || word == "unclear";
+            s.dead = s.dead || word == "dead";
         }
         return s;
     }

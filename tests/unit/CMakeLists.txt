@@ -57,6 +57,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/VastWin.cpp
     ${SRUP_ROOT}/src/app/RemoteSession.cpp
     ${SRUP_ROOT}/src/app/RemoteRun.cpp
+    ${SRUP_ROOT}/src/app/RunRecord.cpp
     ${SRUP_ROOT}/src/app/SshLink.cpp
     ${SRUP_ROOT}/src/app/RemotePlan.cpp
     ${SRUP_ROOT}/src/app/RemoteFake.cpp)

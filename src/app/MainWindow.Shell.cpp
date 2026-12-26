@@ -7,6 +7,7 @@
 #include "AppContext.h"
 #include "IconIds.h"
 #include "Layout.h"
+#include "RemoteHost.h"
 #include "SingleInstance.h"
 
 #include <propkey.h>
@@ -21,6 +22,9 @@ namespace winrt::SRUpscale::implementation
 {
     namespace
     {
+        // Of a test window (RemoteHost.h): the taskbar does not group it with real ones.
+        constexpr wchar_t kTestAppUserModelId[] = L"SRUpscale.Desktop.Test";
+
         void SetString(IPropertyStore* store, PROPERTYKEY const& key, std::wstring const& value)
         {
             PROPVARIANT v;
@@ -32,12 +36,24 @@ namespace winrt::SRUpscale::implementation
     }
 
     // The relaunch command only counts together with an explicit AppUserModel ID on the same window; all four are set
-    // together, and taken away again before the window goes (set = false).
+    // together, and taken away again before the window goes (set = false). A test window cannot be pinned: what is pinned starts
+    // without the environment variable, and so a window that rents for real.
     void MainWindow::SetTaskbarIdentity(bool set)
     {
         if (!m_hwnd) return;
         com_ptr<IPropertyStore> store;
         if (FAILED(SHGetPropertyStoreForWindow(m_hwnd, IID_PPV_ARGS(store.put())))) return;
+        if (RemoteBackend() == RemoteMode::Test)
+        {
+            PROPVARIANT prevent;
+            PropVariantInit(&prevent);
+            if (set) InitPropVariantFromBoolean(TRUE, &prevent);
+            store->SetValue(PKEY_AppUserModel_PreventPinning, prevent); // it counts only when it is set before the ID
+            PropVariantClear(&prevent);
+            SetString(store.get(), PKEY_AppUserModel_ID, set ? kTestAppUserModelId : L"");
+            store->Commit();
+            return;
+        }
         std::wstring const launcher = Ctx().launcherPath;
         SetString(store.get(), PKEY_AppUserModel_ID, set ? srup_layout::kAppUserModelId : L"");
         SetString(store.get(), PKEY_AppUserModel_RelaunchCommand, set ? L"\"" + launcher + L"\"" : L"");

@@ -6,6 +6,7 @@
 // TEST in its title: it never ends up in an open window that rents for real.
 #pragma once
 
+#include <filesystem>
 #include <functional>
 #include <string>
 
@@ -26,6 +27,12 @@ namespace srup_app
     // Whether a rental is noted on the disk: from before a machine is asked for until it is surely gone. It does not open the
     // journal, so it works beside a run and beside another copy of the application. True also when the folder cannot be read. Refused: whether a real one is noted.
     bool RemoteJournalHasRentals();
+    // With the stand-in, or Refused: whether a real rental is noted. It may be one of another window that rents for real. Only the
+    // disk is read. Real: false, since the search for leftovers tells of them.
+    bool RemoteRealRentalNoted();
+    // The folder of the records of the runs (RunRecord.h); the stand-in has its own. It may not exist yet. Empty: Windows does not
+    // name the place.
+    std::filesystem::path RemoteRecordsFolder();
     // Deletes the SSH keys that a crash left behind. It may wait for the disk: for a background thread.
     void CleanRemoteLeftovers();
 

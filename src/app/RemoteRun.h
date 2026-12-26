@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -63,6 +64,9 @@ namespace srup_app
         explicit operator bool() const { return kind != RunError::None; }
     };
 
+    // Its name as above, for technical texts: "NoConnection".
+    char const* RunErrorName(RunError error);
+
     // ---- what is given -------------------------------------------------------------------------------------------
 
     // A key pair for one rental.
@@ -90,6 +94,11 @@ namespace srup_app
         // After Stop, for results on their way: so long without a piece of one, and in all. After a limit the first is twice as
         // long, and the limit itself, less what the end takes, is the other.
         int64_t stopFetchMs = 30000, stopFetchMostMs = 3 * 60000;
+        // The folder for a text file about each run that asked for a machine (RunRecord.h). It is made when needed, and the
+        // last 20 files are kept. Empty: none are written.
+        std::filesystem::path records;
+        std::string version; // the application's, for the records
+        bool test = false;   // the records say that nothing was really rented
     };
 
     struct RunPicture
@@ -121,7 +130,7 @@ namespace srup_app
         Preparing,  // the key pair
         Renting,    // from here on it may cost money
         Starting,   // `detail`: vast.ai's words
-        Connecting,
+        Connecting, // `detail`: why there is no connection yet, once that is known
         Loading,    // `detail`: the stage and the file; `done` of `total` bytes
         Working,
         Fetching,   // the run ends: only results on their way are waited for
@@ -143,7 +152,7 @@ namespace srup_app
         RunPhase phase = RunPhase::Idle;
         bool running = false; // a run is under way, until its Ended
         bool taking = false;  // Add would take a picture
-        std::string detail;
+        std::string detail;   // technical. After Loading began and while `connected` is false: why the connection was lost
         int64_t done = 0, total = 0;
         // Of the run, or of the last one.
         VastOffer offer;        // with the machine's own price if that is higher
@@ -158,6 +167,9 @@ namespace srup_app
         int machines = 0;       // asked for
         size_t waiting = 0, working = 0, unsaved = 0, finished = 0, failed = 0, notDone = 0; // pictures
         RunProblem end;         // why it ended, as in Ended
+        // When the first machine was given up for another: why, and which one. They stay until the next run, however this one ends.
+        RunProblem firstFault;
+        VastOffer firstOffer;
         // Machines that should be gone and are not confirmed to be. They may cost money.
         std::vector<RunMachine> unsettled;
     };

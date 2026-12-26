@@ -683,6 +683,56 @@ TEST(vast_start_tries_one_other_machine)
     CHECK(s.error.kind == Kind::StartFailed && s.rental && s.rental->Id() == 1000 && b.vast.Count("PUT") == 1 && b.Accounted());
 }
 
+// One odd answer does not cost a good machine; two in a row are believed.
+TEST(vast_start_needs_two_looks_to_miss_a_machine)
+{
+    struct Odd : FakeVast
+    {
+        using FakeVast::FakeVast;
+        std::function<char(int look)> how; // of the nth look at the machine: 'g' or '4' gone, 'e' an error, ' ' as it is
+        int looks = 0;
+        VastReply Call(char const* method, std::string const& path, std::string const& body, VastStop const& c) override
+        {
+            VastReply r = FakeVast::Call(method, path, body, c);
+            if (std::string(method) != "GET" || path.find("/instances/1000/") == std::string::npos || Count("DELETE") > 0) return r;
+            char const what = how(++looks);
+            if (what == 'g') return Answer(200, "{\"instances\":null}");
+            if (what == '4') return Answer(404, R"({"success":false,"error":"no_such_instance"})");
+            if (what == 'e') return Answer(503, "<html>busy</html>");
+            return r;
+        }
+    };
+    struct
+    {
+        char const* looks; // then all as it is
+        bool starts;
+    } const cases[] = {{" g", true}, {" 4", true}, {" g g g g", true}, {" geg", true}, {"g ", true}, {"ggggg ", true}, {" gg", false}, {" 44", false}, {" g4", false},
+                       {"ggg gg", false}};
+    for (auto const& c : cases)
+    {
+        Bench b;
+        Odd v(b.clock);
+        v.asks = b.vast.asks;
+        v.runDelay = 60000;
+        std::string const looks = c.looks;
+        v.how = [&](int look) { return static_cast<size_t>(look) <= looks.size() ? looks[static_cast<size_t>(look) - 1] : ' '; };
+        b.start.machines = 1;
+        VastStarted const s = VastClient(v, b.clock, b.journal).Start(b.start, b.cancel);
+        bool const good = c.starts ? !s.error && s.rental && s.rental->Id() == 1000 && v.Ours() == 1 && v.Count("DELETE") == 0
+                                   : s.error.kind == Kind::StartFailed && s.error.text == "the machine is gone" && !s.rental && v.Ours() == 0 && b.stored.empty();
+        if (!good) std::printf("  '%s'\n", c.looks);
+        CHECK(good);
+    }
+    // One that never shows is waited for a minute, as before.
+    Bench b;
+    Odd v(b.clock);
+    v.asks = b.vast.asks;
+    v.how = [](int) { return 'g'; };
+    b.start.machines = 1;
+    int64_t const begin = b.clock.ms;
+    CHECK(VastClient(v, b.clock, b.journal).Start(b.start, b.cancel).error.kind == Kind::StartFailed && b.clock.ms - begin >= 60000);
+}
+
 TEST(vast_ssh_addresses_are_checked)
 {
     struct Odd : FakeVast
@@ -711,7 +761,7 @@ TEST(vast_ssh_addresses_are_checked)
         v.to = c.to;
         VastClient client(v, b.clock, b.journal);
         VastStarted const s = client.Start(b.start, b.cancel);
-        CHECK(!s.error && !s.ssh.empty() && (s.ssh[0].port == 40022) == c.direct);
+        CHECK(!s.error && !s.ssh.empty() && (s.ssh[0].port == 40022) == c.direct && s.direct == c.direct);
         for (VastSsh const& a : s.ssh) CHECK(a.host.find_first_of(" ;$\n") == std::string::npos && a.host[0] != '-' && a.port > 0 && a.port < 65536);
     }
 }

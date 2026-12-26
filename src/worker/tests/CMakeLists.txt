@@ -15,12 +15,13 @@ endif()
 add_test(NAME srup_worker_tests COMMAND srup_worker_tests)
 
 # The application's side (src/app/RemoteSession.h): its own tests, and against this worker's code. And a whole run on a
-# rented machine (src/app/RemoteRun.h), all made up, the window's decisions about it (src/app/RemotePlan.h), and the
-# application's own stand-in for vast.ai (src/app/RemoteFake.h).
+# rented machine (src/app/RemoteRun.h), all made up, the window's decisions about it (src/app/RemotePlan.h), the
+# application's own stand-in for vast.ai (src/app/RemoteFake.h), and the record of a run (src/app/RunRecord.h).
 add_executable(srup_remote_tests ${SRUP_ROOT}/tests/unit/main.cpp remote_test.cpp
     ${SRUP_ROOT}/tests/unit/test_cpu_remotesession.cpp ${SRUP_ROOT}/tests/unit/test_cpu_remoterun.cpp
     ${SRUP_ROOT}/tests/unit/test_cpu_remoteplan.cpp ${SRUP_ROOT}/src/app/RemotePlan.cpp
     ${SRUP_ROOT}/tests/unit/test_cpu_remotefake.cpp ${SRUP_ROOT}/src/app/RemoteFake.cpp
+    ${SRUP_ROOT}/tests/unit/test_cpu_runrecord.cpp ${SRUP_ROOT}/src/app/RunRecord.cpp
     ${SRUP_ROOT}/src/app/RemoteRun.cpp ${SRUP_ROOT}/src/app/RemoteSession.cpp ${SRUP_ROOT}/src/app/Vast.cpp ${SRUP_ROOT}/src/engine/json.cpp)
 target_include_directories(srup_remote_tests PRIVATE ${SRUP_ROOT}/tests/unit)
 target_link_libraries(srup_remote_tests PRIVATE srup_worker_core)
@@ -31,3 +32,4 @@ add_test(NAME srup_remote_worker COMMAND srup_remote_tests remote_)
 add_test(NAME srup_remote_run COMMAND srup_remote_tests run_)
 add_test(NAME srup_remote_plan COMMAND srup_remote_tests plan_)
 add_test(NAME srup_remote_fake COMMAND srup_remote_tests fake_)
+add_test(NAME srup_remote_record COMMAND srup_remote_tests record_)

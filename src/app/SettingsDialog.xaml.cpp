@@ -15,6 +15,8 @@
 #include "CrashLog.h"
 #include "VastWin.h"
 
+#include <shlobj.h>
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -1221,11 +1223,14 @@ namespace winrt::SRUpscale::implementation
             auto self = weak.get();
             if (!self || *stop) return;
             self->StopKeyTest(); // it is over: the button again
-            if (!test) self->ShowKeyResult(Str(ErrorTextId(RunError::Internal)));
-            else if (test->error) self->ShowKeyResult(Str(ErrorTextId(KeyTestError(test->error.kind))), to_hstring(test->error.text));
-            else if (test->account.canPay == false) self->ShowKeyResult(Str(L"RemoteKeyCannotPay"));
-            else if (test->account.credit) self->ShowKeyResult(StrF(L"RemoteKeyWorks", {Money(*test->account.credit)}));
-            else self->ShowKeyResult(Str(L"RemoteKeyWorksOnly"));
+            auto const show = [&self](hstring const& text, hstring const& details = {}) { // the stand-in's answer says nothing of a real key
+                self->ShowKeyResult(RemoteBackend() == RemoteMode::Test ? StrF(L"RemoteKeyTestAnswer", {std::wstring(text)}) : text, details);
+            };
+            if (!test) show(Str(ErrorTextId(RunError::Internal)));
+            else if (test->error) show(Str(ErrorTextId(KeyTestError(test->error.kind))), to_hstring(test->error.text));
+            else if (test->account.canPay == false) show(Str(L"RemoteKeyCannotPay"));
+            else if (test->account.credit) show(StrF(L"RemoteKeyWorks", {Money(*test->account.credit)}));
+            else show(Str(L"RemoteKeyWorksOnly"));
         });
     }
 
@@ -1320,6 +1325,32 @@ namespace winrt::SRUpscale::implementation
     {
         Ctx().settings.remote.ignoredFile.clear();
         UpdateRemoteIgnored();
+    }
+
+    // Explorer opens the folder with the latest record selected; before the first run, the empty folder is selected in the one
+    // above it.
+    void SettingsDialog::OnRemoteRecordsOpen(IInspectable const&, RoutedEventArgs const&)
+    {
+        fs::path const folder = RemoteRecordsFolder();
+        std::error_code ec;
+        if (!folder.empty()) fs::create_directories(folder, ec);
+        fs::path shown;
+        std::error_code unread;
+        for (fs::directory_iterator it(folder, unread), end; !unread && it != end; it.increment(unread))
+            if (it->path().filename().native().starts_with(L"run-") && it->path().native() > shown.native()) shown = it->path(); // named by their time
+        if (shown.empty()) shown = folder;
+        DWORD error = folder.empty() ? ERROR_PATH_NOT_FOUND : static_cast<DWORD>(ec.value());
+        if (!error)
+        {
+            HRESULT result = E_FAIL;
+            if (PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(shown.c_str()))
+            {
+                result = SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+                ILFree(pidl);
+            }
+            if (FAILED(result)) error = static_cast<DWORD>(result);
+        }
+        RemoteRecordsNote().Text(error ? StrF(L"RemoteRecordsFailed", {SystemErrorText(error)}) : Str(L"RemoteRecordsNote/Text"));
     }
 
     // ---- graphics cards ----------------------------------------------------------------------------------------
