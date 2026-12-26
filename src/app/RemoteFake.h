@@ -36,6 +36,7 @@ namespace srup_app
             bool otherkey = false;    // a machine is noted that was rented with another key, and this one does not show it. The note
                                       // stays for the next start, until it is forgotten
             bool mutewatchdog = false; // no machine says whether it can destroy itself
+            bool nomemory = false;     // this PC has no memory to import the first result (RemoteImportFails); Upscale imports it again
         };
         static Script ReadScript(std::string_view words); // comma-separated, as in SRUP_REMOTE_FAKE; others mean nothing
 

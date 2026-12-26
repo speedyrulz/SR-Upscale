@@ -978,6 +978,7 @@ namespace srup_app
             s.dead = s.dead || word == "dead";
             s.otherkey = s.otherkey || word == "otherkey";
             s.mutewatchdog = s.mutewatchdog || word == "mutewatchdog";
+            s.nomemory = s.nomemory || word == "nomemory";
         }
         return s;
     }

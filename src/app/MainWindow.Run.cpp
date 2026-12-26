@@ -588,8 +588,9 @@ namespace winrt::SRUpscale::implementation
             }
             w.bwResidue = p.colorize ? p.colorize->residue : -1.0;
             w.colourless.reset();
-            w.rented = false; // the import of a remote result sets both after this
+            w.rented = false; // the import of a remote result sets these after this
             w.colorLeftOut.clear();
+            w.leftOut = {};
         }
     }
 
@@ -701,13 +702,14 @@ namespace winrt::SRUpscale::implementation
         }
     }
 
-    // Every waiting file (UI design 3.4); with none waiting, the file shown again (a new, numbered result).
-    void MainWindow::StartRun()
+    // Every waiting file (UI design 3.4); with none waiting, the file shown again (a new, numbered result). `answer`: to the
+    // question whether paid results may be replaced, after which this starts anew.
+    void MainWindow::StartRun(RunAnswer const& answer)
     {
         if (OtherRun() || m_remoteAsking) return;
         bool const rent = Ctx().settings.remote.upscaleOn == UpscaleOn::RentedGpu;
         // Videos run after the pictures (MainWindow.Video.cpp); with no picture waiting, at once.
-        bool const picturesWaiting = std::any_of(m_queue.Items().begin(), m_queue.Items().end(), [](QueueItem const& item) {
+        bool const picturesWaiting = !answer.again.empty() || std::any_of(m_queue.Items().begin(), m_queue.Items().end(), [](QueueItem const& item) {
             return !item.viewOnly && item.kind == ItemKind::Picture &&
                    (item.state == ItemState::Waiting || item.state == ItemState::Cancelled || item.state == ItemState::Failed ||
                     item.state == ItemState::Decoded || item.state == ItemState::Skipped);
@@ -729,7 +731,7 @@ namespace winrt::SRUpscale::implementation
             return true;
         };
         // A result from a rented GPU that is only in memory needs no model to be saved: then asked for what is left (SaveKept).
-        bool const kept = UnsavedRented();
+        bool const kept = HeldPaid();
         if (!rent && !kept && modelMissing()) return;
         std::vector<uint64_t> ids;
         for (auto const& item : m_queue.Items())
@@ -737,18 +739,23 @@ namespace winrt::SRUpscale::implementation
                 (item.state == ItemState::Waiting || item.state == ItemState::Cancelled || item.state == ItemState::Failed || item.state == ItemState::Decoded ||
                  item.state == ItemState::Skipped))
                 ids.push_back(item.id);
+        for (uint64_t id : answer.again)
+            if (QueueItem const* const item = m_queue.Find(id); item && !item->viewOnly && item->kind == ItemKind::Picture && item->state != ItemState::Saving &&
+                                                                std::find(ids.begin(), ids.end(), id) == ids.end())
+                ids.push_back(id);
         // Not while its result is still being written (after a Cancel): the two writes would go to the same file.
-        if (QueueItem const* current = m_queue.Find(m_current); ids.empty() && current && !CurrentViewOnly() && current->kind == ItemKind::Picture &&
-                                                                current->state != ItemState::Saving)
+        if (QueueItem const* current = m_queue.Find(m_current); ids.empty() && !answer.given && current && !CurrentViewOnly() &&
+                                                                current->kind == ItemKind::Picture && current->state != ItemState::Saving)
             ids.push_back(m_current);
         if (ids.empty()) return;
         // Copy of the folder tree: results already there are done (resume), taken names are not upscaled, and a copy
         // that would land in a source tree stops the run before anything happens.
         std::wstring treeNotice;
+        std::set<uint64_t> treeDone = answer.treeDone;
         m_treeSources.reset();
         if (Ctx().settings.outputLocation == OutputLocation::TreeCopy && Ctx().settings.saveAutomatically)
         {
-            if (!PlanTreeCopyRun(ids, treeNotice)) return;
+            if (!PlanTreeCopyRun(ids, treeNotice, treeDone)) return;
             if (ids.empty())
             {
                 RefreshQueueRows();
@@ -757,11 +764,25 @@ namespace winrt::SRUpscale::implementation
                 return;
             }
         }
+        // A paid result of other settings, only in memory: not lost without a word. Without a model for a run here nothing is
+        // replaced, and what can be saved is.
+        if (PaidKeys paid = PaidOfOtherSettings(ids); !AgreedToLose(answer.replace, paid) && (rent || (SelectedModel() && !m_catalog.vae.path.empty())))
+        {
+            RunAnswer next;
+            next.again = answer.again;
+            next.treeDone = std::move(treeDone);
+            AskToReplace(std::move(paid), std::move(next), std::move(treeNotice));
+            return;
+        }
         SaveKept(ids);
-        if (ids.empty()) return;
+        if (ids.empty()) // only paid results: no run follows that would start the videos
+        {
+            if (AnyVideoToRun()) StartVideoRun(0, true);
+            return;
+        }
         if (rent)
         {
-            StartRemoteRun(std::move(ids), std::move(treeNotice));
+            StartRemoteRun(std::move(ids), std::move(treeNotice), answer.replace);
             return;
         }
         if (kept && modelMissing()) return;
@@ -770,13 +791,6 @@ namespace winrt::SRUpscale::implementation
         StopPreview();
         m_previewHeld.clear();
         DropStaleJobs();
-        // The engine does not go on here with a job of a rented GPU: these are saved already, or for other settings.
-        for (uint64_t id : ids)
-            if (auto w = m_work.find(id); w != m_work.end() && w->second.rented)
-            {
-                w->second.job.reset();
-                w->second.input.reset();
-            }
         if (ids.size() > 1 || ids.front() != m_current) DropVersions(); // the memory is the run's
         MessageBar().IsOpen(false);
         if (!treeNotice.empty()) ShowMessage(hstring(treeNotice), InfoBarSeverity::Informational);
@@ -792,7 +806,43 @@ namespace winrt::SRUpscale::implementation
         m_reportSkipped.clear();
         if (m_writesPending.empty()) m_reserved.clear(); // a cancelled run's results still being written keep their names
         m_runStart = std::chrono::steady_clock::now();
+        // A paid result goes only when the model is there: until then the run can fail or be cancelled with nothing made.
+        bool const loaded = m_modelState == ModelState::Loaded && SamePath(m_loadedModel, Ctx().settings.model);
+        RunItemsWait(false);
+        if (loaded) RunItemsWait(true);
+        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED); // the PC stays awake during a run (UI design 9)
+        ReadRunSizes();
+        RefreshQueueRows();
+        UpdateQueueSummary();
+        UpdateModelUi();
+        UpdateRunProgress();
+
+        uint64_t const generation = m_runGeneration;
+        if (loaded)
+        {
+            PumpRun();
+            return;
+        }
+        // Ejected or not loaded yet: Upscale loads the model first (UI design 3.2).
+        RunStatusText().Text(Str(L"RunStatusLoading"));
+        LoadSelectedModel([this, generation](bool ok) {
+            if (!m_running || generation != m_runGeneration) return;
+            if (ok)
+            {
+                RunItemsWait(true);
+                PumpRun();
+            }
+            else FinishRun(false, true); // nothing ran: the model did not load
+        });
+    }
+
+    // The files of the run wait for their turn: those that have a paid result, which goes with this, or the others.
+    void MainWindow::RunItemsWait(bool paid)
+    {
         for (uint64_t id : m_runIds)
+        {
+            if (HeldPaid(id) != paid) continue;
+            DropPaid(id); // the engine does not go on here with a job of a rented GPU: it is saved already, or for other settings
             if (QueueItem* item = m_queue.Find(id))
             {
                 item->state = ItemState::Waiting;
@@ -804,30 +854,12 @@ namespace winrt::SRUpscale::implementation
                     item->tileCount = known == m_sizeById.end() ? 0 : PlannedTiles(known->second);
                     item->tileDone = 0;
                 }
+                if (paid) RefreshRow(id);
             }
-        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED); // the PC stays awake during a run (UI design 9)
-        ReadRunSizes();
-        RefreshQueueRows();
-        UpdateQueueSummary();
-        UpdateModelUi();
-        UpdateRunProgress();
-
-        uint64_t const generation = m_runGeneration;
-        if (m_modelState == ModelState::Loaded && SamePath(m_loadedModel, Ctx().settings.model))
-        {
-            PumpRun();
-            return;
         }
-        // Ejected or not loaded yet: Upscale loads the model first (UI design 3.2).
-        RunStatusText().Text(Str(L"RunStatusLoading"));
-        LoadSelectedModel([this, generation](bool ok) {
-            if (!m_running || generation != m_runGeneration) return;
-            if (ok) PumpRun();
-            else FinishRun(false, true); // nothing ran: the model did not load
-        });
     }
 
-    bool MainWindow::PlanTreeCopyRun(std::vector<uint64_t>& ids, std::wstring& notice)
+    bool MainWindow::PlanTreeCopyRun(std::vector<uint64_t>& ids, std::wstring& notice, std::set<uint64_t>& done)
     {
         auto const& s = Ctx().settings;
         // Every source tree of the run, each once: no copy may land in any of them.
@@ -858,13 +890,17 @@ namespace winrt::SRUpscale::implementation
         std::vector<TreeCopyStep> const steps = PlanTreeCopy(m_queue.Items(), ids, s, *m_treeSources, targets);
         std::set<uint64_t> notRun;
         std::vector<std::pair<uint64_t, std::vector<std::wstring>>> fill;
-        size_t done = 0, taken = 0;
+        size_t taken = 0;
         for (auto const& step : steps)
         {
             QueueItem* item = m_queue.Find(step.id);
             if (!item || step.action == TreeCopyAction::Run) continue;
+            // A paid result that is not saved: as done it would be given up. With its settings the run saves it, or says why not.
+            bool const paid = step.action == TreeCopyAction::Done && HeldPaid(step.id);
+            if (paid && PaidStands(step.id)) continue;
             notRun.insert(step.id);
-            if (step.action == TreeCopyAction::Done)
+            if (paid) done.insert(step.id); // for the settings as they are; it keeps its result
+            else if (step.action == TreeCopyAction::Done)
             {
                 item->state = ItemState::Saved;
                 item->outputPath = step.target;
@@ -873,7 +909,7 @@ namespace winrt::SRUpscale::implementation
                 item->resultKey.clear();
                 item->tileDone = item->tileCount = 0;
                 if (!step.missingSidecars.empty()) fill.emplace_back(step.id, step.missingSidecars);
-                ++done;
+                done.insert(step.id);
             }
             else
             {
@@ -887,8 +923,8 @@ namespace winrt::SRUpscale::implementation
             }
         }
         ids.erase(std::remove_if(ids.begin(), ids.end(), [&](uint64_t id) { return notRun.count(id) != 0; }), ids.end());
-        if (done > 0) notice = ids.empty() ? std::wstring(StrF(L"MsgTreeCopyAllDone", {std::to_wstring(done)}))
-                                           : std::wstring(StrF(L"MsgTreeCopyResumed", {std::to_wstring(done)}));
+        if (!done.empty()) notice = ids.empty() ? std::wstring(StrF(L"MsgTreeCopyAllDone", {std::to_wstring(done.size())}))
+                                                : std::wstring(StrF(L"MsgTreeCopyResumed", {std::to_wstring(done.size())}));
         if (taken > 0)
         {
             if (!notice.empty()) notice += L" ";
@@ -988,7 +1024,7 @@ namespace winrt::SRUpscale::implementation
     {
         if (id == 0 || id == m_current || id == m_previewItem || InFlight(id) || ColoringOf(id) || PassOf(id)) return;
         QueueItem const* item = m_queue.Find(id);
-        if (item && item->state == ItemState::Saved) m_work.erase(id);
+        if (item && item->state == ItemState::Saved && !HeldPaid(id)) m_work.erase(id);
     }
 
     void MainWindow::PrepareAhead(uint64_t id)
@@ -1284,7 +1320,7 @@ namespace winrt::SRUpscale::implementation
         DropVersions();
         // The file shown is done and saved: it is shown from its file when it is next looked at.
         if (QueueItem const* shown = m_queue.Find(m_current); shown && m_current != id && shown->state == ItemState::Saved && !InFlight(m_current) &&
-                                                              m_current != m_previewItem && !ColoringOf(m_current) && !PassOf(m_current))
+                                                              m_current != m_previewItem && !ColoringOf(m_current) && !PassOf(m_current) && !HeldPaid(m_current))
         {
             m_work.erase(m_current);
             UpdateUpscaleUi();
@@ -1464,6 +1500,7 @@ namespace winrt::SRUpscale::implementation
                 if (QueueItem const* item = m_queue.Find(runId); item && item->state != ItemState::Skipped)
                 {
                     ++total;
+                    if (HeldPaid(runId)) continue; // the model did not load: that result is an earlier one
                     if (item->state == ItemState::Saving || item->state == ItemState::Saved || item->state == ItemState::Finished) ++upscaled;
                 }
             hstring status = stopped            ? StrF(L"RunStatusStopped", {std::to_wstring(upscaled), std::to_wstring(total)})
@@ -1705,6 +1742,11 @@ namespace winrt::SRUpscale::implementation
             case ItemState::Failed:
             case ItemState::Skipped: f.stage = ProgressFile::Stage::Done; break;
             default: f.stage = ProgressFile::Stage::Upscaling; break;
+            }
+            if (HeldPaid(id)) // an earlier result, there until the model is loaded
+            {
+                f.stage = ProgressFile::Stage::Upscaling;
+                f.tilesDone = 0;
             }
             files.push_back(f);
         }

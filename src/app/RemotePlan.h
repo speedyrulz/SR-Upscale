@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -86,6 +87,55 @@ namespace srup_app
     // JobKey of a result that is not saved yet (`held`), against `key`, the settings' without a colour step in it: whether the two
     // differ in nothing but that step, which the held one has at its end ("|paint ...", "|grey", "|grey?").
     bool SameButColors(std::wstring_view held, std::wstring_view key);
+
+    // ---- paid results that are not saved ---------------------------------------------------------------------------
+
+    enum class ImportFate
+    {
+        Imported,
+        Keep,  // this PC had no memory for it: as it came it can be imported later
+        GiveUp // it would fail again, or something of it is missing
+    };
+    ImportFate FateOf(srup_status status, bool hasPixels, bool hasInput);
+
+    // What a click on Upscale does with a picture's paid result.
+    enum class PaidKind { None, Job, Raw }; // Raw: as it came, ImportFate::Keep
+    enum class PaidStep
+    {
+        None,   // there is none
+        Write,
+        Import, // and then as with a job
+        Stays,  // it is not saved by itself: Save as
+        Ask     // it is of other settings, and would be replaced
+    };
+    PaidStep PaidStepOf(PaidKind kind, bool sameSettings, bool saveAutomatically, bool pasted);
+
+    // Whether those of other settings can be saved before they are replaced. Not in a copy of the folder tree: its names are fixed,
+    // so the old result would have the name of the new one.
+    bool SaveFirstOffered(bool saveAutomatically, bool anyPasted, bool treeCopy);
+
+    using PaidKeys = std::map<uint64_t, std::wstring>; // paid results, by picture: the JobKey each was made with
+    // Whether the user has agreed to lose this one, and each of these: the result asked about, not a later one of the picture.
+    bool AgreedToLose(PaidKeys const& agreed, uint64_t id, std::wstring_view key);
+    bool AgreedToLose(PaidKeys const& agreed, PaidKeys const& now);
+
+    // The paid results that are saved before a run replaces them: it starts when each is on the disk, or gone with its picture.
+    class SaveFirst
+    {
+    public:
+        enum class Step { None, Wait, Go, Stop }; // Stop: one was not saved. Go and Stop only when nothing is left to wait for
+        void Begin(PaidKeys results);
+        void Written(uint64_t id, bool onDisk); // nothing for a picture that is not waited for
+        void Gone(uint64_t id);
+        Step Now() const;
+        PaidKeys End(); // those that are saved; None from then on
+        // Whether a picture is upscaled now that its result is saved: it still shows that one, and the settings ask for another.
+        static bool Again(std::wstring_view resultKey, std::wstring_view savedKey, bool sameSettings) { return resultKey == savedKey && !sameSettings; }
+
+    private:
+        bool m_active = false, m_failed = false;
+        PaidKeys m_waiting, m_saved;
+    };
 
     // ---- the offer -----------------------------------------------------------------------------------------------
 

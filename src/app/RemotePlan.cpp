@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <istream>
+#include <utility>
 
 namespace srup_app
 {
@@ -130,6 +131,71 @@ namespace srup_app
         if (!held.starts_with(key)) return false;
         std::wstring_view const rest = held.substr(key.size());
         return rest.empty() || rest == L"|grey" || rest == L"|grey?" || rest.starts_with(L"|paint ");
+    }
+
+    // ---- paid results that are not saved ---------------------------------------------------------------------------
+
+    ImportFate FateOf(srup_status status, bool hasPixels, bool hasInput)
+    {
+        if (status == SRUP_OK) return ImportFate::Imported;
+        return status == SRUP_E_HOST_OUT_OF_MEMORY && hasPixels && hasInput ? ImportFate::Keep : ImportFate::GiveUp;
+    }
+
+    PaidStep PaidStepOf(PaidKind kind, bool sameSettings, bool saveAutomatically, bool pasted)
+    {
+        if (kind == PaidKind::None) return PaidStep::None;
+        if (!sameSettings) return PaidStep::Ask;
+        if (kind == PaidKind::Raw) return PaidStep::Import;
+        return saveAutomatically && !pasted ? PaidStep::Write : PaidStep::Stays;
+    }
+
+    bool SaveFirstOffered(bool saveAutomatically, bool anyPasted, bool treeCopy) { return saveAutomatically && !anyPasted && !treeCopy; }
+
+    bool AgreedToLose(PaidKeys const& agreed, uint64_t id, std::wstring_view key)
+    {
+        auto const it = agreed.find(id);
+        return it != agreed.end() && it->second == key;
+    }
+
+    bool AgreedToLose(PaidKeys const& agreed, PaidKeys const& now)
+    {
+        return std::all_of(now.begin(), now.end(), [&](auto const& p) { return AgreedToLose(agreed, p.first, p.second); });
+    }
+
+    void SaveFirst::Begin(PaidKeys results)
+    {
+        m_waiting = std::move(results);
+        m_saved.clear();
+        m_active = true;
+        m_failed = false;
+    }
+
+    void SaveFirst::Written(uint64_t id, bool onDisk)
+    {
+        auto const it = m_waiting.find(id);
+        if (it == m_waiting.end()) return;
+        if (onDisk) m_saved.insert(m_waiting.extract(it)); // no memory is needed for it
+        else
+        {
+            m_waiting.erase(it);
+            m_failed = true;
+        }
+    }
+
+    void SaveFirst::Gone(uint64_t id) { m_waiting.erase(id); }
+
+    SaveFirst::Step SaveFirst::Now() const
+    {
+        if (!m_active) return Step::None;
+        if (!m_waiting.empty()) return Step::Wait;
+        return m_failed ? Step::Stop : Step::Go;
+    }
+
+    PaidKeys SaveFirst::End()
+    {
+        m_active = m_failed = false;
+        m_waiting.clear();
+        return std::exchange(m_saved, {});
     }
 
     // ---- the offer -----------------------------------------------------------------------------------------------
