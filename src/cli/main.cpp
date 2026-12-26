@@ -1737,7 +1737,7 @@ void probe_output(const fs::path& out) {
 
 // upscale <file or folder> [...] --out-dir <folder>: every picture into the output folder, the models loaded once.
 // An existing result is left alone (so a stopped batch continues where it ended) unless --overwrite; a picture that
-// fails is reported and the batch goes on; Ctrl+C or a lost GPU stops it.
+// fails is reported and the batch goes on; Ctrl+C, a lost GPU or a full disk stops it.
 int cmd_upscale_batch(const Opts& o) {
     for (const char* k : {"colorize", "tone", "restore", "out-tensor", "colorize-after-run", "colorize-keep-loaded", "upscale-adapter"})
         if (o.has(k)) throw UsageError(std::string("--") + k + " does not go with --out-dir (it is for one picture)", false);
@@ -1815,6 +1815,7 @@ int cmd_upscale_batch(const Opts& o) {
     int done = 0, failed = 0, tiles = 0;
     double tile_s = 0;
     bool stopped = false;
+    int unsaved = 0;  // results in a row that were computed and could not be written
     SourceChroma none;
     const PhotoAdapter no_adapter;
     const std::function<void()> no_colorize;
@@ -1825,13 +1826,16 @@ int cmd_upscale_batch(const Opts& o) {
         char head[48];
         std::snprintf(head, sizeof head, "[%zu/%zu] ", i + 1, todo.size());
         Stopwatch sw;
+        bool computing = false;
         try {
             std::error_code ec;
             fs::create_directories(it.out.parent_path(), ec);
             probe_output(it.out);
             Prepared p = prepare_picture(in, s.js, out_type, name + ": ");
+            computing = true;
             const UpscaleResult r = upscale_picture(o, le.eng.get(), s.auto_tiling, p, in, out, out_type, none, no_adapter, no_adapter, no_colorize);
             ++done;
+            unsaved = 0;
             tiles += r.tt.tiles;
             tile_s += r.t_tiles;
             std::printf("%s%s -> %s: %dx%d -> %dx%d, %s, %.1f s\n", head, name.c_str(), out.c_str(), p.W0, p.H0, r.W,
@@ -1840,6 +1844,11 @@ int cmd_upscale_batch(const Opts& o) {
             stopped = e.status == SRUP_CANCELLED || e.status == SRUP_E_DEVICE_LOST;
             if (!stopped) ++failed;
             std::fprintf(stderr, "%s%s: %s: %s\n", head, name.c_str(), stopped ? "stopped" : "failed", e.what());
+            if (computing && e.status == SRUP_E_IO && ++unsaved == 2) {
+                stopped = true;
+                std::fprintf(stderr, "two results in a row could not be saved in %s: is the disk full? Run the same command again to go on\n",
+                             o.get("out-dir").c_str());
+            }
         } catch (const std::exception& e) {
             ++failed;
             std::fprintf(stderr, "%s%s: failed: %s\n", head, name.c_str(), e.what());
