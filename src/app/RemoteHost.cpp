@@ -4,6 +4,7 @@
 
 #include <shlobj.h>
 
+#include <atomic>
 #include <filesystem>
 #include <iterator>
 #include <memory>
@@ -133,6 +134,13 @@ namespace srup_app
             return n < std::size(text) && std::wstring_view(text, n) == L"fake" ? RemoteMode::Test : RemoteMode::Refused;
         }();
         return mode;
+    }
+
+    bool RemoteImportFails()
+    {
+        if (RemoteBackend() != RemoteMode::Test) return false;
+        static std::atomic<bool> next{FakeScript().nomemory};
+        return next.exchange(false);
     }
 
     VastKeyState RemoteKey()

@@ -61,6 +61,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/RunRecord.cpp
     ${SRUP_ROOT}/src/app/SshLink.cpp
     ${SRUP_ROOT}/src/app/RemotePlan.cpp
+    ${SRUP_ROOT}/src/app/RemoteImport.cpp
     ${SRUP_ROOT}/src/app/RemoteFake.cpp)
 target_include_directories(srup_unit_cpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SRUP_ROOT}/include ${SRUP_ROOT}/src/engine
                                                  ${SRUP_ROOT}/src/app)

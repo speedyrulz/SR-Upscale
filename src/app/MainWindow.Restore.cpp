@@ -341,6 +341,11 @@ namespace winrt::SRUpscale::implementation
     {
         auto found = m_dropped.find(id);
         if (found == m_dropped.end() || m_remoteItems.count(id)) return; // not while the picture is in a run on a rented GPU
+        if (HeldPaid(id) || RemoteQueued(id))
+        {
+            ShowMessage(Str(L"RemoteSourceHeld"), InfoBarSeverity::Warning);
+            return;
+        }
         std::wstring const resultPath = found->second.path;
         m_dropped.erase(found);
         QueueItem* item = m_queue.Find(id);

@@ -546,8 +546,18 @@ namespace winrt::SRUpscale::implementation
     {
         std::vector<uint64_t> ids;
         for (auto const& item : m_queue.Items()) ids.push_back(item.id);
+        if (std::vector<uint64_t> paid = PaidToRemove(ids); !paid.empty()) AskToRemove(std::move(paid), true);
+        else ClearQueue({});
+    }
+
+    void MainWindow::ClearQueue(std::vector<uint64_t> const& agreed)
+    {
+        std::vector<uint64_t> ids;
+        for (auto const& item : m_queue.Items()) ids.push_back(item.id);
+        std::vector<uint64_t> keep = PaidToRemove(ids); // come since the question
+        std::erase_if(keep, [&](uint64_t id) { return std::find(agreed.begin(), agreed.end(), id) != agreed.end(); });
         for (uint64_t id : ids)
-            if (RemoteLetsGo(id) && m_queue.Remove(id))
+            if (std::find(keep.begin(), keep.end(), id) == keep.end() && RemoteLetsGo(id) && m_queue.Remove(id))
             {
                 m_pipeline.Removed(id);
                 m_sizeById.erase(id);
@@ -566,6 +576,12 @@ namespace winrt::SRUpscale::implementation
     }
 
     void MainWindow::RemoveItem(uint64_t id)
+    {
+        if (std::vector<uint64_t> paid = PaidToRemove({id}); !paid.empty()) AskToRemove(std::move(paid), false);
+        else RemoveRow(id);
+    }
+
+    void MainWindow::RemoveRow(uint64_t id)
     {
         auto const& items = m_queue.Items();
         auto it = std::find_if(items.begin(), items.end(), [&](QueueItem const& q) { return q.id == id; });

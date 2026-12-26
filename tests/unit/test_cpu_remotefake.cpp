@@ -332,7 +332,7 @@ TEST(fake_reads_its_script)
         {"taken", &Script::taken}, {"cut", &Script::cut}, {"nodestroy", &Script::nodestroy}, {"leftover", &Script::leftover},
         {"slow", &Script::slow}, {"failpicture", &Script::failpicture}, {"nostart", &Script::nostart}, {"nomodel", &Script::nomodel},
         {"nowatchdog", &Script::nowatchdog}, {"nocredit", &Script::nocredit}, {"unclear", &Script::unclear}, {"dead", &Script::dead},
-        {"otherkey", &Script::otherkey}, {"mutewatchdog", &Script::mutewatchdog}};
+        {"otherkey", &Script::otherkey}, {"mutewatchdog", &Script::mutewatchdog}, {"nomemory", &Script::nomemory}};
     for (auto const& [word, flag] : words)
     {
         Script const one = RemoteFake::ReadScript(word);

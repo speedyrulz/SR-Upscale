@@ -33,6 +33,9 @@ namespace srup_app
     // The folder of the records of the runs (RunRecord.h); the stand-in has its own. It may not exist yet. Empty: Windows does not
     // name the place.
     std::filesystem::path RemoteRecordsFolder();
+    // True once, for the first result, with the stand-in and its word "nomemory": the import is to fail as if the PC were out of
+    // memory. Always false for real, and when Refused. Any thread.
+    bool RemoteImportFails();
     // Deletes the SSH keys that a crash left behind. It may wait for the disk: for a background thread.
     void CleanRemoteLeftovers();
 

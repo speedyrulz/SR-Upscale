@@ -210,6 +210,7 @@
     <ClInclude Include="RunRecord.h" />
     <ClInclude Include="SshLink.h" />
     <ClInclude Include="RemotePlan.h" />
+    <ClInclude Include="RemoteImport.h" />
     <ClInclude Include="RemoteHost.h" />
     <ClInclude Include="RemoteFake.h" />
     <ClInclude Include="ModelsHost.h" />
@@ -262,6 +263,7 @@
     <ClCompile Include="RunRecord.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SshLink.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RemotePlan.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RemoteImport.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RemoteHost.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RemoteFake.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <!-- The worker protocol, shared with src\worker, the engine's SHA-256, and its plan of the tiles for the stand-in. -->

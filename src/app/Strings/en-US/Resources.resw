@@ -884,6 +884,22 @@
   <data name="RemoteStepsLate" xml:space="preserve"><value>{0} works only on this PC. The pictures just added wait.</value></data>
   <data name="RemoteModelLate" xml:space="preserve"><value>The model was changed. The pictures just added wait for the next run.</value></data>
   <data name="RemoteKept" xml:space="preserve"><value>The result is there already and not saved. Use Save as.</value></data>
+  <data name="RemoteHeld" xml:space="preserve"><value>Not enough memory on this PC for the result. It is kept: free some memory and click Upscale, or remove the picture.</value></data>
+  <data name="RemoteHeldOther" xml:space="preserve"><value>The result from the rented GPU made with other settings is kept: set those settings again and click Upscale, or remove the picture.</value></data>
+  <data name="RemoteHeldFirst" xml:space="preserve"><value>This PC does not have the memory for a result from the rented GPU. It is kept while SR Upscale is open: close other programs and click Upscale after the run. Nothing is rented for it again.</value></data>
+  <data name="RemoteHeldAgain" xml:space="preserve"><value>There is still not enough memory on this PC for the result from the rented GPU. It is kept: close other programs and click Upscale again, or remove the picture.</value></data>
+  <data name="RemoteHeldLost" xml:space="preserve"><value>The result from the rented GPU could not be read and is not kept: {0}</value></data>
+  <data name="RemotePaidStays" xml:space="preserve"><value>Pictures left out because they have a result from a rented GPU that is not saved: {0}.</value></data>
+  <data name="RemoteSourceHeld" xml:space="preserve"><value>This picture has a result from a rented GPU that is not saved. Save it or remove the picture first.</value></data>
+  <data name="RemoteReplaceTitle" xml:space="preserve"><value>Replace results that are not saved?</value></data>
+  <data name="RemoteReplaceText" xml:space="preserve"><value>Paid results from a rented GPU that are only in memory and were made with other settings: {0}. If you upscale their pictures now, they are lost.</value></data>
+  <data name="RemoteReplaceKeep" xml:space="preserve"><value>To save them, choose Cancel and set the earlier settings again.</value></data>
+  <data name="RemoteReplaceSave" xml:space="preserve"><value>Save first</value></data>
+  <data name="RemoteReplaceYes" xml:space="preserve"><value>Replace</value></data>
+  <data name="RemoteReplaceNotSaved" xml:space="preserve"><value>Not all results from the rented GPU could be saved, so nothing was started. The list says why.</value></data>
+  <data name="RemoteRemoveTitle" xml:space="preserve"><value>Remove results that are not saved?</value></data>
+  <data name="RemoteRemoveText" xml:space="preserve"><value>Paid results from a rented GPU that are only in memory: {0}. They are lost if you remove their pictures from the list.</value></data>
+  <data name="RemoteRemoveYes" xml:space="preserve"><value>Remove</value></data>
   <data name="RemoteLeftOutNote" xml:space="preserve"><value>without {0}</value></data>
   <data name="RemoteWatchdog" xml:space="preserve"><value>The rented GPU cannot destroy itself if the connection breaks. Keep SR Upscale open until the run has ended.</value></data>
   <data name="RemoteWatchdogUnknown" xml:space="preserve"><value>The rented GPU does not say whether it can destroy itself if the connection breaks. Keep SR Upscale open until the run has ended.</value></data>
@@ -891,7 +907,8 @@
   <data name="RemoteImportFailed" xml:space="preserve"><value>The result could not be read: {0}</value></data>
   <data name="RemoteEndDone" xml:space="preserve"><value>{0} pictures done in {1} for about {2}.</value></data>
   <data name="RemoteEndSome" xml:space="preserve"><value>{0} of {1} pictures done in {2} for about {3}.</value></data>
-  <data name="RemoteEndNotWritten" xml:space="preserve"><value>The results could not be saved, so the run was ended. Those that could be read are kept while SR Upscale is open: click Upscale to save them. The others have to be upscaled again.</value></data>
+  <data name="RemoteEndHeld" xml:space="preserve"><value>Results kept because this PC did not have the memory for them: {0}. Click Upscale to save them.</value></data>
+  <data name="RemoteEndNotWritten" xml:space="preserve"><value>The results could not be saved, so the run was ended. Those that could be read, or lacked only memory on this PC, are kept while SR Upscale is open: click Upscale to save them. The others have to be upscaled again.</value></data>
   <data name="RemoteEndNothing" xml:space="preserve"><value>Nothing was rented.</value></data>
   <data name="RemoteEndGone" xml:space="preserve"><value>The GPU is destroyed.</value></data>
   <data name="RemoteEndNotGone" xml:space="preserve"><value>The GPU may still be running: see the message at the top.</value></data>

@@ -341,6 +341,115 @@ TEST(plan_paid_result_stays_whatever_the_colors)
     CHECK(SameButColors(toned + L"|paint signal-vintage-3,signal-upscale-3", toned) && !SameButColors(toned + L"|paint signal-vintage-3,signal-upscale-3", key));
 }
 
+// ---- paid results that are not saved ---------------------------------------------------------------------------
+
+TEST(plan_import_that_failed_for_memory_is_kept)
+{
+    for (int s = 0; s <= SRUP_E_INTERNAL; ++s)
+        for (int have = 0; have < 4; ++have)
+        {
+            srup_status const status = static_cast<srup_status>(s);
+            ImportFate const fate = FateOf(status, (have & 1) != 0, (have & 2) != 0);
+            CHECK(fate == (status == SRUP_OK                                        ? ImportFate::Imported
+                           : status == SRUP_E_HOST_OUT_OF_MEMORY && have == 3 ? ImportFate::Keep
+                                                                                    : ImportFate::GiveUp));
+        }
+}
+
+TEST(plan_what_a_click_does_with_a_paid_result)
+{
+    for (int i = 0; i < 8; ++i)
+    {
+        bool const same = (i & 1) != 0, automatic = (i & 2) != 0, pasted = (i & 4) != 0;
+        CHECK(PaidStepOf(PaidKind::None, same, automatic, pasted) == PaidStep::None);
+        // Other settings: always asked, however it is held.
+        CHECK(PaidStepOf(PaidKind::Job, same, automatic, pasted) == (!same ? PaidStep::Ask : automatic && !pasted ? PaidStep::Write : PaidStep::Stays));
+        CHECK(PaidStepOf(PaidKind::Raw, same, automatic, pasted) == (!same ? PaidStep::Ask : PaidStep::Import)); // also for Save as
+        CHECK(SaveFirstOffered(automatic, pasted, false) == (automatic && !pasted) && !SaveFirstOffered(automatic, pasted, true));
+    }
+}
+
+TEST(plan_only_the_result_asked_about_may_be_lost)
+{
+    PaidKeys const agreed{{1, L"a"}, {2, L"b"}};
+    CHECK(AgreedToLose(agreed, 1, L"a") && AgreedToLose(agreed, 2, L"b"));
+    CHECK(!AgreedToLose(agreed, 1, L"b") && !AgreedToLose(agreed, 3, L"a") && !AgreedToLose({}, 1, L"a"));
+    CHECK(AgreedToLose(agreed, PaidKeys{}) && AgreedToLose({}, PaidKeys{}));     // nothing is lost
+    CHECK(AgreedToLose(agreed, agreed) && AgreedToLose(agreed, {{2, L"b"}}));    // one was removed or saved meanwhile
+    CHECK(!AgreedToLose(agreed, {{1, L"a"}, {2, L"c"}}));                        // another result of the same picture
+    CHECK(!AgreedToLose(agreed, {{1, L"a"}, {3, L"d"}}) && !AgreedToLose({}, agreed));
+}
+
+TEST(plan_save_first)
+{
+    using Step = SaveFirst::Step;
+    PaidKeys const two{{1, L"a"}, {2, L"b"}};
+    SaveFirst s;
+    CHECK(s.Now() == Step::None);
+    s.Written(1, false); // of nothing
+    s.Gone(1);
+    CHECK(s.Now() == Step::None && s.End().empty());
+
+    s.Begin(two);
+    CHECK(s.Now() == Step::Wait);
+    s.Written(3, false); // another picture's
+    s.Written(1, true);
+    CHECK(s.Now() == Step::Wait);
+    s.Written(1, false); // it is over for this one
+    s.Written(2, true);
+    CHECK(s.Now() == Step::Go && s.End() == two && s.Now() == Step::None && s.End().empty());
+
+    // One that is not on the disk stops it, but not before the others are through.
+    s.Begin(two);
+    s.Written(1, false);
+    CHECK(s.Now() == Step::Wait);
+    s.Written(2, true);
+    CHECK(s.Now() == Step::Stop);
+    s.End();
+
+    // Gone with its picture: no failure, and nothing to upscale.
+    s.Begin(two);
+    s.Gone(2);
+    CHECK(s.Now() == Step::Wait);
+    s.Written(1, true);
+    CHECK(s.Now() == Step::Go && s.End() == (PaidKeys{{1, L"a"}}));
+    s.Begin(two);
+    s.Gone(1), s.Gone(2);
+    CHECK(s.Now() == Step::Go && s.End().empty());
+    s.Begin({});
+    CHECK(s.Now() == Step::Go);
+    s.Begin(two); // an earlier failure counts no more
+    s.Written(1, false), s.Gone(2);
+    CHECK(s.Now() == Step::Stop);
+    s.Begin({{5, L"e"}});
+    s.Written(5, true);
+    CHECK(s.Now() == Step::Go);
+
+    // Upscaled after that: with other settings than its own, and only while it shows that result.
+    CHECK(SaveFirst::Again(L"a", L"a", false) && !SaveFirst::Again(L"a", L"a", true));
+    CHECK(!SaveFirst::Again(L"", L"a", false) && !SaveFirst::Again(L"b", L"a", false));
+}
+
+// The window's (MainWindow.Remote.cpp), with the places that it fills.
+TEST(plan_texts_about_paid_results)
+{
+    std::string const resources = Resources();
+    auto const text = [&](std::string const& name) {
+        size_t const at = resources.find("<data name=\"" + name + "\"");
+        CHECK(at != std::string::npos);
+        if (at == std::string::npos) return std::string();
+        size_t const from = resources.find("<value>", at) + 7;
+        return resources.substr(from, resources.find("</value>", from) - from);
+    };
+    auto const has = [](std::string const& t, char const* part) { return t.find(part) != std::string::npos; };
+    for (char const* name : {"RemoteHeldLost", "RemotePaidStays", "RemoteReplaceText", "RemoteRemoveText", "RemoteEndHeld"})
+        CHECK(has(text(name), "{0}") && !has(text(name), "{1}"));
+    for (char const* name : {"RemoteHeld", "RemoteHeldOther", "RemoteHeldFirst", "RemoteHeldAgain", "RemoteSourceHeld", "RemoteReplaceTitle", "RemoteReplaceKeep", "RemoteReplaceSave",
+                             "RemoteReplaceYes", "RemoteReplaceNotSaved", "RemoteRemoveTitle", "RemoteRemoveYes"})
+        CHECK(!text(name).empty() && !has(text(name), "{"));
+    for (char const* name : {"RemoteHeld", "RemoteHeldOther", "RemoteHeldAgain"}) CHECK(has(text(name), "click Upscale") && has(text(name), "remove the picture")); // the ways out
+}
+
 TEST(plan_picture_takes_the_plan_and_the_choices)
 {
     PictureChoices const choices{0.3, SRUP_ATTENTION_FLASH2, SRUP_TILING_FITTED, false, 1234};
@@ -895,6 +1004,24 @@ TEST(plan_close_after_the_shutdown)
     early.Agreed();
     CHECK(early.Changed(Gone()) == CloseStep::Shutdown);
     CHECK(early.Changed(Gone()) == CloseStep::Wait);
+}
+
+// A last result that this PC has no memory for: asked about as long as the machine is not let go, and then the window closes.
+TEST(plan_close_with_a_result_that_turns_out_unsaved)
+{
+    RemoteClose c = Stopping();
+    CHECK(c.Changed(Facts(RunState{}, true)) == CloseStep::Wait); // it is imported
+    CHECK(c.Changed(Gone(true)) == CloseStep::AskUnsaved && c.Changed(Gone(true)) == CloseStep::Wait);
+    RemoteClose stays = c;
+    stays.Stay();
+    CHECK(!stays.Closing());
+    CHECK(c.LoseUnsaved() == CloseStep::Shutdown);
+
+    c = ShuttingDown();
+    CHECK(c.Changed(Facts(RunState{}, true)) == CloseStep::Wait);
+    CHECK(c.Changed(Gone(true)) == CloseStep::Wait); // Shutdown has not returned
+    c.ShutDown();
+    CHECK(c.Changed(Gone(true)) == CloseStep::Close && !c.Closing());
 }
 
 TEST(plan_exif_chunks)
