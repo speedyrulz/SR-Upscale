@@ -2883,7 +2883,15 @@ namespace winrt::SRUpscale::implementation
             // A result resized back to the original's size is brought to the displayed size, that of the upscale, too.
             if (HostImage& l0 = pyramid->levels[0]; (l0.w != w || l0.h != h) && w > 0 && h > 0 && (!reduced || l0.w * 10 <= w * 11))
             {
-                auto px = ResampleBox8(l0.px.get(), int32_t(l0.w), int32_t(l0.h), l0.stride, 4, {0, 0, int32_t(l0.w), int32_t(l0.h)}, int32_t(w), int32_t(h));
+                std::vector<uint8_t> px;
+                try
+                {
+                    px = ResampleBox8(l0.px.get(), int32_t(l0.w), int32_t(l0.h), l0.stride, 4, {0, 0, int32_t(l0.w), int32_t(l0.h)}, int32_t(w), int32_t(h));
+                }
+                catch (std::bad_alloc const&) // up to the size of the whole upscale: without the memory, the side stays empty
+                {
+                    co_return;
+                }
                 HostImage fitted;
                 if (!fitted.Allocate(w, h)) co_return;
                 for (uint32_t y = 0; y < h; ++y) std::memcpy(fitted.Row(y), px.data() + size_t(y) * w * 4, size_t(w) * 4);
