@@ -1757,7 +1757,7 @@ int cmd_upscale_batch(const Opts& o) {
         else throw UsageError(a + " was not found", false);
     }
     std::set<std::wstring> reserved;  // the inputs, and each output name once
-    for (const auto& it : plan.items) reserved.insert(path_key(it.in));
+    std::erase_if(plan.items, [&](const BatchItem& it) { return !reserved.insert(path_key(it.in)).second; });  // given twice
     std::vector<BatchItem*> todo;
     int already = 0;
     for (auto& it : plan.items) {
