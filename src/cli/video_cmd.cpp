@@ -204,6 +204,14 @@ int cmd_video(const std::vector<std::string>& args) {
     }
     if (!exists && a.resume && !a.overwrite && GetFileAttributesW(spec.output.c_str()) != INVALID_FILE_ATTRIBUTES) {
         if (!a.quiet) std::printf("%s is finished already (there is no unfinished job for it)\n", a.out.c_str());
+        std::error_code ec;
+        if (!a.rewrite || spec.encode.container != Container::Mp4 || std::filesystem::equivalent(spec.output, spec.source, ec)) return 0;
+        s = RewriteAsStandardMp4(spec.output);
+        if (!s) {
+            std::fprintf(stderr, "error: %s\n", s.message.c_str());
+            return 1;
+        }
+        if (!a.quiet) std::printf("rewritten as a standard MP4\n");
         return 0;
     }
     // A job continues with its own source and mode, whatever is typed: another input is refused, not left out unsaid.
@@ -319,8 +327,8 @@ int cmd_video(const std::vector<std::string>& args) {
             }
             if (!a.quiet) std::printf("rewritten as a standard MP4\n");
         } else if (!a.quiet) {
-            std::printf("note: the run was interrupted, so the MP4 is fragmented (it plays everywhere common); --rewrite makes it a "
-                        "standard MP4\n");
+            std::printf("note: the run was interrupted, so the MP4 is fragmented (it plays everywhere common); the same command with "
+                        "--resume --rewrite makes it a standard MP4\n");
         }
     }
     return 0;
