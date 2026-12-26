@@ -617,6 +617,17 @@ TEST(a_failed_save_names_the_file_and_the_reason) {
     CHECK(srup::why_failed(ERROR_DISK_FULL) == ": the disk is full");
 }
 
+TEST(a_failed_load_names_the_file_and_the_reason) {
+    const std::wstring p = wpath(scratch_dir() / "held.img");
+    CHECK(write_grey_result(p, SRUP_FILE_TYPE_PNG) == SRUP_OK);
+    const HANDLE held = hold(p);
+    srup_image* img = nullptr;
+    CHECK(srup_image_load(p.c_str(), &img) == SRUP_E_IO);
+    CHECK(message_has("held.img: "));
+    CloseHandle(held);
+    CHECK(DeleteFileW(p.c_str()));
+}
+
 TEST(safetensors_closes_a_file_with_a_malformed_entry) {
     // valid JSON, but an entry without its dtype, shape or offsets, or with one of the wrong type
     int i = 0;
