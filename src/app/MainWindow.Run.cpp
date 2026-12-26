@@ -668,6 +668,7 @@ namespace winrt::SRUpscale::implementation
                 w.parts.clear();
             }
         }
+        NoteLostResults();
         StopColoring([this](ColorRun const& c) {
             auto it = m_work.find(c.item);
             if (it == m_work.end()) return true;

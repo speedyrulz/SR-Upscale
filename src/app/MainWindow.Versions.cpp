@@ -243,6 +243,24 @@ namespace winrt::SRUpscale::implementation
             std::erase_if(w.parts, [&](auto const& p) { return p.first != wanted; });
         }
         if (m_versionTimer) m_versionTimer.Stop();
+        NoteLostResults();
+    }
+
+    // Results that wait for Save as, but whose tiles have just been given up: their rows no longer say that they are done, and
+    // Upscale makes them again.
+    void MainWindow::NoteLostResults()
+    {
+        for (QueueItem const& item : m_queue.Items())
+        {
+            if (item.state != ItemState::Finished || HeldPaid(item.id)) continue;
+            auto const whole = [&](Version const& v) { return v.job && v.key == item.resultKey && v.job->TilesDone() == v.job->Grid().tile_count; };
+            auto const it = m_work.find(item.id);
+            if (it != m_work.end() && (whole(it->second) || std::any_of(it->second.kept.begin(), it->second.kept.end(), whole))) continue;
+            QueueItem* const lost = m_queue.Find(item.id);
+            lost->state = ItemState::Waiting;
+            lost->tileDone = 0;
+            RefreshRow(item.id);
+        }
     }
 
     // Host memory the picture shown can still need: the tiles it lacks (with its job, while that is being made), and its result

@@ -1061,6 +1061,7 @@ namespace winrt::SRUpscale::implementation
         bool SwitchVersion(uint64_t id);
         static bool Convert(Version& v, bool twice, std::wstring const& key); // 4x to 16x, or back
         void DropVersions();
+        void NoteLostResults();
         void TrimVersions(uint64_t besides = 0);
         // The "after" side of a state of the settings, whole, as it was when the settings changed: shown again as it is.
         struct AfterSide
