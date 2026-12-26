@@ -418,7 +418,9 @@ char* SharedArena::acquire(size_t bytes, cudaStream_t stream) {
 
 void SharedArena::release(cudaStream_t stream) noexcept {
     held_ = false;
-    if (capturing(stream)) return;
+    // not capturing(), which throws: an error may be unwinding, and on a lost device this call fails too
+    cudaStreamCaptureStatus st = cudaStreamCaptureStatusNone;
+    if (cudaStreamIsCapturing(stream, &st) == cudaSuccess && st != cudaStreamCaptureStatusNone) return;
     if (!done_ && cudaEventCreateWithFlags(&done_, cudaEventDisableTiming) != cudaSuccess) {
         done_ = nullptr;
         pending_ = false;

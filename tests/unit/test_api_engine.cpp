@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "device.h"
 #include "safetensors.h"
 #include "srup.h"
 #include "test.h"
@@ -498,6 +499,14 @@ TEST(upscaler_run_checks_the_grid_before_any_gpu_work) {
     };
     CHECK(fails(100000, 100000, 0.999));  // too many tiles
     CHECK(fails(2000, 2000, 1e-17));      // tiles that only touch
+}
+
+// ---- a lost GPU: every CUDA call fails while the error unwinds, as every call does on a machine without a GPU -------
+
+TEST(a_failing_cuda_call_does_not_end_the_program_when_a_lease_ends) {
+    srup::SharedArena arena;
+    { srup::ArenaLease lease(arena, 0, nullptr); }
+    CHECK(arena.bytes() == 0);  // reached: the end of the lease did not throw
 }
 
 // ---- several devices: the options are checked before any file or device is touched --------------------------------
