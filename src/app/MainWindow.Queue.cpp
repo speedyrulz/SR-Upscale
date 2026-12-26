@@ -99,8 +99,9 @@ namespace winrt::SRUpscale::implementation
         deferral.Complete();
         auto self = weak.get();
         if (!self) co_return;
-        if (items) self->AddPaths(PathsOf(items));
-        else self->ShowMessage(StrF(L"MsgDropFailed", {failure}), InfoBarSeverity::Error);
+        if (!items) self->ShowMessage(StrF(L"MsgDropFailed", {failure}), InfoBarSeverity::Error);
+        else if (auto paths = PathsOf(items); !paths.empty()) self->AddPaths(std::move(paths));
+        else self->ShowMessage(Str(L"MsgNothingToOpen"), InfoBarSeverity::Warning);
     }
 
     fire_and_forget MainWindow::PasteFromClipboard()
@@ -118,7 +119,10 @@ namespace winrt::SRUpscale::implementation
                 co_return;
             }
             auto items = co_await content.GetStorageItemsAsync();
-            if (auto self = weak.get()) self->AddPaths(PathsOf(items));
+            auto self = weak.get();
+            if (!self) co_return;
+            if (auto paths = PathsOf(items); !paths.empty()) self->AddPaths(std::move(paths));
+            else self->ShowMessage(Str(L"MsgNothingToOpen"), InfoBarSeverity::Warning);
         }
         catch (hresult_error const& ex)
         {
