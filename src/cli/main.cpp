@@ -1739,7 +1739,8 @@ void probe_output(const fs::path& out) {
 // An existing result is left alone (so a stopped batch continues where it ended) unless --overwrite; a picture that
 // fails is reported and the batch goes on; Ctrl+C, a lost GPU or a full disk stops it.
 int cmd_upscale_batch(const Opts& o) {
-    for (const char* k : {"colorize", "tone", "restore", "out-tensor", "colorize-after-run", "colorize-keep-loaded", "upscale-adapter"})
+    for (const char* k : {"colorize", "tone", "restore", "out-tensor", "colorize-after-run", "colorize-keep-loaded", "upscale-adapter",
+                          "contrast", "grey"})
         if (o.has(k)) throw UsageError(std::string("--") + k + " does not go with --out-dir (it is for one picture)", false);
     if (o.positional.empty()) throw UsageError("upscale --out-dir: give the pictures or folders to upscale");
     std::string type = o.get("type", "png");
