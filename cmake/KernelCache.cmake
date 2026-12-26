@@ -1,5 +1,6 @@
-# Prebuilt kernel cache: the object files of the slow CUDA kernel libraries (srup_ck_int8, srup_flash2, srup_gemm,
-# srup_mea), kept in a folder outside the repository and reused by any build whose inputs are the same.
+# Prebuilt kernel cache: the object files of the slow CUDA kernel libraries (srup_ck_int8, srup_ck_convrot_fast,
+# srup_w8a8_gelu, srup_flash2, srup_gemm, srup_mea), kept in a folder outside the repository and reused by any build whose
+# inputs are the same.
 #
 # Off unless SRUP_KERNEL_CACHE_DIR names a folder (the CMake variable, or the environment variable of that name at the
 # first configure). Off, srup_link_kernel_objects() links $<TARGET_OBJECTS:lib> into the engine exactly as before.
