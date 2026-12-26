@@ -2943,16 +2943,28 @@ namespace winrt::SRUpscale::implementation
                 for (size_t i; (i = next.fetch_add(1)) < changed.size();)
                 {
                     if (current->load() != generation) return;
-                    auto patch = std::make_shared<AfterPatch>();
-                    if (!ComposePatch(*job, changed[i], post, reduction, *patch, nullptr, withPlain).Ok() || current->load() != generation) continue;
-                    patch->due = true;
-                    dispatcher.TryEnqueue([weak, patch, generation] {
-                        if (auto self = weak.get()) self->OnAfterPatch(generation, *patch);
-                    });
+                    try
+                    {
+                        auto patch = std::make_shared<AfterPatch>();
+                        if (!ComposePatch(*job, changed[i], post, reduction, *patch, nullptr, withPlain).Ok() || current->load() != generation) continue;
+                        patch->due = true;
+                        dispatcher.TryEnqueue([weak, patch, generation] {
+                            if (auto self = weak.get()) self->OnAfterPatch(generation, *patch);
+                        });
+                    }
+                    catch (...) // no memory for this area: it stays as it was
+                    {
+                    }
                 }
             };
             std::vector<std::thread> helpers;
-            for (size_t t = 1; t < n; ++t) helpers.emplace_back(work);
+            try
+            {
+                for (size_t t = 1; t < n; ++t) helpers.emplace_back(work);
+            }
+            catch (std::exception const&) // fewer of them, then
+            {
+            }
             work();
             for (auto& t : helpers) t.join();
         });
