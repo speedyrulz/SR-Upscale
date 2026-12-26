@@ -329,7 +329,14 @@ namespace srup_app
                 m_cmds.pop_front();
                 m_working = true;
                 lock.unlock();
-                Execute(cmd);
+                try
+                {
+                    Execute(cmd);
+                }
+                catch (std::exception const&) // no memory for a frame: the one shown stays
+                {
+                    m_readerLast = kNoPts; // the reader may have moved
+                }
                 lock.lock();
                 m_working = false;
                 continue;
@@ -338,32 +345,40 @@ namespace srup_app
             uint64_t const gen = m_playGen;
             int64_t const from = m_shownPts;
             lock.unlock();
-            if (positionedGen != gen)
-            {
-                // A new play session starts after the frame shown.
-                if (m_readerLast != from)
-                {
-                    VideoFrame s;
-                    if (m_before->Seek(from, s) == ReadResult::Ok) m_readerLast = s.pts;
-                }
-                positionedGen = gen;
-            }
             Pair p;
             bool end = false, last = false;
-            VideoFrame b;
-            ReadResult const r = m_before->Next(b);
-            last = r == ReadResult::EndOfStream;
-            if (r != ReadResult::Ok) end = true;
-            else
+            try
             {
-                m_readerLast = b.pts;
-                if (!InProcessed(b.pts)) end = true; // the processed range ends here: playback stops at the frame before
+                if (positionedGen != gen)
+                {
+                    // A new play session starts after the frame shown.
+                    if (m_readerLast != from)
+                    {
+                        VideoFrame s;
+                        if (m_before->Seek(from, s) == ReadResult::Ok) m_readerLast = s.pts;
+                    }
+                    positionedGen = gen;
+                }
+                VideoFrame b;
+                ReadResult const r = m_before->Next(b);
+                last = r == ReadResult::EndOfStream;
+                if (r != ReadResult::Ok) end = true;
                 else
                 {
-                    p.processed = true;
-                    p.after = PairAfter(b);
-                    p.before = std::move(b);
+                    m_readerLast = b.pts;
+                    if (!InProcessed(b.pts)) end = true; // the processed range ends here: playback stops at the frame before
+                    else
+                    {
+                        p.processed = true;
+                        p.after = PairAfter(b);
+                        p.before = std::move(b);
+                    }
                 }
+            }
+            catch (std::exception const&) // no memory for a frame: playback stops here
+            {
+                m_readerLast = kNoPts;
+                end = true;
             }
             lock.lock();
             if (gen != m_playGen) continue; // paused or restarted meanwhile

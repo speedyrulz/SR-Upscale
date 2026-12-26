@@ -235,3 +235,17 @@ TEST(player_reads_ahead_less_for_large_frames)
     CHECK(ahead(1920, 1080, 8) == 8);
     CHECK(ahead(7680, 4320, 2) == 2);
 }
+
+TEST(player_survives_a_frame_without_memory)
+{
+    auto video = Steady(100);
+    VideoPlayer p(video, Steady(100));
+    Settle(p);
+    video->noMemory = true;
+    p.Seek(2);
+    Settle(p);
+    CHECK(p.Current().before.pts == 0); // the frame shown stays
+    CHECK(PlayOn(p) == 0);
+    video->noMemory = false;
+    CHECK(PlayOn(p) == 99); // there is again: it goes on from there
+}
