@@ -242,9 +242,9 @@ namespace srup_video
         // ---- the file and the I/O layer -------------------------------------------------------------------------
 
         // The muxer's output as the file sees it. Writes at or after the file's committed end go into memory until
-        // Commit appends them in one write and flushes; writes before it (MP4 finalisation, MKV header updates) go to
-        // the file at once. In append mode the muxer's header is dropped: bytes before its first piece never reach
-        // the file.
+        // Commit appends them in one write and flushes; writes before it (MP4 finalisation, MKV header updates) follow
+        // after that: they call the file finished, which it is not when the disk fills up before the end is on it. In
+        // append mode the muxer's header is dropped: bytes before its first piece never reach the file.
         class FileSink
         {
         public:
@@ -291,8 +291,7 @@ namespace srup_video
                 if (pos < fileSize_)
                 {
                     uint64_t inFile = std::min(end, fileSize_) - pos;
-                    if (!WriteAt(pos, buf, inFile)) return AVERROR(EIO);
-                    ++stats_.seeks;
+                    patches_.push_back({pos, std::vector<uint8_t>(buf, buf + inFile)});
                     buf += inFile;
                     pos += inFile;
                 }
@@ -328,13 +327,24 @@ namespace srup_video
                     pending_.erase(pending_.begin(), pending_.begin() + ptrdiff_t(first));
                     headerDropped_ = true;
                 }
-                if (pending_.empty()) return Status::Success();
-                if (!WriteAt(fileSize_, pending_.data(), pending_.size())) return error_;
-                fileSize_ += pending_.size();
-                pending_.clear();
+                if (!pending_.empty())
+                {
+                    if (!WriteAt(fileSize_, pending_.data(), pending_.size())) return error_;
+                    fileSize_ += pending_.size();
+                    pending_.clear();
+                    if (!FlushFileBuffers(handle_)) return Fail(GetLastError());
+                    ++stats_.flushes;
+                    committed_ = fileSize_;
+                }
+                if (patches_.empty()) return Status::Success();
+                for (auto const& p : patches_)
+                {
+                    if (!WriteAt(p.first, p.second.data(), p.second.size())) return error_;
+                    ++stats_.seeks;
+                }
+                patches_.clear();
                 if (!FlushFileBuffers(handle_)) return Fail(GetLastError());
                 ++stats_.flushes;
-                committed_ = fileSize_;
                 return Status::Success();
             }
 
@@ -407,6 +417,7 @@ namespace srup_video
             uint64_t fileSize_ = 0; // bytes in the file
             uint64_t logical_ = 0;  // the muxer's position
             std::vector<uint8_t> pending_;
+            std::vector<std::pair<uint64_t, std::vector<uint8_t>>> patches_; // for before fileSize_: position and bytes
             std::atomic<uint64_t> committed_{0};
             mutable std::mutex statsMutex_;
             WriterIoStats stats_;
