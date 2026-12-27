@@ -1,0 +1,67 @@
+# TEMPORARY (UI audit): builds the app with its real engine, drives it without a GPU and keeps screenshots. Not to be merged.
+name: UI probe
+on:
+  push:
+    branches: ['claude/beautiful-pascal-jrwd6m']
+permissions:
+  contents: read
+concurrency:
+  group: ui-probe
+  cancel-in-progress: true
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+  CUDA_VERSION: 13.5.1
+  CUDA_MANIFEST_SHA256: 81f1329f2a63653bbc90ca8c4bdbb818490faa2f44073e48085fb72fe8bff443
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Engine from an earlier probe
+        id: engine
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ci/bin
+          key: ui-probe-engine-${{ hashFiles('src/engine/**', 'src/dll/**', 'include/**', 'src/video/**') }}
+      - name: Install the CUDA Toolkit
+        if: steps.engine.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP "cuda-$env:CUDA_VERSION"
+          ./.github/scripts/install-cuda.ps1 -Version $env:CUDA_VERSION -ManifestSha256 $env:CUDA_MANIFEST_SHA256 -Destination $dest
+          "CUDA_PATH=$dest" >> $env:GITHUB_ENV
+          "CUDACXX=$dest\bin\nvcc.exe" >> $env:GITHUB_ENV
+          "$dest\bin" >> $env:GITHUB_PATH
+      - name: Kernel cache
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\srup-kernel-cache
+          key: srup-kernels-cuda${{ env.CUDA_VERSION }}-${{ github.run_id }}
+          restore-keys: srup-kernels-cuda${{ env.CUDA_VERSION }}-
+      - name: Build the engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          set "SRUP_KERNEL_CACHE_DIR=%RUNNER_TEMP%\srup-kernel-cache"
+          .\build.cmd ci
+      - name: Build the app
+        shell: cmd
+        run: .\src\app\build-app.cmd Release
+      - name: Drive the app
+        shell: pwsh
+        run: |
+          Get-ChildItem build/ci/bin
+          Copy-Item build/ci/bin/srupengine.dll RELEASE/res/ -Force
+          pip install --quiet uiautomation pillow numpy
+          python -X utf8 .github/ui-probe/probe.py "$PWD/RELEASE" "$PWD/probe-out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ui-probe
+          path: probe-out
