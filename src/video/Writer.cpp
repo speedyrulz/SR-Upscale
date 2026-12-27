@@ -367,6 +367,7 @@ namespace srup_video
                 ++stats_.pieces;
             }
             Status Error() const { return error_; }
+            void OutOfMemory() { error_ = Status::Error(Code::Internal, "Out of memory."); }
 
         private:
             bool WriteAt(uint64_t pos, uint8_t const* data, uint64_t size)
@@ -424,7 +425,19 @@ namespace srup_video
             Status error_;
         };
 
-        int WritePacketCb(void* opaque, uint8_t const* buf, int size) { return static_cast<FileSink*>(opaque)->Write(buf, size); }
+        int WritePacketCb(void* opaque, uint8_t const* buf, int size)
+        {
+            auto* sink = static_cast<FileSink*>(opaque);
+            try
+            {
+                return sink->Write(buf, size);
+            }
+            catch (std::bad_alloc const&) // not through FFmpeg; and nothing with a hole in it may get into the file
+            {
+                sink->OutOfMemory();
+                return AVERROR(ENOMEM);
+            }
+        }
         int64_t SeekCb(void* opaque, int64_t offset, int whence) { return static_cast<FileSink*>(opaque)->Seek(offset, whence); }
 
         struct PacketDeleter

@@ -286,6 +286,7 @@ namespace srup_video
             Status Fail(Status s);     // keep what is written, end the session
             Status WriteRecord() const;
             void Account(Frame const& f, bool made);
+            Status MakeFrames(FrameMadeFn const& onFrame);
 
             FrameProcessor& proc_;
             JobDescription desc_;
@@ -661,7 +662,13 @@ namespace srup_video
 
         Status JobImpl::Fail(Status s)
         {
-            if (writer_) writer_->Suspend(); // keeps every whole piece; its own error, if any, is the same one
+            try
+            {
+                if (writer_) writer_->Suspend(); // keeps every whole piece; its own error, if any, is the same one
+            }
+            catch (std::bad_alloc const&)
+            {
+            }
             if (begun_ && !ended_) proc_.End();
             ended_ = true;
             return s;
@@ -713,6 +720,18 @@ namespace srup_video
         }
 
         Status JobImpl::Run(FrameMadeFn const& onFrame)
+        {
+            try
+            {
+                return MakeFrames(onFrame);
+            }
+            catch (std::bad_alloc const&) // the app runs a job on a thread of its own, where this would end the app
+            {
+                return Fail(Status::Error(Code::Internal, "Out of memory."));
+            }
+        }
+
+        Status JobImpl::MakeFrames(FrameMadeFn const& onFrame)
         {
             if (ended_) return Status::Error(Code::InvalidArgument, "The job has ended; resume it from its job file.");
             if (!begun_)
