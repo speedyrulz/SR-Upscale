@@ -2047,8 +2047,10 @@ namespace winrt::SRUpscale::implementation
         std::wstring line, tip;
         double part = -1;
         if (closing)
-            line = Str(!state.running && !state.rented && state.unsettled.empty() && state.phase != RunPhase::Destroying ? L"RemoteLineClosingSaving"
-                                                                                                                         : L"RemoteLineClosing");
+        {
+            bool const gone = !state.running && !state.rented && state.unsettled.empty() && state.phase != RunPhase::Destroying;
+            line = Str(!gone ? L"RemoteLineClosing" : m_closeAsking ? L"RemoteUnsavedTitle" : L"RemoteLineClosingSaving");
+        }
         else
         {
             int64_t done = m_remoteTilesDone;
