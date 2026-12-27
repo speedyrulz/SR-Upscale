@@ -2316,7 +2316,7 @@ namespace winrt::SRUpscale::implementation
         }
         // The report reads the settings: for a remote result those it was made with.
         auto const report = [&](char const* status) {
-            if (ofRun) AppendReport(id, status, item->error);
+            if (ofRun || !ofRemote) AppendReport(id, status, item->error); // of a cancelled run too
             if (!ofRemote || !m_remoteNow) return;
             WithOptions const its(Ctx().settings, m_remoteNow->options, RemoteBackend() == RemoteMode::Test);
             AppendReport(id, status, item->error);
