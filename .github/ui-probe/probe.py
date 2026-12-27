@@ -1,4 +1,5 @@
 """TEMPORARY (UI audit): drives SR Upscale with the keyboard and writes screenshots and a log."""
+import shutil
 import ctypes, json, os, struct, subprocess, sys, time, traceback
 ctypes.windll.user32.SetProcessDPIAware()
 import uiautomation as ua
@@ -89,6 +90,7 @@ class App:
         self.name, self.n = name, 0
         log(f'\n===== {name}')
         open(INI, 'w', encoding='utf-8').write('crash_log = true\n' + ini)
+        shutil.rmtree(os.path.join(os.environ['LOCALAPPDATA'], *STORE), ignore_errors=True)
         e = dict(os.environ, **{**dict(SRUP_REMOTE_BACKEND='fake', SRUP_VIDEO_BACKEND='fake'), **(env or {})})
         e = {k: v for k, v in e.items() if v}
         self.env = e
@@ -141,9 +143,24 @@ class App:
         c = self.w.Control(AutomationId=aid, searchDepth=40)
         return c if c.Exists(timeout, 0.2) else None
 
-    def tip(self, aid='UpscaleButton'):
+    def tip(self, aid='UpscaleButton', hover=False):
         c = self.find(aid, 1)
-        return f'"{c.Name}" / tooltip "{c.HelpText}" / {"on" if c.IsEnabled else "off"}' if c else None
+        if not c: return None
+        said = ''
+        if hover:
+            r = c.BoundingRectangle; u32.SetCursorPos(r.left - 5, r.top - 5); time.sleep(.3)
+            for d in range(4): u32.SetCursorPos(r.xcenter() + d, r.ycenter()); time.sleep(.3)
+            time.sleep(1)
+            t = [x for top in ua.GetRootControl().GetChildren() if top.ProcessId == self.p.pid for x, _ in ua.WalkControl(top, True, 12) if x.ControlTypeName == 'ToolTipControl']
+            said = ' / tooltip ' + repr([x.Name for x in t]); u32.SetCursorPos(1020, 5)
+        return f'"{c.Name}"{said} / {"on" if c.IsEnabled else "off"}'
+
+    def value(self, c): return c.GetPattern(ua.PatternId.ValuePattern).Value
+
+    def show(self, aid):
+        c = self.find(aid); p = c and c.GetPattern(ua.PatternId.ScrollItemPattern)
+        if p: p.ScrollIntoView(); time.sleep(.6)
+        return c
 
     def paste(self, *files):
         subprocess.run(['powershell', '-c', 'Set-Clipboard -Path ' + ','.join(f"'{f}'" for f in files)])
@@ -157,7 +174,10 @@ class App:
 
     def quit(self):
         u32.PostMessageW(self.h, 0x10, 0, 0); time.sleep(1.5)
-        boxes = [c for c in ua.GetRootControl().GetChildren() + self.w.GetChildren() if c.ClassName == '#32770' and c.ProcessId == self.p.pid]
+        if not self.alive(): log('  closed without a question'); return False
+        try: own = self.w.GetChildren()
+        except Exception: own = []
+        boxes = [c for c in ua.GetRootControl().GetChildren() + own if c.ClassName == '#32770' and c.ProcessId == self.p.pid]
         for b in boxes: log('  message box:', b.Name, '|', [c.Name for c in b.GetChildren()])
         return bool(boxes)
 
@@ -191,6 +211,7 @@ class App:
 
 
 import ctypes.wintypes
+STORE = ("SRUpscale", "rentals-test")
 SCENES = []
 def scene(f): SCENES.append(f); return f
 

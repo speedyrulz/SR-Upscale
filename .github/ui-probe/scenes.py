@@ -27,10 +27,10 @@ def settings():
     a = App('settings', DARK, env={'SRUP_REMOTE_BACKEND': ''}); a.size(900, 600)
     a.click('SettingsButton', 1.5); a.shot('smallest-window'); a.key('{Esc}', 1); a.size(1024, 740)
     a.click('SettingsButton', 1.5); a.click('OutputSectionItem'); a.click_name('In one folder'); a.shot('one-folder')
-    c = a.find('OutputFolderBox'); log('folder box:', repr(c.GetValuePattern().Value), 'help:', c.HelpText)
-    a.click('AdvancedSectionItem'); c = a.find('VersionsBox'); c.GetScrollItemPattern() and c.GetScrollItemPattern().ScrollIntoView(); time.sleep(.5)
+    c = a.find('OutputFolderBox'); log('folder box:', repr(a.value(c)), 'help:', c.HelpText)
+    a.click('AdvancedSectionItem'); a.show('VersionsBox')
     a.click('VersionsBox'); a.key('{Ctrl}a'); a.key('3.7'); a.key('{Tab}', 1); a.shot('fraction')
-    log('versions box after 3.7:', [x.GetValuePattern().Value for x, d in ua.WalkControl(a.find('VersionsBox'), True, 4) if x.ControlTypeName == 'EditControl'])
+    log('versions box after 3.7:', [a.value(x) for x, d in ua.WalkControl(a.find('VersionsBox'), True, 4) if x.ControlTypeName == 'EditControl'])
     a.click('RemoteSectionItem'); a.click('RemoteKeySaveButton'); log('Save with an empty box:', a.text('RemoteKeyResult'))
     for i in ('RemoteKeySaveButton', 'RemoteKeyTestButton', 'RemoteKeyRemoveButton', 'RemoteIgnoredBrowse', 'RemoteIgnoredClear'): log('  name', i, a.text(i))
     a.click('RemoteKeyBox'); a.key('0123456789abcdef' * 4); a.key('{Enter}', 1.5); a.shot('enter-in-key-box')
@@ -57,19 +57,18 @@ def queue():
 @scene
 def runs():
     a = App('run', DARK + 'save_automatically = false\nstills_open = true\n', IN(0, 1, 2), env=SLOW, wait=7)
-    log('idle:', a.tip()); a.click('ViewerPanel', .2); a.key('{Ctrl}{Enter}', 3); log('after Ctrl+Enter:', a.tip(), '|', a.text('RunStatusText')); a.shot('running')
-    a.click('SeedBox', .3); a.key('{Esc}', 1); log('after Esc in the Seed box:', a.tip(), '|', a.text('RunStatusText'))
+    log('idle:', a.tip(hover=True)); a.click('ViewerPanel', .2); a.key('{Ctrl}{Enter}', 3); log('after Ctrl+Enter:', a.tip(hover=True), '|', a.text('RunStatusText')); a.shot('running')
+    a.click('CreativityValueBox', .3); log('  focus', a.focus()); a.key('{Esc}', 1); log('after Esc in the Creativity box:', a.tip(), '|', a.text('RunStatusText'))
     if 'Cancel' not in a.tip(): a.click('ViewerPanel', .2); a.key('{Ctrl}{Enter}', 3)
     a.click('ViewerPanel', .2); a.key('{Ctrl}{Enter}', 1.5); log('after Ctrl+Enter again:', a.tip(), '|', a.text('RunStatusText'))
     if 'Cancel' in a.tip(): a.key('{Esc}', 1.5); log('after Esc in the viewer:', a.tip(), '|', a.text('RunStatusText'))
     a.close()
-    a = App('typed', DARK + 'stills_open = true\n', IN(0), env=SLOW, wait=7)
-    a.click('EjectButton', 2)
-    a.click('SeedBox', .3); a.key('{Ctrl}a'); a.key('777'); a.key('{Ctrl}{Enter}', 1); log('seed typed, Ctrl+Enter:', a.tip()); time.sleep(16)
+    a = App('typed', DARK + 'stills_open = true\n', IN(0), env={'STANDIN_MS': '3000'}, wait=7)
+    a.click('CreativityValueBox', .3); a.key('{Ctrl}a'); a.key('7'); a.key('{Ctrl}{Enter}', 1); log('creativity 7 typed, Ctrl+Enter:', a.tip()); time.sleep(6)
     log('status:', a.text('RunStatusText'))
     for f in os.listdir(os.path.dirname(PICS[0])):
         if '_' in f and f.endswith('.png'):
-            raw = open(os.path.join(os.path.dirname(PICS[0]), f), 'rb').read(); i = raw.find(b'seed'); log('  result', f, raw[i:i + 40] if i > 0 else 'no seed found'); os.remove(os.path.join(os.path.dirname(PICS[0]), f))
+            raw = open(os.path.join(os.path.dirname(PICS[0]), f), 'rb').read(); i = raw.lower().find(b'creativity'); log('  result', f, raw[i:i + 40] if i > 0 else 'no creativity found'); os.remove(os.path.join(os.path.dirname(PICS[0]), f))
     a.close()
 
 
@@ -90,8 +89,9 @@ def unsaved():
 def viewer():
     a = App('viewer', DARK + 'save_automatically = false\n', IN(0), env={'STANDIN_MS': '300'}, wait=7)
     a.click('UpscaleButton', 5); a.shot('two-sides'); a.click('ViewerPanel'); a.key('{Tab}')
-    for i in range(12):
-        if 'ivider' in a.focus() and 'Split' not in a.focus(): break
+    for i in range(30):
+        f = a.focus()
+        if 'ompare' in f or 'ivider' in f: break
         a.key('{Tab}', .2)
     log('focus:', a.focus()); a.shot('divider-focus'); a.key('{Shift}{F10}', 1); log('one side:', a.find('BeforeButton', 1) is None, '| focus', a.focus()); a.shot('one-side')
     a.key('{Shift}{F10}', 1); log('both sides again:', a.find('BeforeButton', 1) is not None, '| focus', a.focus()); a.shot('both-again')
@@ -101,13 +101,13 @@ def viewer():
 @scene
 def auto_resize():
     a = App('auto', DARK + 'stills_open = true\nresize_mode = auto\nresize_back = true\nresize_expanded = true\n', IN(0), wait=6)
-    c = a.find('ResizeBackSwitch'); c and c.GetScrollItemPattern() and c.GetScrollItemPattern().ScrollIntoView(); time.sleep(.6); a.shot('resize-back'); log('note:', a.text('ResizeBackAutoNote')); a.close()
+    a.show('ResizeBackSwitch'); a.shot('resize-back'); log('note:', a.text('ResizeBackAutoNote')); a.close()
 
 
 @scene
 def video():
     a = App('video', DARK, IN(3, 4, 5), env=SLOW, wait=7)
-    log('rows:', a.rows()); a.click('UpscaleButton', 4); a.shot('running'); log('running:', a.tip(), '| eject:', a.tip('EjectButton'))
+    log('rows:', a.rows()); a.click('UpscaleButton', 4); a.shot('running'); log('running:', a.tip(hover=True), '| eject:', a.tip('EjectButton'))
     log('focus next frame'); a.click('FrameForwardButton'); t = a.text('TimelineText'); a.key('{Right}', .5); a.key('{Right}', .5); log('timeline', t, '->', a.text('TimelineText'), a.focus())
     a.paste(PICS[6]); log('rows after pasting a fourth clip:', a.rows()); a.shot('pasted')
     a.click('ViewerPanel', .2); a.key('{Ctrl}{Enter}', 2); log('Ctrl+Enter in a video run:', a.tip())
@@ -135,7 +135,7 @@ def eject():
 def rented():
     R = DARK + 'upscale_on = rented_gpu\n'
     a = App('rented', R, IN(0, 1, 2), env={'SRUP_REMOTE_FAKE': 'slow'}, wait=8)
-    a.click('UpscaleButton', 6); a.shot('ask'); a.click_name('Start the test', 6) or a.key('{Enter}'); a.shot('running'); log('running:', a.tip(), '|', a.text('RunStatusText'))
+    a.click('UpscaleButton', 6); a.shot('ask'); a.click_name('Start the test', 6) or a.key('{Enter}'); a.shot('running'); log('running:', a.tip(hover=True), '|', a.text('RunStatusText'))
     a.click('SettingsButton', 1.5); log('X with Settings open:', a.quit()); a.shot('close-with-settings'); a.key('n', 1); a.key('{Esc}', 1)
     a.click('ViewerPanel', .2); a.key('{Ctrl}{Enter}', 1); log('Ctrl+Enter in a rented run:', a.tip()); a.shot('ctrl-enter')
     a.close()
@@ -147,3 +147,18 @@ def rented():
         a.shot('start'); a.click('UpscaleButton', 6); a.shot('ask'); log(name, [c.Name for c, d in ua.WalkControl(a.w, True, 14) if c.ControlTypeName in ('TextControl', 'ButtonControl', 'HyperlinkControl') and ('GPU' in c.Name or 'ettings' in c.Name or 'redit' in c.Name or 'illing' in c.Name)])
         if a.click_name('Start the test', 5): a.shot('go')
         a.close()
+
+
+@scene
+def unsaved_more():
+    U = DARK + 'save_automatically = false\nstills_open = true\n'; E = {'STANDIN_MS': '300'}
+    a = App('stale', U, IN(0, 1), env=E, wait=7)
+    a.click('UpscaleButton', 7); log('rows:', a.rows()); a.click('Scale4Button', 2); log('asked when another scale let the results go (nothing to save):', a.quit()); a.close()
+    a = App('mixed', U, IN(0, 1), env=E, wait=7)
+    a.click('UpscaleButton', 7); a.click('UpscaleOnCombo', .6); a.key('{Down}'); a.key('{Enter}', 1.5); log('on:', a.tip(), a.rows()); a.shot('rented-chosen')
+    log('asked with "A rented GPU" chosen:', a.quit()); a.shot('close'); a.close()
+
+
+@scene
+def resized_settings():
+    a = App('resized', DARK); a.size(1024, 760); a.click('SettingsButton', 1.5); a.shot('large'); a.size(900, 600); a.shot('made-smaller'); a.close()
