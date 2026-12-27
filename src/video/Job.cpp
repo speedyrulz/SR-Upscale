@@ -530,8 +530,15 @@ namespace srup_video
         {
             Status s = detail::ScanPieces(partial, c, pos.scan);
             if (!s || pos.scan.pieceStarts.empty()) return s;
-            size_t const pieces = pos.scan.pieceStarts.size(), first = pieces > kTailPieces ? pieces - kTailPieces : 0;
+            size_t const pieces = pos.scan.pieceStarts.size();
+            size_t first = pieces > kTailPieces ? pieces - kTailPieces : 0;
             s = detail::ReadTail(partial, c, pos.scan, first, pieces, pos.tail);
+            // MKV: sound over a long gap between two frames fills clusters of its own; the video is further back.
+            while (s && first > 0 && !pos.tail.streams.empty() && pos.tail.firstVideoPts == kNoTimestamp)
+            {
+                first -= std::min(first, pieces - first);
+                s = detail::ReadTail(partial, c, pos.scan, first, pieces, pos.tail);
+            }
             if (!s) return s;
             // An MP4 with chapters ends with one stream more: the muxer writes the chapters as a text track too.
             if (pos.tail.streams.size() < copies + 1 || !pos.tail.streams[0].video)
