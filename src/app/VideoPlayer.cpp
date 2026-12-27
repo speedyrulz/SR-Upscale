@@ -121,7 +121,16 @@ namespace srup_app
     {
         if (m_playing) return true;
         if (Busy() || m_current.before.Empty() || !m_current.processed || !InProcessed(m_current.before.pts)) return false;
-        if (PositionSeconds() + 1.5 * FrameSeconds() > ProcessedSeconds()) return false; // the last frame
+        if (!m_info.variableFrameRate)
+        {
+            if (PositionSeconds() + 1.5 * FrameSeconds() > ProcessedSeconds()) return false; // the last frame
+        }
+        else if (int64_t const readable = m_after->ReadableUntil(); readable != INT64_MAX)
+        {
+            // The average length says nothing here. Twice the tolerance, as the time of the last frame made is up to 3 ms late
+            // (ModuleVideo.cpp).
+            if (m_info.timeBase.Seconds(m_current.before.pts) + 2 * Tolerance() >= m_afterInfo.timeBase.Seconds(readable)) return false;
+        }
         {
             std::lock_guard lock(m_mutex);
             if (m_current.before.pts == m_lastPts) return false; // a file can be longer than its video
@@ -336,7 +345,8 @@ namespace srup_app
                 }
                 catch (std::exception const&) // no memory for a frame: the one shown stays
                 {
-                    m_readerLast = kNoPts; // the reader may have moved
+                    m_readerLast = kNoPts; // the readers may have moved
+                    m_afterLast = {};
                 }
                 lock.lock();
                 m_working = false;
@@ -379,6 +389,7 @@ namespace srup_app
             catch (std::exception const&) // no memory for a frame: playback stops here
             {
                 m_readerLast = kNoPts;
+                m_afterLast = {};
                 end = true;
             }
             lock.lock();

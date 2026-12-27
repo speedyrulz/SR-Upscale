@@ -634,7 +634,9 @@ namespace srup_app
             st.failure = Failure::Damaged;
             return false;
         }
-        HANDLE file = CreateFileW(partPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        // DELETE without FILE_SHARE_DELETE: another window cannot open the file for the same check, which would keep this one
+        // from renaming it.
+        HANDLE file = CreateFileW(partPath.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                   FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
         if (file == INVALID_HANDLE_VALUE)
         {

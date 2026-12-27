@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <new>
 #include <vector>
 
 #include "test.h"
@@ -98,4 +99,24 @@ TEST(imageops_wavelet_color_fix_swaps_the_low_frequencies)
         ApplyOperations(post, got, bicubic);
         CHECK(LargestDifference(got, expected) < 1e-5f);
     }
+}
+
+// The rows' buffers are made on the threads: without memory for one the caller is told, and the program goes on.
+TEST(imageops_parallel_for_hands_an_exception_to_the_caller)
+{
+    std::vector<char> done(1000);
+    bool caught = false;
+    try
+    {
+        ParallelFor(1000, [&](int32_t y0, int32_t y1) {
+            if (y1 == 1000) throw std::bad_alloc();
+            for (int32_t y = y0; y < y1; ++y) done[y] = 1;
+        });
+    }
+    catch (std::bad_alloc const&)
+    {
+        caught = true;
+    }
+    CHECK(caught);
+    CHECK(done[0] == 1 || std::count(done.begin(), done.end(), 1) == 0); // one processor: a single part
 }
