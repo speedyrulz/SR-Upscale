@@ -720,7 +720,7 @@ namespace winrt::SRUpscale::implementation
             }
             asked->stop->store(true);
             m_remoteDialog = nullptr;
-            if (m_closing || !m_remote) co_return;
+            if (m_closing || !m_remote || m_remoteClose.Closing()) co_return;
             if (answer == ContentDialogResult::Primary && asked->Offer() && asked->model) BeginRemoteRun(*asked, *setup, notice, replace);
             else if (asked->NoneLeft()) RefusePictures(asked->plans, *setup);
         }
