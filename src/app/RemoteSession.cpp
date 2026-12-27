@@ -447,7 +447,7 @@ namespace srup_app
             std::vector<bool> there, everWritten; // input parts: the worker may have it, for this attempt; written once at least
             int64_t bytesUp = 0, bytesDown = 0;
             int tilesDone = 0, tiles = 0;
-            int restarts = 0, badParts = 0, badPictures = 0, badResults = 0, unknown = 0, renewals = 0;
+            int restarts = 0, badParts = 0, badPictures = 0, badResults = 0, refused = 0, unknown = 0, renewals = 0;
             RemoteResult result; // with its pixels from Downloading on
             std::vector<bool> have;
             int lacking = 0;
@@ -1583,8 +1583,10 @@ namespace srup_app
             {
                 int held = 0;
                 for (auto const& [id, other] : m_pictures) held += id != it->first && other.stage >= Stage::Uploading;
-                if (held == 0) return BeginEnd(RemoteEnd::Refused, code, message); // nothing of ours can make room
-                m_capacity = std::min(m_capacity, held);
+                // Nothing of ours can make room. Once is no proof: what filled the machine can have been stored and let go while
+                // this answer was on its way.
+                if (held == 0 && ++p.refused > kRetries) return BeginEnd(RemoteEnd::Refused, code, message);
+                if (held > 0) m_capacity = std::min(m_capacity, held);
                 return Again(p, true);
             }
             if (code == "id_in_use" || code == "unknown_id" || code == "not_loaded")
