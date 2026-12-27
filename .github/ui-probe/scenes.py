@@ -198,3 +198,16 @@ def last():
     a.click('UpscaleButton', 5); log('rows:', a.rows(), a.text('RunStatusText')); a.click('UpscaleButton', 2); a.shot('again'); log('after Upscale again:', a.text('RunStatusText'), a.rows()); a.close()
     a = App('dear', DARK + 'upscale_on = rented_gpu\nremote_max_per_hour = 0.05\n', IN(0, 1), wait=8)
     a.click('UpscaleButton', 7); a.shot('ask'); log([c.Name for c, d in ua.WalkControl(a.w, True, 14) if c.ControlTypeName in ('TextControl', 'ButtonControl', 'HyperlinkControl') and any(w in c.Name for w in ('limit', 'price', 'free', 'Settings', 'again'))]); a.close()
+
+
+@scene
+def review():
+    a = App('nowrite', DARK + 'output_location = folder\noutput_folder = Q:\\gone\n', IN(0), env={'STANDIN_MS': '300', 'SRUP_REMOTE_BACKEND': ''}, wait=7)
+    a.click('UpscaleButton', 5); log('rows:', a.rows(), '|', a.text('RunStatusText')); a.shot('failed'); log('asked after a failed save:', a.quit()); a.shot('close'); a.close()
+    a = App('smalldown', DARK + 'models_folder = Q:\\gone\n', env={'SRUP_REMOTE_BACKEND': ''}); a.size(900, 600)
+    a.click('SettingsButton', 1.5)
+    for i in range(3):
+        a.find('DownloadCombo').SetFocus(); a.key('{Home}'); [a.key('{Down}', .1) for _ in range(i)]; a.click('DownloadButton', 2)
+    a.shot('settings'); a.close()
+    a = App('left', DARK + 'upscale_on = rented_gpu\n', env={'SRUP_REMOTE_FAKE': 'leftover,nodestroy'}, wait=9)
+    a.quit(); a.shot('close'); log('status:', a.text('RunStatusText')); a.close()
