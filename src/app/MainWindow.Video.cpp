@@ -707,6 +707,8 @@ namespace winrt::SRUpscale::implementation
                                               _wcsicmp(p.outputPath.c_str() + p.outputPath.size() - 4, L".mp4") == 0;
                 item->error.clear();
             }
+            // A clip so short that its first whole piece came with the file's end: the player had nothing to open before.
+            if (auto s = m_videoSources.find(id); s == m_videoSources.end() || !s->second.after) RefreshVideoSources(id, true);
             RefreshRow(id);
             RunStatusText().Text(StrF(L"RunStatusVideoDone", {name}));
             ReestimateVideos();
