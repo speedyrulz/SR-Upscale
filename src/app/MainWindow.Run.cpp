@@ -2701,16 +2701,14 @@ namespace winrt::SRUpscale::implementation
            std::shared_ptr<ColorModels const> models, ColorEstimates have, int32_t threads, EngineImage input) -> fire_and_forget {
             co_await resume_background();
             auto made = std::make_shared<ColorEstimates>(std::move(have));
-            bool failed = false;
             try
             {
                 models->PredictAll(input.get(), threads, *made);
             }
             catch (...) // no memory
             {
-                failed = true;
             }
-            dispatcher.TryEnqueue([weak, id, input, made, failed] {
+            dispatcher.TryEnqueue([weak, id, input, made] {
                 auto self = weak.get();
                 if (!self || self->m_closing) return;
                 auto it = self->m_work.find(id);
@@ -2718,9 +2716,11 @@ namespace winrt::SRUpscale::implementation
                 ItemWork& w = it->second;
                 w.colorPredicting = false;
                 if (w.input != input) return self->EnsureColorEstimate(id); // another job meanwhile: its own estimates, if it lacks them
+                size_t const had = w.colors.size();
                 for (auto const& [modelId, e] : *made) w.colors.try_emplace(modelId, e);
+                if (w.colors.size() == had) return; // it failed: SyncAfter would ask for it again at once, and so without end
                 if (id == self->m_current) self->SyncAfter();
-                if (!failed) self->EnsurePasses(id); // now it is known whether the photo gets its colours restored
+                self->EnsurePasses(id); // now it is known whether the photo gets its colours restored
             });
         }(get_weak(), DispatcherQueue(), id, m_colorModels, w.colors, Ctx().settings.threadCount, w.input);
     }
