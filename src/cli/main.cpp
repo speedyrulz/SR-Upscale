@@ -1729,15 +1729,27 @@ std::string duration_text(double s) {
 }
 
 // Refuses an output that cannot be made (its name or path too long, its folder read-only or gone) before the picture is
-// computed: makes the file and removes it again. A file that exists is left as it is.
+// computed: makes the file and removes it again. A file that exists is left as it is; it must be one that can be replaced.
 void probe_output(const fs::path& out) {
     const HANDLE h = CreateFileW(out.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
                                  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     const DWORD e = GetLastError();
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    else if (e != ERROR_FILE_EXISTS && e != ERROR_ALREADY_EXISTS)
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+        return;
+    }
+    if (e != ERROR_FILE_EXISTS && e != ERROR_ALREADY_EXISTS)
         throw std::runtime_error("cannot write " + utf8_from_wide(out.wstring()) + ": " +
                                  std::system_category().message(static_cast<int>(e)));
+    const HANDLE old = CreateFileW(out.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    const DWORD why = GetLastError();
+    if (old != INVALID_HANDLE_VALUE) CloseHandle(old);
+    const DWORD attributes = GetFileAttributesW(out.c_str());
+    const bool read_only = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY);
+    if (old == INVALID_HANDLE_VALUE || read_only)
+        throw std::runtime_error("cannot replace " + utf8_from_wide(out.wstring()) + ": " +
+                                 (read_only ? "it is read-only" : std::system_category().message(static_cast<int>(why))));
 }
 
 // upscale <file or folder> [...] --out-dir <folder>: every picture into the output folder, the models loaded once.
@@ -1852,8 +1864,10 @@ int cmd_upscale_batch(const Opts& o) {
             std::fprintf(stderr, "%s%s: %s: %s\n", head, name.c_str(), stopped ? "stopped" : "failed", e.what());
             if (computing && e.status == SRUP_E_IO && ++unsaved == 2) {
                 stopped = true;
-                std::fprintf(stderr, "two results in a row could not be saved in %s: is the disk full? Run the same command again to go on\n",
-                             o.get("out-dir").c_str());
+                std::fprintf(stderr, "two results in a row could not be saved in %s: is the disk full? %s\n",
+                             o.get("out-dir").c_str(),
+                             overwrite ? "The same command starts again from the first picture; without --overwrite it makes only the results that are missing"
+                                       : "Run the same command again to go on");
             }
         } catch (const std::exception& e) {
             ++failed;
