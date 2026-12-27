@@ -1113,6 +1113,7 @@ namespace winrt::SRUpscale::implementation
         int32_t m_writesMeasured = 0;
         uint64_t m_runItem = 0, m_runRequest = 0, m_runGeneration = 0;
         size_t m_runSkipped = 0;
+        int32_t m_writesFailed = 0; // results of the run, one after the other, that the disk did not take
         // What the last run says when files of it have no result, and the picture and settings it is shown for: until another
         // picture or other settings, the next add or run.
         std::wstring m_runNote, m_runNoteKey;
