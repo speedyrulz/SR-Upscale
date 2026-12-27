@@ -1126,10 +1126,10 @@ TEST(session_slow_line)
 // A line that lets nothing large through: the same part again and again is no progress.
 TEST(session_part_never_arrives)
 {
-    Test t(200);
-    t.worker.onConnect = [&](Wires& w, int) { w.up.cut = 3 << 20; };
+    Test t(100); // a slow computer needs many connections within the time without progress
+    t.worker.onConnect = [&](Wires& w, int) { w.up.cut = (1 << 20) + 200000; }; // over the 1 MiB that count as progress
     Owner& o = t.Start();
-    o.add({1500, 1000, 1, 0, 1, false}); // 4.5 MB
+    o.add({1500, 400, 1, 0, 1, false}); // 1.8 MB
     CHECK(o.run() && o.ended.end == RemoteEnd::NoProgress && o.lost > 10);
     CHECK(t.clock.NowMs() < 2 * t.options.noProgressMs);
 }
