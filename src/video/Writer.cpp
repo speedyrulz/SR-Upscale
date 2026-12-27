@@ -535,6 +535,10 @@ namespace srup_video
                 return r;
             }
             int64_t LastVideoPts() const override { return lastPieceVideoPts_.load(); }
+            bool Joined(int32_t sourceStream) const override
+            {
+                return std::none_of(copies_.begin(), copies_.end(), [&](Copy const& c) { return c.source == sourceStream && !c.joined; });
+            }
             bool AlreadyWritten(int64_t sourcePts) const override
             {
                 if (opt_.videoUpTo == kNoTimestamp) return false;
@@ -554,6 +558,7 @@ namespace srup_video
                 AVBSFContext* bsf = nullptr;      // AAC with ADTS headers: takes them off
                 PacketPtr first;                  // for bsf: the source's first packet, until one has been written
                 size_t queued = 0;                // packets of it in queued_
+                bool joined = false;              // resume: a packet the file holds was given again
                 PacketPtr opening;                // MP4, not a resume: the first (E-)AC-3 packet (out time base), until written
             };
 
@@ -1248,6 +1253,7 @@ namespace srup_video
             if (packet->pts == AV_NOPTS_VALUE && packet->dts == AV_NOPTS_VALUE) return Status::Success();
             PacketPtr p = OutPacket(*c, packet);
             if (!p) return Fail(Status::Error(Code::Internal, "Out of memory."));
+            if (c->upTo != kNoTimestamp && p->pts <= c->upTo) c->joined = true;
             // A resume's seek can start over from further back, before any frame has come: what it gives now takes the place of
             // what is queued, which can begin with a cut packet (sound in a TS or VOB is put together from the seek point on).
             if (opt_.append && lastFedPts_ == kNoTimestamp && c->lastDts != kNoTimestamp && p->dts < c->lastDts)

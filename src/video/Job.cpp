@@ -41,7 +41,7 @@ namespace srup_video
         constexpr char const* kJobMagic = "srupscale-video-job 1";
         constexpr wchar_t const* kListName = L"unfinished-video-jobs.txt";
         constexpr size_t kTailPieces = 3;
-        constexpr int64_t kSoundBackSeconds = 30; // a resume reads at most this far back for sound
+        constexpr int64_t kSoundBackSeconds = 30; // resume: sound that ended longer than this before the last frame is over
 
         bool Exists(std::wstring const& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
@@ -634,6 +634,7 @@ namespace srup_video
             // Sound that stopped shortly before the end is read on from its last packet: a source can hold the end of such
             // sound back until more of it comes, and in MPEG-TS a packet of it can begin before the seek point.
             int64_t from = lastSource;
+            std::vector<int32_t> goesOn; // the sound tracks that do
             int64_t const most = av_rescale_q(kSoundBackSeconds, AVRational{1, 1}, AVRational{info.timeBase.num, info.timeBase.den});
             for (size_t i = 0; i < copyStreams_.size(); ++i)
             {
@@ -642,10 +643,22 @@ namespace srup_video
                     return st.index == copyStreams_[i] && st.kind == StreamKind::Audio;
                 });
                 int64_t const last = SourcePtsOf(pos.copiedUpTo[i], pos.tail.streams[i + 1].timeBase, info);
-                if (sound && last >= lastSource - most) from = std::min(from, last);
+                if (!sound || last < lastSource - most) continue;
+                from = std::min(from, last);
+                goesOn.push_back(copyStreams_[i]);
             }
-            s = reader_->Seek(from - margin, SeekMode::AtOrAfter, pending_);
-            while (s && writer_->AlreadyWritten(pending_.pts)) s = reader_->Next(pending_);
+            // A file can hold the sound far ahead of the picture (a low frame rate): what follows the sound written is then
+            // before the keyframe sought, and it is read from further back.
+            int64_t const start = info.startPts == kNoTimestamp ? 0 : info.startPts;
+            int64_t back = av_rescale_q(10, AVRational{1, 1}, AVRational{info.timeBase.num, info.timeBase.den});
+            for (;; from -= back, back *= 2)
+            {
+                s = reader_->Seek(from - margin, SeekMode::AtOrAfter, pending_);
+                while (s && writer_->AlreadyWritten(pending_.pts)) s = reader_->Next(pending_);
+                if ((!s && s.code != Code::EndOfStream) || from <= start ||
+                    std::all_of(goesOn.begin(), goesOn.end(), [&](int32_t i) { return writer_->Joined(i); }))
+                    break;
+            }
             if (s.code == Code::EndOfStream)
             {
                 pending_ = Frame{};
