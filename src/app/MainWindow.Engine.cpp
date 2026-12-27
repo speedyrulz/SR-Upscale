@@ -26,6 +26,12 @@ namespace winrt::SRUpscale::implementation
         // destructor cancels what runs, unloads the model and waits (the engine's cancel latency, tens of ms).
         Closed([this](auto const&, auto const&) {
             m_closing = true;
+            if (m_forward) // before the waits below: another start would wait for its answer
+            {
+                SetWindowLongPtrW(m_forward, GWLP_USERDATA, 0);
+                DestroyWindow(m_forward);
+                m_forward = nullptr;
+            }
             StopVideosForClose(); // a video job writes what it has in hand and stays to be continued
             if (m_writers->load() > 0) // results being written are finished, a minute at most, with the window out of the way
             {

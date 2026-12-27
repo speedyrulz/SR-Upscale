@@ -116,12 +116,6 @@ namespace winrt::SRUpscale::implementation
         m_forward = CreateWindowExW(0, srup_single::kForwardClass, key.c_str(), 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!m_forward) return;
         SetWindowLongPtrW(m_forward, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-        Closed([this](auto const&, auto const&) {
-            if (!m_forward) return;
-            SetWindowLongPtrW(m_forward, GWLP_USERDATA, 0);
-            DestroyWindow(m_forward);
-            m_forward = nullptr;
-        });
     }
 
     // Another start's files (none: just to the front). The window comes to the front at once, while the sender, which
