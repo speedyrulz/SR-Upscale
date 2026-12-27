@@ -83,6 +83,7 @@ namespace winrt::SRUpscale::implementation
         m_imageId = 0;
         m_renderer->SetSource(nullptr);
         ViewerMessage().Visibility(Visibility::Collapsed);
+        if (!m_videoSources.count(id)) RefreshVideoSources(id, false);
         auto it = m_videoSources.find(id);
         if (it == m_videoSources.end() || !it->second.before)
         {
