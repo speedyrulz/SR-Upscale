@@ -553,6 +553,7 @@ namespace srup_video
                 int64_t lastDts = kNoTimestamp;   // last queued, out time base
                 AVBSFContext* bsf = nullptr;      // AAC with ADTS headers: takes them off
                 PacketPtr first;                  // for bsf: the source's first packet, until one has been written
+                size_t queued = 0;                // packets of it in queued_
                 PacketPtr opening;                // MP4, not a resume: the first (E-)AC-3 packet (out time base), until written
             };
 
@@ -1119,10 +1120,15 @@ namespace srup_video
         {
             while (!queued_.empty())
             {
-                // The earliest queued packet first (queued_ is in file order, which is close to time order).
+                // The earliest queued packet first. Each stream's are queued in time order: only its first one can be it.
                 auto best = queued_.begin();
-                for (auto it = queued_.begin(); it != queued_.end(); ++it)
+                std::vector<bool> seen(oc_->nb_streams, false);
+                auto left = std::count_if(copies_.begin(), copies_.end(), [](Copy const& c) { return c.queued > 0; });
+                for (auto it = queued_.begin(); it != queued_.end() && left > 0; ++it)
                 {
+                    if (seen[size_t((*it)->stream_index)]) continue;
+                    seen[size_t((*it)->stream_index)] = true;
+                    --left;
                     AVStream const* a = oc_->streams[(*it)->stream_index];
                     AVStream const* b = oc_->streams[(*best)->stream_index];
                     if (av_compare_ts((*it)->dts, a->time_base, (*best)->dts, b->time_base) < 0) best = it;
@@ -1132,6 +1138,8 @@ namespace srup_video
                 PacketPtr p = std::move(*best);
                 queued_.erase(best);
                 bool damaged = false;
+                for (auto& c : copies_)
+                    if (c.out->index == p->stream_index) --c.queued;
                 for (auto& c : copies_)
                     if (c.bsf && c.out->index == p->stream_index)
                     {
@@ -1169,7 +1177,7 @@ namespace srup_video
                 if (!c.opening) continue;
                 PacketPtr p = std::move(c.opening);
                 c.upTo = p->pts;
-                std::erase_if(queued_, [&](PacketPtr const& q) { return q->stream_index == p->stream_index && q->dts <= p->dts; });
+                c.queued -= std::erase_if(queued_, [&](PacketPtr const& q) { return q->stream_index == p->stream_index && q->dts <= p->dts; });
                 Align(p.get());
                 int r = av_write_frame(oc_, p.get());
                 if (r < 0) return Fail(Status::Error(Code::Mux, "Copying a packet failed (" + AvErrorText(r) + ")."));
@@ -1244,7 +1252,7 @@ namespace srup_video
             // what is queued, which can begin with a cut packet (sound in a TS or VOB is put together from the seek point on).
             if (opt_.append && lastFedPts_ == kNoTimestamp && c->lastDts != kNoTimestamp && p->dts < c->lastDts)
             {
-                std::erase_if(queued_, [&](PacketPtr const& q) { return q->stream_index == p->stream_index && q->dts >= p->dts; });
+                c->queued -= std::erase_if(queued_, [&](PacketPtr const& q) { return q->stream_index == p->stream_index && q->dts >= p->dts; });
                 c->lastDts = c->upTo;
             }
             // Given again after a seek, already in the file (resume), or not moving forward: dropped.
@@ -1262,6 +1270,7 @@ namespace srup_video
             if (c->upTo != kNoTimestamp && p->pts <= c->upTo) return Status::Success();
             c->lastDts = p->dts;
             queued_.push_back(std::move(p));
+            ++c->queued;
             return Status::Success();
         }
 
