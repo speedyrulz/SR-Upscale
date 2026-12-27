@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: ui-probe
-  cancel-in-progress: true
+  cancel-in-progress: false
 env:
   CMAKE_BUILD_PARALLEL_LEVEL: 4
   CUDA_VERSION: 13.5.1

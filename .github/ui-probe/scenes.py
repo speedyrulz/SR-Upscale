@@ -74,7 +74,7 @@ def runs():
 
 @scene
 def unsaved():
-    a = App('unsaved', DARK + 'save_automatically = false\n', IN(0, 1), env={'STANDIN_MS': '300'}, wait=7)
+    a = App('unsaved', DARK + 'save_automatically = false\n', IN(0, 1), env={'SRUP_REMOTE_BACKEND': '', 'STANDIN_MS': '300'}, wait=7)
     a.click('UpscaleButton', 7); log('rows:', a.rows(), '|', a.text('RunStatusText')); a.shot('done')
     log('asked at the close:', a.quit()); a.shot('close')
     if a.alive():
