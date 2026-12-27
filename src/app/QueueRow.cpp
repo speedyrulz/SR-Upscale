@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "QueueRow.h"
+#include "AppContext.h"
 #if __has_include("QueueRow.g.cpp")
 #include "QueueRow.g.cpp"
 #endif
@@ -19,6 +20,9 @@ namespace winrt::SRUpscale::implementation
         m_resumable = value;
         m_changed(*this, Microsoft::UI::Xaml::Data::PropertyChangedEventArgs(L"Resumable"));
     }
+
+    hstring QueueRow::ContinueName() const { return srup_app::StrF(L"RowContinueName", {m_name}); }
+    hstring QueueRow::DiscardName() const { return srup_app::StrF(L"RowDiscardName", {m_name}); }
 
     hstring QueueRow::ToString() const
     {

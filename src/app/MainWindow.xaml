@@ -301,8 +301,7 @@
                                 </Grid>
                                 <!-- Why the encoding above is not the one chosen in Settings (H.265 for a size the H.264 encoder cannot
                                      hold), or why this size cannot be written and what to choose. -->
-                                <TextBlock x:Name="VideoEncodingNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Visibility="Collapsed"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock x:Name="VideoEncodingNote" TextWrapping="Wrap" Visibility="Collapsed" />
                                 <TextBlock x:Name="VideoModeNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Visibility="Collapsed"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,0,0,0" />
                                 <!-- Empty and hidden: room for one line on Creativity in motion, should the owner want one (video plan 12.8). -->
@@ -578,6 +577,8 @@
                                     <TextBlock x:Uid="ResizeBackLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
                                     <ToggleSwitch x:Name="ResizeBackSwitch" x:Uid="ResizeBackSwitch" Grid.Column="1" MinWidth="0" Toggled="OnResizeBackToggled" />
                                 </Grid>
+                                <TextBlock x:Name="ResizeBackAutoNote" x:Uid="ResizeBackAutoNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                           Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
                                 <Grid x:Uid="ParallelRow" ColumnSpacing="8" Margin="0,6,0,0">
                                     <Grid.ColumnDefinitions>
@@ -688,8 +689,11 @@
                                     <Rectangle Width="2" HorizontalAlignment="Center" Fill="White" />
                                 </Grid>
                                 <Grid x:Name="Grip" Width="32" Height="32">
-                                    <Ellipse x:Name="FocusRing" Margin="-4" Stroke="{ThemeResource FocusStrokeColorOuterBrush}" StrokeThickness="2"
-                                             Opacity="0" />
+                                    <!-- Light on dark, or the other way round: seen over any picture. -->
+                                    <Grid x:Name="FocusRing" Margin="-5" Opacity="0">
+                                        <Ellipse Stroke="{ThemeResource FocusStrokeColorInnerBrush}" StrokeThickness="5" />
+                                        <Ellipse Margin="1" Stroke="{ThemeResource FocusStrokeColorOuterBrush}" StrokeThickness="2" />
+                                    </Grid>
                                     <Ellipse Fill="White" Stroke="#59000000" StrokeThickness="1" />
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <FontIcon Glyph="&#xE76B;" FontSize="10" Foreground="Black" />
@@ -836,11 +840,12 @@
                                         <Run Text="{x:Bind Name}" /><Run Text="   " /><Run Text="{x:Bind Folder}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     </TextBlock>
                                     <TextBlock Grid.Column="1" Text="{x:Bind StateText, Mode=OneWay}" VerticalAlignment="Center"
+                                               MaxWidth="420" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind StateText, Mode=OneWay}"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <!-- An unfinished video job (MainWindow.Video.cpp) -->
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" Visibility="{x:Bind Resumable, Mode=OneWay}">
-                                        <HyperlinkButton x:Uid="RowContinueButton" Padding="6,2,6,2" Click="OnRowContinueClick" />
-                                        <HyperlinkButton x:Uid="RowDiscardButton" Padding="6,2,6,2" Click="OnRowDiscardClick" />
+                                        <HyperlinkButton x:Uid="RowContinueButton" AutomationProperties.Name="{x:Bind ContinueName}" Padding="6,2,6,2" Click="OnRowContinueClick" />
+                                        <HyperlinkButton x:Uid="RowDiscardButton" AutomationProperties.Name="{x:Bind DiscardName}" Padding="6,2,6,2" Click="OnRowDiscardClick" />
                                     </StackPanel>
                                 </Grid>
                             </DataTemplate>

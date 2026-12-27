@@ -12,6 +12,8 @@ namespace winrt::SRUpscale::implementation
         hstring Folder() const { return m_folder; }
         hstring StateText() const { return m_state; }
         void StateText(hstring const& value);
+        hstring ContinueName() const;
+        hstring DiscardName() const;
         bool Resumable() const { return m_resumable; }
         void Resumable(bool value);
 

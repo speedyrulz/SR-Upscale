@@ -54,6 +54,20 @@ namespace srup_app
         }
     }
 
+    std::wstring DownloadFailureText(Downloader::Status const& s)
+    {
+        std::wstring const name = DownloadName(DownloadAt(s.key));
+        switch (s.failure)
+        {
+        case Downloader::Failure::Network: return std::wstring(StrF(L"MsgDownloadNetwork", {name, s.detail}));
+        case Downloader::Failure::Http: return std::wstring(StrF(L"MsgDownloadHttp", {name, s.httpStatus ? L"HTTP " + std::to_wstring(s.httpStatus) : s.detail}));
+        case Downloader::Failure::DiskFull: return std::wstring(StrF(L"MsgDownloadDiskFull", {name, s.folder, FormatBytes(s.needed), FormatBytes(s.available)}));
+        case Downloader::Failure::Damaged: return std::wstring(StrF(L"MsgDownloadDamaged", {name}));
+        case Downloader::Failure::CannotWrite:
+        default: return std::wstring(StrF(L"MsgDownloadCannotWrite", {name, s.folder, s.detail}));
+        }
+    }
+
     std::wstring DownloadStatusText(Downloader::Status const& s)
     {
         std::wstring const name = DownloadName(DownloadAt(s.key));
@@ -198,7 +212,7 @@ namespace winrt::SRUpscale::implementation
             Border line;
             line.Height(1);
             line.HorizontalAlignment(HorizontalAlignment::Stretch);
-            line.Background(Application::Current().Resources().Lookup(box_value(L"DividerStrokeColorDefaultBrush")).as<Media::Brush>());
+            line.Style(Application::Current().Resources().Lookup(box_value(L"MenuSeparatorLineStyle")).as<Microsoft::UI::Xaml::Style>());
             ComboBoxItem separator;
             separator.Content(line);
             separator.IsEnabled(false);
@@ -472,32 +486,26 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::ReportDownloadFailure(Downloader::Status const& s)
     {
         DownloadFile const& f = DownloadAt(s.key);
-        std::wstring const name = DownloadName(f);
         std::vector<std::pair<hstring, std::function<void()>>> actions;
         auto retry = [this, &f] { StartDownload(f); };
-        hstring text;
+        hstring const text(DownloadFailureText(s));
         switch (s.failure)
         {
         case Downloader::Failure::Network:
-            text = StrF(L"MsgDownloadNetwork", {name, s.detail});
             actions.push_back({Str(L"DownloadResume"), retry});
             break;
         case Downloader::Failure::Http:
-            text = StrF(L"MsgDownloadHttp", {name, s.httpStatus ? L"HTTP " + std::to_wstring(s.httpStatus) : s.detail});
             actions.push_back({Str(L"DownloadRetry"), retry});
             break;
         case Downloader::Failure::DiskFull:
-            text = StrF(L"MsgDownloadDiskFull", {name, s.folder, FormatBytes(s.needed), FormatBytes(s.available)});
             actions.push_back({Str(L"DownloadRetry"), retry});
             break;
         case Downloader::Failure::Damaged:
-            text = StrF(L"MsgDownloadDamaged", {name});
             actions.push_back({Str(L"DownloadRetry"), retry});
             break;
         case Downloader::Failure::CannotWrite:
         default:
             // The target cannot be written to: the application's own models folder instead (UI design 7).
-            text = StrF(L"MsgDownloadCannotWrite", {name, s.folder, s.detail});
             if (f.group == PageGroup::None && !SameFolder(s.folder, Ctx().DefaultModelsFolder()))
                 actions.push_back({Str(L"UseAppModelsFolder"), [this, &f] {
                                        if (f.kind == DownloadKind::Vae) ChangeVaeFolder(Ctx().DefaultModelsFolder());
@@ -556,6 +564,8 @@ namespace winrt::SRUpscale::implementation
                     else PauseDownload(f);
                 });
                 row.cancel = LinkButton(std::wstring(Str(L"DownloadCancel")), [this, &f] { CancelDownload(f); });
+                Automation::AutomationProperties::SetName(row.bar, hstring(DownloadName(f)));
+                Automation::AutomationProperties::SetName(row.cancel, hstring(std::wstring(Str(L"DownloadCancel")) + L": " + DownloadName(f)));
                 links.Children().Append(row.pause);
                 links.Children().Append(row.cancel);
                 row.panel.Children().Append(row.text);
@@ -571,7 +581,9 @@ namespace winrt::SRUpscale::implementation
             row.bar.Value(s.total ? double(s.done) / double(s.total) : 0.0);
             row.bar.ShowPaused(s.state == Downloader::State::Paused);
             row.bar.ShowError(s.state == Downloader::State::Failed);
-            row.pause.Content(box_value(active ? Str(L"DownloadPause") : Str(s.state == Downloader::State::Failed ? L"DownloadRetry" : L"DownloadResume")));
+            hstring const pause = Str(active ? L"DownloadPause" : s.state == Downloader::State::Failed ? L"DownloadRetry" : L"DownloadResume");
+            row.pause.Content(box_value(pause));
+            Automation::AutomationProperties::SetName(row.pause, hstring(std::wstring(pause) + L": " + DownloadName(f)));
         }
         DownloadPanel().Visibility(m_downloadRows.empty() ? Visibility::Collapsed : Visibility::Visible);
 

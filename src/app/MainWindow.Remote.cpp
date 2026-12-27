@@ -6,6 +6,7 @@
 #include "pch.h"
 #include "MainWindow.xaml.h"
 
+#include "Announce.h"
 #include "AppContext.h"
 #include "ImageInfo.h"
 #include "RemoteHost.h"
@@ -41,11 +42,13 @@ namespace winrt::SRUpscale::implementation
         std::vector<VastOffer> offers; // only those that may be chosen
         size_t chosen = 0, ignored = 0;
         bool filling = false; // the lists change by code
+        bool overCost = false, overTime = false; // GPUs are free, but all of them over the limit of a run
+        hstring announced; // to screen readers
 
         ContentDialog dialog{nullptr};
         TextBlock status{nullptr}, leftOut{nullptr}, modelNote{nullptr}, estimate{nullptr}, limit{nullptr}, other{nullptr}, ignoredNote{nullptr};
         ComboBox modelList{nullptr}, machineList{nullptr};
-        HyperlinkButton again{nullptr};
+        HyperlinkButton again{nullptr}, billing{nullptr};
 
         size_t Refused() const
         {
@@ -661,7 +664,7 @@ namespace winrt::SRUpscale::implementation
             VastKeyState const key = RemoteKey();
             if (key == VastKeyState::Failed)
             {
-                ShowMessage(Str(L"RemoteKeyUnreadable"), InfoBarSeverity::Error);
+                ShowMessageActions(Str(L"RemoteKeyUnreadable"), InfoBarSeverity::Error, {{Str(L"RemoteNoKeyOpen"), [this] { OpenRemoteSettings(); }}});
                 co_return;
             }
             if (key == VastKeyState::None)
@@ -720,6 +723,11 @@ namespace winrt::SRUpscale::implementation
             asked->stop->store(true);
             m_remoteDialog = nullptr;
             if (m_closing || !m_remote) co_return;
+            if (answer == ContentDialogResult::Secondary)
+            {
+                OpenRemoteSettings();
+                co_return;
+            }
             if (answer == ContentDialogResult::Primary && asked->Offer() && asked->model) BeginRemoteRun(*asked, *setup, notice, replace);
             else if (asked->NoneLeft()) RefusePictures(asked->plans, *setup);
         }
@@ -756,6 +764,8 @@ namespace winrt::SRUpscale::implementation
         d->again.Padding(ThicknessHelper::FromLengths(0, 2, 0, 2));
         d->again.Click([this](auto const&, auto const&) { SearchForDialog(); });
         add(d->again);
+        d->billing = PageLink(Str(L"RemoteBillingOpen"), kBillingPage);
+        add(d->billing);
         d->machineList = ComboBox();
         d->machineList.Header(box_value(Str(L"RemoteAskMachine")));
         d->machineList.HorizontalAlignment(HorizontalAlignment::Stretch);
@@ -829,6 +839,7 @@ namespace winrt::SRUpscale::implementation
         d->offers.clear();
         d->chosen = 0;
         d->problem = {};
+        d->overCost = d->overTime = false;
         std::vector<PlannedPicture> pictures;
         for (PlannedItem const& p : d->plans) pictures.push_back(p.picture);
         RemoteLoad const load = LoadFor(*d->model, d->setup->taef1, d->setup->vaePrecision, d->setup->int8Fused);
@@ -845,6 +856,9 @@ namespace winrt::SRUpscale::implementation
         d->problem = std::move(e.problem);
         d->ignored = e.ignored;
         d->offers = std::move(e.offers);
+        bool const over = !d->problem && !d->offers.empty() && std::none_of(d->offers.begin(), d->offers.end(), Selectable);
+        d->overTime = over && std::all_of(d->offers.begin(), d->offers.end(), [](VastOffer const& o) { return o.overTimeLimit; });
+        d->overCost = over && !d->overTime;
         std::erase_if(d->offers, [](VastOffer const& o) { return !Selectable(o); }); // over a limit: neither shown nor handed on
         if (!d->problem && d->offers.empty()) d->problem.kind = RunError::NoOffer;
         if (d->problem) d->offers.clear();
@@ -872,7 +886,10 @@ namespace winrt::SRUpscale::implementation
         else if (d->refused) status = Str(L"RemoteStillDestroying");
         else if (d->problem)
         {
-            status = Str(ErrorTextId(d->problem.kind));
+            // Over a limit of the run, waiting does not help: fewer pictures do.
+            status = d->overTime   ? StrF(L"RemoteAskOverTime", {Duration(kRunMinutes * 60)})
+                     : d->overCost ? StrF(L"RemoteAskOverCost", {Money(d->setup->limits.maxPerRun)})
+                                   : Str(ErrorTextId(d->problem.kind));
             if (!d->problem.text.empty()) detail = status + L"\n" + Wide(d->problem.text);
         }
         d->status.Text(status);
@@ -901,6 +918,19 @@ namespace winrt::SRUpscale::implementation
         d->ignoredNote.Text(StrF(L"RemoteAskIgnored", {std::to_wstring(d->ignored)}));
         Show(d->ignoredNote, offer && !d->setup->limits.ignoredFile.empty());
         d->dialog.IsPrimaryButtonEnabled(offer != nullptr);
+        // The way to what the text names, as in the window's own message (ShowProblem).
+        RunError const kind = d->problem.kind;
+        bool const settled = d->planned && !none && !d->search && !d->refused;
+        bool const settings = settled && (OnlyAnotherKeyHelps(kind) || kind == RunError::BadRequest || kind == RunError::IgnoredList ||
+                                          (kind == RunError::NoOffer && !d->overTime));
+        d->dialog.SecondaryButtonText(settings ? Str(L"RemoteNoKeyOpen") : hstring());
+        Show(d->billing, settled && CreditMayHelp(kind));
+        // The focus is on Cancel while the search goes on: its end is spoken.
+        if (hstring const now = !d->planned ? hstring() : offer ? d->estimate.Text() : d->status.Text(); now != d->announced)
+        {
+            d->announced = now;
+            Announce(offer ? d->estimate : d->status, now);
+        }
     }
 
     // ---- the run -----------------------------------------------------------------------------------------------
@@ -1845,6 +1875,7 @@ namespace winrt::SRUpscale::implementation
         if (!m_remote || !m_remoteRunning) return;
         bool const atOnce = m_remoteStopping;
         m_remoteStopping = true;
+        if (!atOnce) m_remoteStopAt = std::chrono::steady_clock::now();
         if (m_remotePlanStop) m_remotePlanStop->store(true);
         m_remoteBatches.clear();
         m_remote->Stop(atOnce);
@@ -1924,6 +1955,7 @@ namespace winrt::SRUpscale::implementation
         if (!m_remoteClose.Closing())
         {
             RunStatusText().Text(text);
+            Announce(RunStatusText(), hstring(text));
             m_runNote = text;
             m_runNoteKey = std::to_wstring(m_current) + L"|" + JobKey(); // else the estimate takes its place at once
             m_heldNoted = 0; // first: the text may not fit in memory
@@ -2246,6 +2278,7 @@ namespace winrt::SRUpscale::implementation
             if (line.label.empty()) continue;
             Button button;
             button.Content(box_value(line.label));
+            if (!line.text.empty()) Automation::AutomationProperties::SetHelpText(button, hstring(line.text)); // which machine
             button.Click([action = std::move(line.action)](auto const&, auto const&) { action(); });
             panel.Children().Append(button);
         }
@@ -2397,7 +2430,8 @@ namespace winrt::SRUpscale::implementation
         if (failed)
         {
             m_closeBox = true; // it cannot be hidden: nothing moves on meanwhile (RemoteCloseChanged)
-            yes = MessageBoxW(m_hwnd, text.c_str(), title.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+            std::wstring const asked = std::wstring(text) + L"\n\n" + std::wstring(Str(stop ? L"RemoteCloseAsk" : L"RemoteGiveUpAsk")); // for Yes and No
+            yes = MessageBoxW(m_hwnd, asked.c_str(), title.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
             m_closeBox = false;
         }
         m_closeAsking = false;
