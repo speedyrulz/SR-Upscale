@@ -76,9 +76,10 @@ def make_pictures():
         for k in range(0, 320, 20): g.line((k, 0, 320 - k, 240), fill=(255 - k // 2, 200, 90), width=2)
         g.text((20, 20), f'picture {i + 1}', fill=(255, 255, 255))
         p = os.path.join(d, f'picture {i + 1}.png'); im.save(p); out.append(p)
-    p = os.path.join(d, 'clip.mp4')
-    open(p, 'w').write('srup-fake-video\nwidth=640\nheight=360\nrate=25\nframes=250\nspeed=10\naudio=1\nmp4_cannot_hold_audio=0\n')
-    out.append(p)
+    for i in range(1, 5):
+        p = os.path.join(d, f'clip{i}.mp4')
+        open(p, 'w').write('srup-fake-video\nwidth=640\nheight=360\nrate=25\nframes=250\nspeed=8\naudio=1\nmp4_cannot_hold_audio=0\n')
+        out.append(p)
     return out
 
 
@@ -87,8 +88,10 @@ class App:
     def __init__(self, name, ini='', files=(), env=None, wait=4):
         self.name, self.n = name, 0
         log(f'\n===== {name}')
-        open(INI, 'w', encoding='utf-8').write(ini)
-        e = dict(os.environ, SRUP_REMOTE_BACKEND='fake', SRUP_VIDEO_BACKEND='fake', **(env or {}))
+        open(INI, 'w', encoding='utf-8').write('crash_log = true\n' + ini)
+        e = dict(os.environ, **{**dict(SRUP_REMOTE_BACKEND='fake', SRUP_VIDEO_BACKEND='fake'), **(env or {})})
+        e = {k: v for k, v in e.items() if v}
+        self.env = e
         self.p = subprocess.Popen([EXE, *files], env=e)
         self.w = ua.WindowControl(searchDepth=1, ProcessId=self.p.pid) if False else None
         end = time.time() + 40
@@ -97,7 +100,12 @@ class App:
                 if w.ProcessId == self.p.pid and 'SR Upscale' in w.Name: self.w = w
             if self.w: break
             time.sleep(0.5)
-        if not self.w: raise RuntimeError('no window')
+        if not self.w:
+            log('exit code', hex((self.p.poll() or 0) & 0xffffffff), 'crash log:')
+            f = os.path.join(REL, 'SRUpscale.log')
+            if os.path.exists(f): log(open(f, encoding='utf-8', errors='replace').read()[-3000:])
+            log(subprocess.run(['powershell', '-c', "Get-WinEvent -FilterHashtable @{LogName='Application';Level=2} -MaxEvents 2 | % Message"], capture_output=True, text=True).stdout[-2500:])
+            raise RuntimeError('no window')
         self.h = self.w.NativeWindowHandle
         time.sleep(wait)
         self.front()
@@ -132,6 +140,26 @@ class App:
     def find(self, aid, timeout=3):
         c = self.w.Control(AutomationId=aid, searchDepth=40)
         return c if c.Exists(timeout, 0.2) else None
+
+    def tip(self, aid='UpscaleButton'):
+        c = self.find(aid, 1)
+        return f'"{c.Name}" / tooltip "{c.HelpText}" / {"on" if c.IsEnabled else "off"}' if c else None
+
+    def paste(self, *files):
+        subprocess.run(['powershell', '-c', 'Set-Clipboard -Path ' + ','.join(f"'{f}'" for f in files)])
+        self.front(); self.click('ViewerPanel'); self.key('{Ctrl}v', 2)
+
+    def rows(self):
+        l = self.find('QueueList', 1)
+        return [c.Name for c in l.GetChildren() if c.ControlTypeName == 'ListItemControl'] if l else []
+
+    def size(self, w, h): u32.MoveWindow(self.h, 0, 0, w, h, True); time.sleep(1)
+
+    def quit(self):
+        u32.PostMessageW(self.h, 0x10, 0, 0); time.sleep(1.5)
+        boxes = [c for c in ua.GetRootControl().GetChildren() + self.w.GetChildren() if c.ClassName == '#32770' and c.ProcessId == self.p.pid]
+        for b in boxes: log('  message box:', b.Name, '|', [c.Name for c in b.GetChildren()])
+        return bool(boxes)
 
     def text(self, aid):
         c = self.find(aid, 1)
@@ -169,8 +197,11 @@ def scene(f): SCENES.append(f); return f
 if __name__ == '__main__':
     sys.modules['probe'] = sys.modules['__main__']
     import scenes
+    ONLY = sys.argv[3:]
+    subprocess.Popen([sys.executable, '-X', 'utf8', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'listen.py'), os.path.join(OUT, 'spoken.txt')])
     make_models(); scenes.PICS[:] = make_pictures()
     log('screen', ImageGrab.grab().size, 'contrast/dpi', u32.GetDpiForSystem())
     for f in SCENES:
+        if ONLY and f.__name__ not in ONLY: continue
         try: f()
         except Exception: log('FAILED', f.__name__, traceback.format_exc()); ImageGrab.grab().save(os.path.join(OUT, f'fail-{f.__name__}.png')); subprocess.run(['taskkill', '/f', '/im', 'SRUpscale.App.exe'])
