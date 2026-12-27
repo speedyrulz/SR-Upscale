@@ -972,6 +972,8 @@ namespace srup_video
         for (unsigned i = 0; i < in.fmt->nb_streams; ++i)
         {
             AVStream* ist = in.fmt->streams[i];
+            // The chapter and timecode tracks: the muxer makes them again from the chapters and the metadata.
+            if (ist->codecpar->codec_type == AVMEDIA_TYPE_DATA) continue;
             AVStream* ost = avformat_new_stream(oc, nullptr);
             if (!ost) return fail(Status::Error(Code::Internal, "Out of memory."));
             avcodec_parameters_copy(ost->codecpar, ist->codecpar);
@@ -1007,6 +1009,11 @@ namespace srup_video
         {
             AVStream* ist = in.fmt->streams[pkt->stream_index];
             int o = map[size_t(pkt->stream_index)];
+            if (o < 0)
+            {
+                av_packet_unref(pkt);
+                continue;
+            }
             if (progress && total > 0 && pkt->dts != AV_NOPTS_VALUE)
                 if (!progress(std::clamp(double(pkt->dts) * av_q2d(ist->time_base) / total, 0.0, 1.0)))
                 {
