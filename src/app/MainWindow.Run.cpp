@@ -371,7 +371,16 @@ namespace winrt::SRUpscale::implementation
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, std::wstring key,
            PrepareRequest request) -> fire_and_forget {
             co_await resume_background();
-            Prepared made = PreparePicture(request);
+            Prepared made;
+            try
+            {
+                made = PreparePicture(request);
+            }
+            catch (...) // no memory: this file only
+            {
+                made = {};
+                made.error = CaughtError();
+            }
             dispatcher.TryEnqueue([weak, id, key, options = request.options, made = std::move(made)] {
                 if (auto self = weak.get()) self->OnJobPrepared(id, key, options, made);
             });
@@ -2628,13 +2637,20 @@ namespace winrt::SRUpscale::implementation
                std::string colorizer, std::string key, Engine::Fields tone, int32_t device, double residue, EngineImage input) -> fire_and_forget {
                 co_await resume_background();
                 EngineError failed;
-                EngineImage const seen = tone ? HealedImage(Ctx().engine, input, tone, 1, 1, failed) : input;
-                ChromaMap chroma = seen ? colorizers->Predict(colorizer, device, seen.get()) : nullptr;
-                if (residue < 0)
+                ChromaMap chroma;
+                try
                 {
-                    EngineApi const& api = Ctx().engine;
-                    int32_t const iw = api.srup_image_width(input.get()), ih = api.srup_image_height(input.get());
-                    residue = MeasureBlackAndWhite(api.srup_image_rgb8(input.get()), iw, ih, size_t(iw) * 3).residue;
+                    EngineImage const seen = tone ? HealedImage(Ctx().engine, input, tone, 1, 1, failed) : input;
+                    if (seen) chroma = colorizers->Predict(colorizer, device, seen.get());
+                    if (residue < 0)
+                    {
+                        EngineApi const& api = Ctx().engine;
+                        int32_t const iw = api.srup_image_width(input.get()), ih = api.srup_image_height(input.get());
+                        residue = MeasureBlackAndWhite(api.srup_image_rgb8(input.get()), iw, ih, size_t(iw) * 3).residue;
+                    }
+                }
+                catch (...) // no memory: as a colorizer that failed
+                {
                 }
                 dispatcher.TryEnqueue([weak, id, input, chroma, colorizer, key, residue] {
                     auto self = weak.get();
@@ -2672,8 +2688,16 @@ namespace winrt::SRUpscale::implementation
            std::shared_ptr<ColorModels const> models, ColorEstimates have, int32_t threads, EngineImage input) -> fire_and_forget {
             co_await resume_background();
             auto made = std::make_shared<ColorEstimates>(std::move(have));
-            models->PredictAll(input.get(), threads, *made);
-            dispatcher.TryEnqueue([weak, id, input, made] {
+            bool failed = false;
+            try
+            {
+                models->PredictAll(input.get(), threads, *made);
+            }
+            catch (...) // no memory
+            {
+                failed = true;
+            }
+            dispatcher.TryEnqueue([weak, id, input, made, failed] {
                 auto self = weak.get();
                 if (!self || self->m_closing) return;
                 auto it = self->m_work.find(id);
@@ -2683,7 +2707,7 @@ namespace winrt::SRUpscale::implementation
                 if (w.input != input) return self->EnsureColorEstimate(id); // another job meanwhile: its own estimates, if it lacks them
                 for (auto const& [modelId, e] : *made) w.colors.try_emplace(modelId, e);
                 if (id == self->m_current) self->SyncAfter();
-                self->EnsurePasses(id); // now it is known whether the photo gets its colours restored
+                if (!failed) self->EnsurePasses(id); // now it is known whether the photo gets its colours restored
             });
         }(get_weak(), DispatcherQueue(), id, m_colorModels, w.colors, Ctx().settings.threadCount, w.input);
     }
