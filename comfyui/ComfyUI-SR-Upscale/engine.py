@@ -19,6 +19,7 @@ from .api import Cancelled, SRUpError, FP
 _OVERLAP = 0.25  # fitted tiles
 _OVERLAP_AREA = 0.10  # tiles fitted by area (engine 11 and later)
 _BW_RESIDUE_MAX = 2.0  # src/app/Grey.h: at or below, black-and-white
+_BW_BAND_MAX = 2.75  # and for a signal by the first measure too: else a faded colour photo
 _COLORIZE_ALL, _COLORIZE_NONE = 2.0, 2.6  # src/app/Colorize.h
 _MONOCHROME_RESIDUAL = 1.0  # src/app/ColorRestore.h
 
@@ -101,21 +102,24 @@ def _fp(array):
     return array.ctypes.data_as(FP)
 
 
+_closing = threading.Event()  # ComfyUI is ending: cancels what runs
+
+
 class _Cancel:
     """A fresh cancel token for one operation, the thread that watches `interrupted`, and what callbacks raised
     (ctypes would swallow it)."""
 
     def __init__(self, library, interrupted):
-        self.api, self.interrupted, self.error = library, interrupted, None
+        self.api, self.error = library, None
+        self.interrupted = lambda: _closing.is_set() or (interrupted is not None and interrupted())
         self.token = C.c_void_p()
         self._done = threading.Event()
         self._thread = None
 
     def __enter__(self):
         self.api.check(self.api.srup_cancel_create(C.byref(self.token)), "cancel token")
-        if self.interrupted:
-            self._thread = threading.Thread(target=self._watch, daemon=True)
-            self._thread.start()
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+        self._thread.start()
         return self
 
     def __exit__(self, *_):
@@ -148,7 +152,7 @@ class _Cancel:
         if self.error:
             raise self.error
         self.api.check(status, what)
-        if self.api.srup_cancel_requested(self.token) or (self.interrupted and self.interrupted()):
+        if self.api.srup_cancel_requested(self.token) or self.interrupted():
             raise Cancelled()
 
 
@@ -254,7 +258,8 @@ class Session:
 
     def needs_load(self, config):
         with self._lock:
-            return self._engine is None or replace(self._config, keep_loaded=config.keep_loaded) != config
+            return self._engine is None or replace(self._config, keep_loaded=config.keep_loaded,
+                                                   attention=config.attention) != config
 
     @_on_own_thread
     def ensure(self, config, progress=None, interrupted=None):
@@ -341,7 +346,8 @@ class Session:
                     return self._upscale(cancel, rgb8, scale, creativity, timestep, post, tones, colors, step, tiling)
                 except SRUpError as e:
                     if e.status == api.E_DEVICE_LOST:
-                        self.eject()  # the engine refuses all further work: the next run loads a new one
+                        # The engine refuses all further work. A new one can too: such an error stays in the process.
+                        self.eject()
                     raise
 
     def _upscale(self, cancel, rgb8, scale, creativity, timestep, post, tones, colors, step, tiling):
@@ -398,7 +404,9 @@ class Session:
         # The colour models get it healed in full, whatever the sliders say (Engine.cpp HealInFull).
         photo, full = rgb8, None
         if toned:
-            grey = ops.bw_residue(rgb8) <= _BW_RESIDUE_MAX
+            left, band = ops.bw_measure(rgb8)
+            signal = _adapter_info(library, tones.adapter).form == api.FORM_SIGNAL
+            grey = left <= _BW_RESIDUE_MAX and not (signal and band > _BW_BAND_MAX)
             photo, full = self._heal(cancel, rgb8, tones, grey, bool(kind))
             tick()
 
@@ -597,5 +605,9 @@ class Session:
 
 
 SESSION = Session()
-# Not on its own thread: none can be started while Python shuts down.
-atexit.register(Session.eject.__wrapped__, SESSION)
+
+
+@atexit.register
+def _close():
+    _closing.set()  # or eject would wait until the running picture is finished
+    Session.eject.__wrapped__(SESSION)  # not on its own thread: none can be started while Python shuts down

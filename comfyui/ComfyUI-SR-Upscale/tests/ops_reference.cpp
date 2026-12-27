@@ -120,7 +120,8 @@ int main(int argc, char** argv)
     {
         int const w = integer(2), h = integer(3);
         auto const rgb = Load<uint8_t>(argv[4], size_t(w) * h * 3);
-        std::printf("%.17g\n", MeasureBlackAndWhite(rgb.data(), w, h, size_t(w) * 3).residue);
+        BwMeasure const m = MeasureBlackAndWhite(rgb.data(), w, h, size_t(w) * 3);
+        std::printf("%.17g %.17g\n", m.residue, m.bandResidue);
     }
     else if (cmd == "resize") // sw sh mode width height fit condition image out
     {
