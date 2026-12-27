@@ -173,6 +173,13 @@ namespace winrt::SRUpscale::implementation
             {
                 item->tileCount = TileCount(w);
                 item->tileDone = TilesHeld(w);
+                // The whole 4x result was the first pass of 16x meanwhile, and its row waited (NoteLostResults).
+                if (item->state == ItemState::Waiting && item->resultKey == w.key && !w.rented && w.job->TilesDone() == w.job->Grid().tile_count &&
+                    (!Ctx().settings.saveAutomatically || item->pasted))
+                {
+                    item->state = ItemState::Finished;
+                    RefreshRow(id);
+                }
             }
             if (w.automatic) UpdateSizesText();
         }
