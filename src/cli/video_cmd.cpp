@@ -336,7 +336,8 @@ int cmd_video(const std::vector<std::string>& args) {
             if (!a.quiet) std::printf("rewritten as a standard MP4\n");
         } else if (!a.quiet) {
             std::printf("note: the run was interrupted, so the MP4 is fragmented (it plays everywhere common); the same command with "
-                        "--resume --rewrite makes it a standard MP4\n");
+                        "--resume --rewrite%s makes it a standard MP4\n",
+                        a.overwrite ? ", and without --overwrite," : "");
         }
     }
     return 0;
