@@ -43,6 +43,8 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/Settings.cpp
     ${SRUP_ROOT}/src/app/Engine.cpp
     ${SRUP_ROOT}/src/app/ImageOps.cpp
+    ${SRUP_ROOT}/src/app/Compose.cpp
+    ${SRUP_ROOT}/src/app/ImageDecode.cpp
     ${SRUP_ROOT}/src/app/Sizes.cpp
     ${SRUP_ROOT}/src/app/EngineApi.cpp
     ${SRUP_ROOT}/src/app/CrashLog.cpp
@@ -70,7 +72,7 @@ file(TO_CMAKE_PATH "${SRUP_ROOT}/src/app/Strings/en-US/Resources.resw" SRUP_RESO
 target_compile_definitions(srup_unit_cpu PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE
                                                  SRUP_RESOURCES_RESW="${SRUP_RESOURCES_RESW}")
 target_compile_options(srup_unit_cpu PRIVATE /utf-8 /permissive- /W3)
-target_link_libraries(srup_unit_cpu PRIVATE webp bcrypt shlwapi winhttp advapi32 ws2_32)
+target_link_libraries(srup_unit_cpu PRIVATE webp bcrypt shlwapi winhttp advapi32 ws2_32 ole32 windowscodecs propsys)
 add_test(NAME srup_unit_cpu COMMAND srup_unit_cpu)
 
 if(TARGET srup_engine)

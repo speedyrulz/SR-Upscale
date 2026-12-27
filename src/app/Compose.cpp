@@ -648,7 +648,13 @@ namespace srup_app
                 fn = std::move(m_tasks.front());
                 m_tasks.pop_front();
             }
-            fn();
+            try
+            {
+                fn();
+            }
+            catch (...) // no memory for it: this part of the "after" side stays as it was
+            {
+            }
         }
     }
 }
