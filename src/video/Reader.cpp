@@ -296,6 +296,7 @@ namespace srup_video
             bool filterFlushed_ = false;
 
             SwsContext* sws_ = nullptr;
+            int swsSource_ = -1; // the viewer's: the format of the frames it was made for
 
             std::vector<bool> copy_;
             bool demuxEof_ = false;
@@ -764,8 +765,32 @@ namespace srup_video
         Status ReaderImpl::Convert(AVFrame const* f, Frame& out)
         {
             AVPixelFormat dst = AvFormatOf(opt_.format);
-            sws_ = sws_getCachedContext(sws_, f->width, f->height, AVPixelFormat(f->format), info_.width, info_.height, dst,
-                                        SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT | SWS_FULL_CHR_H_INP, nullptr, nullptr, nullptr);
+            int const flags = SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT | SWS_FULL_CHR_H_INP;
+            bool const viewer = opt_.format == PixelFormat::Bgra32; // it must keep the video's speed: all cores make the same pixels
+            if (!viewer)
+                sws_ = sws_getCachedContext(sws_, f->width, f->height, AVPixelFormat(f->format), info_.width, info_.height, dst, flags,
+                                            nullptr, nullptr, nullptr);
+            else if (!sws_ || sws_->src_w != f->width || sws_->src_h != f->height || swsSource_ != f->format)
+            {
+                sws_freeContext(sws_);
+                sws_ = sws_alloc_context();
+                if (sws_)
+                {
+                    sws_->flags = unsigned(flags);
+                    sws_->threads = 0; // by the number of cores
+                    sws_->src_w = f->width;
+                    sws_->src_h = f->height;
+                    sws_->src_format = swsSource_ = f->format; // noted here: the call below changes a full-range (yuvj) one
+                    sws_->dst_w = info_.width;
+                    sws_->dst_h = info_.height;
+                    sws_->dst_format = dst;
+                    if (sws_init_context(sws_, nullptr, nullptr) < 0)
+                    {
+                        sws_freeContext(sws_);
+                        sws_ = nullptr;
+                    }
+                }
+            }
             if (!sws_) return Status::Error(Code::Internal, "The picture cannot be converted.");
             // When the file does not say: BT.601 below 720 lines, BT.709 from 720 lines; limited range.
             int matrix = f->colorspace != AVCOL_SPC_UNSPECIFIED ? int(f->colorspace) : info_.color.matrix; // the container's
@@ -783,7 +808,20 @@ namespace srup_video
             out.Allocate(info_.width, info_.height, opt_.format);
             uint8_t* planes[4] = {out.data[0], out.data[1], out.data[2], nullptr};
             int strides[4] = {int(out.stride[0]), int(out.stride[1]), int(out.stride[2]), 0};
-            sws_scale(sws_, f->data, f->linesize, 0, f->height, planes, strides);
+            if (viewer)
+            {
+                FramePtr to = NewFrame(); // around out's memory; swscale asks for a buffer, which owns nothing here
+                to->width = out.width;
+                to->height = out.height;
+                to->format = dst;
+                to->data[0] = planes[0];
+                to->linesize[0] = strides[0];
+                to->buf[0] = av_buffer_create(planes[0], size_t(out.stride[0]) * size_t(out.height), [](void*, uint8_t*) {}, nullptr, 0);
+                int r = to->buf[0] ? sws_scale_frame(sws_, to.get(), f) : AVERROR(ENOMEM);
+                if (r < 0) return Status::Error(Code::Internal, "The picture cannot be converted (" + AvErrorText(r) + ").");
+            }
+            else
+                sws_scale(sws_, f->data, f->linesize, 0, f->height, planes, strides);
             // A = 255: the video's own transparency is not shown, as a job does not read it either.
             AVPixFmtDescriptor const* desc = av_pix_fmt_desc_get(AVPixelFormat(f->format));
             if (opt_.format == PixelFormat::Bgra32 && desc && (desc->flags & AV_PIX_FMT_FLAG_ALPHA))
