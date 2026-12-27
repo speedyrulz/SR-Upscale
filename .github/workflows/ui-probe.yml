@@ -84,7 +84,8 @@ jobs:
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
           copy /y build\ci\bin\srupengine.dll RELEASE\res\srupengine_real.dll
           python .github\ui-probe\standin.py RELEASE\res\srupengine_real.dll .github\ui-probe\standin.cpp standin.def
-          cl /nologo /std:c++20 /EHsc /MT /LD /Iinclude .github\ui-probe\standin.cpp /Fe:standin.dll /link /DEF:standin.def
+          lib /nologo /machine:x64 /def:real.def /out:real.lib
+          cl /nologo /std:c++20 /EHsc /MT /LD /Iinclude .github\ui-probe\standin.cpp real.lib /Fe:standin.dll /link /DEF:standin.def
           if errorlevel 1 exit /b 1
           copy /y standin.dll RELEASE\res\srupengine.dll
       - name: Drive the app
