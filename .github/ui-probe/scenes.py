@@ -221,3 +221,13 @@ def final():
     a.click('UpscaleButton', 9); log('rows:', a.rows(), a.text('RunStatusText')); a.click('UpscaleButton', 2); a.shot('again'); log('message:', [c.Name for c, _ in ua.WalkControl(a.w, True, 14) if 'othing' in c.Name and 'TEST' not in c.Name]); a.close()
     a = App('overrun', DARK + 'upscale_on = rented_gpu\nscale = 4\nremote_max_per_run = 0.1\n', [big], wait=10)
     a.click('UpscaleButton', 8); a.shot('ask'); log([c.Name for c, _ in ua.WalkControl(a.w, True, 14) if c.ControlTypeName == 'TextControl' and ('GPU' in c.Name or 'limit' in c.Name)]); a.close()
+
+
+@scene
+def answers():
+    U = DARK + 'save_automatically = false\nstills_open = true\n'
+    a = App('warm', DARK, IN(0), wait=15); a.close()
+    a = App('answers', U, IN(0, 1), env={'STANDIN_MS': '300'}, wait=8)
+    a.click('UpscaleButton', 8); log('rows:', a.rows()); a.quit(); a.shot('asked'); a.click_name('Keep SR Upscale open', 1.5)
+    log('kept open:', a.alive(), a.rows(), '| status:', a.text('RunStatusText'), a.tip()); a.shot('kept')
+    a.quit(); a.click_name('Close anyway', 5); log('open after "Close anyway":', a.alive()); a.close()
