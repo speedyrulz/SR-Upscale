@@ -981,6 +981,13 @@ namespace winrt::SRUpscale::implementation
             impl->SetRemoteRun(m_remoteRunning);
             dialog.XamlRoot(Content().XamlRoot());
             dialog.RequestedTheme(RootGrid().RequestedTheme());
+            // As high as fits beside its title and Close (190): a dialog cuts off what is too high for the window, down to 900 x 600.
+            auto const fit = [body = dialog.Content().as<FrameworkElement>()](XamlRoot const& root, auto const&) {
+                body.Height(std::clamp(static_cast<double>(root.Size().Height) - 190.0, 340.0, 520.0));
+            };
+            XamlRoot const root = dialog.XamlRoot();
+            fit(root, nullptr);
+            auto const resized = root.Changed(auto_revoke, fit);
             auto result = co_await dialog.ShowAsync();
             newKey = impl->KeyChanged();
             OutputDebugStringW((L"SRUpscale: settings dialog closed, result " + std::to_wstring(static_cast<int>(result)) + L"\n").c_str());
