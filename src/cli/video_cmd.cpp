@@ -198,13 +198,29 @@ int cmd_video(const std::vector<std::string>& args) {
     std::wstring jobFile = JobFileFor(spec.output);
     bool exists = GetFileAttributesW(jobFile.c_str()) != INVALID_FILE_ATTRIBUTES;
     if (exists && !a.resume) {
-        std::fprintf(stderr, "error: an unfinished job for %s exists (%s); add --resume to continue it\n", a.out.c_str(),
-                     narrow(jobFile).c_str());
+        std::fprintf(stderr, "error: an unfinished job for %s exists (%s); add --resume to continue it, or delete that file to start again\n",
+                     a.out.c_str(), narrow(jobFile).c_str());
         return 1;
     }
     if (!exists && a.resume && !a.overwrite && GetFileAttributesW(spec.output.c_str()) != INVALID_FILE_ATTRIBUTES) {
         if (!a.quiet) std::printf("%s is finished already (there is no unfinished job for it)\n", a.out.c_str());
+        std::error_code ec;
+        if (!a.rewrite || spec.encode.container != Container::Mp4 || std::filesystem::equivalent(spec.output, spec.source, ec)) return 0;
+        s = RewriteAsStandardMp4(spec.output);
+        if (!s) {
+            std::fprintf(stderr, "error: %s\n", s.message.c_str());
+            return 1;
+        }
+        if (!a.quiet) std::printf("rewritten as a standard MP4\n");
         return 0;
+    }
+    if (!exists) {  // Job::Create checks both too; here it is before the models load, which takes seconds
+        const bool source = GetFileAttributesW(spec.source.c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (!source || (!a.overwrite && GetFileAttributesW(spec.output.c_str()) != INVALID_FILE_ATTRIBUTES)) {
+            std::fprintf(stderr, source ? "error: %s exists already; --overwrite replaces it\n" : "error: %s does not exist\n",
+                         source ? a.out.c_str() : a.in.c_str());
+            return 1;
+        }
     }
     // A job continues with its own source and mode, whatever is typed: another input is refused, not left out unsaid.
     std::string started;  // what the job was started with: it goes on with the same tiles
@@ -319,8 +335,8 @@ int cmd_video(const std::vector<std::string>& args) {
             }
             if (!a.quiet) std::printf("rewritten as a standard MP4\n");
         } else if (!a.quiet) {
-            std::printf("note: the run was interrupted, so the MP4 is fragmented (it plays everywhere common); --rewrite makes it a "
-                        "standard MP4\n");
+            std::printf("note: the run was interrupted, so the MP4 is fragmented (it plays everywhere common); the same command with "
+                        "--resume --rewrite makes it a standard MP4\n");
         }
     }
     return 0;

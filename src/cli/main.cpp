@@ -904,7 +904,7 @@ struct PhotoAdapter {
 
 // Reads the adapter's header; it must be of this kind.
 void read_photo_adapter(PhotoAdapter& a, srup_adapter_kind kind) {
-    if (!is_adapter(a.file, a.info, kind)) throw std::runtime_error(srup_last_error_message());
+    if (!is_adapter(a.file, a.info, kind)) throw std::runtime_error(a.file + " cannot be used: " + srup_last_error_message());
 }
 
 // The official VAE for an engine that runs TAEF1.
@@ -1147,6 +1147,12 @@ struct UpscaleSetup {
     srup_vae_precision vae_precision = SRUP_VAE_FP16;
 };
 
+std::string int8_option(const Opts& o) {
+    const std::string v = o.get("int8", have_w8a8() ? "fused" : "dequant");
+    if (v != "fused" && v != "dequant") throw UsageError("unknown INT8 path " + v + " (fused|dequant)", false);
+    return v;
+}
+
 UpscaleSetup upscale_setup(const Opts& o) {
     UpscaleSetup s;
     srup_job_settings_init(&s.js);
@@ -1167,8 +1173,7 @@ UpscaleSetup upscale_setup(const Opts& o) {
         else if (tl == "whole") s.js.tiling = SRUP_TILING_WHOLE;
         else throw UsageError("--tiling takes auto, area, fitted, grid1024 or whole", false);
     }
-    s.int8 = o.get("int8", have_w8a8() ? "fused" : "dequant");
-    if (s.int8 != "fused" && s.int8 != "dequant") throw UsageError("unknown INT8 path " + s.int8 + " (fused|dequant)", false);
+    s.int8 = int8_option(o);
     s.vae_precision = vae_precision_opt(o) == VaePrecision::Bf16 ? SRUP_VAE_BF16 : SRUP_VAE_FP16;
     tile_pipeline_opt(o);  // read for each picture's run; a wrong value is refused here, before the models load
     return s;
@@ -1688,9 +1693,10 @@ void scan_folder(const fs::path& dir, const fs::path& rel, bool recursive, const
     }
 }
 
-// True when `out` carries a record that names another source file than `in`: a result of a picture with the same stem
-// (photo.png beside photo.jpg), not of this one. A file without a readable record tells nothing.
-bool result_of_another(const fs::path& out, const fs::path& in) {
+// True when `out` carries a record of another source file than `in`: a result of a picture with the same stem (photo.png
+// beside photo.jpg), or with the same name in another folder, not of this one. A file without a readable record tells
+// nothing. in_sha: of the file `in`, read when it is first needed.
+bool result_of_another(const fs::path& out, const fs::path& in, std::string& in_sha) {
     srup_record_state st = SRUP_RECORD_NONE;
     srup_record* r = nullptr;
     if (srup_image_read_record(out.c_str(), &st, &r) != SRUP_OK || !r) return false;
@@ -1700,7 +1706,12 @@ bool result_of_another(const fs::path& out, const fs::path& in) {
         const Json j = Json::parse(json);
         const Json* source = j.find("source");
         const Json* name = source ? source->find("name") : nullptr;
-        return name && _wcsicmp(wide_from_utf8(name->str()).c_str(), in.filename().c_str()) != 0;
+        if (!name) return false;
+        if (_wcsicmp(wide_from_utf8(name->str()).c_str(), in.filename().c_str()) != 0) return true;
+        const Json* sha = source->find("sha256");
+        if (!sha) return false;
+        if (in_sha.empty()) in_sha = file_sha256(utf8_from_wide(in.wstring()));
+        return sha->str() != in_sha;
     } catch (const std::exception&) {
         return false;
     }
@@ -1717,11 +1728,24 @@ std::string duration_text(double s) {
     return buf;
 }
 
+// Refuses an output that cannot be made (its name or path too long, its folder read-only or gone) before the picture is
+// computed: makes the file and removes it again. A file that exists is left as it is.
+void probe_output(const fs::path& out) {
+    const HANDLE h = CreateFileW(out.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    const DWORD e = GetLastError();
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    else if (e != ERROR_FILE_EXISTS && e != ERROR_ALREADY_EXISTS)
+        throw std::runtime_error("cannot write " + utf8_from_wide(out.wstring()) + ": " +
+                                 std::system_category().message(static_cast<int>(e)));
+}
+
 // upscale <file or folder> [...] --out-dir <folder>: every picture into the output folder, the models loaded once.
 // An existing result is left alone (so a stopped batch continues where it ended) unless --overwrite; a picture that
-// fails is reported and the batch goes on; Ctrl+C or a lost GPU stops it.
+// fails is reported and the batch goes on; Ctrl+C, a lost GPU or a full disk stops it.
 int cmd_upscale_batch(const Opts& o) {
-    for (const char* k : {"colorize", "tone", "restore", "out-tensor", "colorize-after-run", "colorize-keep-loaded", "upscale-adapter"})
+    for (const char* k : {"colorize", "tone", "restore", "out-tensor", "colorize-after-run", "colorize-keep-loaded", "upscale-adapter",
+                          "contrast", "grey"})
         if (o.has(k)) throw UsageError(std::string("--") + k + " does not go with --out-dir (it is for one picture)", false);
     if (o.positional.empty()) throw UsageError("upscale --out-dir: give the pictures or folders to upscale");
     std::string type = o.get("type", "png");
@@ -1751,16 +1775,18 @@ int cmd_upscale_batch(const Opts& o) {
         else throw UsageError(a + " was not found", false);
     }
     std::set<std::wstring> reserved;  // the inputs, and each output name once
-    for (const auto& it : plan.items) reserved.insert(path_key(it.in));
+    std::erase_if(plan.items, [&](const BatchItem& it) { return !reserved.insert(path_key(it.in)).second; });  // given twice
     std::vector<BatchItem*> todo;
     int already = 0;
     for (auto& it : plan.items) {
         const fs::path dir = out_dir / it.rel;
         const std::wstring stem = srup_app::ResultStem(it.in.filename().wstring(), suffix);
+        std::string in_sha;
         for (int n = 1;; ++n) {
             fs::path out = dir / srup_app::NumberedResultName(stem, n, ext);
             std::error_code ec;
-            if (!overwrite && fs::exists(out, ec) && result_of_another(out, it.in)) continue;
+            // the input itself, reached by another path (a junction, a mapped drive), is neither its result nor replaced
+            if (fs::exists(out, ec) && (same_file(out, it.in) || (!overwrite && result_of_another(out, it.in, in_sha)))) continue;
             if (reserved.insert(path_key(out)).second) {
                 it.out = std::move(out);
                 break;
@@ -1795,6 +1821,7 @@ int cmd_upscale_batch(const Opts& o) {
     int done = 0, failed = 0, tiles = 0;
     double tile_s = 0;
     bool stopped = false;
+    int unsaved = 0;  // results in a row that were computed and could not be written
     SourceChroma none;
     const PhotoAdapter no_adapter;
     const std::function<void()> no_colorize;
@@ -1805,12 +1832,16 @@ int cmd_upscale_batch(const Opts& o) {
         char head[48];
         std::snprintf(head, sizeof head, "[%zu/%zu] ", i + 1, todo.size());
         Stopwatch sw;
+        bool computing = false;
         try {
             std::error_code ec;
             fs::create_directories(it.out.parent_path(), ec);
+            probe_output(it.out);
             Prepared p = prepare_picture(in, s.js, out_type, name + ": ");
+            computing = true;
             const UpscaleResult r = upscale_picture(o, le.eng.get(), s.auto_tiling, p, in, out, out_type, none, no_adapter, no_adapter, no_colorize);
             ++done;
+            unsaved = 0;
             tiles += r.tt.tiles;
             tile_s += r.t_tiles;
             std::printf("%s%s -> %s: %dx%d -> %dx%d, %s, %.1f s\n", head, name.c_str(), out.c_str(), p.W0, p.H0, r.W,
@@ -1819,6 +1850,11 @@ int cmd_upscale_batch(const Opts& o) {
             stopped = e.status == SRUP_CANCELLED || e.status == SRUP_E_DEVICE_LOST;
             if (!stopped) ++failed;
             std::fprintf(stderr, "%s%s: %s: %s\n", head, name.c_str(), stopped ? "stopped" : "failed", e.what());
+            if (computing && e.status == SRUP_E_IO && ++unsaved == 2) {
+                stopped = true;
+                std::fprintf(stderr, "two results in a row could not be saved in %s: is the disk full? Run the same command again to go on\n",
+                             o.get("out-dir").c_str());
+            }
         } catch (const std::exception& e) {
             ++failed;
             std::fprintf(stderr, "%s%s: failed: %s\n", head, name.c_str(), e.what());
@@ -1862,6 +1898,7 @@ int cmd_upscale(const std::vector<std::string>& args) {
         throw UsageError("the output folder " + o.positional[1].substr(0, o.positional[1].find_last_of("\\/")) +
                              " does not exist",
                          false);
+    probe_output(upath(o.positional[1]));
     api_check(srup_cancel_create(&g_ctrl_c), "cancel token");
     SetConsoleCtrlHandler(on_ctrl_c, TRUE);
     UpscaleSetup s = upscale_setup(o);
@@ -1869,7 +1906,8 @@ int cmd_upscale(const std::vector<std::string>& args) {
     srup_adapter_info tiles;  // --upscale-adapter
     srup_adapter_info_init(&tiles);
     if (o.has("upscale-adapter")) {
-        if (!is_adapter(o.get("upscale-adapter"), tiles, SRUP_ADAPTER_UPSCALE)) throw std::runtime_error(srup_last_error_message());
+        if (!is_adapter(o.get("upscale-adapter"), tiles, SRUP_ADAPTER_UPSCALE))
+            throw std::runtime_error(o.get("upscale-adapter") + " cannot be used: " + srup_last_error_message());
         const uint32_t bit = s.js.scale == 1 ? SRUP_SCALE_X1 : s.js.scale == 2 ? SRUP_SCALE_X2 : SRUP_SCALE_X4;
         if (tiles.scales & bit) std::memcpy(s.js.upscale_adapter, tiles.id, sizeof tiles.id);
         else std::printf("note: %s is not made for x%d; the tiles run without it\n", tiles.id, s.js.scale);
@@ -1879,7 +1917,7 @@ int cmd_upscale(const std::vector<std::string>& args) {
     // --gpu: one device as before (the single `device`), or several (a copy of the models on each)
     s.gpus = o.has("gpu") ? parse_gpu_list(o.get("gpu")) : std::vector<int>{0};
     if (!kOldColor && o.has("colorize") && !is_adapter(o.get("colorize"), chroma.info))
-        throw UsageError(o.get("colorize") + " is not a signal or style for this version", false);
+        throw UsageError(o.get("colorize") + " cannot be used: " + srup_last_error_message(), false);
     if (o.has("colorize") && is_adapter(o.get("colorize"), chroma.info)) {
         for (const char* k : {"colorize-tone", "colorize-local", "colorize-local-batch", "colorize-after-run", "colorize-keep-loaded"})
             if (o.has(k)) throw UsageError(std::string("--") + k + " is not for an adapter of the upscaler", false);
@@ -2224,8 +2262,10 @@ int cmd_convrot_check(const std::vector<std::string>& args) {
     std::string worst_name;
     for (const auto& [name, ti] : qf.tensors()) {
         if (ti.dtype != DType::I8) continue;
-        const int N = static_cast<int>(ti.shape[0]), K = static_cast<int>(ti.shape[1]);
         const TensorInfo& si = qf.info(name.substr(0, name.size() - 7) + ".weight_scale");
+        SRUP_REQUIRE(ti.shape.size() == 2 && si.dtype == DType::F32 && si.numel() == ti.shape[0],
+                     name + "_scale must be float32 with one value per row");
+        const int N = static_cast<int>(ti.shape[0]), K = static_cast<int>(ti.shape[1]);
         const TensorInfo& wi = bf.info(name);
         SRUP_REQUIRE(wi.dtype == DType::BF16 && wi.numel() == ti.numel(), "BF16 file lacks a matching " + name);
         DeviceBuffer q(ti.bytes()), s(si.bytes()), w(wi.bytes()), d(static_cast<size_t>(N) * K * 2);
@@ -2236,8 +2276,8 @@ int cmd_convrot_check(const std::vector<std::string>& args) {
                             nullptr);
         const double c = dit_cosine_bf16(d.as<bf16>(), w.as<bf16>(), static_cast<size_t>(N) * K, nullptr);
         ++n;
-        if (c < bar) ++below;
-        if (c < worst) worst = c, worst_name = name;
+        if (!(c >= bar)) ++below;  // also a NaN: damaged scales
+        if (!std::isnan(worst) && !(c >= worst)) worst = c, worst_name = name;
         if (out) std::fprintf(out, "%s\t%.8f\n", name.c_str(), c);
     }
     if (out) std::fclose(out);
@@ -2285,7 +2325,7 @@ int heal_picture(const Opts& o, PhotoAdapter& a) {
     api_check(srup_cancel_create(&g_ctrl_c), "cancel token");
     SetConsoleCtrlHandler(on_ctrl_c, TRUE);
     UpscaleSetup s = upscale_setup(Opts{});
-    s.int8 = o.get("int8", s.int8);
+    s.int8 = int8_option(o);
     s.gpus = {static_cast<int>(int_opt(o, "gpu", 0, 0, 63))};
     const LoadedEngine le = load_engine(o, s);
     SafeTensorsWriter dump;
@@ -2446,7 +2486,7 @@ int colorize_with_adapter(const Opts& o, SourceChroma& c, const srup_image* img)
     api_check(srup_cancel_create(&g_ctrl_c), "cancel token");
     SetConsoleCtrlHandler(on_ctrl_c, TRUE);
     UpscaleSetup s = upscale_setup(Opts{});
-    s.int8 = o.get("int8", s.int8);
+    s.int8 = int8_option(o);
     s.gpus = {static_cast<int>(int_opt(o, "gpu", 0, 0, 63))};
     const LoadedEngine le = load_engine(o, s);
     const uint8_t* src = srup_image_rgb8(img);
@@ -3082,8 +3122,9 @@ int wmain(int argc, wchar_t** argv) {
         }
         throw UsageError("unknown command " + cmd);
     } catch (const UsageError& e) {
+        if (e.show_usage) usage();  // first, so that the error is the last thing on the screen
+        std::fflush(stdout);
         std::fprintf(stderr, "error: %s\n", e.what());
-        if (e.show_usage) usage();
         return 2;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
