@@ -197,6 +197,7 @@
   <data name="ErrorNoModel" xml:space="preserve"><value>no model loaded</value></data>
   <data name="ErrorSameResultName" xml:space="preserve"><value>not upscaled: {0} has the same result name ({1})</value></data>
   <data name="ErrorUnreadable" xml:space="preserve"><value>the image could not be read</value></data>
+  <data name="ErrorResultGone" xml:space="preserve"><value>the result is not there any more</value></data>
   <data name="ErrorWrite" xml:space="preserve"><value>could not be written: {0}</value></data>
   <data name="FaithfulCombo.Header" xml:space="preserve"><value>Faithful recipe</value></data>
   <data name="FaithfulFull.Content" xml:space="preserve"><value>Full size</value></data>
