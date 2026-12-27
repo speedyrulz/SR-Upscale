@@ -153,6 +153,7 @@ namespace srup_app
     PostOptions PostOptionsFrom(UpscaleOptions const& o);
 
     // Splits [0, n) into bands, one per hardware thread, and runs them in parallel.
+    // An exception of a band goes to the caller, once all of them have ended.
     void ParallelFor(int32_t n, std::function<void(int32_t, int32_t)> const& fn);
 
     // How far (in pixels) the operations reach: a change of one pixel alters the result this far around it.
