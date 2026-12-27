@@ -1126,10 +1126,10 @@ TEST(session_slow_line)
 // A line that lets nothing large through: the same part again and again is no progress.
 TEST(session_part_never_arrives)
 {
-    Test t(200);
-    t.worker.onConnect = [&](Wires& w, int) { w.up.cut = 3 << 20; };
+    Test t(100); // a slow computer needs many connections within the time without progress
+    t.worker.onConnect = [&](Wires& w, int) { w.up.cut = (1 << 20) + 200000; }; // over the 1 MiB that count as progress
     Owner& o = t.Start();
-    o.add({1500, 1000, 1, 0, 1, false}); // 4.5 MB
+    o.add({1500, 400, 1, 0, 1, false}); // 1.8 MB
     CHECK(o.run() && o.ended.end == RemoteEnd::NoProgress && o.lost > 10);
     CHECK(t.clock.NowMs() < 2 * t.options.noProgressMs);
 }
@@ -1454,6 +1454,19 @@ TEST(session_limits)
         CHECK(o.run() && o.all_done() && t.ComputedMost() == 1 && fetched == 9);
         std::lock_guard lock(t.worker.m); // refused once or a few times, not at every turn
         CHECK(std::count(t.worker.types.begin(), t.worker.types.end(), "picture") < 9 + 6);
+    }
+    // a refusal that arrives when what filled the machine is gone again does not end the run
+    {
+        Test t(200);
+        bool refused = false;
+        t.worker.onFrame = [&](std::string const& type, Json const& h) {
+            if (type != "picture" || std::exchange(refused, true)) return false;
+            t.worker.Error("limit", Text(h, "id"));
+            return true;
+        };
+        Owner& o = t.Start();
+        o.add(kFew[0]);
+        CHECK(o.run() && o.all_done());
     }
     // and none at all
     {

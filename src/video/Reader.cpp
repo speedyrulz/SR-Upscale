@@ -95,10 +95,12 @@ namespace srup_video
             switch (o)
             {
             case AV_FIELD_PROGRESSIVE: return FieldOrder::Progressive;
+            // TB is top field first, whatever its description says: FFmpeg writes it so to MKV and MOV, and its raw video and
+            // v210 decoders read it so.
             case AV_FIELD_TT:
-            case AV_FIELD_BT: return FieldOrder::TopFirst; // top field shown first
+            case AV_FIELD_TB: return FieldOrder::TopFirst;
             case AV_FIELD_BB:
-            case AV_FIELD_TB: return FieldOrder::BottomFirst;
+            case AV_FIELD_BT: return FieldOrder::BottomFirst;
             default: return FieldOrder::Unknown;
             }
         }
@@ -201,6 +203,9 @@ namespace srup_video
             info.fieldOrder = FieldOrderOf(cp->field_order);
             info.timeBase = ToRational(st->time_base);
             AVRational rate = ValidQ(st->avg_frame_rate) ? st->avg_frame_rate : st->r_frame_rate;
+            // Raw DV: the average is the clock's rate (60000), not the frames'.
+            if (ValidQ(st->r_frame_rate) && av_cmp_q(rate, av_inv_q(st->time_base)) == 0 && av_cmp_q(rate, st->r_frame_rate) > 0)
+                rate = st->r_frame_rate;
             info.frameRate = ValidQ(rate) ? ToRational(rate) : Rational{};
             info.variableFrameRate = ValidQ(st->avg_frame_rate) && ValidQ(st->r_frame_rate) &&
                                      av_cmp_q(st->avg_frame_rate, st->r_frame_rate) != 0;
@@ -250,6 +255,10 @@ namespace srup_video
                 int64_t target = 0;
                 int64_t keyPts = kNoTimestamp;
                 int before = 0; // decoded frames from the key frame on, before the target
+                bool fresh = true;     // no video packet has come yet
+                bool cutStart = false; // the first one was no keyframe: the rest of the picture before the seek point
+                bool untimed = false;  // one had no timestamp
+                bool skipped = false;  // the first group of pictures was left out (NextDecoded)
             };
 
             Status OpenStreams();
@@ -287,12 +296,14 @@ namespace srup_video
             bool filterFlushed_ = false;
 
             SwsContext* sws_ = nullptr;
+            int swsSource_ = -1; // the viewer's: the format of the frames it was made for
 
             std::vector<bool> copy_;
             bool demuxEof_ = false;
             bool limitHit_ = false;     // a file being written: the demuxer reached the end of its readable part
             bool reachedLimit_ = false; // ... and every frame decodable from it was handed out
             bool atStart_ = true;       // decoding started at the beginning of the file (no seek since the open)
+            bool marksKeys_ = true;     // the decoder marks keyframes
             Gate gate_;
             int damaged_ = 0;          // decoding errors since the last frame
             int64_t lastDecodedPts_ = kNoTimestamp;
@@ -343,7 +354,7 @@ namespace srup_video
         // Forgets everything between the demuxer and the output: decoder buffers, the filter, frames read ahead.
         void ReaderImpl::ResetPipeline()
         {
-            if (dec_) avcodec_flush_buffers(dec_);
+            if (dec_ && avcodec_is_open(dec_)) avcodec_flush_buffers(dec_); // not open: OpenStreams failed
             if (graph_) avfilter_graph_free(&graph_);
             src_ = sink_ = nullptr;
             graphW_ = graphH_ = 0;
@@ -401,7 +412,11 @@ namespace srup_video
         {
             CloseStreams();
             Status s = OpenStreams();
-            if (!s) return s;
+            if (!s)
+            {
+                CloseStreams(); // st_ says whether the file is open
+                return s;
+            }
             atStart_ = true;
             return Status::Success();
         }
@@ -412,8 +427,7 @@ namespace srup_video
             if (opt_.readableLength && opt_.readableLength() > demux_.file.Limit())
             {
                 // The file grew: open it again so the demuxer sees the new part (an MP4's fragments are indexed at open).
-                CloseStreams();
-                Status s = OpenStreams();
+                Status s = Restart();
                 if (!s) return s;
             }
             ResetPipeline();
@@ -478,6 +492,7 @@ namespace srup_video
                 break;
             }
             info_.deinterlaced = deinterlace_;
+            marksKeys_ = (first->flags & AV_FRAME_FLAG_KEY) != 0;
             firstDecoded_ = std::move(first);
             atStart_ = true;
             return Status::Success();
@@ -537,6 +552,9 @@ namespace srup_video
                 int si = pkt_->stream_index;
                 if (si == st_->index)
                 {
+                    if (gate_.fresh) gate_.cutStart = (pkt_->flags & AV_PKT_FLAG_KEY) == 0;
+                    gate_.fresh = false;
+                    if (pkt_->pts == AV_NOPTS_VALUE) gate_.untimed = true;
                     r = avcodec_send_packet(dec_, pkt_);
                     // A damaged packet is skipped (FFmpeg logs it); decoding goes on with the next one.
                     (void)r;
@@ -582,7 +600,10 @@ namespace srup_video
                     ++behind_;
                     if (behind_ >= kBehindMost && (forward_ >= kBehindMost || !atStart_) && info_.startPts != kNoTimestamp &&
                         pts <= info_.startPts + 2 * kBehindMost * FrameDuration())
+                    {
                         startsAgain_ = true;
+                        return Pull::End;
+                    }
                     continue;
                 }
                 behind_ = 0;
@@ -592,11 +613,21 @@ namespace srup_video
                 {
                     if (gate_.waitKey)
                     {
-                        if (!(f->flags & AV_FRAME_FLAG_KEY))
+                        // A decoder that marks none (CineForm, QuickTime Animation): the container says it for the first packet.
+                        if (!(f->flags & AV_FRAME_FLAG_KEY) && (marksKeys_ || gate_.cutStart))
                         {
                             av_frame_unref(f);
                             if (pts >= gate_.target) return Pull::Retry;
                             continue; // shown before the keyframe: may refer to pictures before the seek point
+                        }
+                        // A DVD can have timestamps on its keyframes only. The rest of a cut picture before the keyframe then
+                        // takes the keyframe's, and the group's times are wrong: decoding starts at the next one.
+                        if (gate_.cutStart && gate_.untimed && !gate_.skipped && std::strcmp(demux_.fmt->iformat->name, "mpeg") == 0)
+                        {
+                            gate_.skipped = true;
+                            av_frame_unref(f);
+                            if (pts >= gate_.target) return Pull::Retry;
+                            continue;
                         }
                         gate_.waitKey = false;
                         gate_.keyPts = pts;
@@ -734,11 +765,35 @@ namespace srup_video
         Status ReaderImpl::Convert(AVFrame const* f, Frame& out)
         {
             AVPixelFormat dst = AvFormatOf(opt_.format);
-            sws_ = sws_getCachedContext(sws_, f->width, f->height, AVPixelFormat(f->format), info_.width, info_.height, dst,
-                                        SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT | SWS_FULL_CHR_H_INP, nullptr, nullptr, nullptr);
+            int const flags = SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INT | SWS_FULL_CHR_H_INP;
+            bool const viewer = opt_.format == PixelFormat::Bgra32; // it must keep the video's speed: all cores make the same pixels
+            if (!viewer)
+                sws_ = sws_getCachedContext(sws_, f->width, f->height, AVPixelFormat(f->format), info_.width, info_.height, dst, flags,
+                                            nullptr, nullptr, nullptr);
+            else if (!sws_ || sws_->src_w != f->width || sws_->src_h != f->height || swsSource_ != f->format)
+            {
+                sws_freeContext(sws_);
+                sws_ = sws_alloc_context();
+                if (sws_)
+                {
+                    sws_->flags = unsigned(flags);
+                    sws_->threads = 0; // by the number of cores
+                    sws_->src_w = f->width;
+                    sws_->src_h = f->height;
+                    sws_->src_format = swsSource_ = f->format; // noted here: the call below changes a full-range (yuvj) one
+                    sws_->dst_w = info_.width;
+                    sws_->dst_h = info_.height;
+                    sws_->dst_format = dst;
+                    if (sws_init_context(sws_, nullptr, nullptr) < 0)
+                    {
+                        sws_freeContext(sws_);
+                        sws_ = nullptr;
+                    }
+                }
+            }
             if (!sws_) return Status::Error(Code::Internal, "The picture cannot be converted.");
             // When the file does not say: BT.601 below 720 lines, BT.709 from 720 lines; limited range.
-            int matrix = f->colorspace;
+            int matrix = f->colorspace != AVCOL_SPC_UNSPECIFIED ? int(f->colorspace) : info_.color.matrix; // the container's
             if (matrix == AVCOL_SPC_UNSPECIFIED || matrix == AVCOL_SPC_RESERVED || matrix <= 0 || matrix >= AVCOL_SPC_NB)
                 matrix = f->height >= 720 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
             int coefficients = matrix == AVCOL_SPC_BT2020_CL ? AVCOL_SPC_BT2020_NCL : matrix;
@@ -753,7 +808,25 @@ namespace srup_video
             out.Allocate(info_.width, info_.height, opt_.format);
             uint8_t* planes[4] = {out.data[0], out.data[1], out.data[2], nullptr};
             int strides[4] = {int(out.stride[0]), int(out.stride[1]), int(out.stride[2]), 0};
-            sws_scale(sws_, f->data, f->linesize, 0, f->height, planes, strides);
+            if (viewer)
+            {
+                FramePtr to = NewFrame(); // around out's memory; swscale asks for a buffer, which owns nothing here
+                to->width = out.width;
+                to->height = out.height;
+                to->format = dst;
+                to->data[0] = planes[0];
+                to->linesize[0] = strides[0];
+                to->buf[0] = av_buffer_create(planes[0], size_t(out.stride[0]) * size_t(out.height), [](void*, uint8_t*) {}, nullptr, 0);
+                int r = to->buf[0] ? sws_scale_frame(sws_, to.get(), f) : AVERROR(ENOMEM);
+                if (r < 0) return Status::Error(Code::Internal, "The picture cannot be converted (" + AvErrorText(r) + ").");
+            }
+            else
+                sws_scale(sws_, f->data, f->linesize, 0, f->height, planes, strides);
+            // A = 255: the video's own transparency is not shown, as a job does not read it either.
+            AVPixFmtDescriptor const* desc = av_pix_fmt_desc_get(AVPixelFormat(f->format));
+            if (opt_.format == PixelFormat::Bgra32 && desc && (desc->flags & AV_PIX_FMT_FLAG_ALPHA))
+                for (int32_t y = 0; y < out.height; ++y)
+                    for (int32_t x = 0; x < out.width; ++x) out.data[0][y * out.stride[0] + 4 * x + 3] = 255;
             out.pts = f->pts;
             out.duration = f->duration > 0 ? f->duration : 0;
             out.timeBase = info_.timeBase;
@@ -768,6 +841,12 @@ namespace srup_video
 
         Status ReaderImpl::Next(Frame& out)
         {
+            if (!st_) // a seek could not open the file again (renamed, its drive gone): try once more
+            {
+                Status s = Restart();
+                if (!s) return s;
+                if (lastPts_ != kNoTimestamp) return SeekImpl(lastPts_ + 1, SeekMode::AtOrAfter, out);
+            }
             if (reachedLimit_)
             {
                 if (!opt_.readableLength || opt_.readableLength() <= demux_.file.Limit()) return Status::Error(Code::NotYet, "");
@@ -803,6 +882,8 @@ namespace srup_video
 
         Status ReaderImpl::SeekImpl(int64_t target, SeekMode mode, Frame& out)
         {
+            if (!st_) // as in Next
+                if (Status s = Restart(); !s) return s;
             int64_t const lead = deinterlace_ ? 3 * FrameDuration() : 0;
             int64_t const second = std::max<int64_t>(1, av_rescale_q(1, AVRational{1, 1}, st_->time_base));
             int64_t seekTs = target - lead;

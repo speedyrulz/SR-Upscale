@@ -14,6 +14,8 @@ on:
       - 'src/engine/json.h'
       - 'src/engine/hash.cpp' # these, too: the worker protocol
       - 'src/engine/hash.h'
+      - 'src/engine/area_plan.cpp' # and the plan of the tiles
+      - 'src/engine/area_plan.h'
       - 'src/worker/wire_*'
       - 'third_party/libwebp'
       - 'assets/**'
@@ -28,6 +30,8 @@ on:
       - 'src/engine/json.h'
       - 'src/engine/hash.cpp' # these, too: the worker protocol
       - 'src/engine/hash.h'
+      - 'src/engine/area_plan.cpp' # and the plan of the tiles
+      - 'src/engine/area_plan.h'
       - 'src/worker/wire_*'
       - 'third_party/libwebp'
       - 'assets/**'

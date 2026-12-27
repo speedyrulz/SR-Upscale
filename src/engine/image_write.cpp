@@ -102,6 +102,14 @@ std::wstring temp_name_beside(const std::filesystem::path& target) {
     return (target.parent_path() / buf).wstring();  // not the target's name with an ending: that can pass 255 characters
 }
 
+std::string why_failed(unsigned long win32_error) {
+    if (win32_error == ERROR_DISK_FULL || win32_error == ERROR_HANDLE_DISK_FULL) return ": the disk is full";
+    wchar_t buf[256];
+    DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, win32_error, 0, buf, 256, nullptr);
+    while (n > 0 && (buf[n - 1] == L'\r' || buf[n - 1] == L'\n' || buf[n - 1] == L' ' || buf[n - 1] == L'.')) --n;
+    return n ? ": " + utf8_from_wide(std::wstring(buf, n)) : ": Windows error " + std::to_string(win32_error);
+}
+
 void check_target_free(const std::filesystem::path& target, bool overwrite) {
     if (!overwrite && GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES)
         throw ApiError(SRUP_E_EXISTS, utf8_from_wide(target.filename().wstring()) + " exists");
@@ -114,27 +122,29 @@ void write_file_via_temp(const std::filesystem::path& target, bool overwrite, co
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD e = GetLastError();
         throw ApiError(e == ERROR_PATH_NOT_FOUND ? SRUP_E_NOT_FOUND : SRUP_E_IO,
-                       "cannot create a file in the folder of " + utf8_from_wide(target.wstring()));
+                       "cannot create a file in the folder of " + utf8_from_wide(target.wstring()) + why_failed(e));
     }
     bool ok = true;
     for (size_t done = 0; ok && done < bytes.size();) {
         const DWORD n = static_cast<DWORD>(std::min<size_t>(bytes.size() - done, 1u << 30));
         DWORD w = 0;
-        ok = WriteFile(h, bytes.data() + done, n, &w, nullptr) && w == n;
+        ok = WriteFile(h, bytes.data() + done, n, &w, nullptr) != 0;
+        if (ok && w != n) ok = false, SetLastError(ERROR_DISK_FULL);
         done += n;
     }
     ok = ok && FlushFileBuffers(h);
+    const DWORD err = GetLastError();
     CloseHandle(h);
     if (!ok) {
         DeleteFileW(tmp.c_str());
-        throw ApiError(SRUP_E_IO, "cannot write " + utf8_from_wide(tmp));
+        throw ApiError(SRUP_E_IO, "cannot write " + utf8_from_wide(target.wstring()) + why_failed(err));
     }
     if (!MoveFileExW(tmp.c_str(), target.c_str(), (overwrite ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH)) {
         const DWORD e = GetLastError();
         DeleteFileW(tmp.c_str());
         if (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS)
             throw ApiError(SRUP_E_EXISTS, utf8_from_wide(target.filename().wstring()) + " exists");
-        throw ApiError(SRUP_E_IO, "cannot rename the written file to " + utf8_from_wide(target.wstring()));
+        throw ApiError(SRUP_E_IO, "cannot rename the written file to " + utf8_from_wide(target.wstring()) + why_failed(e));
     }
 }
 

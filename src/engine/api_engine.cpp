@@ -67,6 +67,7 @@ struct EngineSlot {
     uint16_t* h_out[2] = {nullptr, nullptr};
     cudaStream_t s_dit = nullptr, s_vae = nullptr;
     cudaEvent_t ev[3][6] = {};  // per set: encode begins, ends; predict begins, ends; decode begins, ends
+    uint64_t no_pipe_until = 0;  // tick_ms: its memory was not free; not asked for again before this
     // For the adapters' runs (srup_engine_set_adapter) when the engine's own VAE is TAEF1: the official one, and its
     // bytes, which `weights` counts too.
     std::unique_ptr<Vae> color_vae;
@@ -449,7 +450,7 @@ bool prepare_memory(srup_engine& e, EngineSlot& sl, const Job& job, srup_attenti
     const uint64_t extra = sl.ran ? 0 : run_extra_bytes(fused);
     constexpr uint64_t kGrowth = 64 * (1ull << 20);  // below this, an allocation is not a growth worth checking
     auto held = [&] { return mem_stats(sl.device).current - sl.weights - other_bytes(sl.device); };
-    bool pipe = pipeline && g.tiling != Tiling::Whole;
+    bool pipe = pipeline && g.tiling != Tiling::Whole && tick_ms() >= sl.no_pipe_until;
     if (pipe) {
         const uint64_t want = plan_device_bytes(e, g, fused, attention, true, lora) + extra, have = held();
         if (want > have + kGrowth) {  // it will grow: a colouriser's cached working memory goes first
@@ -458,6 +459,7 @@ bool prepare_memory(srup_engine& e, EngineSlot& sl, const Job& job, srup_attenti
                 require_or_drop_spare(e, sl, want - have);
             } catch (const DeviceOutOfMemory&) {
                 pipe = false;  // one stage at a time needs less
+                sl.no_pipe_until = tick_ms() + 5000;  // the check takes 40 ms: not for every picture or video frame
             }
         }
     }
@@ -586,7 +588,7 @@ void put_adapter(srup_engine& e, EngineSlot& sl, const std::filesystem::path& pa
         }
     } catch (const std::exception& ex) {
         if (dynamic_cast<const CudaError*>(&ex) || dynamic_cast<const Cancelled*>(&ex) || dynamic_cast<const DeviceOutOfMemory*>(&ex) ||
-            dynamic_cast<const std::bad_alloc*>(&ex))
+            dynamic_cast<const std::bad_alloc*>(&ex) || dynamic_cast<const HostOutOfMemory*>(&ex))
             throw;
         throw ApiError(SRUP_E_UNSUPPORTED_FILE, std::string("cannot use the adapter: ") + ex.what());
     }
@@ -967,6 +969,8 @@ void load_slot(EngineSlot& s, const LoadPlan& p, LoadMonitor* monitor) {
         throw;
     } catch (const std::bad_alloc&) {
         throw;
+    } catch (const HostOutOfMemory&) {
+        throw;
     } catch (const std::exception& ex) {
         throw ApiError(SRUP_E_UNSUPPORTED_FILE, std::string("cannot load the model: ") + ex.what());
     }
@@ -1076,9 +1080,11 @@ void run_on_devices(srup_engine& e, srup_job* job, const srup_run_options& o, fl
     // Each device's growth gate is held from its check until its first tile is computed (its working memory is
     // allocated by then), so that a colouriser on the same card does not take the memory meanwhile.
     // With the tile pipeline (where its memory is free) a device works on two tiles at a time and asks for the next.
-    std::vector<std::unique_ptr<GrowthGate>> gates(e.slots.size());
-    std::vector<char> pipelined(e.slots.size(), 0);
-    for (size_t k = 0; k < e.slots.size(); ++k) {
+    // A device beyond the number of tiles left gets none: it is not checked, and may be full.
+    const size_t devices = std::min<size_t>(e.slots.size(), std::max(1, g.count() - J.done()));
+    std::vector<std::unique_ptr<GrowthGate>> gates(devices);
+    std::vector<char> pipelined(devices, 0);
+    for (size_t k = 0; k < devices; ++k) {
         EngineSlot& sl = *e.slots[k];
         try {
             select_device(sl.device);
@@ -1169,7 +1175,7 @@ void run_on_devices(srup_engine& e, srup_job* job, const srup_run_options& o, fl
                 rethrow_with_prefix(std::current_exception(), device_label(sl));
             }
         };
-    run_tile_dispatch(static_cast<int>(e.slots.size()), total, h);
+    run_tile_dispatch(static_cast<int>(devices), total, h);
 }
 
 }  // namespace

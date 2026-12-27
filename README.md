@@ -85,7 +85,7 @@ Licences and notices for all of these are in `THIRD_PARTY_NOTICES.md` and the `l
 
 ## How to use
 
-Get the zip from [Releases](https://github.com/aoleg/SR-Upscale/releases), unzip it anywhere, launch `SRUpscale.exe`. Nothing is installed; settings go into `SRUpscale.ini` beside it. The executables are not code-signed, so Windows SmartScreen may complain on the first start: More info, Run anyway. Or right-click the zip before unpacking, Properties, Unblock.
+Get the zip from [Releases](https://github.com/speedyrulz/SR-Upscale/releases), unzip it anywhere, launch `SRUpscale.exe`. Nothing is installed; settings go into `SRUpscale.ini` beside it. The executables are not code-signed, so Windows SmartScreen may complain on the first start: More info, Run anyway. Or right-click the zip before unpacking, Properties, Unblock.
 
 Choose where the weights go. If you already have the weights downloaded somewhere, like your ComfyUI `diffusion_models` folder, point SR Upscale to that folder (Choose folder... in the model list); it looks through its subfolders too. It tries to find the VAE automatically: in the models folder itself, then in a `vae` folder up to three levels above it, which is where ComfyUI and SwarmUI keep it. Or just click to download the weights into the tool's own `models` folder; a model download fetches the VAE too if there is none. Downloads can be paused and resumed, and each file is checked against its SHA-256 when it is done.
 
@@ -282,12 +282,12 @@ Other commands and options in the usage text are for development.
 srupscale-cli upscale <file or folder> [...] --out-dir <folder> --transformer <file> --vae <file> [--suffix upscaled] [--type png|jpg|webp] [--recursive] [--overwrite] [options]
 ```
 
-Upscales every picture given, and every picture in the folders given, into the output folder, with the models loaded once (each separate call loads them again, which takes several seconds). The upscale options above apply to every picture; `--colorize`, `--upscale-adapter`, `--tone`, `--out-tensor` and `--identity` are for one picture and are refused here.
+Upscales every picture given, and every picture in the folders given, into the output folder, with the models loaded once (each separate call loads them again, which takes several seconds). The upscale options above apply to every picture; `--colorize`, `--upscale-adapter`, `--tone`, `--contrast`, `--grey`, `--out-tensor` and `--identity` are for one picture and are refused here.
 
 - Folders are scanned for every type Windows can open, as in the app, in Explorer's order. Earlier results (`*_upscaled.*` with the default suffix) are left out. `--recursive` scans subfolders too and mirrors them in the output folder; reparse points (junctions, links) are not followed, and the output folder is never scanned.
-- Each result is named `<name>_<suffix>.<type>`: `--suffix` defaults to `upscaled`, `--type` to `png` (`--quality` goes with `jpg`). Two pictures that would get the same name (`photo.jpg` and `photo.png`) get `_2`, `_3`, and so on; a result already there counts for the picture its record names. The output folder is made if needed.
+- Each result is named `<name>_<suffix>.<type>`: `--suffix` defaults to `upscaled`, `--type` to `png` (`--quality` goes with `jpg`). Two pictures that would get the same name (`photo.jpg` and `photo.png`) get `_2`, `_3`, and so on; a result already there counts for the picture its record names, by file name and contents: pictures of the same name from two folders each get their own, and so does a picture that was changed since. The output folder is made if needed.
 - A result that is already there is left alone, so a batch that was stopped or failed half way continues where it ended when run again. `--overwrite` replaces them.
-- Each picture gets one line (its result, size, tiles and time), then a summary with the counts and the time per tile. A picture that fails (one Windows cannot open, or too large for the chosen type) is reported and the batch goes on, and the exit code is 1. Ctrl+C stops the batch.
+- Each picture gets one line (its result, size, tiles and time), then a summary with the counts and the time per tile. A picture that fails (one Windows cannot open, or too large for the chosen type) is reported and the batch goes on, and the exit code is 1. Ctrl+C stops the batch, and so do two results in a row that cannot be saved (a full disk).
 
 ```powershell
 $sr = "D:\SR Upscale"

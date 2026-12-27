@@ -41,7 +41,7 @@ namespace srup_video
         constexpr char const* kJobMagic = "srupscale-video-job 1";
         constexpr wchar_t const* kListName = L"unfinished-video-jobs.txt";
         constexpr size_t kTailPieces = 3;
-        constexpr int64_t kSoundBackSeconds = 30; // a resume reads at most this far back for sound
+        constexpr int64_t kSoundBackSeconds = 30; // resume: sound that ended longer than this before the last frame is over
 
         bool Exists(std::wstring const& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
@@ -286,6 +286,7 @@ namespace srup_video
             Status Fail(Status s);     // keep what is written, end the session
             Status WriteRecord() const;
             void Account(Frame const& f, bool made);
+            Status MakeFrames(FrameMadeFn const& onFrame);
 
             FrameProcessor& proc_;
             JobDescription desc_;
@@ -384,6 +385,7 @@ namespace srup_video
         }
 
         Status JobImpl::StartFresh()
+        try
         {
             writer_.reset();
             std::unique_ptr<Writer> w;
@@ -399,6 +401,10 @@ namespace srup_video
             s = reader_->Seek(INT64_MIN / 2, SeekMode::AtOrAfter, pending_);
             if (!s) return s;
             return Status::Success();
+        }
+        catch (std::bad_alloc const&) // the first frame's buffer
+        {
+            return Status::Error(Code::Internal, "Out of memory.");
         }
 
         Status JobImpl::Create(JobSpec const& spec)
@@ -529,8 +535,15 @@ namespace srup_video
         {
             Status s = detail::ScanPieces(partial, c, pos.scan);
             if (!s || pos.scan.pieceStarts.empty()) return s;
-            size_t const pieces = pos.scan.pieceStarts.size(), first = pieces > kTailPieces ? pieces - kTailPieces : 0;
+            size_t const pieces = pos.scan.pieceStarts.size();
+            size_t first = pieces > kTailPieces ? pieces - kTailPieces : 0;
             s = detail::ReadTail(partial, c, pos.scan, first, pieces, pos.tail);
+            // MKV: sound over a long gap between two frames fills clusters of its own; the video is further back.
+            while (s && first > 0 && !pos.tail.streams.empty() && pos.tail.firstVideoPts == kNoTimestamp)
+            {
+                first -= std::min(first, pieces - first);
+                s = detail::ReadTail(partial, c, pos.scan, first, pieces, pos.tail);
+            }
             if (!s) return s;
             // An MP4 with chapters ends with one stream more: the muxer writes the chapters as a text track too.
             if (pos.tail.streams.size() < copies + 1 || !pos.tail.streams[0].video)
@@ -633,6 +646,7 @@ namespace srup_video
             // Sound that stopped shortly before the end is read on from its last packet: a source can hold the end of such
             // sound back until more of it comes, and in MPEG-TS a packet of it can begin before the seek point.
             int64_t from = lastSource;
+            std::vector<int32_t> goesOn; // the sound tracks that do
             int64_t const most = av_rescale_q(kSoundBackSeconds, AVRational{1, 1}, AVRational{info.timeBase.num, info.timeBase.den});
             for (size_t i = 0; i < copyStreams_.size(); ++i)
             {
@@ -641,10 +655,22 @@ namespace srup_video
                     return st.index == copyStreams_[i] && st.kind == StreamKind::Audio;
                 });
                 int64_t const last = SourcePtsOf(pos.copiedUpTo[i], pos.tail.streams[i + 1].timeBase, info);
-                if (sound && last >= lastSource - most) from = std::min(from, last);
+                if (!sound || last < lastSource - most) continue;
+                from = std::min(from, last);
+                goesOn.push_back(copyStreams_[i]);
             }
-            s = reader_->Seek(from - margin, SeekMode::AtOrAfter, pending_);
-            while (s && writer_->AlreadyWritten(pending_.pts)) s = reader_->Next(pending_);
+            // A file can hold the sound far ahead of the picture (a low frame rate): what follows the sound written is then
+            // before the keyframe sought, and it is read from further back.
+            int64_t const start = info.startPts == kNoTimestamp ? 0 : info.startPts;
+            int64_t back = av_rescale_q(10, AVRational{1, 1}, AVRational{info.timeBase.num, info.timeBase.den});
+            for (;; from -= back, back *= 2)
+            {
+                s = reader_->Seek(from - margin, SeekMode::AtOrAfter, pending_);
+                while (s && writer_->AlreadyWritten(pending_.pts)) s = reader_->Next(pending_);
+                if ((!s && s.code != Code::EndOfStream) || from <= start ||
+                    std::all_of(goesOn.begin(), goesOn.end(), [&](int32_t i) { return writer_->Joined(i); }))
+                    break;
+            }
             if (s.code == Code::EndOfStream)
             {
                 pending_ = Frame{};
@@ -661,7 +687,13 @@ namespace srup_video
 
         Status JobImpl::Fail(Status s)
         {
-            if (writer_) writer_->Suspend(); // keeps every whole piece; its own error, if any, is the same one
+            try
+            {
+                if (writer_) writer_->Suspend(); // keeps every whole piece; its own error, if any, is the same one
+            }
+            catch (std::bad_alloc const&)
+            {
+            }
             if (begun_ && !ended_) proc_.End();
             ended_ = true;
             return s;
@@ -713,6 +745,18 @@ namespace srup_video
         }
 
         Status JobImpl::Run(FrameMadeFn const& onFrame)
+        {
+            try
+            {
+                return MakeFrames(onFrame);
+            }
+            catch (std::bad_alloc const&) // the app runs a job on a thread of its own, where this would end the app
+            {
+                return Fail(Status::Error(Code::Internal, "Out of memory."));
+            }
+        }
+
+        Status JobImpl::MakeFrames(FrameMadeFn const& onFrame)
         {
             if (ended_) return Status::Error(Code::InvalidArgument, "The job has ended; resume it from its job file.");
             if (!begun_)
@@ -840,6 +884,7 @@ namespace srup_video
     }
 
     Status Job::Resume(std::wstring const& jobFile, FrameProcessor& processor, std::unique_ptr<Job>& out)
+    try
     {
         out.reset();
         Status s = LoadFFmpeg();
@@ -849,6 +894,10 @@ namespace srup_video
         if (!s) return s;
         out = std::move(j);
         return Status::Success();
+    }
+    catch (std::bad_alloc const&) // the buffer of the frame to go on from: the job can be continued later
+    {
+        return Status::Error(Code::Internal, "Out of memory.");
     }
 
     std::wstring JobFileFor(std::wstring const& output) { return output + L".srjob"; }
@@ -953,6 +1002,8 @@ namespace srup_video
         for (unsigned i = 0; i < in.fmt->nb_streams; ++i)
         {
             AVStream* ist = in.fmt->streams[i];
+            // The chapter and timecode tracks: the muxer makes them again from the chapters and the metadata.
+            if (ist->codecpar->codec_type == AVMEDIA_TYPE_DATA) continue;
             AVStream* ost = avformat_new_stream(oc, nullptr);
             if (!ost) return fail(Status::Error(Code::Internal, "Out of memory."));
             avcodec_parameters_copy(ost->codecpar, ist->codecpar);
@@ -988,6 +1039,11 @@ namespace srup_video
         {
             AVStream* ist = in.fmt->streams[pkt->stream_index];
             int o = map[size_t(pkt->stream_index)];
+            if (o < 0)
+            {
+                av_packet_unref(pkt);
+                continue;
+            }
             if (progress && total > 0 && pkt->dts != AV_NOPTS_VALUE)
                 if (!progress(std::clamp(double(pkt->dts) * av_q2d(ist->time_base) / total, 0.0, 1.0)))
                 {

@@ -368,6 +368,12 @@ ConvLaunchShape launch_shape_f16(const Conv2dArgs& a) {
     return r;
 }
 
+// Before a failure is reported: CUTLASS has taken the last error, but the stream still knows a lost device, which must
+// be a CudaError.
+void check_lost(cutlass::Status st, cudaStream_t stream) {
+    if (st != cutlass::Status::kSuccess) SRUP_CUDA(cudaStreamSynchronize(stream));
+}
+
 template <typename Opt, typename Ana>
 cutlass::Status run_either(const Conv2dArgs& a, cudaStream_t stream) {
     cutlass::Status st = try_run<Opt>(a, stream);
@@ -398,6 +404,7 @@ void conv2d_f16(const Conv2dArgs& a, cudaStream_t stream) {
         else if (deep) st = try_run<HDeepOpt>(a, stream);
         if (st != cutlass::Status::kSuccess) st = run_either<HBigOpt, HBigAna>(a, stream);
     }
+    check_lost(st, stream);
     if (st != cutlass::Status::kSuccess)
         throw std::runtime_error(std::string("CUTLASS ") + what + " failed: " + cutlassGetStatusString(st) +
                                  " (C=" + std::to_string(a.C) + " K=" + std::to_string(a.K) + ")");
@@ -424,6 +431,7 @@ void upconv2x_bf16(const UpConv2xArgs& a, cudaStream_t stream) {
     cutlass::Status st = a.f16 ? try_run_up<HUpOpt256>(a, stream) : try_run_up<UpOpt>(a, stream);
     if (st != cutlass::Status::kSuccess && a.f16) st = try_run_up<HUpOpt>(a, stream);
     if (st != cutlass::Status::kSuccess) st = a.f16 ? try_run_up<HUpAna>(a, stream) : try_run_up<UpAna>(a, stream);
+    check_lost(st, stream);
     if (st != cutlass::Status::kSuccess)
         throw std::runtime_error(std::string("CUTLASS upconv2x failed: ") + cutlassGetStatusString(st) +
                                  " (Cin=" + std::to_string(a.Cin) + " Cout=" + std::to_string(a.Cout) + ")");
@@ -446,6 +454,7 @@ void conv2d_bf16(const Conv2dArgs& a, cudaStream_t stream) {
             st = try_run_res<ResOpt>(a, stream);
             if (st != cutlass::Status::kSuccess) st = try_run_res<ResAna>(a, stream);
         }
+        check_lost(st, stream);
         if (st != cutlass::Status::kSuccess)
             throw std::runtime_error(std::string("CUTLASS conv2d with residual failed: ") + cutlassGetStatusString(st) +
                                      " (C=" + std::to_string(a.C) + " K=" + std::to_string(a.K) + ")");
@@ -462,6 +471,7 @@ void conv2d_bf16(const Conv2dArgs& a, cudaStream_t stream) {
         }
         st = a.stride == 2 ? try_run<BigOpt32S4>(a, stream) : try_run<BigOpt32>(a, stream);
         if (st != cutlass::Status::kSuccess) st = try_run<BigAna32>(a, stream);
+        check_lost(st, stream);
         if (st != cutlass::Status::kSuccess)
             throw std::runtime_error(std::string("CUTLASS conv2d (float32 output) failed: ") +
                                      cutlassGetStatusString(st) + " (C=" + std::to_string(a.C) +
@@ -478,6 +488,7 @@ void conv2d_bf16(const Conv2dArgs& a, cudaStream_t stream) {
     }
     st = try_run<BigOpt>(a, stream);
     if (st != cutlass::Status::kSuccess) st = try_run<BigAna>(a, stream);
+    check_lost(st, stream);
     if (st != cutlass::Status::kSuccess)
         throw std::runtime_error(std::string("CUTLASS conv2d failed: ") + cutlassGetStatusString(st) + " (C=" +
                                  std::to_string(a.C) + " K=" + std::to_string(a.K) + ")");

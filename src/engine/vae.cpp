@@ -70,6 +70,7 @@ struct Loader {
             for (float& x : v) x = round_bf16(x);  // the reference runs the VAE in BF16
         return v;
     }
+    [[noreturn]] static void unexpected(const std::string& prefix) { throw std::runtime_error("vae: unexpected shape of " + prefix); }
     DeviceBuffer up_bf16(const std::vector<float>& v) {
         auto h = to_bf16_host(v);
         bytes += h.size() * 2;
@@ -90,6 +91,7 @@ struct Loader {
         std::vector<int64_t> sh;
         auto w = get(prefix + ".weight", &sh);
         auto b = get(prefix + ".bias");
+        if ((sh.size() != 2 && sh.size() != 4) || b.size() != static_cast<size_t>(sh[0])) unexpected(prefix);
         ConvW c;
         c.K = static_cast<int>(sh[0]);
         c.C = static_cast<int>(sh[1]);
@@ -123,7 +125,7 @@ struct Loader {
         c.K = c.Kpad = static_cast<int>(sh[0]);
         c.C = c.Cpad = static_cast<int>(sh[1]);
         c.R = c.S = 4;
-        if (sh.size() != 4 || sh[2] != 3 || sh[3] != 3 || c.C % 8 || c.K % 8)
+        if (sh.size() != 4 || sh[2] != 3 || sh[3] != 3 || c.C % 8 || c.K % 8 || b.size() != static_cast<size_t>(c.K))
             throw std::runtime_error("vae: unexpected upsample convolution shape for " + prefix);
         static const int taps[4][2] = {{2, -1}, {1, 2}, {0, 1}, {0, -1}};
         std::vector<float> w4(f16 ? 0 : static_cast<size_t>(c.C) * 16 * c.K);
@@ -163,6 +165,7 @@ struct Loader {
         NormW n;
         auto g = get(prefix + ".weight");
         auto b = get(prefix + ".bias");
+        if (b.size() != g.size()) unexpected(prefix);
         n.C = static_cast<int>(g.size());
         n.gamma = up_f32(g);
         n.beta = up_f32(b);
@@ -185,7 +188,12 @@ struct Loader {
         a.norm = norm(prefix + ".group_norm");
         auto q = get(prefix + ".to_q.weight"), k = get(prefix + ".to_k.weight"), v = get(prefix + ".to_v.weight");
         auto qb = get(prefix + ".to_q.bias"), kb = get(prefix + ".to_k.bias"), vb = get(prefix + ".to_v.bias");
-        a.C = static_cast<int>(qb.size());
+        auto o = get(prefix + ".to_out.0.weight"), ob = get(prefix + ".to_out.0.bias");
+        const size_t C = qb.size();
+        if (kb.size() != C || vb.size() != C || ob.size() != C || q.size() != C * C || k.size() != C * C ||
+            v.size() != C * C || o.size() != C * C)
+            unexpected(prefix);
+        a.C = static_cast<int>(C);
         std::vector<float> w(q);
         w.insert(w.end(), k.begin(), k.end());
         w.insert(w.end(), v.begin(), v.end());
@@ -194,8 +202,8 @@ struct Loader {
         b.insert(b.end(), vb.begin(), vb.end());
         a.qkv_w = up16(w);
         a.qkv_b = up16(b);
-        a.out_w = up16(get(prefix + ".to_out.0.weight"));
-        a.out_b = up16(get(prefix + ".to_out.0.bias"));
+        a.out_w = up16(o);
+        a.out_b = up16(ob);
         return a;
     }
 };

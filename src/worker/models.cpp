@@ -96,9 +96,9 @@ Status ModelStore::download(const ModelFile& f, const std::string& part, int loc
     args.insert(args.end(), {"--connect-timeout", "20", "--speed-limit", "10000", "--speed-time", "60", "--continue-at",
                              "-", "--output", part.c_str(), "--url", url.c_str(), nullptr});
 
-    constexpr int kCurlWriteError = 23;
+    constexpr int kCurlWriteError = 23, kAttempts = 5;
     int exit_code = 0;
-    for (int failures = 0; failures < 5;) {
+    for (int failures = 0; failures < kAttempts;) {
         uint64_t before = stamp(part).size;
         if (before == f.bytes) return {};
         if (before > f.bytes) unlink(part.c_str()), before = 0;
@@ -143,7 +143,8 @@ Status ModelStore::download(const ModelFile& f, const std::string& part, int loc
         const bool useless = exit_code == 33 || exit_code == 0;  // the server cannot resume, or its file is short
         if (useless) unlink(part.c_str());
         failures = after > before && !useless ? 0 : failures + 1;
-        if (failures > 0 && cancel.wait(std::chrono::seconds(failures))) return {kCancelled, ""};
+        if (failures > 0 && failures < kAttempts && cancel.wait(std::chrono::seconds(failures)))
+            return {kCancelled, ""};
     }
     if (exit_code == kCurlWriteError) return {"download", "disk full or not writable: " + f.name};
     return {"download", "download of " + f.name + " failed (curl exit code " + std::to_string(exit_code) + ")"};

@@ -258,6 +258,29 @@ TEST(queue_big_folder_timing)
     CHECK(found == size_t(N));
 }
 
+// A folder opened again with its earlier results beside the pictures: each result is listed once, however many there are.
+// Timing as above.
+TEST(queue_skipped_results_are_listed_once)
+{
+    using Clock = std::chrono::steady_clock;
+    constexpr int N = 5000;
+    Queue q;
+    AddPlan first;
+    first.files.push_back(Item(PathNumber(0)));
+    q.Add(std::move(first), false);
+    AddPlan plan;
+    for (int i = 0; i < N; ++i) plan.skipped.push_back(Item(PathNumber(i))); // the first is in the queue
+    for (int i = 0; i < 10; ++i) plan.skipped.push_back(Item(L"C:\\PICTURES\\FOLDER\\IMAGE_" + std::to_wstring(i * 7) + L".PNG"));
+    AddPlan again = plan;
+    auto const t0 = Clock::now();
+    CHECK(q.Add(std::move(plan), true).empty());
+    std::printf("  timing: %d earlier results %.1f ms\n", N, std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+    CHECK(q.Skipped().size() == size_t(N) - 1);
+    q.Add(std::move(again), true);
+    CHECK(q.Skipped().size() == size_t(N) - 1);
+    CHECK(q.IncludeSkipped().size() == size_t(N) - 1);
+}
+
 // The source name in a result's record is written by whoever made the file: only a plain file name beside the result
 // is taken as its original, never a folder, a parent, a drive or an alternate data stream.
 TEST(find_original_takes_only_a_plain_file_beside_the_result)

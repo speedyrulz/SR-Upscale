@@ -148,6 +148,8 @@ AdapterInfo open_adapter(const wchar_t* path, SafeTensors& st) {
         throw ApiError(SRUP_E_UNSUPPORTED_SETTING, e.what());
     } catch (const std::bad_alloc&) {
         throw;
+    } catch (const HostOutOfMemory&) {
+        throw;
     } catch (const std::exception& e) {
         throw ApiError(SRUP_E_UNSUPPORTED_FILE, e.what());
     }

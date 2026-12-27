@@ -447,7 +447,7 @@ namespace srup_app
             std::vector<bool> there, everWritten; // input parts: the worker may have it, for this attempt; written once at least
             int64_t bytesUp = 0, bytesDown = 0;
             int tilesDone = 0, tiles = 0;
-            int restarts = 0, badParts = 0, badPictures = 0, badResults = 0, unknown = 0, renewals = 0;
+            int restarts = 0, badParts = 0, badPictures = 0, badResults = 0, refused = 0, unknown = 0, renewals = 0;
             RemoteResult result; // with its pixels from Downloading on
             std::vector<bool> have;
             int lacking = 0;
@@ -655,7 +655,7 @@ namespace srup_app
         {
             try
             {
-                m_lostAt = m_progressAt = m_nextTry = Now();
+                m_lostAt = m_progressAt = m_nextTry = m_tickAt = Now();
                 while (!m_closing && !m_over) Step();
             }
             catch (std::exception const& e)
@@ -760,6 +760,13 @@ namespace srup_app
         void Tick()
         {
             int64_t const now = Now();
+            // The PC slept: that time says nothing about the machine or the line. What came since it woke has set them anew.
+            if (int64_t const away = now - std::exchange(m_tickAt, now); away > 3 * m_options.deadMs)
+            {
+                m_progressAt = std::min(m_progressAt + away, now);
+                m_lostAt = std::min(m_lostAt + away, now);
+                m_endBy = std::min(m_endBy + away, now + m_options.salvageMs);
+            }
             if (m_ending && now > m_endBy)
             {
                 Finish();
@@ -1576,8 +1583,10 @@ namespace srup_app
             {
                 int held = 0;
                 for (auto const& [id, other] : m_pictures) held += id != it->first && other.stage >= Stage::Uploading;
-                if (held == 0) return BeginEnd(RemoteEnd::Refused, code, message); // nothing of ours can make room
-                m_capacity = std::min(m_capacity, held);
+                // Nothing of ours can make room. Once is no proof: what filled the machine can have been stored and let go while
+                // this answer was on its way.
+                if (held == 0 && ++p.refused > kRetries) return BeginEnd(RemoteEnd::Refused, code, message);
+                if (held > 0) m_capacity = std::min(m_capacity, held);
                 return Again(p, true);
             }
             if (code == "id_in_use" || code == "unknown_id" || code == "not_loaded")
@@ -1653,7 +1662,7 @@ namespace srup_app
         std::string m_failure;                     // and the text of the last one
         int m_blankRestarts = 0;
 
-        int64_t m_progressAt = 0, m_creditFrom = 0;
+        int64_t m_progressAt = 0, m_creditFrom = 0, m_tickAt = 0;
         int m_credits = 0, m_creditsBest = 0; // on this connection; on any since the last real step
 
         struct Ending

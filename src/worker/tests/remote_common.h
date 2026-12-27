@@ -30,8 +30,9 @@ class FastClock : public VastClock {
 public:
     explicit FastClock(int speed) : speed_(speed) {}
     int64_t NowMs() override {
-        return std::chrono::duration_cast<std::chrono::milliseconds>((Real::now() - start_) * speed_).count();
+        return slept_ + std::chrono::duration_cast<std::chrono::milliseconds>((Real::now() - start_) * speed_).count();
     }
+    void Jump(int64_t ms) { slept_ += ms; }  // the PC slept: the system's clock counts that
     int64_t UnixSeconds() override { return NowMs() / 1000; }
     void Sleep(int64_t ms) override { std::this_thread::sleep_for(std::chrono::milliseconds(ms) / speed_); }
 
@@ -39,6 +40,7 @@ private:
     using Real = std::chrono::steady_clock;
     const Real::time_point start_ = Real::now();
     const int speed_;
+    std::atomic<int64_t> slept_{0};
 };
 
 // A picture whose pixels follow from its size and number; parts of it compress well, parts do not.

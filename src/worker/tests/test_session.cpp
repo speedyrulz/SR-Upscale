@@ -823,6 +823,7 @@ TEST(session_load) {
     c.send(load_json("bf16"));
     CHECK(s.backend.reached("load"));
     c.send(load_json("flash-int8"));
+    c.settled();  // the worker has read it
     s.backend.release("load");
     CHECK(text(c.until("loaded").header, "model") == "flash-int8");
     CHECK(c.settled().empty() && s.backend.loads <= 3);

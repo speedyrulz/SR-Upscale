@@ -24,6 +24,7 @@ namespace srup_app
         constexpr int64_t kDestroyMs = 5 * 60000;    // of trying, at the end of a run and on request
         constexpr int64_t kRetryMs = 30000;          // the same, each time later
         constexpr int64_t kRetryPauseMs = 60000;
+        constexpr int64_t kAwayMs = 3 * 60000;       // without a look at the limits: the PC slept
         constexpr int64_t kCheckMs = 20000;          // between looks at a machine without a connection
         constexpr int kGoneLooks = 2, kStoppedLooks = 3; // in a row: one answer is no proof, and a container may start again
         constexpr double kDestroyS = 30, kFetchS = 60;   // of the limits, kept for the end and for results on their way
@@ -1430,6 +1431,7 @@ namespace srup_app
         {
             Lock lock(*this);
             int64_t const now = m_clock.NowMs();
+            if (now - std::exchange(m_lookedMs, now) > kAwayMs) m_run.answeredMs = now; // the PC slept, and so did the owner
             std::optional<RunProblem> end;
             bool given = false;
             int64_t oldest = INT64_MAX;
@@ -1933,7 +1935,7 @@ namespace srup_app
         OpenRun m_mark;           // what it says
         bool m_markTaken = false; // that of an earlier start was looked for. The thread's, and Start's while that waits
 
-        int64_t m_retryAt = 0; // Loop's
+        int64_t m_retryAt = 0, m_lookedMs = 0; // Loop's
         bool m_lastTry = false;
         std::thread m_thread;
     };

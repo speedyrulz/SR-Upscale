@@ -206,6 +206,8 @@ class Api:
             needed, free = u64(), u64()
             self.srup_last_error_memory(C.byref(needed), C.byref(free))
             message += f" (needs {needed.value / 2**30:.2f} GiB, {free.value / 2**30:.2f} GiB free)"
+        elif status == E_DEVICE_LOST:
+            message += ". The graphics card stopped responding: restart ComfyUI."
         raise SRUpError(f"{what}: {message}", status)
 
 

@@ -34,8 +34,11 @@ bool try_launch(const typename Op::Arguments& a, void* ws, size_t ws_bytes, cuda
     if (Op::get_workspace_size(a) > ws_bytes) return false;
     Op op;
     const cutlass::Status st = op(a, ws, s);
-    if (st != cutlass::Status::kSuccess)
+    if (st != cutlass::Status::kSuccess) {
+        // CUTLASS has taken the last error, but the stream still knows a lost device, which must be a CudaError
+        SRUP_CUDA(cudaStreamSynchronize(s));
         throw std::runtime_error(std::string("CUTLASS GEMM failed: ") + cutlassGetStatusString(st));
+    }
     return true;
 }
 

@@ -8,6 +8,7 @@ namespace srup_app
     namespace
     {
         constexpr size_t kAhead = 8; // frames read ahead while playing (about a third of a second at 25 fps)
+        constexpr double kAheadBytes = 256.0 * 1024 * 1024; // no more than this holds, but at least two
     }
 
     VideoPlayer::VideoPlayer(std::shared_ptr<FrameSource> before, std::shared_ptr<FrameSource> after)
@@ -15,6 +16,8 @@ namespace srup_app
     {
         m_info = m_before->Info();
         if (m_after) m_afterInfo = m_after->Info();
+        double const pair = 4.0 * (double(m_info.width) * m_info.height + double(m_afterInfo.width) * m_afterInfo.height);
+        m_aheadMost = size_t(std::clamp(kAheadBytes / std::max(1.0, pair), 2.0, double(kAhead)));
         m_cmds.push_back({CmdKind::Seek, m_info.startPts, 0});
         m_worker = std::thread([this] { WorkerMain(); });
     }
@@ -38,9 +41,14 @@ namespace srup_app
         return 1.0 / 25;
     }
 
-    // Two timestamps of the two sources name the same frame when they are within a quarter of a frame: the writer keeps
-    // the source's timestamps, but the output's container may hold them in another time base.
-    double VideoPlayer::Tolerance() const { return FrameSeconds() / 4; }
+    // Two timestamps of the two sources name the same frame when they differ by no more than the output's container
+    // rounds: the writer keeps the source's timestamps, but the container may hold them in another time base. A quarter
+    // of a frame at most, and not that alone: with a variable rate two frames can be closer than a quarter of the average.
+    double VideoPlayer::Tolerance() const
+    {
+        double const unit = m_after ? 1.5 * m_afterInfo.timeBase.Seconds(1) : 0.0;
+        return std::min(FrameSeconds() / 4, std::max(0.002, unit));
+    }
 
     bool VideoPlayer::Matches(VideoFrame const& before, VideoFrame const& after) const
     {
@@ -56,7 +64,7 @@ namespace srup_app
 
     double VideoPlayer::PositionSeconds() const
     {
-        if (m_current.before.Empty()) return 0;
+        if (m_current.before.Empty()) return m_asked;
         return m_info.timeBase.Seconds(m_current.before.pts) - m_info.StartSeconds();
     }
 
@@ -85,8 +93,9 @@ namespace srup_app
     void VideoPlayer::Seek(double seconds)
     {
         Pause();
+        m_asked = std::max(0.0, seconds);
         // The frame on screen at that time: the last one starting at or before it (a microsecond of slack for rounding).
-        int64_t const pts = m_info.timeBase.FromSeconds(m_info.StartSeconds() + std::max(0.0, seconds) + 1e-6);
+        int64_t const pts = m_info.timeBase.FromSeconds(m_info.StartSeconds() + m_asked + 1e-6);
         {
             std::lock_guard lock(m_mutex);
             // While the user drags along the timeline only the latest position matters.
@@ -112,8 +121,19 @@ namespace srup_app
     {
         if (m_playing) return true;
         if (Busy() || m_current.before.Empty() || !m_current.processed || !InProcessed(m_current.before.pts)) return false;
+        if (!m_info.variableFrameRate)
+        {
+            if (PositionSeconds() + 1.5 * FrameSeconds() > ProcessedSeconds()) return false; // the last frame
+        }
+        else if (int64_t const readable = m_after->ReadableUntil(); readable != INT64_MAX)
+        {
+            // The average length says nothing here. Twice the tolerance, as the time of the last frame made is up to 3 ms late
+            // (ModuleVideo.cpp).
+            if (m_info.timeBase.Seconds(m_current.before.pts) + 2 * Tolerance() >= m_afterInfo.timeBase.Seconds(readable)) return false;
+        }
         {
             std::lock_guard lock(m_mutex);
+            if (m_current.before.pts == m_lastPts) return false; // a file can be longer than its video
             m_playing = true;
             m_fill = true;
             ++m_playGen;
@@ -209,7 +229,9 @@ namespace srup_app
                 for (;;)
                 {
                     VideoFrame a;
-                    if (m_after->Next(a) != ReadResult::Ok) return {};
+                    ReadResult r = m_after->Next(a);
+                    if (r == ReadResult::NotYet) r = m_after->Next(a); // where the file ended when opened: it has grown since
+                    if (r != ReadResult::Ok) return {};
                     m_afterLast = a;
                     double const t = m_afterInfo.timeBase.Seconds(a.pts);
                     if (std::abs(t - want) <= tol) return checked(a);
@@ -233,6 +255,12 @@ namespace srup_app
         m_shownPts = p.before.pts;
         m_result = std::move(p);
         m_haveResult = true;
+    }
+
+    bool VideoPlayer::Superseded() const
+    {
+        std::lock_guard lock(m_mutex);
+        return m_stop || std::any_of(m_cmds.begin(), m_cmds.end(), [](Cmd const& c) { return c.kind == CmdKind::Seek; });
     }
 
     void VideoPlayer::Execute(Cmd const& cmd)
@@ -272,7 +300,16 @@ namespace srup_app
         else
         {
             int64_t target = shown;
-            for (int i = 0; i < -cmd.step; ++i)
+            int back = -cmd.step;
+            double const unit = m_info.timeBase.Seconds(1);
+            // Several at once (the key held down): each step decodes from the keyframe before it, so with frames of even
+            // length one seek goes all the way, to the middle of the frame that many back.
+            if (back > 1 && !m_info.variableFrameRate && unit > 0)
+            {
+                target = std::max(m_info.startPts + 1, shown - int64_t(std::llround((back - 0.5) * FrameSeconds() / unit)) + 1);
+                back = 1;
+            }
+            for (int i = 0; i < back && !Superseded(); ++i)
             {
                 VideoFrame p;
                 if (m_before->Seek(target - 1, p) != ReadResult::Ok) break;
@@ -293,7 +330,7 @@ namespace srup_app
         for (;;)
         {
             m_wake.wait_for(lock, std::chrono::milliseconds(50), [this] {
-                return m_stop || !m_cmds.empty() || (m_fill && !m_playEnd && m_ahead.size() < kAhead);
+                return m_stop || !m_cmds.empty() || (m_fill && !m_playEnd && m_ahead.size() < m_aheadMost);
             });
             if (m_stop) return;
             if (!m_cmds.empty())
@@ -302,42 +339,62 @@ namespace srup_app
                 m_cmds.pop_front();
                 m_working = true;
                 lock.unlock();
-                Execute(cmd);
+                try
+                {
+                    Execute(cmd);
+                }
+                catch (std::exception const&) // no memory for a frame: the one shown stays
+                {
+                    m_readerLast = kNoPts; // the readers may have moved
+                    m_afterLast = {};
+                }
                 lock.lock();
                 m_working = false;
                 continue;
             }
-            if (!(m_fill && !m_playEnd && m_ahead.size() < kAhead)) continue;
+            if (!(m_fill && !m_playEnd && m_ahead.size() < m_aheadMost)) continue;
             uint64_t const gen = m_playGen;
             int64_t const from = m_shownPts;
             lock.unlock();
-            if (positionedGen != gen)
-            {
-                // A new play session starts after the frame shown.
-                if (m_readerLast != from)
-                {
-                    VideoFrame s;
-                    if (m_before->Seek(from, s) == ReadResult::Ok) m_readerLast = s.pts;
-                }
-                positionedGen = gen;
-            }
             Pair p;
-            bool end = false;
-            VideoFrame b;
-            if (m_before->Next(b) != ReadResult::Ok) end = true;
-            else
+            bool end = false, last = false;
+            try
             {
-                m_readerLast = b.pts;
-                if (!InProcessed(b.pts)) end = true; // the processed range ends here: playback stops at the frame before
+                if (positionedGen != gen)
+                {
+                    // A new play session starts after the frame shown.
+                    if (m_readerLast != from)
+                    {
+                        VideoFrame s;
+                        if (m_before->Seek(from, s) == ReadResult::Ok) m_readerLast = s.pts;
+                    }
+                    positionedGen = gen;
+                }
+                VideoFrame b;
+                ReadResult const r = m_before->Next(b);
+                last = r == ReadResult::EndOfStream;
+                if (r != ReadResult::Ok) end = true;
                 else
                 {
-                    p.processed = true;
-                    p.after = PairAfter(b);
-                    p.before = std::move(b);
+                    m_readerLast = b.pts;
+                    if (!InProcessed(b.pts)) end = true; // the processed range ends here: playback stops at the frame before
+                    else
+                    {
+                        p.processed = true;
+                        p.after = PairAfter(b);
+                        p.before = std::move(b);
+                    }
                 }
+            }
+            catch (std::exception const&) // no memory for a frame: playback stops here
+            {
+                m_readerLast = kNoPts;
+                m_afterLast = {};
+                end = true;
             }
             lock.lock();
             if (gen != m_playGen) continue; // paused or restarted meanwhile
+            if (last) m_lastPts = m_readerLast;
             if (end) m_playEnd = true;
             else m_ahead.push_back(std::move(p));
         }

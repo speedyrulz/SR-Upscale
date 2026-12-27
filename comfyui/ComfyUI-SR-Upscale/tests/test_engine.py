@@ -208,6 +208,15 @@ class SessionTest(unittest.TestCase):
             with self.subTest(version=version):
                 with self.assertRaisesRegex(api.SRUpError, f"engine API version {version}"):
                     self.engine_like(version)
+                self.assertIn(f"engine API version {version}; these nodes need", catalog.engine_error(self.app))
+                self.assertEqual(catalog.list_models(self.app), {})
+
+    def test_engine_error(self):
+        self.assertIsNone(catalog.engine_error(self.app))
+        broken = Path(self.tmp.name) / "broken"
+        (broken / "res").mkdir(parents=True)
+        (broken / "res" / "srupengine.dll").write_bytes(b"MZ")
+        self.assertIn("cannot load", catalog.engine_error(broken))
 
     def test_engine_without_the_earlier_color_methods(self):
         self.engine_like(old_color=False)
@@ -301,6 +310,21 @@ class SessionTest(unittest.TestCase):
         self.run_upscale(tones=self.tones())
         self.assertEqual(self.fake.fake_seen_grey(), 1)
 
+    def test_a_signal_sees_a_faded_print_in_its_colours(self):
+        # One hue left, in different strengths: black-and-white by the residue, not by the first measure alone.
+        self.rgb[...] = 120
+        self.rgb[:, ::2] = 136, 114, 118
+        residue, band = ops.bw_measure(self.rgb)
+        self.assertLess(residue, 2.0)
+        self.assertGreater(band, 2.75)
+        signal = str(self.app / "res" / "signals" / "signal-tones-2.safetensors")
+        for adapter, grey in ((self.tones().adapter, 1), (signal, 0)):
+            self.run_upscale(tones=engine.Tones(adapter, 1.0, 0.0))
+            self.assertEqual(self.fake.fake_seen_grey(), grey)
+        self.rgb[...] = 90
+        self.run_upscale(tones=engine.Tones(signal, 1.0, 0.0))
+        self.assertEqual(self.fake.fake_seen_grey(), 1)
+
     def test_restore_fast(self):
         kind = "restore-fast"
         self.assertAlmostEqual(self.added(self.run_upscale(colors=self.colors_of(kind)), 1), 0.1, 5)
@@ -377,7 +401,7 @@ class SessionTest(unittest.TestCase):
     def test_lost_device_unloads(self):
         self.run_upscale(colors=self.colors_of("colorize-fast"))
         self.fake.fake_set_lost(1)
-        with self.assertRaisesRegex(api.SRUpError, "the GPU is gone"):
+        with self.assertRaisesRegex(api.SRUpError, "the GPU is gone.*restart ComfyUI"):
             self.run_upscale(colors=self.colors_of("colorize-fast"))
         self.assertTrue(self.session.needs_load(self.config))
         self.assertEqual((self.fake.fake_live(ENGINE), self.fake.fake_live(COLORIZE)), (0, 0))
@@ -397,10 +421,13 @@ class SessionTest(unittest.TestCase):
         loads = self.fake.fake_created(ENGINE)
         lazy = replace(self.config, keep_loaded=False)
         self.assertFalse(self.session.needs_load(lazy))
+        lazy = replace(lazy, attention="int8")  # a setting of the job
+        self.assertFalse(self.session.needs_load(lazy))
         self.session.ensure(lazy)
         self.run_upscale()
         self.run_upscale()  # upscale itself never ejects
         self.assertEqual((self.fake.fake_created(ENGINE), self.fake.fake_live(ENGINE)), (loads, 1))
+        self.assertEqual(self.fake.fake_attention(), api.ATTENTION["int8"])
         fractions = []
         changed = replace(self.config, vae_precision="bf16")
         self.assertTrue(self.session.needs_load(changed))
@@ -428,6 +455,25 @@ class SessionTest(unittest.TestCase):
         with self.assertRaises(api.Cancelled):
             self.run_upscale(interrupted=lambda: True)
 
+    def test_the_end_of_comfyui_cancels_the_running_picture(self):
+        self.addCleanup(engine._closing.clear)
+        self.fake.fake_set_delay(300)
+        running, errors = threading.Event(), []
+
+        def work():
+            try:
+                self.run_upscale(step=lambda *_: running.set())
+            except BaseException as e:
+                errors.append(type(e))
+
+        worker = threading.Thread(target=work)
+        worker.start()
+        running.wait()
+        engine._close()  # waits for the engine: 5 more tiles would take 1.5 s
+        worker.join()
+        self.assertEqual(errors, [api.Cancelled])
+        self.assertEqual(self.fake.fake_live(ENGINE), 0)
+
     def test_cancel_while_loading(self):
         self.session.eject()
         self.fake.fake_set_delay(500)
@@ -448,7 +494,7 @@ class SessionTest(unittest.TestCase):
         with self.assertRaises(Stop):
             self.run_upscale(interrupted=stop)
         with self.assertRaises(Stop):
-            self.session.ensure(replace(self.config, attention="mea"), progress=stop)
+            self.session.ensure(replace(self.config, vae_precision="bf16"), progress=stop)
         self.assertTrue(self.session.needs_load(self.config))
 
     def test_load_failure_and_memory(self):

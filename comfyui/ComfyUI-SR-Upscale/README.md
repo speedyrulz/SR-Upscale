@@ -120,7 +120,10 @@ workflow runs out of memory, turn it off.
 
 ## Not included
 
+- 16x. Two SR Upscale nodes at 4x in a row come out sharper than the app's 16x, which softens the first result and runs
+  a weaker second pass. To get nearer to it, set `sharpen` of the first node and `creativity` of the second to 0.
 - Resize before: Auto (training buckets).
+- Resize back to original size. Use ComfyUI's own image resize node after SR Upscale.
 - The app's parameter record in saved files, so the app cannot restore settings from them.
 - One pass for the whole picture: with a Flash model the app can do that instead of tiles, so its result can differ.
 - Tile overlap (the app's default for the tiling is used), the 1024 grid and the INT8 variants.

@@ -210,7 +210,9 @@ void Transformer::load(const SafeTensors& st, Int8Path int8) {
         B.o_b = up_bf16(st, a + "out_layer.bias", D, tot);
         B.q_norm = up_bf16(st, a + "query_norm.weight", kHeadDim, tot);
         B.k_norm = up_bf16(st, a + "key_norm.weight", kHeadDim, tot);
-        B.xbias = upload_vec(st.read_f32(p + "xattn_bias_table"));
+        const auto xb = st.read_f32(p + "xattn_bias_table");
+        SRUP_REQUIRE(xb.size() == T_ * D, "transformer: unexpected size of " + p + "xattn_bias_table");
+        B.xbias = upload_vec(xb);
         tot += B.xbias.bytes();
         if (info_.generation == 'B') {
             B.mod = up_bf16(st, p + "visual_modulation_table", T_ * 6 * D, tot);

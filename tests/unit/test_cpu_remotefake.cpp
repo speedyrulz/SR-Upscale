@@ -136,8 +136,8 @@ namespace
             h.ssh = [this](std::string&) { return std::optional<RunSsh>(fake.Ssh()); };
             h.journal = fake.Journal(folder->path);
             h.clock = &clock;
-            // As in test_cpu_remoterun.cpp: half a second of real time for what only a dead line should reach.
-            int64_t const real = 500 * speed;
+            // Five seconds of real time for what only a dead line should reach: a busy machine can stop for one.
+            int64_t const real = 5000 * speed;
             h.session.deadMs = std::max(h.session.deadMs, real), h.session.pingMs = h.session.deadMs / 4;
             h.session.noProgressMs = std::max(h.session.noProgressMs, 2 * real);
             return h;

@@ -1121,7 +1121,8 @@ typedef struct srup_png_write_options {
     uint32_t flags;            /* SRUP_WRITE_* */
     /* Copy this source's metadata; NULL = none. From JPEG, PNG and WebP files read by srup_image_load (other
        formats and srup_image_from_pixels images have none): the EXIF block as an eXIf chunk, with the orientation
-       set to 1 (it is applied to the pixels), the pixel dimensions set to the result's and the embedded thumbnail
+       set to 1 (it is applied to the pixels), the pixel dimensions set to the result's, the colour
+       space to sRGB where the source's profile was applied, and the embedded thumbnail
        removed; the XMP packet as an iTXt chunk, with the same changes; a PNG's text chunks as they are (except
        "Software", the record and ImageMagick's "Raw profile type" copies); a JPEG comment as a "Comment" text.
        Not copied: the colour profile (the pixels are sRGB). */

@@ -223,10 +223,15 @@ def sharpen(image, method, amount):
 
 def bw_residue(rgb8):
     """Colour left after taking out the tint; at most 2.0 means black-and-white. 0 for an empty picture."""
+    return bw_measure(rgb8)[0]
+
+
+def bw_measure(rgb8):
+    """Grey.cpp MeasureBlackAndWhite: residue and bandResidue."""
     rgb = np.asarray(rgb8, dtype=np.uint8)
     height, width = rgb.shape[:2]
     if width < 1 or height < 1:
-        return 0.0
+        return 0.0, 0.0
     k = max(1, min(width, height) // 384)
     ow, oh = width // k, height // k  # whole blocks only
     sums = rgb[:oh * k, :ow * k].reshape(oh, k, ow, k, 3).sum(axis=(1, 3), dtype=np.uint32).reshape(-1, 3)
@@ -249,7 +254,7 @@ def bw_residue(rgb8):
     band_residue = total(np.hypot(cb - band_cb[band], cr - band_cr[band])) / n
     across = total(np.abs(ub * cr - ur * cb))
     far_side = total(np.maximum(0.0, -(ub * cb + ur * cr)))
-    return min(band_residue, (across + 4.0 * far_side) / n)
+    return min(band_residue, (across + 4.0 * far_side) / n), band_residue
 
 
 # ---- sizes -----------------------------------------------------------------------------------------------------

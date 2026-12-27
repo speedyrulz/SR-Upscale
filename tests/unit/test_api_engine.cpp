@@ -11,12 +11,14 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "device.h"
 #include "safetensors.h"
 #include "srup.h"
 #include "test.h"
@@ -207,6 +209,24 @@ TEST(safetensors_accepts_a_zero_size_tensor_and_a_normal_one) {
     srup::SafeTensors st(p);
     CHECK(st.has("a"));
     CHECK(st.has("b"));
+}
+
+// ---- FP16 weights --------------------------------------------------------------------------------------------------
+
+TEST(floats_become_the_nearest_fp16_value) {
+    std::vector<float> in;
+    const float inf = std::numeric_limits<float>::infinity();
+    for (uint16_t h = 0; h <= 0x7bff; ++h) {  // every finite FP16 value and the midpoint to the next, with their neighbours
+        const float v = srup::f16_to_f32(h), mid = h == 0x7bff ? 65520.0f : (v + srup::f16_to_f32(static_cast<uint16_t>(h + 1))) / 2;
+        for (const float x : {v, mid})
+            for (const float y : {x, std::nextafter(x, 0.0f), std::nextafter(x, inf)}) in.push_back(y), in.push_back(-y);
+    }
+    for (const float x : {std::numeric_limits<float>::max(), inf, std::numeric_limits<float>::quiet_NaN()}) in.push_back(x), in.push_back(-x);
+    const std::vector<uint16_t> out = srup::to_f16_host(in);
+    int wrong = 0;
+    for (size_t i = 0; i < in.size(); ++i) wrong += out[i] != srup::f64_to_f16(in[i]);
+    for (uint16_t h = 0; h <= 0x7bff; ++h) wrong += out[h * 12u] != h;  // an FP16 value stays what it is
+    CHECK(wrong == 0);
 }
 
 // ---- B3, B4: tile grid ---------------------------------------------------------------------------------------------
@@ -500,6 +520,14 @@ TEST(upscaler_run_checks_the_grid_before_any_gpu_work) {
     CHECK(fails(2000, 2000, 1e-17));      // tiles that only touch
 }
 
+// ---- a lost GPU: every CUDA call fails while the error unwinds, as every call does on a machine without a GPU -------
+
+TEST(a_failing_cuda_call_does_not_end_the_program_when_a_lease_ends) {
+    srup::SharedArena arena;
+    { srup::ArenaLease lease(arena, 0, nullptr); }
+    CHECK(arena.bytes() == 0);  // reached: the end of the lease did not throw
+}
+
 // ---- several devices: the options are checked before any file or device is touched --------------------------------
 
 namespace {
@@ -556,7 +584,7 @@ TEST(device_info_has_a_uuid_field_and_rejects_a_bad_index) {
 
 namespace {
 
-srup_status write_grey_result(const std::wstring& path, srup_file_type type) {
+srup_status write_grey_result(const std::wstring& path, srup_file_type type, uint32_t flags = 0) {
     const std::vector<uint8_t> px(8 * 8 * 3, 128);
     srup_image_write_options o;
     srup_image_write_options_init(&o);
@@ -566,6 +594,7 @@ srup_status write_grey_result(const std::wstring& path, srup_file_type type) {
     o.format = SRUP_FORMAT_RGB8;
     o.pixels = px.data();
     o.stride = 8 * 3;
+    o.flags = flags;
     return srup_image_write(&o);
 }
 
@@ -583,6 +612,56 @@ TEST(image_write_takes_names_and_paths_close_to_the_windows_limits) {
             CHECK(st == SRUP_OK);
             CHECK(DeleteFileW(p.c_str()));
         }
+}
+
+// ---- a file that cannot be saved or loaded: the message says why --------------------------------------------------
+
+#include "image_write.h"
+
+namespace {
+
+bool message_has(const char* text) {
+    const std::string m = srup_last_error_message();
+    std::printf("  %s\n", m.c_str());
+    return m.find(text) != std::string::npos;
+}
+
+// Opened as another program might hold it: nothing else can read or replace it.
+HANDLE hold(const std::wstring& path) { return CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); }
+
+}  // namespace
+
+TEST(a_failed_save_names_the_file_and_the_reason) {
+    const std::wstring p = wpath(scratch_dir() / "held.img");
+    for (srup_file_type type : {SRUP_FILE_TYPE_PNG, SRUP_FILE_TYPE_JPEG, SRUP_FILE_TYPE_WEBP}) {
+        CHECK(write_grey_result(p, type) == SRUP_OK);
+        const HANDLE held = hold(p);
+        CHECK(held != INVALID_HANDLE_VALUE);
+        CHECK(write_grey_result(p, type, SRUP_WRITE_OVERWRITE) == SRUP_E_IO);
+        CHECK(message_has("held.img: "));
+        CloseHandle(held);
+        CHECK(DeleteFileW(p.c_str()));
+    }
+    CHECK(srup::why_failed(ERROR_DISK_FULL) == ": the disk is full");
+}
+
+TEST(a_failed_load_names_the_file_and_the_reason) {
+    const std::wstring p = wpath(scratch_dir() / "held.img");
+    CHECK(write_grey_result(p, SRUP_FILE_TYPE_PNG) == SRUP_OK);
+    const HANDLE held = hold(p);
+    srup_image* img = nullptr;
+    CHECK(srup_image_load(p.c_str(), &img) == SRUP_E_IO);
+    CHECK(message_has("held.img: "));
+    CloseHandle(held);
+    CHECK(DeleteFileW(p.c_str()));
+}
+
+TEST(an_empty_picture_file_is_named_and_called_empty) {
+    const fs::path p = scratch_dir() / "nothing.jpg";
+    write_file(p, "");
+    srup_image* img = nullptr;
+    CHECK(srup_image_load(wpath(p).c_str(), &img) == SRUP_E_IMAGE_DECODE);
+    CHECK(message_has("nothing.jpg: the file is empty"));
 }
 
 TEST(safetensors_closes_a_file_with_a_malformed_entry) {
@@ -624,6 +703,51 @@ TEST(image_load_prefers_an_icc_lookup_table_to_the_matrix) {
     CHECK(px[2] >= 86 && px[2] <= 94);
 }
 
+TEST(image_load_converts_a_matrix_profile_as_its_formula_says) {
+    // 32 x 32 colours in Adobe RGB, pixel i: i * 37 % 256, i * 101 % 251, i * i % 253
+    const srup::RgbImage img = srup::load_image_srgb(data_file("adobe_rgb.png"));
+    CHECK(img.rgb.size() == 32 * 32 * 3 && img.notes.empty());
+    if (img.rgb.size() != 32 * 32 * 3) return;
+    static const double to_srgb[3][3] = {{1.398356445682, -0.398333825958, -0.000016238117},
+                                         {-0.000002329514, 0.999988719032, 0.000010971235},
+                                         {0.000007083623, -0.042937964261, 1.042938672711}};
+    int wrong = 0;
+    for (int i = 0; i < 32 * 32; ++i) {
+        double l[3];
+        for (int c = 0; c < 3; ++c) l[c] = std::pow((c == 0 ? i * 37 % 256 : c == 1 ? i * 101 % 251 : i * i % 253) / 255.0, 563 / 256.0);
+        for (int c = 0; c < 3; ++c) {
+            const double v = std::clamp(to_srgb[c][0] * l[0] + to_srgb[c][1] * l[1] + to_srgb[c][2] * l[2], 0.0, 1.0);
+            const double e = v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1.0 / 2.4) - 0.055;
+            if (img.rgb[3 * i + c] != std::lround(e * 255.0)) ++wrong;
+        }
+    }
+    CHECK(wrong == 0);
+}
+
+TEST(a_result_of_a_photo_in_adobe_rgb_says_that_it_is_srgb) {
+    // The source has the profile, and EXIF with the colour space 0xFFFF (not sRGB).
+    srup_image* source = nullptr;
+    CHECK(srup_image_load(wpath(data_file("adobe_rgb.png")).c_str(), &source) == SRUP_OK);
+    if (!source) return;
+    const std::wstring p = wpath(scratch_dir() / "from_adobe_rgb.jpg");
+    const std::vector<uint8_t> px(64 * 64 * 3, 128);
+    srup_image_write_options o;
+    srup_image_write_options_init(&o);
+    o.path = p.c_str();
+    o.file_type = SRUP_FILE_TYPE_JPEG;
+    o.width = o.height = 64;
+    o.format = SRUP_FORMAT_RGB8;
+    o.pixels = px.data();
+    o.stride = 64 * 3;
+    o.metadata_source = source;
+    CHECK(srup_image_write(&o) == SRUP_OK);
+    srup_image_destroy(source);
+    const std::vector<uint8_t> file = srup::read_file_bytes(p);
+    const uint8_t tag[10] = {0xA0, 0x01, 0, 3, 0, 0, 0, 1, 0, 1};  // ColorSpace, SHORT, count 1: sRGB
+    CHECK(std::search(file.begin(), file.end(), tag, tag + 10) != file.end());
+    CHECK(DeleteFileW(p.c_str()));
+}
+
 // ---- blends of flat tiles -----------------------------------------------------------------------------------------
 
 #include "job.h"
@@ -640,12 +764,13 @@ std::unique_ptr<uint16_t[]> flat_tile(const srup::Job& job, int i, float value) 
     return t;
 }
 
-std::vector<float> blend_f32(const srup::Job& job, srup_blend_mode mode, srup_rect region) {
+std::vector<float> blend_f32(const srup::Job& job, srup_blend_mode mode, srup_rect region, srup_layer layer = SRUP_LAYER_MODEL) {
     std::vector<float> out(static_cast<size_t>(region.width) * region.height * 3, -1.0f);
     srup_blend_options o;
     srup_blend_options_init(&o);
     o.region = region;
     o.mode = mode;
+    o.layer = layer;
     o.format = SRUP_FORMAT_RGB_F32;
     o.pixels = out.data();
     o.stride = static_cast<size_t>(region.width) * 12;
@@ -688,6 +813,75 @@ TEST(blend_has_no_dark_spots_where_tiles_meet_at_a_small_overlap) {
 
 TEST(partial_blend_has_no_dark_corner_next_to_missing_tiles) {
     CHECK(flat_blend_error(1500, 1500, 0.25, true) < 1e-3f);
+}
+
+// ---- the bicubic layer --------------------------------------------------------------------------------------------
+
+#include "area_plan.h"
+#include "upscaler.h"
+
+TEST(the_bicubic_layer_is_the_enlargement_of_each_tile) {
+    const int W = 700, H = 512;
+    std::vector<uint8_t> px(static_cast<size_t>(W) * H * 3);
+    for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint8_t>(i * i / 7 + i / 300);
+    for (const auto& [tiling, scale] : {std::pair{SRUP_TILING_GRID1024, 2}, std::pair{SRUP_TILING_FITTED, 2},
+                                        std::pair{SRUP_TILING_AREA, 2}, std::pair{SRUP_TILING_AREA, 1}}) {
+        srup_job_settings s;
+        srup_job_settings_init(&s);
+        s.scale = scale;
+        s.tiling = tiling;
+        const srup::Job job(px.data(), W, H, s);
+        const srup::Grid& g = job.grid();
+        const srup_rect all{0, 0, g.outW, g.outH};
+        const std::vector<float> whole = blend_f32(job, SRUP_BLEND_FINAL, all, SRUP_LAYER_BICUBIC);
+        // a part is the same part of the whole
+        const srup_rect part{g.outW / 3, g.outH / 2, g.outW / 2, 37};
+        const std::vector<float> cut = blend_f32(job, SRUP_BLEND_FINAL, part, SRUP_LAYER_BICUBIC);
+        for (int y = 0; y < part.height; ++y)
+            CHECK(std::equal(cut.begin() + 3 * y * part.width, cut.begin() + 3 * (y + 1) * part.width,
+                             whole.begin() + 3 * (static_cast<size_t>(part.y + y) * g.outW + part.x)));
+        // where one tile lies alone, its own enlargement
+        const srup::Rect in = g.input_rect(0), out = g.output_rect(0);
+        std::vector<float> tile(3 * g.pixels(0));
+        srup::bicubic_tile(job.padded().data(), g.Hp, g.Wp, in.y, in.x, in.w, in.h, out.w, out.h, tile.data());
+        float worst = 0.0f;
+        for (int y = 100; y < 150; ++y)
+            for (int x = 100; x < 150; ++x)
+                for (int c = 0; c < 3; ++c)
+                    worst = std::max(worst, std::fabs(whole[3 * (static_cast<size_t>(y) * g.outW + x) + c] -
+                                                      tile[(static_cast<size_t>(c) * out.h + y - out.y) * out.w + x - out.x]));
+        std::printf("  tiling %d, x%d: %d tiles, largest difference %g\n", static_cast<int>(tiling), scale, g.count(), worst);
+        CHECK(worst < 1e-5f);
+    }
+}
+
+TEST(a_jobs_picture_is_padded_by_its_edges) {
+    const int W = 37, H = 21;
+    std::vector<uint8_t> px(static_cast<size_t>(W) * H * 3);
+    for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint8_t>(i * 11);
+    for (srup_tiling tiling : {SRUP_TILING_GRID1024, SRUP_TILING_AREA}) {
+        srup_job_settings s;
+        srup_job_settings_init(&s);
+        s.scale = 2;
+        s.tiling = tiling;
+        const srup::Job job(px.data(), W, H, s);
+        const srup::Grid& g = job.grid();
+        const int reach = tiling == SRUP_TILING_AREA ? srup::kAreaOver / s.scale : 0;  // mirrored so far, then the last one again
+        const auto place = [&](int i, int n) {
+            i = std::clamp(i, -reach, n - 1 + reach);
+            while (i < 0 || i >= n) i = i < 0 ? -1 - i : 2 * n - 1 - i;
+            return i;
+        };
+        size_t wrong = 0;
+        for (int c = 0; c < 3; ++c)
+            for (int y = 0; y < g.Hp; ++y)
+                for (int x = 0; x < g.Wp; ++x)
+                    if (job.padded()[(static_cast<size_t>(c) * g.Hp + y) * g.Wp + x] !=
+                        static_cast<float>(px[3 * (static_cast<size_t>(place(y - g.padY, H)) * W + place(x - g.padX, W)) + c]) / 255.0f)
+                        ++wrong;
+        std::printf("  %d x %d in %d x %d at %d, %d\n", W, H, g.Wp, g.Hp, g.padX, g.padY);
+        CHECK(job.padded().size() == static_cast<size_t>(3) * g.Hp * g.Wp && wrong == 0);
+    }
 }
 
 // ---- a partial blend with every tile present equals the final blend -----------------------------------------------

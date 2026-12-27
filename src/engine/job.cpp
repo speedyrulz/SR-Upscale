@@ -213,12 +213,18 @@ Job::Job(const uint8_t* rgb, int W, int H, const srup_job_settings& s) : set_(s)
         }
     }
     // planar float32 v / 255 (as the reference's NumPy conversion), padded to hold every tile
-    std::vector<float> planar(static_cast<size_t>(3) * W * H);
-    const size_t n = static_cast<size_t>(W) * H;
-    for (size_t i = 0; i < n; ++i)
-        for (int c = 0; c < 3; ++c) planar[c * n + i] = static_cast<float>(rgb[i * 3 + c]) / 255.0f;
-    padded_ = area ? pad_mirror(std::move(planar), H, W, grid_.padY, grid_.padX, grid_.Hp, grid_.Wp, kAreaOver / grid_.scale)
-                   : pad_replicate(std::move(planar), H, W, grid_.Hp, grid_.Wp);
+    float unit[256];
+    for (int v = 0; v < 256; ++v) unit[v] = static_cast<float>(v) / 255.0f;
+    const int reach = area ? kAreaOver / grid_.scale : 0;
+    const std::vector<int> xs = pad_places(grid_.padX, W, grid_.Wp, reach), ys = pad_places(grid_.padY, H, grid_.Hp, reach);
+    padded_.resize(static_cast<size_t>(3) * grid_.Hp * grid_.Wp);
+    parallel_for(grid_.Hp, [&](int y) {
+        const uint8_t* row = rgb + static_cast<size_t>(ys[y]) * W * 3;
+        for (int c = 0; c < 3; ++c) {
+            float* to = padded_.data() + (static_cast<size_t>(c) * grid_.Hp + y) * grid_.Wp;
+            for (int x = 0; x < grid_.Wp; ++x) to[x] = unit[row[static_cast<size_t>(xs[x]) * 3 + c]];
+        }
+    });
     tiles_.resize(grid_.count());
 }
 
@@ -527,12 +533,19 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
         Rect at;
         std::vector<float> rgb;
     };
-    std::map<int, std::vector<float>> bic;  // bicubic tiles of the current band (planar float32 [3, h, w])
+    std::map<std::pair<int, int>, std::vector<CubicTaps>> taps;  // of the bicubic tiles' sides, by input and output length
+    if (bicubic)
+        for (const int i : covering) {
+            const Rect in = g.input_rect(i), &out = g.output_rect(i);
+            for (const auto& side : {std::pair(in.w, out.w), std::pair(in.h, out.h)})
+                if (taps[side].empty()) taps[side] = cubic_taps(side.first, side.second);
+        }
     // One output row: the tiles of its band, then the pieces of the seams that lie in it.
     auto blend_row = [&](int y, const std::vector<int>& here, const std::vector<Raised>& raised) {
         const int w = r.w;
         std::vector<float> acc(3 * static_cast<size_t>(w), 0.0f), ws(w, 0.0f), first(3 * static_cast<size_t>(w));
         std::vector<uint8_t> any(w, 0), complete(w, 1);
+        std::vector<float> bt(bicubic ? 3 * static_cast<size_t>(w) : 0);  // a bicubic tile's part of the row (planar)
         for (const int idx : here) {
             const Rect& t = g.output_rect(idx);
             const Profile &px = profiles_[weights_[idx].x], &py = profiles_[weights_[idx].y];
@@ -550,14 +563,17 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
             }
             const size_t n = g.pixels(idx), row_off = static_cast<size_t>(ty) * t.w;
             const uint16_t* st = bicubic ? nullptr : stored[idx];
-            const float* bt = bicubic ? bic.find(idx)->second.data() : nullptr;
+            if (bicubic) {
+                const Rect in = g.input_rect(idx);
+                bicubic_row(padded_.data() + static_cast<size_t>(in.y) * g.Wp + in.x, g.Hp, g.Wp, taps.at({in.w, t.w}).data() + (xa - t.x), taps.at({in.h, t.h})[ty], xb - xa, bt.data(), w);
+            }
             for (int x = xa; x < xb; ++x) {
                 const int tx = x - t.x;
                 const float hx = px.w[tx];
                 const float wgt = hy * hx;
                 const size_t e = row_off + tx;
                 float v[3];
-                for (int c = 0; c < 3; ++c) v[c] = bicubic ? bt[c * n + e] : tile_value(st[c * n + e], f16);
+                for (int c = 0; c < 3; ++c) v[c] = bicubic ? bt[c * static_cast<size_t>(w) + x - xa] : tile_value(st[c * n + e], f16);
                 const int j = x - r.x;
                 if (!any[j]) {
                     any[j] = 1;
@@ -600,33 +616,6 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
     for (size_t b = 0; b < bands.size(); ++b)
         for (const int i : covering)
             if (g.output_rect(i).y < cuts[b + 1] && g.output_rect(i).y + g.output_rect(i).h > cuts[b]) bands[b].push_back(i);
-
-    if (bicubic) {  // the bicubic tiles are computed for one band at a time
-        for (size_t b = 0; b < bands.size(); ++b) {
-            check_cancel(cancel);
-            const std::vector<int>& here = bands[b];
-            std::map<int, std::vector<float>> next;
-            for (const int idx : here) {
-                if (!present(idx)) continue;
-                auto it = bic.find(idx);
-                if (it != bic.end()) {
-                    next[idx] = std::move(it->second);
-                    continue;
-                }
-                const Rect in = g.input_rect(idx), &out = g.output_rect(idx);
-                std::vector<float> t(3 * g.pixels(idx));
-                bicubic_tile(padded_.data(), g.Hp, g.Wp, in.y, in.x, in.w, in.h, out.w, out.h, t.data());
-                next[idx] = std::move(t);
-                check_cancel(cancel);
-            }
-            bic = std::move(next);
-            parallel_for(cuts[b + 1] - cuts[b], [&](int k) {
-                if (!cancel_requested(cancel)) blend_row(cuts[b] + k, here, {});
-            });
-            check_cancel(cancel);
-        }
-        return;
-    }
 
     // So many rows at a time, for the memory of the seams' pieces; one set of threads does those and then the rows.
     constexpr int kRows = 2048, kPiece = 160;
