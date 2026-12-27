@@ -1189,7 +1189,7 @@ namespace winrt::SRUpscale::implementation
         srup_app::SaveFirst m_saveFirst; // the results of a "Save first", and what starts after it
         RunAnswer m_saveFirstRun;
         uint64_t m_remoteWriting = 0;   // the picture whose WriteResult is `m_remoteNow`'s; 0 while it is imported
-        int m_remoteBad = 0;            // imports and writes that failed in a row
+        int m_remoteBad = 0;            // results in a row that could not be received, imported or written
         bool m_remoteNotWritten = false; // the run was stopped because of them
         bool m_remoteStopping = false;  // Stop was asked for: the next click is "Destroy now"
         srup_app::GpuSteps m_remoteWithout; // what the user agreed to leave out of this run
