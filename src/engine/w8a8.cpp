@@ -74,9 +74,11 @@ void gemm(const int8_t* xq, const int8_t* Wq, const float* xs, const float* ws, 
           int N, int K, cudaStream_t stream) {
     const int plain = plain_config_instead(M, N, K, bias);
     if (plain >= 0 && launch_cutlass_int8_dequant_config(xq, Wq, xs, ws, Y, M, N, K, kDtypeBf16, plain, stream)) return;
-    if (!launch_cutlass_int8_dequant(xq, Wq, xs, ws, bias, Y, M, N, K, kDtypeBf16, stream))
-        throw std::runtime_error("INT8 GEMM: no CUTLASS configuration accepted M=" + std::to_string(M) +
-                                 " N=" + std::to_string(N) + " K=" + std::to_string(K));
+    if (launch_cutlass_int8_dequant(xq, Wq, xs, ws, bias, Y, M, N, K, kDtypeBf16, stream)) return;
+    // CUTLASS has taken the last error: the stream still knows a lost device, which must be a CudaError
+    SRUP_CUDA(cudaStreamSynchronize(stream));
+    throw std::runtime_error("INT8 GEMM: no CUTLASS configuration accepted M=" + std::to_string(M) +
+                             " N=" + std::to_string(N) + " K=" + std::to_string(K));
 }
 }  // namespace
 
