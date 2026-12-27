@@ -982,8 +982,10 @@ namespace winrt::SRUpscale::implementation
             dialog.XamlRoot(Content().XamlRoot());
             dialog.RequestedTheme(RootGrid().RequestedTheme());
             // As high as fits beside its title and Close (190): a dialog cuts off what is too high for the window, down to 900 x 600.
-            auto const fit = [body = dialog.Content().as<FrameworkElement>()](XamlRoot const& root, auto const&) {
-                body.Height(std::clamp(static_cast<double>(root.Size().Height) - 190.0, 340.0, 520.0));
+            auto const fit = [impl, body = dialog.Content().as<FrameworkElement>()](XamlRoot const& root, auto const&) {
+                double const height = std::clamp(static_cast<double>(root.Size().Height) - 190.0, 340.0, 520.0);
+                body.Height(height);
+                impl->DownloadsScroll().MaxHeight(height < 450 ? 36 : 104); // one row, or the list of models has no room
             };
             XamlRoot const root = dialog.XamlRoot();
             fit(root, nullptr);

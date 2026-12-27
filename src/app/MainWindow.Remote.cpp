@@ -2049,7 +2049,8 @@ namespace winrt::SRUpscale::implementation
         if (closing)
         {
             bool const gone = !state.running && !state.rented && state.unsettled.empty() && state.phase != RunPhase::Destroying;
-            line = Str(!gone ? L"RemoteLineClosing" : m_closeAsking ? L"RemoteUnsavedTitle" : L"RemoteLineClosingSaving");
+            line = Str(!gone ? L"RemoteLineClosing" : L"RemoteLineClosingSaving");
+            if (gone && m_closeAsking) line = m_closeTitle; // nothing is under way: it waits for the answer
         }
         else
         {
@@ -2411,6 +2412,7 @@ namespace winrt::SRUpscale::implementation
         m_closeAsking = true;
         bool const stop = question == CloseStep::AskStop, left = question == CloseStep::AskLeft, unsaved = question == CloseStep::AskUnsaved;
         hstring const title = Str(stop ? L"RemoteCloseTitle" : left ? L"RemoteCloseLeftTitle" : unsaved ? L"RemoteUnsavedTitle" : L"RemoteGiveUpTitle");
+        m_closeTitle = title;
         hstring const text = Str(stop ? L"RemoteCloseText" : left ? L"RemoteCloseLeftText" : unsaved ? L"RemoteUnsavedText" : L"RemoteGiveUpText");
         ContentDialogResult answer = ContentDialogResult::None;
         bool failed = false;

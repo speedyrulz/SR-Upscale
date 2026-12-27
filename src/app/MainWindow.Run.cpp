@@ -2272,13 +2272,13 @@ namespace winrt::SRUpscale::implementation
                 ShowMessage(hstring(std::wstring(StrF(L"MsgSavedAs", {path})) + L". " + std::wstring(Str(L"MsgColorizeFailed"))), InfoBarSeverity::Warning);
             else if (e.Ok()) ShowMessage(StrF(L"MsgSavedAs", {path}), InfoBarSeverity::Success);
             else ShowMessage(StrF(L"MsgSaveFailed", {FileNameOf(path), std::wstring(to_hstring(e.message))}), InfoBarSeverity::Error);
-            if (item && e.Ok() && (item->state == ItemState::Finished || UnsavedRented(id)))
+            if (item && e.Ok() && (item->state == ItemState::Finished || item->state == ItemState::Failed || UnsavedRented(id)))
             {
                 std::wstring file = path, made = key; // copied before anything says Saved: there may be no memory for it
                 item->state = ItemState::Saved;
                 item->outputPath.swap(file);
                 item->resultKey.swap(made);
-                item->error.clear(); // of a remote result that could not be written before
+                item->error.clear(); // of a result that could not be written before
                 RefreshRow(id);
             }
             return;

@@ -1202,7 +1202,7 @@ namespace winrt::SRUpscale::implementation
         if (e.Key() != Windows::System::VirtualKey::Enter) return;
         e.Handled(true);
         if (e.KeyStatus().WasKeyDown || !RemoteKeySaveButton().IsEnabled()) return;
-        if (m_saveArmed) RemoteKeySaveButton().Focus(FocusState::Keyboard);
+        if (m_saveArmed) Announce(RemoteKeySaveButton(), Str(L"RemoteKeySameAccount")); // no focus there: Enter held down would press it
         else OnRemoteKeySave(nullptr, nullptr);
     }
 

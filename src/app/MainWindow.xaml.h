@@ -1223,6 +1223,7 @@ namespace winrt::SRUpscale::implementation
         srup_app::RemoteClose m_remoteClose;
         std::chrono::steady_clock::time_point m_closeSince{}; // since when the window waits to close
         bool m_closeAsking = false, m_closeDecided = false;
+        winrt::hstring m_closeTitle; // of the question that is open
         bool m_closeBox = false;        // the question is a message box: it cannot be hidden
         uint64_t m_closeQuestion = 0;   // the number of the question asked: an answer to an earlier one counts no more
         Microsoft::UI::Xaml::Controls::ContentDialog m_closeDialog{nullptr};

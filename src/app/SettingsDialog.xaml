@@ -119,7 +119,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <!-- About three rows, then it scrolls: "Select all" can start many downloads. -->
-                <ScrollViewer MaxHeight="104" VerticalScrollBarVisibility="Auto">
+                <ScrollViewer x:Name="DownloadsScroll" MaxHeight="104" VerticalScrollBarVisibility="Auto">
                     <StackPanel x:Name="DownloadRows" Spacing="4" Margin="0,0,16,0" />
                 </ScrollViewer>
                 <Button x:Name="RescanButton" x:Uid="RescanButton" Grid.Column="1" VerticalAlignment="Bottom" Click="OnRescan" />

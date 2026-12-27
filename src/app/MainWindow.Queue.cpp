@@ -566,7 +566,8 @@ namespace winrt::SRUpscale::implementation
     {
         return static_cast<size_t>(std::count_if(m_queue.Items().begin(), m_queue.Items().end(), [this](QueueItem const& q) {
             auto const it = m_work.find(q.id);
-            if (q.state != ItemState::Finished || it == m_work.end() || HeldPaid(q.id)) return false;
+            bool const done = q.state == ItemState::Finished || q.state == ItemState::Failed; // the latter: when it could not be written
+            if (!done || it == m_work.end() || HeldPaid(q.id)) return false;
             auto const whole = [](Version const& v) { return v.job && v.job->TilesDone() == v.job->Grid().tile_count; };
             return whole(it->second) || std::any_of(it->second.kept.begin(), it->second.kept.end(), whole);
         }));
