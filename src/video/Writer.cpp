@@ -1373,7 +1373,7 @@ namespace srup_video
 
         // FFmpeg's log, caught while an encoder is opened to learn its limits (NVENC says "Width 4800 exceeds 4096").
         std::mutex g_limitMutex;
-        std::string* g_caught = nullptr;
+        thread_local std::string* g_caught = nullptr; // the asking thread's: decoders on other threads log meanwhile
         void CatchLog(void*, int, char const* fmt, va_list vl)
         {
             if (!g_caught) return;
