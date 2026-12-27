@@ -211,3 +211,13 @@ def review():
     a.shot('settings'); a.close()
     a = App('left', DARK + 'upscale_on = rented_gpu\n', env={'SRUP_REMOTE_FAKE': 'leftover,nodestroy'}, wait=9)
     a.quit(); a.shot('close'); log('status:', a.text('RunStatusText')); a.close()
+
+
+@scene
+def final():
+    d = os.path.dirname(PICS[0]); clip, big = os.path.join(d, 'short.mp4'), os.path.join(d, 'big.png')
+    open(clip, 'w').write(open(PICS[3]).read().replace('frames=250', 'frames=16')); Image.new('RGB', (6000, 4000), (90, 120, 150)).save(big)
+    a = App('nothing2', DARK, [clip], wait=7)
+    a.click('UpscaleButton', 9); log('rows:', a.rows(), a.text('RunStatusText')); a.click('UpscaleButton', 2); a.shot('again'); log('message:', [c.Name for c, _ in ua.WalkControl(a.w, True, 14) if 'othing' in c.Name and 'TEST' not in c.Name]); a.close()
+    a = App('overrun', DARK + 'upscale_on = rented_gpu\nscale = 4\nremote_max_per_run = 0.1\n', [big], wait=10)
+    a.click('UpscaleButton', 8); a.shot('ask'); log([c.Name for c, _ in ua.WalkControl(a.w, True, 14) if c.ControlTypeName == 'TextControl' and ('GPU' in c.Name or 'limit' in c.Name)]); a.close()
