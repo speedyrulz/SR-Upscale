@@ -1196,12 +1196,14 @@ namespace winrt::SRUpscale::implementation
         RemoteKeyTestButton().IsEnabled(true);
     }
 
-    // Enter in the box saves. Not while it is held down: the second Save can be "Save anyway".
+    // Enter in the box saves, but does not agree to "Save anyway": that takes the button.
     void SettingsDialog::OnRemoteKeyDown(IInspectable const&, Input::KeyRoutedEventArgs const& e)
     {
         if (e.Key() != Windows::System::VirtualKey::Enter) return;
         e.Handled(true);
-        if (!e.KeyStatus().WasKeyDown && RemoteKeySaveButton().IsEnabled()) OnRemoteKeySave(nullptr, nullptr);
+        if (e.KeyStatus().WasKeyDown || !RemoteKeySaveButton().IsEnabled()) return;
+        if (m_saveArmed) RemoteKeySaveButton().Focus(FocusState::Keyboard);
+        else OnRemoteKeySave(nullptr, nullptr);
     }
 
     void SettingsDialog::OnRemoteKeySave(IInspectable const&, RoutedEventArgs const&)
@@ -1222,6 +1224,7 @@ namespace winrt::SRUpscale::implementation
             WipeKey(key);
             m_saveArmed = true;
             RemoteKeySaveButton().Content(box_value(Str(L"RemoteKeySaveAnyway")));
+            Announce(RemoteKeySaveButton(), Str(L"RemoteKeySameAccount"));
             return;
         }
         uint32_t const error = SaveVastKey(key);

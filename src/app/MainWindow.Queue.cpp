@@ -560,11 +560,16 @@ namespace winrt::SRUpscale::implementation
 
     // ---- results that are only in memory ("Done, not saved") -------------------------------------------------------
 
-    // Made on this PC; those from a rented GPU have their own questions (HeldPaid).
+    // Made on this PC and still held: another scale or creativity lets the tiles go (DropStaleJobs), and the row still says "Done".
+    // Those from a rented GPU have their own questions (HeldPaid).
     size_t MainWindow::UnsavedHere() const
     {
-        return static_cast<size_t>(std::count_if(m_queue.Items().begin(), m_queue.Items().end(),
-                                                 [this](QueueItem const& q) { return q.state == ItemState::Finished && !HeldPaid(q.id); }));
+        return static_cast<size_t>(std::count_if(m_queue.Items().begin(), m_queue.Items().end(), [this](QueueItem const& q) {
+            auto const it = m_work.find(q.id);
+            if (q.state != ItemState::Finished || it == m_work.end() || HeldPaid(q.id)) return false;
+            auto const whole = [](Version const& v) { return v.job && v.job->TilesDone() == v.job->Grid().tile_count; };
+            return whole(it->second) || std::any_of(it->second.kept.begin(), it->second.kept.end(), whole);
+        }));
     }
 
     fire_and_forget MainWindow::AskToClear()
@@ -584,7 +589,7 @@ namespace winrt::SRUpscale::implementation
     // The X, or Alt+F4. A message box: it answers at once, so closing goes on as it would have.
     bool MainWindow::AgreedToLoseUnsaved()
     {
-        if (m_closeDecided || m_closeAsking || m_remoteRunning || HeldPaid()) return true;
+        if (m_closeDecided || m_closeAsking || m_remote) return true; // with a rental, RequestClose asks, after what costs money
         size_t const count = UnsavedHere();
         if (!count) return true;
         hstring const text = StrF(L"UnsavedCloseText", {std::to_wstring(count)}), title = Str(L"RemoteUnsavedTitle");

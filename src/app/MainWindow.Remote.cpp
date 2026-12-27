@@ -2320,7 +2320,7 @@ namespace winrt::SRUpscale::implementation
         RunState const state = m_remote->State();
         bool const writing = !m_remoteDone.empty() || m_remoteNow || (m_remoteRunning && !state.running);
         bool const late = m_closeSince != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() - m_closeSince >= std::chrono::seconds(30);
-        return FactsOf(state, writing, HeldPaid(), late, LeftoverShown(state, m_remoteRunning, m_remoteLeftProblem.kind, m_remoteLeft, m_remoteNoted));
+        return FactsOf(state, writing, HeldPaid() || UnsavedHere() > 0, late, LeftoverShown(state, m_remoteRunning, m_remoteLeftProblem.kind, m_remoteLeft, m_remoteNoted));
     }
 
     // The X, or Alt+F4.

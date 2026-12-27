@@ -964,7 +964,7 @@
   <data name="RemoteGiveUpTitle" xml:space="preserve"><value>The GPU is not confirmed to be destroyed</value></data>
   <data name="RemoteGiveUpText" xml:space="preserve"><value>It may still cost money. SR Upscale has noted it; if it is still there at the next start, it is shown so that you can destroy it. You can also destroy it at vast.ai now.</value></data>
   <data name="RemoteUnsavedTitle" xml:space="preserve"><value>Results are not saved</value></data>
-  <data name="RemoteUnsavedText" xml:space="preserve"><value>Results from the rented GPU are only in memory. They are lost if you close SR Upscale now.</value></data>
+  <data name="RemoteUnsavedText" xml:space="preserve"><value>Some results are only in memory. They are lost if you close SR Upscale now.</value></data>
   <data name="RemoteGiveUpNo" xml:space="preserve"><value>Keep SR Upscale open</value></data>
   <data name="RemoteGiveUpYes" xml:space="preserve"><value>Close anyway</value></data>
   <data name="RemoteGiveUpAsk" xml:space="preserve"><value>Close SR Upscale anyway?</value></data>
