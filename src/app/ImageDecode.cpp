@@ -203,8 +203,12 @@ namespace srup_app
         Com<IWICColorTransform> colour;
         if (ColourTransform(factory.p, frame.p, colour)) source = colour.p;
 
+        Com<IWICBitmap> decoded;
         Com<IWICBitmapFlipRotator> rotator;
         WICBitmapTransformOptions const transform = OrientationTransform(ReadOrientation(frame.p));
+        // The whole picture first: turned straight from the file, it would be decoded again for every band read below.
+        if (transform != WICBitmapTransformRotate0 && SUCCEEDED(factory->CreateBitmapFromSource(source, WICBitmapCacheOnLoad, decoded.put())))
+            source = decoded.p;
         if (transform != WICBitmapTransformRotate0 && SUCCEEDED(factory->CreateBitmapFlipRotator(rotator.put())) &&
             SUCCEEDED(rotator->Initialize(source, transform)))
             source = rotator.p;
@@ -250,8 +254,11 @@ namespace srup_app
             return false;
 
         IWICBitmapSource* source = frame.p;
+        Com<IWICBitmap> decoded; // as in DecodeImage
         Com<IWICBitmapFlipRotator> rotator;
         WICBitmapTransformOptions const transform = OrientationTransform(ReadOrientation(frame.p));
+        if (transform != WICBitmapTransformRotate0 && SUCCEEDED(factory->CreateBitmapFromSource(source, WICBitmapCacheOnLoad, decoded.put())))
+            source = decoded.p;
         if (transform != WICBitmapTransformRotate0 && SUCCEEDED(factory->CreateBitmapFlipRotator(rotator.put())) &&
             SUCCEEDED(rotator->Initialize(source, transform)))
             source = rotator.p;
