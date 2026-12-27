@@ -245,7 +245,8 @@ namespace winrt::SRUpscale::implementation
         ProbeVideos(); // the videos added are read; those kept get their frame sources back
         RefreshQueueRows();
         if (m_current == 0 && !m_queue.Items().empty()) NewPicture(); // files that join a queue leave the picture shown as it is
-        if (replacing) ShowItem(m_queue.Items().empty() ? 0 : m_queue.Items().front().id);
+        // The first of the files opened: a video whose job runs or waits to go on stays before them.
+        if (replacing) ShowItem(!added.empty() ? added.front() : m_queue.Items().empty() ? 0 : m_queue.Items().front().id);
         else if (m_current == 0 && !added.empty()) ShowItem(added.front()); // joined an empty queue
         UpdateQueueSummary();
         UpdateRunEstimate();
