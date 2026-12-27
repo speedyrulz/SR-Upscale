@@ -630,6 +630,7 @@ namespace winrt::SRUpscale::implementation
         m_current = id;
         if (previous != id)
         {
+            if (QueueItem const* p = m_queue.Find(previous); p && p->video.probed) m_videoSources.erase(previous); // its files are closed
             if (previous == m_previewItem) StopPreview();
             StopColoring([previous](ColorRun const& c) { return c.item == previous && c.waiters.empty(); }); // as a preview
             ReleaseWork(previous);
