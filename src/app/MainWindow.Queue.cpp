@@ -561,8 +561,8 @@ namespace winrt::SRUpscale::implementation
         for (auto const& item : m_queue.Items()) ids.push_back(item.id);
         std::vector<uint64_t> keep = PaidToRemove(ids); // come since the question
         std::erase_if(keep, [&](uint64_t id) { return std::find(agreed.begin(), agreed.end(), id) != agreed.end(); });
-        for (uint64_t id : ids)
-            if (std::find(keep.begin(), keep.end(), id) == keep.end() && RemoteLetsGo(id) && m_queue.Remove(id))
+        for (auto it = ids.rbegin(); it != ids.rend(); ++it) // from the end: the queue moves up all that come after one removed
+            if (uint64_t const id = *it; std::find(keep.begin(), keep.end(), id) == keep.end() && RemoteLetsGo(id) && m_queue.Remove(id))
             {
                 m_pipeline.Removed(id);
                 m_sizeById.erase(id);
