@@ -91,12 +91,9 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::OpenCommandLineFiles()
     {
         SetupVideo(); // the video jobs left unfinished come first, as paused items
-        int count = 0;
-        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &count);
         std::vector<std::wstring> paths;
-        for (int i = 1; argv && i < count; ++i)
-            if (GetFileAttributesW(argv[i]) != INVALID_FILE_ATTRIBUTES) paths.emplace_back(argv[i]);
-        if (argv) LocalFree(argv);
+        for (auto& p : srup_single::CommandLinePaths())
+            if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) paths.push_back(std::move(p));
         m_commandLineOpened = true;
         auto const early = std::exchange(m_forwardedEarly, {});
         if (paths.empty() && early.empty()) OpenPlayerTest(); // a test video for the player, when asked for (MainWindow.Player.cpp)

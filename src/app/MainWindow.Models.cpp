@@ -265,7 +265,7 @@ namespace winrt::SRUpscale::implementation
         }
         s.modelsFolder = stored;
         if (!s.vaeFolderManual) s.vaeFolder.clear();
-        Ctx().Save();
+        SaveSettingsOrSay();
         RescanModels(!m_running);
     }
 
@@ -282,7 +282,7 @@ namespace winrt::SRUpscale::implementation
             s.vaeFolder = Ctx().StoredPath(folder);
             s.vaeFolderManual = true; // chosen by hand: always wins, never searched
         }
-        Ctx().Save();
+        SaveSettingsOrSay();
         RescanModels(!m_running);
     }
 

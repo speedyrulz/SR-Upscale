@@ -43,10 +43,10 @@ namespace winrt::SRUpscale::implementation
     void App::OnLaunched([[maybe_unused]] LaunchActivatedEventArgs const& e)
     {
         // One window per copy (SingleInstance.h); the launcher hands files over before it starts this exe, this covers a
-        // direct start and two starts at the same moment. The first start holds the mutex for its lifetime (the handle is
-        // never closed); a later one waits up to 5 s for the first one's window, hands it the files and ends.
+        // direct start and two starts at the same moment. The first start owns the mutex for its lifetime (it is never
+        // released); a later one waits up to 5 s for the first one's window, hands it the files and ends.
         std::wstring const key = srup_single::InstanceKey(srup_app::Ctx().homeDir);
-        HANDLE const instance = CreateMutexW(nullptr, FALSE, srup_single::MutexName(key).c_str());
+        HANDLE const instance = CreateMutexW(nullptr, TRUE, srup_single::MutexName(key).c_str());
         bool const another = instance && GetLastError() == ERROR_ALREADY_EXISTS;
         if (another)
         {
@@ -60,7 +60,7 @@ namespace winrt::SRUpscale::implementation
                     return;
                 }
                 if (srup_single::FindForwardWindow(key)) break; // there, but not answering: this start opens its own
-                Sleep(100);
+                if (WaitForSingleObject(instance, 100) != WAIT_TIMEOUT) break; // the first one has ended: this start owns it now
             }
         }
         window = make<MainWindow>();

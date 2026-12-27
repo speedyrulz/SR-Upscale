@@ -243,6 +243,24 @@ namespace winrt::SRUpscale::implementation
             std::erase_if(w.parts, [&](auto const& p) { return p.first != wanted; });
         }
         if (m_versionTimer) m_versionTimer.Stop();
+        NoteLostResults();
+    }
+
+    // Results that wait for Save as, but whose tiles have just been given up: their rows no longer say that they are done, and
+    // Upscale makes them again.
+    void MainWindow::NoteLostResults()
+    {
+        for (QueueItem const& item : m_queue.Items())
+        {
+            if (item.state != ItemState::Finished || HeldPaid(item.id)) continue;
+            auto const whole = [&](Version const& v) { return v.job && v.key == item.resultKey && v.job->TilesDone() == v.job->Grid().tile_count; };
+            auto const it = m_work.find(item.id);
+            if (it != m_work.end() && (whole(it->second) || std::any_of(it->second.kept.begin(), it->second.kept.end(), whole))) continue;
+            QueueItem* const lost = m_queue.Find(item.id);
+            lost->state = ItemState::Waiting;
+            lost->tileDone = 0;
+            RefreshRow(item.id);
+        }
     }
 
     // Host memory the picture shown can still need: the tiles it lacks (with its job, while that is being made), and its result
@@ -268,6 +286,33 @@ namespace winrt::SRUpscale::implementation
     {
         HostMemory const memory = ReadHostMemory();
         return memory.total ? size_t(PreviewRoom(memory.free, HostReserve(memory), TileBytes(g, 1))) : SIZE_MAX;
+    }
+
+    // The pictures looked at before keep what was made for their preview, for the run to come. When memory gets short, by the measure
+    // of TrimVersions, those that wait for a run give it up: it is made again when they are shown or upscaled. The tiles of a
+    // cancelled run and results that are not saved stay.
+    void MainWindow::FreeUnseenWork()
+    {
+        HostMemory const memory = ReadHostMemory();
+        if (!memory.total) return;
+        uint64_t const wanted = HostMemoryToCome() + HostReserve(memory);
+        uint64_t free = memory.free;
+        for (auto it = m_work.begin(); it != m_work.end() && free < wanted;)
+        {
+            uint64_t const id = it->first;
+            ItemWork const& w = it->second;
+            QueueItem* const item = m_queue.Find(id);
+            if (!item || item->state != ItemState::Waiting || id == m_current || id == m_previewItem || id == m_playerItem || w.preparing || w.healing || w.second ||
+                InFlight(id) || ColoringOf(id) || PassOf(id) || HeldPaid(id))
+            {
+                ++it;
+                continue;
+            }
+            for (EngineJob const* const job : {w.job.get(), w.first.get()})
+                if (job) free += TileBytes(job->Grid(), job->TilesDone()) + (job->IsPlanned() ? 0 : InputBytes(job->Grid()));
+            item->tileDone = 0;
+            it = m_work.erase(it);
+        }
     }
 
     // The earlier versions the setting and the memory allow, the oldest going first. The memory: what the picture shown can still

@@ -911,6 +911,7 @@ namespace winrt::SRUpscale::implementation
             CrashLogSwitch().IsOn(false);
             m_loading = false;
             ctx.settings.crashLog = false;
+            ctx.crashLogRefused.clear(); // left off by hand, for good
             CrashLogNote().Text(StrF(L"CrashLogFailed", {CrashLogFolderText(ctx.homeDir), SystemErrorText(error)}));
             return;
         }

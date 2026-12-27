@@ -99,8 +99,9 @@ namespace winrt::SRUpscale::implementation
         deferral.Complete();
         auto self = weak.get();
         if (!self) co_return;
-        if (items) self->AddPaths(PathsOf(items));
-        else self->ShowMessage(StrF(L"MsgDropFailed", {failure}), InfoBarSeverity::Error);
+        if (!items) self->ShowMessage(StrF(L"MsgDropFailed", {failure}), InfoBarSeverity::Error);
+        else if (auto paths = PathsOf(items); !paths.empty()) self->AddPaths(std::move(paths));
+        else self->ShowMessage(Str(L"MsgNothingToOpen"), InfoBarSeverity::Warning);
     }
 
     fire_and_forget MainWindow::PasteFromClipboard()
@@ -118,7 +119,10 @@ namespace winrt::SRUpscale::implementation
                 co_return;
             }
             auto items = co_await content.GetStorageItemsAsync();
-            if (auto self = weak.get()) self->AddPaths(PathsOf(items));
+            auto self = weak.get();
+            if (!self) co_return;
+            if (auto paths = PathsOf(items); !paths.empty()) self->AddPaths(std::move(paths));
+            else self->ShowMessage(Str(L"MsgNothingToOpen"), InfoBarSeverity::Warning);
         }
         catch (hresult_error const& ex)
         {
@@ -241,7 +245,8 @@ namespace winrt::SRUpscale::implementation
         ProbeVideos(); // the videos added are read; those kept get their frame sources back
         RefreshQueueRows();
         if (m_current == 0 && !m_queue.Items().empty()) NewPicture(); // files that join a queue leave the picture shown as it is
-        if (replacing) ShowItem(m_queue.Items().empty() ? 0 : m_queue.Items().front().id);
+        // The first of the files opened: a video whose job runs or waits to go on stays before them.
+        if (replacing) ShowItem(!added.empty() ? added.front() : m_queue.Items().empty() ? 0 : m_queue.Items().front().id);
         else if (m_current == 0 && !added.empty()) ShowItem(added.front()); // joined an empty queue
         UpdateQueueSummary();
         UpdateRunEstimate();
@@ -556,8 +561,8 @@ namespace winrt::SRUpscale::implementation
         for (auto const& item : m_queue.Items()) ids.push_back(item.id);
         std::vector<uint64_t> keep = PaidToRemove(ids); // come since the question
         std::erase_if(keep, [&](uint64_t id) { return std::find(agreed.begin(), agreed.end(), id) != agreed.end(); });
-        for (uint64_t id : ids)
-            if (std::find(keep.begin(), keep.end(), id) == keep.end() && RemoteLetsGo(id) && m_queue.Remove(id))
+        for (auto it = ids.rbegin(); it != ids.rend(); ++it) // from the end: the queue moves up all that come after one removed
+            if (uint64_t const id = *it; std::find(keep.begin(), keep.end(), id) == keep.end() && RemoteLetsGo(id) && m_queue.Remove(id))
             {
                 m_pipeline.Removed(id);
                 m_sizeById.erase(id);
@@ -634,6 +639,7 @@ namespace winrt::SRUpscale::implementation
             if (previous == m_previewItem) StopPreview();
             StopColoring([previous](ColorRun const& c) { return c.item == previous && c.waiters.empty(); }); // as a preview
             ReleaseWork(previous);
+            FreeUnseenWork();
         }
         ResetHistory(id);
         QueueItem* item = m_queue.Find(id);

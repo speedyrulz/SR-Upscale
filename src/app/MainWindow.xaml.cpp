@@ -178,7 +178,8 @@ namespace winrt::SRUpscale::implementation
         w.y = wp.rcNormalPosition.top;
         w.width = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
         w.height = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
-        w.maximized = wp.showCmd == SW_SHOWMAXIMIZED || IsZoomed(m_hwnd);
+        w.maximized = wp.showCmd == SW_SHOWMAXIMIZED || IsZoomed(m_hwnd) ||
+                      (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED)); // closed from the taskbar
     }
 
     // ---- theme -------------------------------------------------------------------------------------------------
@@ -985,7 +986,7 @@ namespace winrt::SRUpscale::implementation
         }
         m_settingsOpen = false;
         if (!failure.empty()) ShowMessage(failure, InfoBarSeverity::Error);
-        Ctx().Save();
+        SaveSettingsOrSay();
         RefreshModelList();
         UpdateResizeUi(); // the summary of Auto (training buckets) names the settings of Settings > Advanced
         SyncValueControls(); // Fidelity is shown or hidden
@@ -1035,5 +1036,11 @@ namespace winrt::SRUpscale::implementation
         MessageBar().Content(nullptr);
         ToolTipService::SetToolTip(MessageBar(), nullptr); // ShowProblem gives one
         MessageBar().IsOpen(true);
+    }
+
+    // For a choice the user has just made; the settings saved in passing (at closing, say) are not worth a message.
+    void MainWindow::SaveSettingsOrSay()
+    {
+        if (!Ctx().Save()) ShowMessage(StrF(L"MsgSettingsNotSaved", {Ctx().settingsPath}), InfoBarSeverity::Warning);
     }
 }
