@@ -32,6 +32,14 @@ namespace winrt::SRUpscale::implementation
                 ShowWindow(m_hwnd, SW_HIDE);
                 for (int i = 0; i < 3000 && m_writers->load() > 0; ++i) Sleep(20);
             }
+            for (auto const& write : m_writesPending) // TakeWritten does not come any more
+                try
+                {
+                    if (write.second) write.second();
+                }
+                catch (...)
+                {
+                }
             m_videoEngine->store(nullptr);
             SetTaskbarIdentity(false);
             if (m_running) SetThreadExecutionState(ES_CONTINUOUS);

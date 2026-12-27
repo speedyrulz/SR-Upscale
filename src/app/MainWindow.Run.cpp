@@ -2047,10 +2047,10 @@ namespace winrt::SRUpscale::implementation
         if (saveAs) TakeColorChoice(id); // of a rented GPU's result
         struct Pending
         {
-            std::set<uint64_t>& writes;
+            std::map<uint64_t, std::function<void()>>& writes;
             uint64_t const id;
             bool handedOver = false; // OnResultWritten comes, and takes it out
-            Pending(std::set<uint64_t>& all, uint64_t number) : writes(all), id(number) { all.insert(number); }
+            Pending(std::map<uint64_t, std::function<void()>>& all, uint64_t number) : writes(all), id(number) { all.try_emplace(number); }
             ~Pending()
             {
                 if (!handedOver) writes.erase(id);
@@ -2063,8 +2063,16 @@ namespace winrt::SRUpscale::implementation
             SidecarCopy copied;
             bool skinFailed = false; // the result is written without it
             bool noThread = false;   // it has not begun
+            std::atomic<bool> done = false; // the rest is there to be read
         };
         auto const written = std::make_shared<Written>();
+        if (!saveAs && id != m_remoteWriting) // its line of the report, which a resumed run does not add
+            m_writesPending[pending.id] = [this, written, id, path] {
+                QueueItem* const row = m_queue.Find(id);
+                if (!row || !written->done || !written->e.Ok()) return;
+                row->outputPath = path;
+                AppendReport(id, "saved", {});
+            };
         Microsoft::UI::Dispatching::DispatcherQueueHandler const over = [weak = get_weak(), written, id, pendingId = pending.id, path, key = w.key, saveAs] {
             auto self = weak.get();
             if (!self) return;
@@ -2250,6 +2258,7 @@ namespace winrt::SRUpscale::implementation
                 e = CaughtError();
             }
             if (record) api.srup_record_destroy(record);
+            written->done = true;
             --*writers;
             TellWindow(dispatcher, over);
         }(DispatcherQueue(), over, written, path, w.job, w.source, post, options, name, sourceSize, format, jpegQuality,

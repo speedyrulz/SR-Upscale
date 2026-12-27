@@ -1129,7 +1129,7 @@ namespace winrt::SRUpscale::implementation
         int32_t m_tilesSinceMark = 0; // tiles seen since m_lastTileAt (the time per tile is measured over one tile per card)
         std::set<std::wstring> m_reserved; // output names given in this run
         std::unique_ptr<srup_app::FolderFiles> m_treeSources; // copy of the folder tree: the source folders, read once per run
-        std::set<uint64_t> m_writesPending;
+        std::map<uint64_t, std::function<void()>> m_writesPending; // by m_writeCounter: called when the window closes before TakeWritten; may be empty
         std::shared_ptr<std::atomic<int>> const m_writers = std::make_shared<std::atomic<int>>(0); // threads writing a result: waited for when the window closes
         uint64_t m_writeCounter = 0;
         winrt::com_ptr<ITaskbarList3> m_taskbar;
