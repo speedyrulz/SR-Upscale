@@ -242,6 +242,7 @@ public:
 
     bool complete() const { return inserted_ || ins_.empty(); }
     uint64_t physical_size() const { return size_ + (size_ >= kHead ? ins_.size() : 0); }
+    DWORD error() const { return error_; }  // why a write failed; 0: none did
 
 private:
     static constexpr uint64_t kHead = 33;  // PNG signature (8) + IHDR chunk (4 + 4 + 13 + 4)
@@ -252,7 +253,10 @@ private:
         ov.Offset = static_cast<DWORD>(off);
         ov.OffsetHigh = static_cast<DWORD>(off >> 32);
         DWORD w = 0;
-        return WriteFile(h_, p, n, &w, &ov) && w == n;
+        const bool ok = WriteFile(h_, p, n, &w, &ov) != 0;
+        if (ok && w == n) return true;
+        error_ = ok ? ERROR_DISK_FULL : GetLastError();
+        return false;
     }
 
     std::atomic<ULONG> refs_{1};
@@ -260,6 +264,7 @@ private:
     std::vector<uint8_t> ins_;
     uint64_t pos_ = 0, size_ = 0;
     bool inserted_ = false;
+    DWORD error_ = 0;
 };
 
 void hr_ok(HRESULT hr, const char* what) {
@@ -280,9 +285,10 @@ void write_png_file(const srup_png_write_options& o, const srup_record* rec) {
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD e = GetLastError();
         throw ApiError(e == ERROR_PATH_NOT_FOUND ? SRUP_E_NOT_FOUND : SRUP_E_IO,
-                       "cannot create a file in the folder of " + utf8_from_wide(target.wstring()));
+                       "cannot create a file in the folder of " + utf8_from_wide(target.wstring()) + why_failed(e));
     }
     bool ok = false;
+    ComPtr<InsertingFileStream> stream;
     try {
         WicScope com;
         IWICImagingFactory* f = wic_factory();
@@ -293,7 +299,6 @@ void write_png_file(const srup_png_write_options& o, const srup_record* rec) {
             const std::vector<uint8_t> r = record_chunks(*rec);
             ins.insert(ins.end(), r.begin(), r.end());
         }
-        ComPtr<InsertingFileStream> stream;
         stream.Attach(new InsertingFileStream(h, std::move(ins)));
         ComPtr<IWICBitmapEncoder> enc;
         hr_ok(f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc), "encoder");
@@ -340,12 +345,16 @@ void write_png_file(const srup_png_write_options& o, const srup_record* rec) {
         if (!stream->complete()) throw ApiError(SRUP_E_INTERNAL, "PNG: no IHDR was written");
         LARGE_INTEGER end;
         end.QuadPart = static_cast<LONGLONG>(stream->physical_size());
-        if (!SetFilePointerEx(h, end, nullptr, FILE_BEGIN) || !SetEndOfFile(h) || !FlushFileBuffers(h))
-            throw ApiError(SRUP_E_IO, "cannot finish " + utf8_from_wide(tmp));
+        if (!SetFilePointerEx(h, end, nullptr, FILE_BEGIN) || !SetEndOfFile(h) || !FlushFileBuffers(h)) {
+            const DWORD e = GetLastError();
+            throw ApiError(SRUP_E_IO, "cannot write " + utf8_from_wide(target.wstring()) + why_failed(e));
+        }
         ok = true;
     } catch (...) {
         CloseHandle(h);
         DeleteFileW(tmp.c_str());
+        if (stream && stream->error())  // the encoder only says that a write failed
+            throw ApiError(SRUP_E_IO, "cannot write " + utf8_from_wide(target.wstring()) + why_failed(stream->error()));
         throw;
     }
     CloseHandle(h);
@@ -355,7 +364,7 @@ void write_png_file(const srup_png_write_options& o, const srup_record* rec) {
         DeleteFileW(tmp.c_str());
         if (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS)
             throw ApiError(SRUP_E_EXISTS, utf8_from_wide(target.filename().wstring()) + " exists");
-        throw ApiError(SRUP_E_IO, "cannot rename the written file to " + utf8_from_wide(target.wstring()));
+        throw ApiError(SRUP_E_IO, "cannot rename the written file to " + utf8_from_wide(target.wstring()) + why_failed(e));
     }
 }
 

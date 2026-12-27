@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <new>
+#include <system_error>
 #include <thread>
 
 namespace srup_app
@@ -304,7 +305,14 @@ namespace srup_app
             {
                 uint32_t const y0 = t * per, y1 = std::min(next.h, y0 + per);
                 if (y0 >= y1) break;
-                workers.emplace_back([&src, &next, y0, y1] { Downsample(src, next, y0, y1); });
+                try
+                {
+                    workers.emplace_back([&src, &next, y0, y1] { Downsample(src, next, y0, y1); });
+                }
+                catch (std::system_error const&) // no more threads to be had: done here, then
+                {
+                    Downsample(src, next, y0, y1);
+                }
             }
             for (auto& w : workers) w.join();
             pyramid.levels.push_back(std::move(next));

@@ -5,6 +5,11 @@
 #include <cstring>
 #include <stdexcept>
 
+#if defined(__x86_64__)
+#include <cpuid.h>
+#include <immintrin.h>
+#endif
+
 namespace srup {
 
 namespace {
@@ -55,6 +60,50 @@ void compress(State& s, const uint8_t* p) {
     for (int i = 0; i < 8; ++i) s.h[i] += v[i];
 }
 
+#if defined(__x86_64__)
+// The processor's SHA extensions (AMD since Zen, Intel since Ice Lake): about 4 times as fast.
+bool have_sha_ni() {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    return __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b >> 29 & 1) && __builtin_cpu_supports("sse4.1");
+}
+
+__attribute__((target("sha,sse4.1"))) void compress_ni(State& s, const uint8_t* p, size_t blocks) {
+    const __m128i swap = _mm_set_epi64x(0x0c0d0e0f08090a0bll, 0x0405060700010203ll);
+    __m128i t = _mm_shuffle_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(s.h)), 0xB1);          // CDAB
+    __m128i cdgh = _mm_shuffle_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(s.h + 4)), 0x1B);  // EFGH
+    __m128i abef = _mm_alignr_epi8(t, cdgh, 8);
+    cdgh = _mm_blend_epi16(cdgh, t, 0xF0);
+    for (; blocks; --blocks, p += 64) {
+        const __m128i abef0 = abef, cdgh0 = cdgh;
+        __m128i w[4];
+        for (int i = 0; i < 4; ++i) w[i] = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 16 * i)), swap);
+        for (int i = 0; i < 16; ++i) {  // four rounds each
+            if (i >= 4) {
+                __m128i x = _mm_add_epi32(_mm_sha256msg1_epu32(w[i & 3], w[(i + 1) & 3]), _mm_alignr_epi8(w[(i + 3) & 3], w[(i + 2) & 3], 4));
+                w[i & 3] = _mm_sha256msg2_epu32(x, w[(i + 3) & 3]);
+            }
+            const __m128i k = _mm_add_epi32(w[i & 3], _mm_loadu_si128(reinterpret_cast<const __m128i*>(kK + 4 * i)));
+            cdgh = _mm_sha256rnds2_epu32(cdgh, abef, k);
+            abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(k, 0x0E));
+        }
+        abef = _mm_add_epi32(abef, abef0);
+        cdgh = _mm_add_epi32(cdgh, cdgh0);
+    }
+    t = _mm_shuffle_epi32(abef, 0x1B);                                                                    // FEBA
+    cdgh = _mm_shuffle_epi32(cdgh, 0xB1);                                                                 // DCHG
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(s.h), _mm_blend_epi16(t, cdgh, 0xF0));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(s.h + 4), _mm_alignr_epi8(cdgh, t, 8));
+}
+#endif
+
+void compress_blocks(State& s, const uint8_t* p, size_t blocks) {
+#if defined(__x86_64__)
+    static const bool ni = have_sha_ni();
+    if (ni) return compress_ni(s, p, blocks);
+#endif
+    for (; blocks; --blocks, p += 64) compress(s, p);
+}
+
 }  // namespace
 
 // alg_ holds the state; hash_ is not used.
@@ -68,11 +117,17 @@ void Sha256::update(const void* data, size_t bytes) {
     const auto* p = static_cast<const uint8_t*>(data);
     s.total += bytes;
     while (bytes > 0) {
+        if (s.used == 0 && bytes >= sizeof s.block) {  // whole blocks, without a copy
+            const size_t blocks = bytes / sizeof s.block;
+            compress_blocks(s, p, blocks);
+            p += blocks * sizeof s.block, bytes -= blocks * sizeof s.block;
+            continue;
+        }
         const size_t n = std::min(bytes, sizeof s.block - s.used);
         std::memcpy(s.block + s.used, p, n);
         s.used += n, p += n, bytes -= n;
         if (s.used == sizeof s.block) {
-            compress(s, s.block);
+            compress_blocks(s, s.block, 1);
             s.used = 0;
         }
     }

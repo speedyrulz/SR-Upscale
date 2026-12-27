@@ -29,6 +29,9 @@ constexpr size_t kJpegMaxXmpBytes = 0xFFFF - 2 - 29;
 // A unique name beside `target` (same folder), for writing before the rename.
 std::wstring temp_name_beside(const std::filesystem::path& target);
 
+// What Windows says to a failed file operation (GetLastError), to end a message with: ": the disk is full", ": Access is denied".
+std::string why_failed(unsigned long win32_error);
+
 // SRUP_E_EXISTS (ApiError) when the target exists and overwrite is off; checked before any encoding.
 void check_target_free(const std::filesystem::path& target, bool overwrite);
 

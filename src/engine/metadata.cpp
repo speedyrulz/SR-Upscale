@@ -56,7 +56,7 @@ struct Region {
 
 class Exif {
 public:
-    explicit Exif(std::vector<uint8_t>& b) : b_(b) {}
+    Exif(std::vector<uint8_t>& b, bool converted) : b_(b), converted_(converted) {}
 
     // Orientation 1, pixel dimensions of the result, thumbnail IFD unlinked and its data removed. False: the
     // block cannot be read and is to be dropped.
@@ -75,6 +75,7 @@ public:
         for (const Entry& e : entries_of(ifd0)) {
             if (e.tag == 0x0112 && e.type == 3 && e.count == 1) w16(e.at + 8, 1);
             if (e.tag == 0x0112 && e.type == 4 && e.count == 1) w32(e.at + 8, 1);
+            if (e.tag == 0x0100 || e.tag == 0x0101) set_size(e, e.tag == 0x0100 ? width : height);  // some phones write them
             if ((e.tag == 0x8769 || e.tag == 0x8825) && e.count == 1) sub_ifd(u32(e.at + 8), width, height, 0);
         }
         const size_t ifd1 = u32(next_at);
@@ -107,6 +108,7 @@ private:
         size_t at;  // offset of the 12-byte entry
     };
     std::vector<uint8_t>& b_;
+    bool converted_;
     bool le_ = true;
     bool sub_ok_ = true;
     int sub_ifds_ = 0;
@@ -161,6 +163,12 @@ private:
         if (next_at) *next_at = ifd + 2 + 12 * n;
         return true;
     }
+    void set_size(const Entry& e, int size) {
+        const uint32_t v = static_cast<uint32_t>(size);
+        if (e.count != 1) return;
+        if (e.type == 4) w32(e.at + 8, v);
+        if (e.type == 3 && v <= 0xFFFF) w16(e.at + 8, static_cast<uint16_t>(v));
+    }
     void sub_ifd(size_t ifd, int width, int height, int depth) {
         // a file has three (EXIF, GPS, interoperability); a crafted one can have thousands of entries that lead back here
         if (depth > 2 || ++sub_ifds_ > 8 || !walk(ifd, keep_, nullptr)) {
@@ -169,11 +177,8 @@ private:
         }
         for (const Entry& e : entries_of(ifd)) {
             if (e.count != 1) continue;
-            if (e.tag == 0xA002 || e.tag == 0xA003) {  // PixelXDimension, PixelYDimension
-                const uint32_t v = static_cast<uint32_t>(e.tag == 0xA002 ? width : height);
-                if (e.type == 4) w32(e.at + 8, v);
-                if (e.type == 3 && v <= 0xFFFF) w16(e.at + 8, static_cast<uint16_t>(v));
-            }
+            if (e.tag == 0xA002 || e.tag == 0xA003) set_size(e, e.tag == 0xA002 ? width : height);  // PixelXDimension, PixelYDimension
+            if (converted_ && e.tag == 0xA001 && e.type == 3) w16(e.at + 8, 1);  // ColorSpace: sRGB
             if (e.tag == 0xA005) sub_ifd(u32(e.at + 8), width, height, depth + 1);  // interoperability IFD
         }
     }
@@ -377,7 +382,7 @@ ResultMetadata result_metadata(const SourceMetadata& src, int width, int height)
     ResultMetadata r;
     if (!src.exif.empty()) {
         r.exif = src.exif;
-        if (!Exif(r.exif).clean(width, height)) r.exif.clear();
+        if (!Exif(r.exif, src.converted).clean(width, height)) r.exif.clear();
     }
     if (!src.xmp.empty()) {
         r.xmp = xmp_without_record(src.xmp);  // a record from an earlier upscale does not describe this result
@@ -388,6 +393,7 @@ ResultMetadata result_metadata(const SourceMetadata& src, int width, int height)
         xmp_set(r.xmp, "exif:PixelYDimension", std::to_string(height));
         xmp_set(r.xmp, "tiff:ImageWidth", std::to_string(width));
         xmp_set(r.xmp, "tiff:ImageLength", std::to_string(height));
+        if (src.converted) xmp_set(r.xmp, "exif:ColorSpace", "1");
     }
     return r;
 }
