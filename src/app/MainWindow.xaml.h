@@ -467,6 +467,8 @@ namespace winrt::SRUpscale::implementation
         void PreviewFirst(uint64_t id);
         void RunPreview(uint64_t id, std::shared_ptr<srup_app::EngineJob> job, std::vector<int32_t> wanted);
         bool RoomForSecond(uint64_t id);
+        bool FitsFileType(uint64_t id);
+        void RefuseItem(uint64_t id, winrt::hstring const& why);
         std::vector<int32_t> TilesNearView(uint64_t id, srup_app::EngineJob const& job, int32_t of) const; // `of`: output pixels to one of the job's
         srup_attention JobAttention() const;
         srup_job_settings JobSettingsNow() const;
