@@ -149,6 +149,8 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::RescanModels(bool loadAfter, bool quiet)
     {
         if (!m_engine) return;
+        loadAfter = m_scanLoads = loadAfter || (m_scanPending && m_scanLoads);
+        uint64_t const scan = ++m_scan;
         m_scanPending = true;
         if (!quiet && m_modelState != ModelState::Loading && m_modelState != ModelState::Loaded && m_modelState != ModelState::Ejected)
             m_modelState = ModelState::Scanning;
@@ -159,14 +161,14 @@ namespace winrt::SRUpscale::implementation
         std::wstring const folder = Ctx().ModelsFolder();
         std::wstring createError = Ctx().IsDefaultModelsFolder(folder) ? Ctx().EnsureDefaultModelsFolder() : std::wstring();
         [](weak_ref<MainWindow> weak, std::shared_ptr<IdentifyCache> cache, std::wstring folder, std::wstring vaeFolder, bool manual,
-           std::wstring createError, bool loadAfter, Microsoft::UI::Dispatching::DispatcherQueue dispatcher) -> fire_and_forget {
+           std::wstring createError, bool loadAfter, uint64_t scan, Microsoft::UI::Dispatching::DispatcherQueue dispatcher) -> fire_and_forget {
             co_await resume_background();
             auto catalog = std::make_shared<ModelCatalog>(ScanModels(Ctx().engine, *cache, folder, vaeFolder, manual));
             if (catalog->folderMissing) catalog->createError = std::move(createError);
-            dispatcher.TryEnqueue([weak, catalog, loadAfter] {
-                if (auto self = weak.get()) self->OnModelsScanned(std::move(*catalog), loadAfter);
+            dispatcher.TryEnqueue([weak, catalog, loadAfter, scan] {
+                if (auto self = weak.get(); self && scan == self->m_scan) self->OnModelsScanned(std::move(*catalog), loadAfter);
             });
-        }(get_weak(), m_identify, folder, Ctx().ResolvedPath(s.vaeFolder), s.vaeFolderManual, std::move(createError), loadAfter,
+        }(get_weak(), m_identify, folder, Ctx().ResolvedPath(s.vaeFolder), s.vaeFolderManual, std::move(createError), loadAfter, scan,
           DispatcherQueue());
     }
 

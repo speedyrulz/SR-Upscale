@@ -1026,6 +1026,8 @@ namespace winrt::SRUpscale::implementation
         std::shared_ptr<srup_app::IdentifyCache> m_identify = std::make_shared<srup_app::IdentifyCache>();
         srup_app::ModelCatalog m_catalog;
         bool m_scanPending = false;
+        uint64_t m_scan = 0;      // the newest one: the result of one before it is dropped
+        bool m_scanLoads = false; // it loads the model afterwards
         bool m_loadAfterScan = false; // "Upscale on" went back to this PC during the scan: the model loads after it
         std::unique_ptr<srup_app::Downloader> m_downloader; // made at the first download
         srup_app::PageView m_page;                          // the project's page of signals and styles
