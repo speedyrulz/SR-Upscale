@@ -237,7 +237,9 @@ namespace srup_app
                 double const seconds = m_options.readableUntilSeconds(growing);
                 if (!std::isfinite(seconds)) return INT64_MAX;
                 if (seconds < 0) return kNoPts;
-                return m_info.timeBase.FromSeconds(seconds + 1e-6);
+                // The time was rounded down to the source's unit; the same frame's here may be rounded up (an MKV counts in
+                // milliseconds). A little is added, far less than a frame, so that the last frame made counts.
+                return m_info.timeBase.FromSeconds(seconds + 0.002 + std::min(0.001, m_info.timeBase.Seconds(1)));
             }
 
             bool Growing() const override

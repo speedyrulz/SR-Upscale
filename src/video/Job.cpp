@@ -385,6 +385,7 @@ namespace srup_video
         }
 
         Status JobImpl::StartFresh()
+        try
         {
             writer_.reset();
             std::unique_ptr<Writer> w;
@@ -400,6 +401,10 @@ namespace srup_video
             s = reader_->Seek(INT64_MIN / 2, SeekMode::AtOrAfter, pending_);
             if (!s) return s;
             return Status::Success();
+        }
+        catch (std::bad_alloc const&) // the first frame's buffer
+        {
+            return Status::Error(Code::Internal, "Out of memory.");
         }
 
         Status JobImpl::Create(JobSpec const& spec)
@@ -879,6 +884,7 @@ namespace srup_video
     }
 
     Status Job::Resume(std::wstring const& jobFile, FrameProcessor& processor, std::unique_ptr<Job>& out)
+    try
     {
         out.reset();
         Status s = LoadFFmpeg();
@@ -888,6 +894,10 @@ namespace srup_video
         if (!s) return s;
         out = std::move(j);
         return Status::Success();
+    }
+    catch (std::bad_alloc const&) // the buffer of the frame to go on from: the job can be continued later
+    {
+        return Status::Error(Code::Internal, "Out of memory.");
     }
 
     std::wstring JobFileFor(std::wstring const& output) { return output + L".srjob"; }

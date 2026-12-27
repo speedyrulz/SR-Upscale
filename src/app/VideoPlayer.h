@@ -61,7 +61,7 @@ namespace srup_app
         bool Busy() const;
 
         double DurationSeconds() const;
-        double PositionSeconds() const; // the shown frame's start, from the first frame
+        double PositionSeconds() const; // the shown frame's start, from the first frame (before one is shown: as asked for)
         // The end of the processed range in seconds from the first frame (the end of its last frame): 0 = nothing.
         double ProcessedSeconds() const;
         bool Growing() const { return m_after && m_after->Growing(); }
@@ -80,6 +80,7 @@ namespace srup_app
 
         void WorkerMain();
         void Execute(Cmd const& cmd);
+        bool Superseded() const; // the player closes, or a seek waits: the command in hand no longer matters
         // Reads the after frame of `before` (after source, worker thread).
         VideoFrame PairAfter(VideoFrame const& before);
         bool Matches(VideoFrame const& before, VideoFrame const& after) const;
@@ -88,6 +89,7 @@ namespace srup_app
 
         std::shared_ptr<FrameSource> m_before, m_after;
         FrameSourceInfo m_info, m_afterInfo;
+        size_t m_aheadMost = 0; // pairs read ahead while playing
 
         // Worker thread only.
         int64_t m_readerLast = kNoPts; // the last before frame the reader handed out
@@ -105,9 +107,11 @@ namespace srup_app
         bool m_fill = false;         // the worker reads ahead for playback
         std::deque<Pair> m_ahead;    // read ahead, in order
         bool m_playEnd = false;      // the next frame is beyond the processed range or the video's end
+        int64_t m_lastPts = kNoPts;  // the video's last frame, once playback has come to it
 
         // UI thread only.
         Pair m_current;
+        double m_asked = 0;          // the last Seek's
         uint64_t m_serial = 0;
         bool m_playing = false;
         double m_clockStart = 0;     // seconds of the frame shown when play started
