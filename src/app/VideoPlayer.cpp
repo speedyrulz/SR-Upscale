@@ -345,7 +345,8 @@ namespace srup_app
                 }
                 catch (std::exception const&) // no memory for a frame: the one shown stays
                 {
-                    m_readerLast = kNoPts; // the reader may have moved
+                    m_readerLast = kNoPts; // the readers may have moved
+                    m_afterLast = {};
                 }
                 lock.lock();
                 m_working = false;
@@ -388,6 +389,7 @@ namespace srup_app
             catch (std::exception const&) // no memory for a frame: playback stops here
             {
                 m_readerLast = kNoPts;
+                m_afterLast = {};
                 end = true;
             }
             lock.lock();

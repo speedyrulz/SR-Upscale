@@ -285,6 +285,24 @@ TEST(player_survives_a_frame_without_memory)
     CHECK(PlayOn(p) == 99); // there is again: it goes on from there
 }
 
+// The output's reader has gone to another place when the memory for its frame is missing.
+TEST(player_finds_the_result_again_after_a_frame_without_memory)
+{
+    auto after = Steady(2000);
+    VideoPlayer p(Steady(2000), after);
+    p.Seek(10);
+    Settle(p);
+    after->noMemory = true;
+    p.Seek(60);
+    Settle(p);
+    CHECK(p.Current().before.pts == 250);
+    after->noMemory = false;
+    p.Seek(10.1);
+    Settle(p);
+    CHECK(p.Current().before.pts == 252);
+    CHECK(p.Current().after.pts == 252);
+}
+
 // The window opens the player again at the position of the one before, twice in a row when a job is cancelled.
 TEST(player_position_is_the_one_asked_for_until_a_frame_is_there)
 {
