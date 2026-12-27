@@ -1455,6 +1455,19 @@ TEST(session_limits)
         std::lock_guard lock(t.worker.m); // refused once or a few times, not at every turn
         CHECK(std::count(t.worker.types.begin(), t.worker.types.end(), "picture") < 9 + 6);
     }
+    // a refusal that arrives when what filled the machine is gone again does not end the run
+    {
+        Test t(200);
+        bool refused = false;
+        t.worker.onFrame = [&](std::string const& type, Json const& h) {
+            if (type != "picture" || std::exchange(refused, true)) return false;
+            t.worker.Error("limit", Text(h, "id"));
+            return true;
+        };
+        Owner& o = t.Start();
+        o.add(kFew[0]);
+        CHECK(o.run() && o.all_done());
+    }
     // and none at all
     {
         Test t(200);
