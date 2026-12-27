@@ -172,6 +172,41 @@ TEST(player_play_at_the_end_says_there_is_nothing_to_play)
     CHECK(!q.Play(0));
 }
 
+// Slides held for long, then short ones: how long a frame is on average says nothing of what follows the one shown.
+TEST(player_plays_the_last_frames_of_a_variable_rate)
+{
+    auto slides = [] {
+        auto s = std::make_shared<ListSource>();
+        s->pts = {0, 30000, 60000, 61000, 62000, 63000, 64000};
+        s->info.timeBase = {1, 1000};
+        s->info.frameRate = 7 / 65.0;
+        s->info.variableFrameRate = true;
+        s->info.durationPts = 65000;
+        s->info.frameCount = 7;
+        return s;
+    };
+    auto after = slides();
+    VideoPlayer p(slides(), after);
+    p.Seek(62);
+    Settle(p);
+    CHECK(p.Play(0));
+    CHECK(Within10s([&] {
+        p.Tick(1e9);
+        return !p.Playing();
+    }));
+    CHECK(p.Current().before.pts == 64000);
+    CHECK(!p.Play(0));
+
+    // The output of a job that was stopped: its last frame's time as the app gives it, up to 3 ms more.
+    after->readable = 62003;
+    p.Seek(61);
+    Settle(p);
+    CHECK(p.Play(0));
+    p.Seek(62);
+    Settle(p);
+    CHECK(!p.Play(0));
+}
+
 // Still for long, then 60 frames a second: far less than a quarter of the average frame lies between two frames.
 TEST(player_pairs_the_frames_of_a_variable_rate)
 {
