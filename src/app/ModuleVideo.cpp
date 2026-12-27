@@ -125,6 +125,15 @@ namespace srup_app
             }
         }
 
+        // Where a job's output starts on the source's time line: the writer rounds the file's start to the video's time unit
+        // (Writer.cpp, originVideo_), which can be a whole frame.
+        int64_t OriginOf(sv::SourceInfo const& s)
+        {
+            if (!s.timeBase.Valid()) return s.startMicroseconds;
+            double const unit = 1e6 * s.timeBase.num / s.timeBase.den;
+            return std::llround(double(std::llround(double(s.startMicroseconds) / unit)) * unit);
+        }
+
         VideoFacts FactsOf(sv::SourceInfo const& s)
         {
             VideoFacts f;
@@ -139,7 +148,7 @@ namespace srup_app
             f.variableFrameRate = s.variableFrameRate;
             f.durationSeconds = s.durationSeconds;
             f.frameCount = s.frameCountEstimate;
-            f.startMicroseconds = s.startMicroseconds;
+            f.startMicroseconds = OriginOf(s);
             for (sv::StreamSummary const& st : s.streams)
             {
                 if (st.kind == sv::StreamKind::Audio)
@@ -893,7 +902,7 @@ namespace srup_app
                 // Read as far as the last whole piece; the job can continue, so the part made can still grow.
                 double const until = d.lastPts == sv::kNoTimestamp ? -1.0 : sv::ToSeconds(d.lastPts, d.source.timeBase);
                 ModuleSourceOptions o;
-                o.originMicroseconds = d.source.startMicroseconds;
+                o.originMicroseconds = OriginOf(d.source);
                 o.readableUntilSeconds = [until](bool& growing) {
                     growing = true;
                     return until;
