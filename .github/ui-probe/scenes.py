@@ -41,10 +41,13 @@ def settings():
 @scene
 def downloads():
     a = App('download', DARK + 'models_folder = Q:\\gone\n', env={'SRUP_REMOTE_BACKEND': ''})
-    a.click('SettingsButton', 1.5); a.click('DownloadButton', 4); a.shot('failed'); a.dump('DownloadRows'); a.close()
-    a = App('downloads', DARK, env={'SRUP_REMOTE_BACKEND': ''})
-    a.click('SettingsButton', 1.5); a.click('PageButton', 6); a.click('PageAll'); a.shot('adapters'); log('note:', a.text('PageChoice')); a.click('PageDownload', 2); a.key('{Esc}'); a.shot('many')
-    log('dialog:', bool(a.find('RescanButton', 1)), 'scan again visible:', a.find('RescanButton', 1) and a.find('RescanButton').IsOffscreen, [a.w.Control(AutomationId='RescanButton', searchDepth=40).BoundingRectangle]); a.close()
+    a.click('SettingsButton', 1.5)
+    for i in range(3):
+        a.find('DownloadCombo').SetFocus(); a.key('{Home}'); [a.key('{Down}', .1) for _ in range(i)]; a.click('DownloadButton', 2)
+    a.shot('failed'); log('scan again:', a.find('RescanButton', 1) and a.find('RescanButton').BoundingRectangle, 'close:', a.w.Control(Name='Close', searchDepth=40, foundIndex=1).BoundingRectangle)
+    for c, d in ua.WalkControl(a.w, True, 30):
+        if 'cannot be saved' in c.Name or 'stopped at' in c.Name or c.Name.startswith(('Try again', 'Cancel')): log('  ', c.ControlTypeName, c.Name)
+    a.close()
 
 
 @scene
@@ -88,14 +91,24 @@ def unsaved():
 @scene
 def viewer():
     a = App('viewer', DARK + 'save_automatically = false\n', IN(0), env={'STANDIN_MS': '300'}, wait=7)
-    a.click('UpscaleButton', 5); a.shot('two-sides'); a.click('ViewerPanel'); a.key('{Tab}')
-    for i in range(30):
-        f = a.focus()
-        if 'ompare' in f or 'ivider' in f: break
-        a.key('{Tab}', .2)
-    log('focus:', a.focus()); a.shot('divider-focus'); a.key('{Shift}{F10}', 1); log('one side:', a.find('BeforeButton', 1) is None, '| focus', a.focus()); a.shot('one-side')
-    a.key('{Shift}{F10}', 1); log('both sides again:', a.find('BeforeButton', 1) is not None, '| focus', a.focus()); a.shot('both-again')
-    a.click('UpscaleButton', 3); a.close()
+    a.click('UpscaleButton', 5)
+    d = a.w.Control(Name='Before and after divider', searchDepth=40); a.click('ViewerPanel'); d.SetFocus(); time.sleep(.4)
+    log('focus:', a.focus()); a.key('{Left}'); a.shot('divider-focus'); a.key('{Shift}{F10}', 1); log('one side:', a.find('BeforeButton', 1) is None, '| focus', a.focus()); a.shot('one-side')
+    a.key('{Shift}{F10}', 1); log('both sides again:', a.find('BeforeButton', 1) is not None, '| focus', a.focus()); a.shot('both-again'); a.close()
+
+
+def hover(a, aid, tag):
+    r = a.find(aid).BoundingRectangle; u32.SetCursorPos(r.left - 12, r.top - 12); time.sleep(.3)
+    for d in range(5): u32.mouse_event(1, 3, 2, 0, 0) if d else u32.SetCursorPos(r.xcenter() - 10, r.ycenter() - 5); time.sleep(.2)
+    time.sleep(1.2); a.shot(tag)
+
+
+@scene
+def tooltips():
+    a = App('tip', DARK, IN(0, 1), env=SLOW, wait=7)
+    hover(a, 'UpscaleButton', 'idle'); a.click('UpscaleButton', 2); hover(a, 'UpscaleButton', 'running'); a.close()
+    a = App('tip-video', DARK, IN(3), wait=7)
+    a.click('UpscaleButton', 2); hover(a, 'UpscaleButton', 'running'); a.close()
 
 
 @scene
@@ -142,6 +155,9 @@ def rented():
     a = App('double', R, IN(0, 1, 2), env={'SRUP_REMOTE_FAKE': 'slow'}, wait=8)
     a.click('UpscaleButton', 6); a.click_name('Start the test', 9); log('before:', a.tip(), a.text('RunStatusText'))
     a.find('UpscaleButton').DoubleClick(simulateMove=False); time.sleep(1.5); log('after a double click:', a.tip(), '|', a.text('RunStatusText')); a.shot('double'); time.sleep(10); log('later:', a.tip(), a.text('RunStatusText')); a.close()
+    d = os.path.join(os.environ['LOCALAPPDATA'], 'SRUpscale', 'runs-test')
+    for f in sorted(os.listdir(d), key=lambda f: os.path.getmtime(os.path.join(d, f)))[-3:]:
+        if os.path.isfile(os.path.join(d, f)): log(f, [l.strip()[-120:] for l in open(os.path.join(d, f), encoding='utf-8', errors='replace') if 'top was asked' in l] or 'no Stop at once in the log')
     for name, ini, fake in (('nocredit', '', 'nocredit'), ('overcost', 'remote_max_per_run = 0.1\nscale = 4\ntile_overlap = 0.9\ntiling = grid1024\n', ''), ('leftover', '', 'leftover,nodestroy')):
         a = App(name, R + ini, IN(0, 1, 2), env={'SRUP_REMOTE_FAKE': fake}, wait=9)
         a.shot('start'); a.click('UpscaleButton', 6); a.shot('ask'); log(name, [c.Name for c, d in ua.WalkControl(a.w, True, 14) if c.ControlTypeName in ('TextControl', 'ButtonControl', 'HyperlinkControl') and ('GPU' in c.Name or 'ettings' in c.Name or 'redit' in c.Name or 'illing' in c.Name)])
@@ -153,7 +169,7 @@ def rented():
 def unsaved_more():
     U = DARK + 'save_automatically = false\nstills_open = true\n'; E = {'STANDIN_MS': '300'}
     a = App('stale', U, IN(0, 1), env=E, wait=7)
-    a.click('UpscaleButton', 7); log('rows:', a.rows()); a.click('Scale4Button', 2); log('asked when another scale let the results go (nothing to save):', a.quit()); a.close()
+    a.click('UpscaleButton', 7); log('rows:', a.rows()); a.click('Scale4Button', 2); log('asked when another scale let the results go (nothing to save):', a.quit()); a.shot('close'); a.close()
     a = App('mixed', U, IN(0, 1), env=E, wait=7)
     a.click('UpscaleButton', 7); a.click('UpscaleOnCombo', .6); a.key('{Down}'); a.key('{Enter}', 1.5); log('on:', a.tip(), a.rows()); a.shot('rented-chosen')
     log('asked with "A rented GPU" chosen:', a.quit()); a.shot('close'); a.close()
