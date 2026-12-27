@@ -400,6 +400,7 @@ namespace winrt::SRUpscale::implementation
         struct ColorizePrepared
         {
             double residue = -1;
+            std::optional<bool> colourless; // of the same measure, when it is of the input
             srup_app::ChromaMaps chroma;
             std::string toneId;
             bool greyed = false; // it is of the black-and-white copy

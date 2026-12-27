@@ -416,6 +416,7 @@ namespace winrt::SRUpscale::implementation
         HostImage const* frame = still ? &still->image->levels[0] : nullptr;
         std::shared_ptr<ColorEstimates> colors;
         double residue = -1;
+        std::optional<bool> colourless;
         bool greyed = false;
         // The job of a picture, from its `input`: what the colours need to know of it comes first.
         auto const makeJob = [&] {
@@ -423,7 +424,9 @@ namespace winrt::SRUpscale::implementation
             if (options.colorRestore != ColorRestoreMode::Never || !toneId.empty())
             {
                 int32_t const iw = api.srup_image_width(input.get()), ih = api.srup_image_height(input.get());
-                residue = automatic ? automatic->bw.residue : MeasureBlackAndWhite(api.srup_image_rgb8(input.get()), iw, ih, size_t(iw) * 3).residue;
+                BwMeasure const bw = automatic ? automatic->bw : MeasureBlackAndWhite(api.srup_image_rgb8(input.get()), iw, ih, size_t(iw) * 3);
+                residue = bw.residue;
+                if (!automatic) colourless = bw.colourless; // else it is the source's
             }
             if (colorModels)
             {
@@ -529,6 +532,7 @@ namespace winrt::SRUpscale::implementation
             colorize->greyed = greyed;
             colorize->paintId = paintId;
             colorize->residue = residue;
+            colorize->colourless = colourless;
             if (colorizers && !colorizeId.empty())
                 if (ChromaMap chroma = colorizers->Predict(colorizeId, request.colorizeDevice, input.get())) colorize->chroma.emplace(colorizeId, std::move(chroma));
         }
@@ -596,7 +600,7 @@ namespace winrt::SRUpscale::implementation
                 StopColoring([id](ColorRun const& c) { return c.pass && c.item == id; });
             }
             w.bwResidue = p.colorize ? p.colorize->residue : -1.0;
-            w.colourless.reset();
+            w.colourless = p.colorize ? p.colorize->colourless : std::nullopt;
             w.rented = false; // the import of a remote result sets these after this
             w.colorLeftOut.clear();
             w.leftOut = {};
