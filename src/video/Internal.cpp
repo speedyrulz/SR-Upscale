@@ -50,7 +50,7 @@ namespace srup_video::detail
 
     namespace
     {
-        constexpr int kBufferSize = 256 * 1024;
+        constexpr int kBufferSize = 64 * 1024; // read again after each jump: opening a fragmented MP4 jumps once per fragment
     }
 
     InputFile::~InputFile() { Close(); }

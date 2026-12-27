@@ -242,9 +242,9 @@ namespace srup_video
         // ---- the file and the I/O layer -------------------------------------------------------------------------
 
         // The muxer's output as the file sees it. Writes at or after the file's committed end go into memory until
-        // Commit appends them in one write and flushes; writes before it (MP4 finalisation, MKV header updates) go to
-        // the file at once. In append mode the muxer's header is dropped: bytes before its first piece never reach
-        // the file.
+        // Commit appends them in one write and flushes; writes before it (MP4 finalisation, MKV header updates) follow
+        // after that: they call the file finished, which it is not when the disk fills up before the end is on it. In
+        // append mode the muxer's header is dropped: bytes before its first piece never reach the file.
         class FileSink
         {
         public:
@@ -291,8 +291,7 @@ namespace srup_video
                 if (pos < fileSize_)
                 {
                     uint64_t inFile = std::min(end, fileSize_) - pos;
-                    if (!WriteAt(pos, buf, inFile)) return AVERROR(EIO);
-                    ++stats_.seeks;
+                    patches_.push_back({pos, std::vector<uint8_t>(buf, buf + inFile)});
                     buf += inFile;
                     pos += inFile;
                 }
@@ -328,13 +327,24 @@ namespace srup_video
                     pending_.erase(pending_.begin(), pending_.begin() + ptrdiff_t(first));
                     headerDropped_ = true;
                 }
-                if (pending_.empty()) return Status::Success();
-                if (!WriteAt(fileSize_, pending_.data(), pending_.size())) return error_;
-                fileSize_ += pending_.size();
-                pending_.clear();
+                if (!pending_.empty())
+                {
+                    if (!WriteAt(fileSize_, pending_.data(), pending_.size())) return error_;
+                    fileSize_ += pending_.size();
+                    pending_.clear();
+                    if (!FlushFileBuffers(handle_)) return Fail(GetLastError());
+                    ++stats_.flushes;
+                    committed_ = fileSize_;
+                }
+                if (patches_.empty()) return Status::Success();
+                for (auto const& p : patches_)
+                {
+                    if (!WriteAt(p.first, p.second.data(), p.second.size())) return error_;
+                    ++stats_.seeks;
+                }
+                patches_.clear();
                 if (!FlushFileBuffers(handle_)) return Fail(GetLastError());
                 ++stats_.flushes;
-                committed_ = fileSize_;
                 return Status::Success();
             }
 
@@ -357,6 +367,7 @@ namespace srup_video
                 ++stats_.pieces;
             }
             Status Error() const { return error_; }
+            void OutOfMemory() { error_ = Status::Error(Code::Internal, "Out of memory."); }
 
         private:
             bool WriteAt(uint64_t pos, uint8_t const* data, uint64_t size)
@@ -407,13 +418,26 @@ namespace srup_video
             uint64_t fileSize_ = 0; // bytes in the file
             uint64_t logical_ = 0;  // the muxer's position
             std::vector<uint8_t> pending_;
+            std::vector<std::pair<uint64_t, std::vector<uint8_t>>> patches_; // for before fileSize_: position and bytes
             std::atomic<uint64_t> committed_{0};
             mutable std::mutex statsMutex_;
             WriterIoStats stats_;
             Status error_;
         };
 
-        int WritePacketCb(void* opaque, uint8_t const* buf, int size) { return static_cast<FileSink*>(opaque)->Write(buf, size); }
+        int WritePacketCb(void* opaque, uint8_t const* buf, int size)
+        {
+            auto* sink = static_cast<FileSink*>(opaque);
+            try
+            {
+                return sink->Write(buf, size);
+            }
+            catch (std::bad_alloc const&) // not through FFmpeg; and nothing with a hole in it may get into the file
+            {
+                sink->OutOfMemory();
+                return AVERROR(ENOMEM);
+            }
+        }
         int64_t SeekCb(void* opaque, int64_t offset, int whence) { return static_cast<FileSink*>(opaque)->Seek(offset, whence); }
 
         struct PacketDeleter
@@ -511,6 +535,10 @@ namespace srup_video
                 return r;
             }
             int64_t LastVideoPts() const override { return lastPieceVideoPts_.load(); }
+            bool Joined(int32_t sourceStream) const override
+            {
+                return std::none_of(copies_.begin(), copies_.end(), [&](Copy const& c) { return c.source == sourceStream && !c.joined; });
+            }
             bool AlreadyWritten(int64_t sourcePts) const override
             {
                 if (opt_.videoUpTo == kNoTimestamp) return false;
@@ -529,6 +557,8 @@ namespace srup_video
                 int64_t lastDts = kNoTimestamp;   // last queued, out time base
                 AVBSFContext* bsf = nullptr;      // AAC with ADTS headers: takes them off
                 PacketPtr first;                  // for bsf: the source's first packet, until one has been written
+                size_t queued = 0;                // packets of it in queued_
+                bool joined = false;              // resume: a packet the file holds was given again
                 PacketPtr opening;                // MP4, not a resume: the first (E-)AC-3 packet (out time base), until written
             };
 
@@ -1095,10 +1125,15 @@ namespace srup_video
         {
             while (!queued_.empty())
             {
-                // The earliest queued packet first (queued_ is in file order, which is close to time order).
+                // The earliest queued packet first. Each stream's are queued in time order: only its first one can be it.
                 auto best = queued_.begin();
-                for (auto it = queued_.begin(); it != queued_.end(); ++it)
+                std::vector<bool> seen(oc_->nb_streams, false);
+                auto left = std::count_if(copies_.begin(), copies_.end(), [](Copy const& c) { return c.queued > 0; });
+                for (auto it = queued_.begin(); it != queued_.end() && left > 0; ++it)
                 {
+                    if (seen[size_t((*it)->stream_index)]) continue;
+                    seen[size_t((*it)->stream_index)] = true;
+                    --left;
                     AVStream const* a = oc_->streams[(*it)->stream_index];
                     AVStream const* b = oc_->streams[(*best)->stream_index];
                     if (av_compare_ts((*it)->dts, a->time_base, (*best)->dts, b->time_base) < 0) best = it;
@@ -1108,6 +1143,8 @@ namespace srup_video
                 PacketPtr p = std::move(*best);
                 queued_.erase(best);
                 bool damaged = false;
+                for (auto& c : copies_)
+                    if (c.out->index == p->stream_index) --c.queued;
                 for (auto& c : copies_)
                     if (c.bsf && c.out->index == p->stream_index)
                     {
@@ -1145,7 +1182,7 @@ namespace srup_video
                 if (!c.opening) continue;
                 PacketPtr p = std::move(c.opening);
                 c.upTo = p->pts;
-                std::erase_if(queued_, [&](PacketPtr const& q) { return q->stream_index == p->stream_index && q->dts <= p->dts; });
+                c.queued -= std::erase_if(queued_, [&](PacketPtr const& q) { return q->stream_index == p->stream_index && q->dts <= p->dts; });
                 Align(p.get());
                 int r = av_write_frame(oc_, p.get());
                 if (r < 0) return Fail(Status::Error(Code::Mux, "Copying a packet failed (" + AvErrorText(r) + ")."));
@@ -1179,7 +1216,9 @@ namespace srup_video
             if (!sink_.PieceReady())
             {
                 Status e = sink_.Error();
-                return Fail(!e.Ok() ? e : Status::Error(Code::Mux, "The output file cannot be started: a sound track does not fit into an MP4. Choose MKV."));
+                bool const sound = std::any_of(copies_.begin(), copies_.end(), [](Copy const& c) { return c.out->codecpar->codec_type == AVMEDIA_TYPE_AUDIO; });
+                return Fail(!e.Ok() ? e : Status::Error(Code::Mux, sound ? "The output file cannot be started: a sound track does not fit into an MP4. Choose MKV."
+                                                                         : "The output file cannot be started as an MP4. Choose MKV."));
             }
             s = sink_.Commit();
             if (!s) return Fail(s);
@@ -1214,11 +1253,12 @@ namespace srup_video
             if (packet->pts == AV_NOPTS_VALUE && packet->dts == AV_NOPTS_VALUE) return Status::Success();
             PacketPtr p = OutPacket(*c, packet);
             if (!p) return Fail(Status::Error(Code::Internal, "Out of memory."));
+            if (c->upTo != kNoTimestamp && p->pts <= c->upTo) c->joined = true;
             // A resume's seek can start over from further back, before any frame has come: what it gives now takes the place of
             // what is queued, which can begin with a cut packet (sound in a TS or VOB is put together from the seek point on).
             if (opt_.append && lastFedPts_ == kNoTimestamp && c->lastDts != kNoTimestamp && p->dts < c->lastDts)
             {
-                std::erase_if(queued_, [&](PacketPtr const& q) { return q->stream_index == p->stream_index && q->dts >= p->dts; });
+                c->queued -= std::erase_if(queued_, [&](PacketPtr const& q) { return q->stream_index == p->stream_index && q->dts >= p->dts; });
                 c->lastDts = c->upTo;
             }
             // Given again after a seek, already in the file (resume), or not moving forward: dropped.
@@ -1236,6 +1276,7 @@ namespace srup_video
             if (c->upTo != kNoTimestamp && p->pts <= c->upTo) return Status::Success();
             c->lastDts = p->dts;
             queued_.push_back(std::move(p));
+            ++c->queued;
             return Status::Success();
         }
 
@@ -1270,7 +1311,7 @@ namespace srup_video
             if (closed_) return Status::Success();
             Status s = Drain(true);
             if (!s) return s;
-            if (prefixPts_ != kNoTimestamp && prefixPts_ != lastCutPts_)
+            if (prefixPts_ != kNoTimestamp && prefixPts_ + originVideo_ != lastPieceVideoPts_)
             {
                 s = Cut();
                 if (!s) return s;
@@ -1347,7 +1388,7 @@ namespace srup_video
 
         // FFmpeg's log, caught while an encoder is opened to learn its limits (NVENC says "Width 4800 exceeds 4096").
         std::mutex g_limitMutex;
-        std::string* g_caught = nullptr;
+        thread_local std::string* g_caught = nullptr; // the asking thread's: decoders on other threads log meanwhile
         void CatchLog(void*, int, char const* fmt, va_list vl)
         {
             if (!g_caught) return;

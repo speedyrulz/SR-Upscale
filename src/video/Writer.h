@@ -227,5 +227,7 @@ namespace srup_video
         virtual int64_t LastVideoPts() const = 0; // of the last frame in a written piece; kNoTimestamp before
         // Resume: whether the file already holds the frame with this source timestamp (options.videoUpTo).
         virtual bool AlreadyWritten(int64_t sourcePts) const = 0;
+        // Resume: whether this stream was given a packet again that the file already holds: then none after it is missing.
+        virtual bool Joined(int32_t sourceStream) const = 0;
     };
 }
