@@ -452,9 +452,25 @@ std::vector<uint16_t> to_bf16_host(const std::vector<float>& v) {
     return o;
 }
 
+namespace {
+// f64_to_f16 of a float, without its library calls: the VAE has 84 million values.
+uint16_t f32_to_f16_host(float f) {
+    uint32_t u, small;
+    std::memcpy(&u, &f, 4);
+    const uint32_t sign = (u >> 16) & 0x8000u, a = u & 0x7fffffffu;
+    if (a > 0x7f800000u) return 0x7e00;  // NaN
+    if (a >= 0x477ff000u) return static_cast<uint16_t>(sign | 0x7c00u);  // from 65520 up
+    if (a >= 0x38800000u)  // from 2^-14 up: the exponent rebased, 13 bits rounded off to nearest even
+        return static_cast<uint16_t>(sign | ((a - 0x38000000u + 0xfffu + ((a >> 13) & 1u)) >> 13));
+    const float m = std::fabs(f) + 0.5f;  // rounds to 2^-24 units
+    std::memcpy(&small, &m, 4);
+    return static_cast<uint16_t>(sign | (small - 0x3f000000u));
+}
+}  // namespace
+
 std::vector<uint16_t> to_f16_host(const std::vector<float>& v) {
     std::vector<uint16_t> o(v.size());
-    for (size_t i = 0; i < v.size(); ++i) o[i] = f64_to_f16(v[i]);
+    for (size_t i = 0; i < v.size(); ++i) o[i] = f32_to_f16_host(v[i]);
     return o;
 }
 

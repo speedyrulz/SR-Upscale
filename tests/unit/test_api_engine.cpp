@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -208,6 +209,24 @@ TEST(safetensors_accepts_a_zero_size_tensor_and_a_normal_one) {
     srup::SafeTensors st(p);
     CHECK(st.has("a"));
     CHECK(st.has("b"));
+}
+
+// ---- FP16 weights --------------------------------------------------------------------------------------------------
+
+TEST(floats_become_the_nearest_fp16_value) {
+    std::vector<float> in;
+    const float inf = std::numeric_limits<float>::infinity();
+    for (uint16_t h = 0; h <= 0x7bff; ++h) {  // every finite FP16 value and the midpoint to the next, with their neighbours
+        const float v = srup::f16_to_f32(h), mid = h == 0x7bff ? 65520.0f : (v + srup::f16_to_f32(static_cast<uint16_t>(h + 1))) / 2;
+        for (const float x : {v, mid})
+            for (const float y : {x, std::nextafter(x, 0.0f), std::nextafter(x, inf)}) in.push_back(y), in.push_back(-y);
+    }
+    for (const float x : {std::numeric_limits<float>::max(), inf, std::numeric_limits<float>::quiet_NaN()}) in.push_back(x), in.push_back(-x);
+    const std::vector<uint16_t> out = srup::to_f16_host(in);
+    int wrong = 0;
+    for (size_t i = 0; i < in.size(); ++i) wrong += out[i] != srup::f64_to_f16(in[i]);
+    for (uint16_t h = 0; h <= 0x7bff; ++h) wrong += out[h * 12u] != h;  // an FP16 value stays what it is
+    CHECK(wrong == 0);
 }
 
 // ---- B3, B4: tile grid ---------------------------------------------------------------------------------------------
