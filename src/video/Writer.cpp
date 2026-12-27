@@ -1311,7 +1311,7 @@ namespace srup_video
             if (closed_) return Status::Success();
             Status s = Drain(true);
             if (!s) return s;
-            if (prefixPts_ != kNoTimestamp && prefixPts_ != lastCutPts_)
+            if (prefixPts_ != kNoTimestamp && prefixPts_ + originVideo_ != lastPieceVideoPts_)
             {
                 s = Cut();
                 if (!s) return s;
