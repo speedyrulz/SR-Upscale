@@ -172,9 +172,29 @@ def unsaved_more():
     a.click('UpscaleButton', 7); log('rows:', a.rows()); a.click('Scale4Button', 2); log('asked when another scale let the results go (nothing to save):', a.quit()); a.shot('close'); a.close()
     a = App('mixed', U, IN(0, 1), env=E, wait=7)
     a.click('UpscaleButton', 7); a.click('UpscaleOnCombo', .6); a.key('{Down}'); a.key('{Enter}', 1.5); log('on:', a.tip(), a.rows()); a.shot('rented-chosen')
-    log('asked with "A rented GPU" chosen:', a.quit()); a.shot('close'); a.close()
+    log('asked with "A rented GPU" chosen:', a.quit()); a.shot('close')
+    if a.alive():
+        a.click_name('Keep SR Upscale open', 1.5); log('kept open:', a.alive(), a.rows(), '| status:', a.text('RunStatusText'), a.tip()); a.shot('kept')
+        a.quit(); a.click_name('Close anyway', 4); log('open after "Close anyway":', a.alive())
+    a.close()
 
 
 @scene
 def resized_settings():
     a = App('resized', DARK); a.size(1024, 760); a.click('SettingsButton', 1.5); a.shot('large'); a.size(900, 600); a.shot('made-smaller'); a.close()
+
+
+@scene
+def last():
+    a = App('ring', DARK + 'save_automatically = false\n', IN(0), env={'STANDIN_MS': '300'}, wait=7)
+    a.click('UpscaleButton', 5); a.w.Control(Name='Before and after divider', searchDepth=40).SetFocus(); a.key('{Tab}'); a.key('{Shift}{Tab}', .6); log('focus:', a.focus()); a.shot('divider'); a.close()
+    a = App('tiprun', DARK, IN(0, 1), env=SLOW, wait=7)
+    a.click('ViewerPanel'); a.find('UpscaleButton').SetFocus(); a.key('{Enter}', 2.5); hover(a, 'UpscaleButton', 'picture'); log('state:', a.tip()); a.close()
+    a = App('tipclip', DARK, IN(3), wait=7)
+    a.find('UpscaleButton').SetFocus(); a.key('{Enter}', 2.5); hover(a, 'UpscaleButton', 'video'); log('state:', a.tip()); a.close()
+    a = App('tiprent', DARK + 'upscale_on = rented_gpu\n', IN(0, 1, 2), env={'SRUP_REMOTE_FAKE': 'slow'}, wait=8)
+    a.click('UpscaleButton', 6); a.click_name('Start the test', 6); hover(a, 'UpscaleButton', 'rented'); a.close()
+    a = App('nothing', DARK, IN(0), env={'STANDIN_MS': '300'}, wait=7)
+    a.click('UpscaleButton', 5); log('rows:', a.rows(), a.text('RunStatusText')); a.click('UpscaleButton', 2); a.shot('again'); log('after Upscale again:', a.text('RunStatusText'), a.rows()); a.close()
+    a = App('dear', DARK + 'upscale_on = rented_gpu\nremote_max_per_hour = 0.05\n', IN(0, 1), wait=8)
+    a.click('UpscaleButton', 7); a.shot('ask'); log([c.Name for c, d in ua.WalkControl(a.w, True, 14) if c.ControlTypeName in ('TextControl', 'ButtonControl', 'HyperlinkControl') and any(w in c.Name for w in ('limit', 'price', 'free', 'Settings', 'again'))]); a.close()

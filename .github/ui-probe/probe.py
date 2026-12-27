@@ -90,6 +90,7 @@ class App:
         self.name, self.n = name, 0
         log(f'\n===== {name}')
         open(INI, 'w', encoding='utf-8').write('crash_log = true\n' + ini)
+        subprocess.run(['cmdkey', '/delete:SRUpscale/vast.ai'], capture_output=True)  # no made-up key goes to vast.ai
         shutil.rmtree(os.path.join(os.environ['LOCALAPPDATA'], *STORE), ignore_errors=True)
         e = dict(os.environ, **{**dict(SRUP_REMOTE_BACKEND='fake', SRUP_VIDEO_BACKEND='fake'), **(env or {})})
         e = {k: v for k, v in e.items() if v}
