@@ -532,6 +532,7 @@ namespace winrt::SRUpscale::implementation
         else
         {
             m_ejected = false;
+            if (m_modelState == ModelState::Ejected || m_modelState == ModelState::Ejecting) m_modelState = ModelState::NotLoaded; // stays when there is nothing to load
             LoadSelectedModel();
         }
     }
@@ -583,10 +584,17 @@ namespace winrt::SRUpscale::implementation
             ModelBanner().Severity(severity);
         }
         UpdateBannerActions(noModel, folderMissing);
-        EjectButton().IsEnabled(engine && !m_running);
         EjectButton().IsChecked(m_ejected);
         UpdateModelStatus();
         UpdateUpscaleUi();
+    }
+
+    // Not while a picture or a video is made with the model, nor without one; one still on the card can always go.
+    void MainWindow::UpdateEjectUi()
+    {
+        bool const video = m_videoRunning && (!m_videoJob || m_videoJob->State() != VideoJobState::Paused);
+        bool const model = SelectedModel() || m_ejected || m_modelState == ModelState::Loaded || m_modelState == ModelState::Loading;
+        EjectButton().IsEnabled(m_engineProblem.empty() && !m_running && !video && model);
     }
 
     void MainWindow::UpdateModelStatus()

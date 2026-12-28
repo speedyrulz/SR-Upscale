@@ -8,6 +8,8 @@ namespace SRUpscale
         String Name { get; };
         String Folder { get; };
         String StateText;
+        String ContinueName { get; }; // the row's buttons, for screen readers
+        String DiscardName { get; };
         Boolean Resumable; // an unfinished video job: Continue and Discard on the row
     }
 }

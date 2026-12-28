@@ -83,6 +83,11 @@ namespace winrt::SRUpscale::implementation
         m_closingToken = m_appWindow.Closing([this](auto const&, Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args) {
             RememberPlacement();
             Ctx().Save();
+            if (!AgreedToLoseUnsaved())
+            {
+                args.Cancel(true);
+                return;
+            }
             RequestClose(args); // not while a rented GPU may cost money (MainWindow.Remote.cpp)
         });
         EmptyHint().Text(Str(L"EmptyHintText"));
@@ -893,6 +898,7 @@ namespace winrt::SRUpscale::implementation
         ResizeHeightBox().Visibility(r.mode == ResizeMode::Height || r.mode == ResizeMode::WidthAndHeight ? Visibility::Visible : Visibility::Collapsed);
         ResizeFitCombo().Visibility(r.mode == ResizeMode::WidthAndHeight ? Visibility::Visible : Visibility::Collapsed);
         ResizeBackSwitch().IsEnabled(!automatic); // Auto: the result is exactly its bucket
+        ResizeBackAutoNote().Visibility(automatic ? Visibility::Visible : Visibility::Collapsed);
         ResizeConditionCombo().Visibility(none ? Visibility::Collapsed : Visibility::Visible);
 
         std::wstring state;
@@ -976,6 +982,15 @@ namespace winrt::SRUpscale::implementation
             impl->SetRemoteRun(m_remoteRunning);
             dialog.XamlRoot(Content().XamlRoot());
             dialog.RequestedTheme(RootGrid().RequestedTheme());
+            // As high as fits beside its title and Close (190): a dialog cuts off what is too high for the window, down to 900 x 600.
+            auto const fit = [impl, body = dialog.Content().as<FrameworkElement>()](XamlRoot const& root, auto const&) {
+                double const height = std::clamp(static_cast<double>(root.Size().Height) - 190.0, 340.0, 520.0);
+                body.Height(height);
+                impl->DownloadsScroll().MaxHeight(height < 450 ? 36 : 104); // one row, or the list of models has no room
+            };
+            XamlRoot const root = dialog.XamlRoot();
+            fit(root, nullptr);
+            auto const resized = root.Changed(auto_revoke, fit);
             auto result = co_await dialog.ShowAsync();
             newKey = impl->KeyChanged();
             OutputDebugStringW((L"SRUpscale: settings dialog closed, result " + std::to_wstring(static_cast<int>(result)) + L"\n").c_str());
@@ -1019,7 +1034,19 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::OnAcceleratorUpscale(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)
     {
         e.Handled(true);
-        if (UpscaleButton().IsEnabled()) OnUpscaleClick(nullptr, nullptr);
+        // It only starts: Esc and the button stop a run, a rented GPU the button alone.
+        auto const starts = [](MainWindow& w) { return !w.m_running && !w.OtherRun() && !w.ColoringWaited() && w.UpscaleButton().IsEnabled(); };
+        if (!starts(*this)) return;
+        if (!Input::FocusManager::GetFocusedElement(Content().XamlRoot()).try_as<TextBox>())
+        {
+            OnUpscaleClick(nullptr, nullptr);
+            return;
+        }
+        // A number box takes its text over when it loses the focus: first that, then the run with the number typed.
+        ViewerPanel().Focus(FocusState::Programmatic);
+        DispatcherQueue().TryEnqueue(Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [weak = get_weak(), starts] {
+            if (auto self = weak.get(); self && !self->m_closing && starts(*self)) self->OnUpscaleClick(nullptr, nullptr);
+        });
     }
     // Ctrl+V pastes files into the queue, except in a text field, which pastes text as usual.
     void MainWindow::OnAcceleratorPaste(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)

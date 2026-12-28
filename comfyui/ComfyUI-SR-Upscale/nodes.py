@@ -164,8 +164,9 @@ class SRUpscaleModelLoader:
         app = catalog.find_app_folder()
         if app is None:
             return NOT_FOUND
-        if model is not None and model not in _models(app):
-            return catalog.engine_error(app) or f"SR Upscale model '{model}' was not found. Pick one from the list."
+        models = _models(app)
+        if model is not None and model not in models:
+            return catalog.engine_error(app) or (NO_MODEL if not models else f"SR Upscale model '{model}' was not found. Pick one from the list.")
         if vae not in (None, "auto") and vae not in _vaes(app):
             return f"SR Upscale VAE '{vae}' was not found. Pick one from the list."
         return True

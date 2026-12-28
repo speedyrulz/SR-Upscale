@@ -84,10 +84,16 @@ namespace winrt::SRUpscale::implementation
                             true);
             part.ContextRequested([this](UIElement const&, Input::ContextRequestedEventArgs const& e) {
                 e.Handled(true);
+                // From the keyboard: the divider and the labels are about to be hidden, and the next press has to come here again.
+                if (Windows::Foundation::Point at{}; !e.TryGetPosition(nullptr, at)) ViewerPanel().Focus(FocusState::Keyboard);
                 ToggleAfterOnly();
             });
         }
         PlaceSides();
+        // The tooltips of the player's buttons name the arrow keys: they step also with the focus on a button.
+        VideoBar().KeyDown([this](IInspectable const&, Input::KeyRoutedEventArgs const& e) {
+            if ((e.Key() == Windows::System::VirtualKey::Left || e.Key() == Windows::System::VirtualKey::Right) && PlayerKeyDown(e.Key(), false)) e.Handled(true);
+        });
 
         // Holding B shows the "before" side everywhere (except while typing in a field).
         RootGrid().AddHandler(UIElement::KeyDownEvent(), box_value(Input::KeyEventHandler([this](IInspectable const&, Input::KeyRoutedEventArgs const& e) {
@@ -103,6 +109,13 @@ namespace winrt::SRUpscale::implementation
                                   RequestRender();
                               })),
                               true);
+
+        // B released in another window is not seen here.
+        Activated([this](auto const&, WindowActivatedEventArgs const& e) {
+            if (!m_holdBefore || e.WindowActivationState() != WindowActivationState::Deactivated) return;
+            m_holdBefore = false;
+            RequestRender();
+        });
 
         // The swap chain has to leave the panel while XAML still exists: release the renderer when the window closes.
         Closed([this](auto const&, auto const&) {

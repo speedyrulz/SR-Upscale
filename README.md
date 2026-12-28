@@ -99,7 +99,7 @@ Tip: upscaled pictures embed the upscaling parameters, in all three output forma
 
 ![The settings for stills, with Restore colors on Auto](img/restore-colors.png)
 
-- **Model:** the checkpoints found in the models folder, plus the commands Choose folder... and Download... at the bottom of the list. The line under it says what is loaded and how much GPU memory it takes.
+- **Model:** the checkpoints found in the models folder, plus the commands Choose folder... and Download models... at the bottom of the list. The line under it says what is loaded and how much GPU memory it takes.
 - **Eject** (top row): unloads the model and frees GPU and system memory. Press it again, or press Upscale, to load the model back. By default the model loads when you open the first picture, video or folder, not when the program starts, so that starting it leaves a busy graphics card alone. Settings > Advanced > Load the model on demand turns that off. While *Upscale on* is set to [Rented GPU](#rented-gpu), it does not load by itself.
 - **Scale:** 1x, 2x, 4x or 16x. 16x is the 4x upscale, then 4x again: a 1024 × 1024 picture becomes 16384 × 16384, so it takes time and a lot of memory, and it turns itself off when you open other pictures. The art0123 checkpoints have no 1x.
 - **Creativity:** 0 to 8, default 4. How much new fine detail the model draws. Lower keeps the original look; higher adds pores, hair and texture, and also sharpens the noise already in the picture. Each step is one of the model authors' nine calibrated presets for the scale; there is nothing in between.
@@ -117,10 +117,10 @@ Tip: upscaled pictures embed the upscaling parameters, in all three output forma
 - **Resize before > Auto (training buckets):** makes each picture fit a bucket of a LoRA trainer, for training sets. See [TRAIN.md](TRAIN.md).
 - **Resize back to original size:** off by default. On, the finished upscale is resized to the original picture's size (Lanczos) as the last step before it is saved or copied: the model's detail and clean-up without a larger file. The viewer still shows the full upscale, as long as it is in memory; a finished picture opened again later is shown from its saved, smaller file, enlarged. If Resize before crops the picture, the result gets the size of the part that was kept, so nothing is distorted. Not available with Resize before > Auto (training buckets), and it does not apply to videos.
 - **Files in parallel:** 1 to 8, default 2. How many files are in flight in a batch: decoded ahead and written behind while the GPU works on one. The GPU still upscales one file at a time; 2 keeps it busy, more rarely helps.
-- **Save automatically:** on by default. Off, nothing is written until you use Save as (Ctrl+S).
+- **Save automatically:** on by default. Off, nothing is written until you use Save as (Ctrl+S); SR Upscale asks before Clear all or closing the window throws such results away.
 - **The viewer:** click toggles between Fit and 100 %, drag pans, the wheel zooms up to 400 %. Drag the divider to compare before and after; hold B to see the whole "before". Click **Before** or **After** to swap the sides, so that the result is on the left; the program remembers it. Right-click to see the upscaled side alone, without the divider and the labels; another right-click brings both back.
 - **Undo and redo:** Ctrl+Z and Ctrl+Y step through the last five settings of the picture shown. The upscales you've already made come back with them at once, and an unfinished one goes on from where it stopped. They are kept in RAM, fewer of them when it runs short, and they go when you open another file. Settings > Advanced > Earlier versions to keep sets how many (0 to 20); 0 turns it off.
-- **Shortcuts:** Ctrl+O open, Ctrl+Shift+O open folder, Ctrl+S save as, Ctrl+Enter upscale, Esc cancel, Ctrl+C copies the result, Ctrl+V pastes a picture into the queue. Right-click a queue row for Show in folder, Remove and Clear all.
+- **Shortcuts:** Ctrl+O open, Ctrl+Shift+O open folder, Ctrl+S save as, Ctrl+Enter upscale, Esc cancel (a rented GPU is stopped with the button only), Ctrl+C copies the result, Ctrl+V pastes a picture into the queue. Right-click a queue row for Show in folder, Remove and Clear all.
 
 ### Signals and styles
 
@@ -186,7 +186,8 @@ Every result stores the settings it was made with, whatever the format, so openi
 - **Tiles:** how a picture is cut. A restored picture uses the tiles it was made with, those of earlier versions too.
   - **Fitted to the picture** (the default): tiles follow the shape of each picture, so fewer are needed. With Flash, a picture that needs two or more tiles goes through in one pass instead, when the graphics card has enough free memory.
   - **Fitted tiles only:** the same, but always in tiles. With Flash, that's faster.
-  - **Fitted, 0.4.0 and earlier** and **1024 grid:** the tiles of earlier versions, to repeat an old result. Set Tile overlap back to 0.25 as well.
+  - **1024 grid:** the tiles of the earliest versions, to repeat an old result. Set Tile overlap back to 0.25 as well.
+  - **Fitted, 0.4.0 and earlier:** in the list only while it is in use. Open a result made with those tiles, and they are set for you, with its overlap.
 - **Recolor strength:** 0 to 100, default 70. How strong the colors are in photos painted from their own faded or tinted colors; at full strength, those tend to come out oversaturated. Black-and-white photos always get the full strength. A change makes no new upscale.
 - **Show Fidelity:** off by default. Adds the Fidelity slider (see above).
 - **VAE precision:** FP16 (faster, the default) or BF16. FP16 takes about a quarter less time in the VAE. A change reloads the model and discards computed tiles; an unfinished video continues only with the precision it was started with. A restored picture uses the precision it was made with.
@@ -299,7 +300,7 @@ $sr = "D:\SR Upscale"
 - **"Windows protected your PC":** SmartScreen, because the executables are not signed. More info, Run anyway; or unblock the zip (Properties, Unblock) before unpacking.
 - **"Engine not found" or "Engine cannot start":** files are missing from `res\`. Copy the whole folder again; `SRUpscale.exe` does not work on its own.
 - **"no CUDA device", or "is older than the minimum, 8.6":** update the NVIDIA driver. Cards older than the RTX 30-series are not supported.
-- **"Not enough free graphics memory":** close whatever else uses the GPU (games, other AI tools, video in a browser), or switch to the INT8 model. SR Upscale refuses to start rather than spill into system RAM.
+- **"Not enough graphics memory":** close whatever else uses the GPU (games, other AI tools, video in a browser), or switch to the INT8 model. SR Upscale refuses to start rather than spill into system RAM.
 - **A run suddenly crawls:** another program took GPU memory during the run and the driver moved part of it into system RAM. Cancel, close that program, Upscale again: finished tiles are kept.
 - **"The graphics card stopped responding":** the model was unloaded; press Upscale to load it again. If it keeps happening, update the driver and drop any GPU overclock.
 - **"The system is out of memory" or "This picture may not fit in memory":** finished tiles are kept in system RAM. Close memory-hungry programs, or shrink the source with Resize before.

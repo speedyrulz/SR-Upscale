@@ -4,6 +4,7 @@
 #include "SettingsDialog.g.cpp"
 #endif
 
+#include "Announce.h"
 #include "AppContext.h"
 #include "Buckets.h"
 #include "MemoryCheck.h"
@@ -112,6 +113,7 @@ namespace winrt::SRUpscale::implementation
         RemotePerRunBox().NumberFormatter(MakeValueFormatter(2));
         RemotePerRunBox().Value(s.remote.maxPerRun);
         RemoteIgnoredBrowse().Content(box_value(Str(L"ModelsFolderBrowse/Content"))); // not its x:Uid: that names the models folder
+        Automation::AutomationProperties::SetName(RemoteIgnoredBrowse(), Str(L"RemoteIgnoredBrowseName"));
         m_loading = false;
         UpdateOutputUi();
         UpdateVideoUi();
@@ -168,9 +170,8 @@ namespace winrt::SRUpscale::implementation
             {
                 TextBlock where;
                 where.Text(caption);
-                where.Style(NamedStyle(L"CaptionTextBlockStyle"));
+                where.Style(NamedStyle(L"SecondaryCaptionStyle"));
                 where.TextTrimming(TextTrimming::CharacterEllipsis);
-                where.Foreground(Application::Current().Resources().Lookup(box_value(L"TextFillColorSecondaryBrush")).as<Media::Brush>());
                 if (!tooltip.empty()) ToolTipService::SetToolTip(where, box_value(tooltip));
                 left.Children().Append(where);
             }
@@ -395,7 +396,7 @@ namespace winrt::SRUpscale::implementation
                 left.Text(name);
                 left.TextTrimming(TextTrimming::CharacterEllipsis);
                 size.Text(right);
-                size.Foreground(Application::Current().Resources().Lookup(box_value(L"TextFillColorSecondaryBrush")).as<Media::Brush>());
+                size.Style(NamedStyle(L"SecondaryTextStyle"));
                 Grid::SetColumn(size, 1);
                 row.Children().Append(left);
                 row.Children().Append(size);
@@ -434,8 +435,10 @@ namespace winrt::SRUpscale::implementation
                              : page.newer > 0                  ? Str(L"PageNewer")
                              : page.files.empty()              ? Str(L"PageEmpty")
                                                                : hstring();
+        bool const said = PageNote().Text() == note;
         PageNote().Text(note);
         PageStatus().Visibility(note.empty() ? Visibility::Collapsed : Visibility::Visible);
+        if (!said) Announce(PageNote(), note);
         PageReload().IsEnabled(!reading);
         PageReload().Content(box_value(Str(page.state == PageState::Failed ? L"PageRetry" : L"PageRefresh")));
         UpdatePageChoice();
@@ -470,17 +473,17 @@ namespace winrt::SRUpscale::implementation
     {
         if (!m_host) return;
         uint64_t bytes = 0;
-        DownloadFile const* need = nullptr;
+        std::vector<DownloadFile const*> needs; // a model, and what that model needs in turn
         for (int key : m_pageMarks)
         {
             for (DownloadFile const* f : RowFiles(DownloadAt(key)))
             {
                 bytes += f->bytes;
-                if (!need) need = m_host->Needed(*f);
+                for (auto n = m_host->Needed(*f); n && std::find(needs.begin(), needs.end(), n) == needs.end(); n = m_host->Needed(*n)) needs.push_back(n);
             }
         }
         std::wstring text = m_pageMarks.empty() ? std::wstring() : std::wstring(StrF(L"PageMarked", {std::to_wstring(m_pageMarks.size()), FormatBytes(bytes)}));
-        if (need) text += L" " + std::wstring(StrF(L"DownloadNoteNeeds", {DownloadName(*need), FormatBytes(need->bytes)}));
+        for (DownloadFile const* need : needs) text += L" " + std::wstring(StrF(L"DownloadNoteNeeds", {DownloadName(*need), FormatBytes(need->bytes)}));
         PageChoice().Text(text);
         PageAll().IsEnabled(std::any_of(m_pageBoxes.begin(), m_pageBoxes.end(), [this](auto const& b) { return !m_pageMarks.count(b.first) && !m_pageEarlier.count(b.first); }));
         PageDownload().IsEnabled(!m_pageMarks.empty());
@@ -617,19 +620,27 @@ namespace winrt::SRUpscale::implementation
                 r.panel.Children().Append(r.pause);
                 r.panel.Children().Append(r.cancel);
                 Automation::AutomationProperties::SetName(r.panel, hstring(DownloadName(f)));
+                Automation::AutomationProperties::SetName(r.bar, hstring(DownloadName(f)));
+                Automation::AutomationProperties::SetName(r.cancel, hstring(std::wstring(Str(L"DownloadCancel")) + L": " + DownloadName(f)));
                 DownloadRows().Children().Append(r.panel);
                 found = m_progressRows.emplace(key, r).first;
             }
             ProgressRow& r = found->second;
             bool const active = st.state != Downloader::State::Paused && st.state != Downloader::State::Failed;
-            hstring const text(DownloadStatusText(st));
+            // A failure says why here: the window's own message is behind this dialog.
+            bool const failed = st.state == Downloader::State::Failed;
+            hstring const text(failed ? DownloadFailureText(st) : DownloadStatusText(st));
+            r.status.TextWrapping(failed ? TextWrapping::Wrap : TextWrapping::NoWrap);
             r.status.Text(text);
             ToolTipService::SetToolTip(r.status, box_value(text));
             r.bar.IsIndeterminate(st.state == Downloader::State::Queued || st.state == Downloader::State::Connecting);
             r.bar.Value(st.total ? double(st.done) / double(st.total) : 0.0);
             r.bar.ShowPaused(st.state == Downloader::State::Paused);
             r.bar.ShowError(st.state == Downloader::State::Failed);
-            r.pause.Content(box_value(Str(active ? L"DownloadPause" : st.state == Downloader::State::Failed ? L"DownloadRetry" : L"DownloadResume")));
+            // A lost connection is resumed, as its text says.
+            hstring const pause = Str(active ? L"DownloadPause" : failed && st.failure != Downloader::Failure::Network ? L"DownloadRetry" : L"DownloadResume");
+            r.pause.Content(box_value(pause));
+            Automation::AutomationProperties::SetName(r.pause, hstring(std::wstring(pause) + L": " + DownloadName(DownloadAt(st.key))));
         }
         DownloadRows().Visibility(m_progressRows.empty() ? Visibility::Collapsed : Visibility::Visible);
         RefreshDownloadChoice();
@@ -679,6 +690,7 @@ namespace winrt::SRUpscale::implementation
         bool const tree = s.outputLocation == OutputLocation::TreeCopy;
         OutputFolderBox().IsEnabled(folder);
         OutputFolderBrowse().IsEnabled(folder);
+        OutputFolderBox().PlaceholderText(folder ? Str(L"OutputFolderNone") : hstring()); // OutputStemFor
         // Where the copy of a folder tree goes: only with that choice. Empty means beside the source folder.
         TreeCopyFolderGrid().Visibility(tree ? Visibility::Visible : Visibility::Collapsed);
         TreeCopyFolderBeside().IsEnabled(!s.treeCopyFolder.empty());
@@ -732,6 +744,7 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         Ctx().settings.jpegQuality = std::clamp(static_cast<int32_t>(std::lround(v)), 1, 100);
+        if (v != Ctx().settings.jpegQuality) box.Value(Ctx().settings.jpegQuality); // a typed fraction: what counts is shown
     }
 
     Windows::Foundation::IAsyncAction SettingsDialog::OnBrowseOutputFolder(IInspectable const&, RoutedEventArgs const&)
@@ -1090,6 +1103,7 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         Ctx().settings.options.recolorStrength = std::clamp(static_cast<int32_t>(std::lround(v)), 0, 100);
+        if (v != Ctx().settings.options.recolorStrength) box.Value(Ctx().settings.options.recolorStrength);
     }
 
     void SettingsDialog::OnVersionsChanged(NumberBox const& box, NumberBoxValueChangedEventArgs const& e)
@@ -1102,6 +1116,7 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         Ctx().settings.earlierVersions = std::clamp(static_cast<int32_t>(std::lround(v)), 0, 20);
+        if (v != Ctx().settings.earlierVersions) box.Value(Ctx().settings.earlierVersions);
     }
 
     // ---- rented GPU ----------------------------------------------------------------------------------------------
@@ -1170,6 +1185,7 @@ namespace winrt::SRUpscale::implementation
     {
         RemoteKeyResult().Text(text);
         RemoteKeyResult().Visibility(text.empty() ? Visibility::Collapsed : Visibility::Visible);
+        Announce(RemoteKeyResult(), text);
         ToolTipService::SetToolTip(RemoteKeyResult(), details.empty() ? IInspectable{nullptr} : box_value(std::wstring(text) + L"\n" + std::wstring(details)));
     }
 
@@ -1181,16 +1197,27 @@ namespace winrt::SRUpscale::implementation
         RemoteKeyTestButton().IsEnabled(true);
     }
 
+    // Enter in the box saves, but does not agree to "Save anyway": that takes the button.
+    void SettingsDialog::OnRemoteKeyDown(IInspectable const&, Input::KeyRoutedEventArgs const& e)
+    {
+        if (e.Key() != Windows::System::VirtualKey::Enter) return;
+        e.Handled(true);
+        if (e.KeyStatus().WasKeyDown || !RemoteKeySaveButton().IsEnabled()) return;
+        if (m_saveArmed) Announce(RemoteKeySaveButton(), Str(L"RemoteKeySameAccount")); // no focus there: Enter held down would press it
+        else OnRemoteKeySave(nullptr, nullptr);
+    }
+
     void SettingsDialog::OnRemoteKeySave(IInspectable const&, RoutedEventArgs const&)
     {
         bool const rentals = UpdateRemoteKeyUi();
         if (RemoteBackend() != RemoteMode::Real || m_remoteRun) return;
         std::string key = to_string(RemoteKeyBox().Password());
+        bool const none = key.empty();
         if (!CleanVastKey(key))
         {
             WipeKey(key);
             StopKeyTest();
-            ShowKeyResult(Str(L"RemoteKeyWrong"));
+            ShowKeyResult(Str(none ? L"RemoteKeyEmpty" : L"RemoteKeyWrong"));
             return;
         }
         if (rentals && !m_saveArmed)
@@ -1198,6 +1225,7 @@ namespace winrt::SRUpscale::implementation
             WipeKey(key);
             m_saveArmed = true;
             RemoteKeySaveButton().Content(box_value(Str(L"RemoteKeySaveAnyway")));
+            Announce(RemoteKeySaveButton(), Str(L"RemoteKeySameAccount"));
             return;
         }
         uint32_t const error = SaveVastKey(key);
@@ -1249,6 +1277,7 @@ namespace winrt::SRUpscale::implementation
     {
         auto weak = get_weak();
         auto dispatcher = DispatcherQueue();
+        bool const typed = !key.empty(); // the one in the box, not the saved one
         co_await resume_background();
         std::optional<RemoteKeyTest> test;
         try
@@ -1259,18 +1288,22 @@ namespace winrt::SRUpscale::implementation
         {
         }
         WipeKey(key);
-        dispatcher.TryEnqueue([weak, stop, test] {
+        dispatcher.TryEnqueue([weak, stop, test, typed] {
             auto self = weak.get();
             if (!self || *stop) return;
             self->StopKeyTest(); // it is over: the button again
             auto const show = [&self](hstring const& text, hstring const& details = {}) { // the stand-in's answer says nothing of a real key
                 self->ShowKeyResult(RemoteBackend() == RemoteMode::Test ? StrF(L"RemoteKeyTestAnswer", {std::wstring(text)}) : text, details);
             };
+            // Only Save keeps the key: closing the dialog drops what is in the box.
+            auto const works = [&](hstring const& text) {
+                show(typed && self->RemoteKeySaveButton().IsEnabled() ? text + L" " + Str(L"RemoteKeyNotSavedYet") : text);
+            };
             if (!test) show(Str(ErrorTextId(RunError::Internal)));
             else if (test->error) show(Str(ErrorTextId(KeyTestError(test->error.kind))), to_hstring(test->error.text));
-            else if (test->account.canPay == false) show(Str(L"RemoteKeyCannotPay"));
-            else if (test->account.credit) show(StrF(L"RemoteKeyWorks", {Money(*test->account.credit)}));
-            else show(Str(L"RemoteKeyWorksOnly"));
+            else if (test->account.canPay == false) works(Str(L"RemoteKeyCannotPay"));
+            else if (test->account.credit) works(StrF(L"RemoteKeyWorks", {Money(*test->account.credit)}));
+            else works(Str(L"RemoteKeyWorksOnly"));
         });
     }
 

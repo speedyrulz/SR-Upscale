@@ -19,6 +19,8 @@ using namespace srup_app;
 
 namespace
 {
+    // Its job is unfinished: the row stays until the job is continued or cancelled (Queue::Remove).
+    bool PausedVideo(QueueItem const& q) { return q.kind == ItemKind::Video && q.state == ItemState::Paused; }
 
     std::wstring FileName(std::wstring const& path)
     {
@@ -75,7 +77,7 @@ namespace winrt::SRUpscale::implementation
     {
         if (!e.DataView().Contains(StandardDataFormats::StorageItems())) return;
         e.AcceptedOperation(DataPackageOperation::Copy);
-        e.DragUIOverride().Caption(Str(PictureRun() ? L"DropCaptionAdd" : L"DropCaptionOpen"));
+        e.DragUIOverride().Caption(Str(PictureRun() || m_videoRunning ? L"DropCaptionAdd" : L"DropCaptionOpen"));
         e.Handled(true);
     }
 
@@ -136,7 +138,7 @@ namespace winrt::SRUpscale::implementation
     fire_and_forget MainWindow::AddPaths(std::vector<std::wstring> paths, bool append)
     {
         if (paths.empty()) co_return;
-        append = append || PictureRun();
+        append = append || PictureRun() || m_videoRunning; // else the videos waiting for their turn would go
         if (append && m_scanning)
         {
             m_addsWaiting.push_back(std::move(paths));
@@ -549,10 +551,55 @@ namespace winrt::SRUpscale::implementation
     // Empties the queue. During a run the files in progress stay; everything else goes.
     void MainWindow::OnQueueClearClick(IInspectable const&, RoutedEventArgs const&)
     {
+        if (UnsavedHere() > 0) AskToClear();
+        else ClearAll();
+    }
+
+    void MainWindow::ClearAll()
+    {
         std::vector<uint64_t> ids;
         for (auto const& item : m_queue.Items()) ids.push_back(item.id);
         if (std::vector<uint64_t> paid = PaidToRemove(ids); !paid.empty()) AskToRemove(std::move(paid), true);
         else ClearQueue({});
+    }
+
+    // ---- results that are only in memory ("Done, not saved") -------------------------------------------------------
+
+    // Made on this PC and still held: another scale or creativity lets the tiles go (DropStaleJobs), and the row still says "Done".
+    // Those from a rented GPU have their own questions (HeldPaid).
+    size_t MainWindow::UnsavedHere() const
+    {
+        return static_cast<size_t>(std::count_if(m_queue.Items().begin(), m_queue.Items().end(), [this](QueueItem const& q) {
+            auto const it = m_work.find(q.id);
+            bool const done = q.state == ItemState::Finished || q.state == ItemState::Failed; // the latter: when it could not be written
+            if (!done || it == m_work.end() || HeldPaid(q.id)) return false;
+            auto const whole = [](Version const& v) { return v.job && v.job->TilesDone() == v.job->Grid().tile_count; };
+            return whole(it->second) || std::any_of(it->second.kept.begin(), it->second.kept.end(), whole);
+        }));
+    }
+
+    fire_and_forget MainWindow::AskToClear()
+    {
+        auto strong = get_strong();
+        try
+        {
+            ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteUnsavedTitle"), StrF(L"UnsavedClearText", {std::to_wstring(UnsavedHere())}));
+            dialog.PrimaryButtonText(Str(L"UnsavedClearYes"));
+            if (co_await dialog.ShowAsync() == ContentDialogResult::Primary && !m_closing) ClearAll();
+        }
+        catch (...) // another dialog is open: as Cancel
+        {
+        }
+    }
+
+    // The X, or Alt+F4. A message box: it answers at once, so closing goes on as it would have.
+    bool MainWindow::AgreedToLoseUnsaved()
+    {
+        if (m_closeDecided || m_closeAsking || m_remote) return true; // with a rental, RequestClose asks, after what costs money
+        size_t const count = UnsavedHere();
+        if (!count) return true;
+        hstring const text = StrF(L"UnsavedCloseText", {std::to_wstring(count)}), title = Str(L"RemoteUnsavedTitle");
+        return MessageBoxW(m_hwnd, text.c_str(), title.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
     }
 
     void MainWindow::ClearQueue(std::vector<uint64_t> const& agreed)
@@ -578,7 +625,16 @@ namespace winrt::SRUpscale::implementation
         ShowItem(m_current);
         UpdateQueueSummary();
         MessageBar().IsOpen(false);
+        if (std::any_of(m_queue.Items().begin(), m_queue.Items().end(), PausedVideo)) ShowMessage(Str(L"MsgVideoJobStays"), InfoBarSeverity::Informational);
         RemoteHeldChanged();
+        FocusQueue();
+    }
+
+    // The list has the focus after a removal, or the picture where the list is hidden (one file).
+    void MainWindow::FocusQueue()
+    {
+        if (QueuePanel().Visibility() == Visibility::Visible) QueueList().Focus(FocusState::Keyboard);
+        else ViewerPanel().Focus(FocusState::Programmatic);
     }
 
     void MainWindow::RemoveItem(uint64_t id)
@@ -592,6 +648,11 @@ namespace winrt::SRUpscale::implementation
         auto const& items = m_queue.Items();
         auto it = std::find_if(items.begin(), items.end(), [&](QueueItem const& q) { return q.id == id; });
         if (it == items.end()) return;
+        if (PausedVideo(*it))
+        {
+            ShowMessage(Str(L"MsgVideoJobStays"), InfoBarSeverity::Informational);
+            return;
+        }
         size_t const index = static_cast<size_t>(it - items.begin());
         if (!RemoteLetsGo(id)) return;   // its result has come from the rented GPU and is being saved
         if (!m_queue.Remove(id)) return; // a file in progress stays until it finishes or is cancelled
@@ -611,7 +672,7 @@ namespace winrt::SRUpscale::implementation
         ShowItem(m_current);
         UpdateQueueSummary();
         RemoteHeldChanged();
-        QueueList().Focus(FocusState::Keyboard);
+        FocusQueue();
     }
 
     // Explorer opens the result's folder with the result selected.

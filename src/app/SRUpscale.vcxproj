@@ -155,6 +155,7 @@
     <ClInclude Include="App.xaml.h"><DependentUpon>App.xaml</DependentUpon></ClInclude>
     <ClInclude Include="MainWindow.xaml.h"><DependentUpon>MainWindow.xaml</DependentUpon></ClInclude>
     <ClInclude Include="SettingsDialog.xaml.h"><DependentUpon>SettingsDialog.xaml</DependentUpon></ClInclude>
+    <ClInclude Include="Announce.h" />
     <ClInclude Include="AppContext.h" />
     <ClInclude Include="CrashLog.h" />
     <ClInclude Include="Settings.h" />

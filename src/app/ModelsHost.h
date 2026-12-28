@@ -14,6 +14,7 @@ namespace srup_app
     std::wstring DownloadName(DownloadFile const& f);       // "INT8 model"
     std::wstring DownloadChoiceText(DownloadFile const& f); // "INT8 model, 4.0 GB, about 6.6 GB of graphics memory"
     std::wstring DownloadNoteText(DownloadFile const& f);   // what it is for: "Suggested for cards with less than 16 GB."
+    std::wstring DownloadFailureText(Downloader::Status const& s); // of one that failed: why, and what helps
     std::wstring DownloadStatusText(Downloader::Status const& s); // "INT8 model: 1.4 of 4.0 GB, 48 MB/s, about 1 min left"
 
     // The project's page of colour and tone files, as last read (ModelPage.h).

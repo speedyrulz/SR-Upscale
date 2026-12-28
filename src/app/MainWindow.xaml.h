@@ -280,6 +280,7 @@ namespace winrt::SRUpscale::implementation
         std::wstring LoadedStatusText() const;
         void UpdateModelUi();
         void UpdateModelStatus();
+        void UpdateEjectUi();
         // The drop-down's commands, the banner's actions, downloads (MainWindow.Models.cpp).
         bool RebuildModelCombo(); // false when the list is unchanged
         void RunModelCommand(std::wstring const& tag);
@@ -925,6 +926,11 @@ namespace winrt::SRUpscale::implementation
         uint64_t SelectedItemId();
         void RemoveItem(uint64_t id);
         void RemoveRow(uint64_t id);
+        void ClearAll();
+        size_t UnsavedHere() const; // results made on this PC that are only in memory
+        winrt::fire_and_forget AskToClear();
+        bool AgreedToLoseUnsaved(); // asks at the close of the window; true: nothing is lost, or it may be
+        void FocusQueue();
         void ClearQueue(std::vector<uint64_t> const& agreed); // `agreed`: whose paid results may go
         winrt::hstring StateText(srup_app::QueueItem const& item) const;
 
@@ -1203,6 +1209,7 @@ namespace winrt::SRUpscale::implementation
         int m_remoteBad = 0;            // results in a row that could not be received, imported or written
         bool m_remoteNotWritten = false; // the run was stopped because of them
         bool m_remoteStopping = false;  // Stop was asked for: the next click is "Destroy now"
+        std::chrono::steady_clock::time_point m_remoteStopAt{}; // when: the rest of a double click is no click
         srup_app::GpuSteps m_remoteWithout; // what the user agreed to leave out of this run
         bool m_remoteSkinTold = false;  // that this run is without Skin tones
         std::wstring m_remoteModel;     // RemoteSetup::model of this run
@@ -1227,6 +1234,7 @@ namespace winrt::SRUpscale::implementation
         srup_app::RemoteClose m_remoteClose;
         std::chrono::steady_clock::time_point m_closeSince{}; // since when the window waits to close
         bool m_closeAsking = false, m_closeDecided = false;
+        winrt::hstring m_closeTitle; // of the question that is open
         bool m_closeBox = false;        // the question is a message box: it cannot be hidden
         uint64_t m_closeQuestion = 0;   // the number of the question asked: an answer to an earlier one counts no more
         Microsoft::UI::Xaml::Controls::ContentDialog m_closeDialog{nullptr};

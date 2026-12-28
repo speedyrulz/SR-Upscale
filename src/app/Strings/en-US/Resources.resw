@@ -32,19 +32,20 @@
   <data name="AfterInterruptedRadios.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>After an interrupted video</value></data>
   <data name="AfterInterruptedRadios.Header" xml:space="preserve"><value>After an interrupted video</value></data>
   <data name="AfterButton.Content" xml:space="preserve"><value>After</value></data>
-  <data name="AfterButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Click to swap the sides</value></data>
+  <data name="AfterButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Click to swap the sides. Hold B to see only the original. Right-click the picture to see only the upscale.</value></data>
   <data name="AfterButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Swaps the sides.</value></data>
   <data name="AppTitle" xml:space="preserve"><value>SR Upscale</value></data>
   <data name="ApplySettingsButton" xml:space="preserve"><value>Apply settings</value></data>
   <data name="AutoDetail" xml:space="preserve"><value>{0}, {1}</value></data>
   <data name="AutoDetailTier" xml:space="preserve"><value>{0} at tier {1}, {2}</value></data>
   <data name="BeforeButton.Content" xml:space="preserve"><value>Before</value></data>
-  <data name="BeforeButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Click to swap the sides</value></data>
+  <data name="BeforeButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Click to swap the sides. Hold B to see only the original. Right-click the picture to see only the upscale.</value></data>
   <data name="BeforeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Swaps the sides.</value></data>
   <data name="BucketsHeader.Text" xml:space="preserve"><value>Training buckets</value></data>
   <data name="BucketsIntro.Text" xml:space="preserve"><value>Used when Resize before is Auto (training buckets).</value></data>
   <data name="CancelButtonText" xml:space="preserve"><value>Cancel</value></data>
-  <data name="CancelJobAsk" xml:space="preserve"><value>This cancels the upscale job and deletes its config. The part made so far is kept.</value></data>
+  <data name="CancelTip" xml:space="preserve"><value>Cancel (Esc)</value></data>
+  <data name="CancelJobAsk" xml:space="preserve"><value>The video can then not be continued: upscaling it again starts from the first frame. The part made so far is kept as a video file.</value></data>
   <data name="CancelJobButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Cancel the video job</value></data>
   <data name="CancelJobButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Cancel the unfinished job and start over</value></data>
   <data name="CancelJobButtonText.Text" xml:space="preserve"><value>Cancel</value></data>
@@ -247,7 +248,7 @@
   <data name="GpuList.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Graphics cards</value></data>
   <data name="GpuMemory" xml:space="preserve"><value>{0} GB</value></data>
   <data name="GpuNone.Text" xml:space="preserve"><value>No NVIDIA graphics card was found.</value></data>
-  <data name="GpuNote.Text" xml:space="preserve"><value>Several cards share the tiles. Each card loads its own copy of the model.</value></data>
+  <data name="GpuNote.Text" xml:space="preserve"><value>At least one card is always used. Several cards share the tiles; each loads its own copy of the model.</value></data>
   <data name="GreyNote.Text" xml:space="preserve"><value>Black-and-white and toned sources (such as sepia) are saved as greyscale: no tint, smaller files. Colorized ones stay in color.</value></data>
   <data name="ExplorerHeader.Text" xml:space="preserve"><value>Explorer</value></data>
   <data name="MsgCrashLogOff" xml:space="preserve"><value>The crash log is off: SR Upscale cannot write to {0} ({1}). Move SR Upscale to a folder you can write to, such as Documents.</value></data>
@@ -360,12 +361,13 @@
   <data name="MsgModelNoMemory" xml:space="preserve"><value>Not enough graphics memory to load the model: needs about {0}, {1} free. Close programs that use the graphics card{2}, then press Upscale.</value></data>
   <data name="MsgModelNotInstalled" xml:space="preserve"><value> Made with {0}, which is not installed; using {1}.</value></data>
   <data name="MsgNoEngineYet" xml:space="preserve"><value>The engine is still starting.</value></data>
-  <data name="MsgNoImagesInFolder" xml:space="preserve"><value>No images were found in “{0}”.</value></data>
+  <data name="MsgNoImagesInFolder" xml:space="preserve"><value>No images or videos were found in “{0}”.</value></data>
   <data name="MsgNoModelToRun" xml:space="preserve"><value>No model. Choose the models folder or download models from the model list.</value></data>
   <data name="MsgNotImageOne" xml:space="preserve"><value>Windows cannot open “{0}” as an image.</value></data>
   <data name="MsgNotImagesMany" xml:space="preserve"><value>{0} files left out: not images Windows can open.</value></data>
   <data name="MsgNothingToCopy" xml:space="preserve"><value>Nothing to copy yet. Upscale the picture first.</value></data>
-  <data name="MsgNothingToOpen" xml:space="preserve"><value>Nothing here can be opened as an image.</value></data>
+  <data name="MsgNothingToOpen" xml:space="preserve"><value>Nothing here can be opened as an image or a video.</value></data>
+  <data name="MsgNothingToUpscale" xml:space="preserve"><value>Nothing is waiting to be upscaled. Select a picture to upscale it again.</value></data>
   <data name="MsgOnlyResultsInFolder" xml:space="preserve"><value>“{0}” has only earlier results. Use “Include them” to upscale them again.</value></data>
   <data name="MsgPasteFailed" xml:space="preserve"><value>The picture could not be pasted: {0}</value></data>
   <data name="MsgDropFailed" xml:space="preserve"><value>The dropped files could not be added: {0}</value></data>
@@ -389,23 +391,25 @@
   <data name="MsgTilingFitted896" xml:space="preserve"><value> Tiles set to Fitted, 0.4.0 and earlier (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgTilingGrid1024" xml:space="preserve"><value> Tiles set to 1024 grid (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgRecolorStrength" xml:space="preserve"><value> Recolor strength set to {0} (Settings &gt; Advanced) to match it.</value></data>
-  <data name="MsgTreeCopyAllDone" xml:space="preserve"><value>All {0} files are already done. Delete a result to upscale it again.</value></data>
-  <data name="MsgTreeCopyResumed" xml:space="preserve"><value>{0} files already done; upscaling the rest.</value></data>
-  <data name="MsgTreeCopyTaken" xml:space="preserve"><value>{0} files skipped: another file in their folder has the same result name (see the queue).</value></data>
+  <data name="MsgTreeCopyAllDone" xml:space="preserve"><value>Already done: {0}. Nothing is left to upscale. Delete a result to upscale it again.</value></data>
+  <data name="MsgTreeCopyResumed" xml:space="preserve"><value>Already done: {0}. Upscaling the rest.</value></data>
+  <data name="MsgTreeCopyTaken" xml:space="preserve"><value>Skipped: {0}. Another file has the same result name (see the queue).</value></data>
+  <data name="MsgVideoJobStays" xml:space="preserve"><value>A paused video stays in the queue. Continue it, or use Cancel on its row to end the job.</value></data>
   <data name="MsgTryInt8" xml:space="preserve"><value>, or choose the INT8 model</value></data>
   <data name="NoModelMessage" xml:space="preserve"><value>Choose the models folder or download models. INT8 weights recommended.</value></data>
   <data name="NoModelTitle" xml:space="preserve"><value>No model found</value></data>
   <data name="NoVaeMessage" xml:space="preserve"><value>The model needs its VAE file. Choose its folder or download it.</value></data>
   <data name="NoticesHeader.Text" xml:space="preserve"><value>Third-party notices</value></data>
   <data name="NoticesMissing" xml:space="preserve"><value>THIRD_PARTY_NOTICES.md is missing from the program folder.</value></data>
-  <data name="OpenButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Open images</value></data>
+  <data name="OpenButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Open images or videos</value></data>
   <data name="OpenButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Open images or videos (Ctrl+O)</value></data>
   <data name="OpenButtonText.Text" xml:space="preserve"><value>Open</value></data>
   <data name="OpenDialogTitle" xml:space="preserve"><value>Open images or videos</value></data>
   <data name="OpenFolderButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Open folder</value></data>
-  <data name="OpenFolderButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Open a folder of images (Ctrl+Shift+O)</value></data>
+  <data name="OpenFolderButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Open a folder of images or videos (Ctrl+Shift+O)</value></data>
   <data name="OpenFolderButtonText.Text" xml:space="preserve"><value>Open folder</value></data>
-  <data name="OpenFolderDialogTitle" xml:space="preserve"><value>Open a folder of images</value></data>
+  <data name="OpenFolderDialogTitle" xml:space="preserve"><value>Open a folder of images or videos</value></data>
+  <data name="OutputFolderNone" xml:space="preserve"><value>No folder chosen: results go beside the image</value></data>
   <data name="OutputBesideImage.Content" xml:space="preserve"><value>Beside the image</value></data>
   <data name="OutputFolderBox.Header" xml:space="preserve"><value>Output folder</value></data>
   <data name="OutputFolderBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Output folder</value></data>
@@ -419,9 +423,9 @@
   <data name="OverlapLabel.Text" xml:space="preserve"><value>Tile overlap</value></data>
   <data name="OverlapSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Tile overlap</value></data>
   <data name="OverlapValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Tile overlap value</value></data>
-  <data name="PaneSplitter.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Drag to resize. Double-click to reset.</value></data>
+  <data name="PaneSplitter.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Drag, or press the Left or Right arrow key, to resize. Double-click or press Home to reset.</value></data>
   <data name="PaneSplitter.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Options pane width</value></data>
-  <data name="PaneSplitter.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Drag to resize. Double-click to reset.</value></data>
+  <data name="PaneSplitter.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Drag, or press the Left or Right arrow key, to resize. Double-click or press Home to reset.</value></data>
   <data name="ParallelBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Files read ahead and saved in the background while one is upscaled.</value></data>
   <data name="ParallelBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Files in parallel</value></data>
   <data name="PastedName" xml:space="preserve"><value>Pasted image {0}</value></data>
@@ -451,7 +455,7 @@
   <data name="QueueFilesOne" xml:space="preserve"><value>1 file</value></data>
   <data name="QueueList.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Queue</value></data>
   <data name="QueueRemoveItem.Text" xml:space="preserve"><value>Remove from queue</value></data>
-  <data name="QueueScanning" xml:space="preserve"><value>Looking for images...</value></data>
+  <data name="QueueScanning" xml:space="preserve"><value>Looking for images and videos…</value></data>
   <data name="QueueShowInFolderItem.Text" xml:space="preserve"><value>Show in folder</value></data>
   <data name="QueueSkippedMany" xml:space="preserve"><value>, {0} earlier results skipped</value></data>
   <data name="QueueSkippedOne" xml:space="preserve"><value>, 1 earlier result skipped</value></data>
@@ -492,7 +496,7 @@
   <data name="QueueStateVideoEstimate" xml:space="preserve"><value>{0}, {1} x {2}, about {3} at {4} frames/s</value></data>
   <data name="QueueStateVideoPaused" xml:space="preserve"><value>Paused at frame {0} of {1}</value></data>
   <data name="QueueStateVideoPausedModel" xml:space="preserve"><value>Paused at frame {0} of {1}, model {2}</value></data>
-  <data name="QueueStateVideoReading" xml:space="preserve"><value>Reading the video...</value></data>
+  <data name="QueueStateVideoReading" xml:space="preserve"><value>Reading the video…</value></data>
   <data name="QueueStateVideoRunning" xml:space="preserve"><value>Frame {0} of {1}, {2} left</value></data>
   <data name="QueueStateVideoRunningNoEta" xml:space="preserve"><value>Frame {0} of {1}</value></data>
   <data name="QueueStateWaiting" xml:space="preserve"><value>Waiting</value></data>
@@ -500,7 +504,7 @@
   <data name="QueueTooSmall" xml:space="preserve"><value>, {0} too small</value></data>
   <data name="RecipeCheap" xml:space="preserve"><value>cheap</value></data>
   <data name="RecipeFaithful" xml:space="preserve"><value>faithful</value></data>
-  <data name="RecipeX4" xml:space="preserve"><value>x4</value></data>
+  <data name="RecipeX4" xml:space="preserve"><value>4x</value></data>
   <data name="RescanButton.Content" xml:space="preserve"><value>Scan again</value></data>
   <data name="ResizeAuto.Content" xml:space="preserve"><value>Auto (training buckets)</value></data>
   <data name="ResizeAutoSummary" xml:space="preserve"><value>{0}, {1} px; change in Settings &gt; Advanced</value></data>
@@ -540,8 +544,10 @@
   <data name="ResolutionNote.Text" xml:space="preserve"><value>Target tier. Smaller sources go to a lower tier.</value></data>
   <data name="RowContinueButton.Content" xml:space="preserve"><value>Continue</value></data>
   <data name="RowContinueButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Continue this video from where it stopped</value></data>
+  <data name="RowContinueName" xml:space="preserve"><value>Continue: {0}</value></data>
   <data name="RowDiscardButton.Content" xml:space="preserve"><value>Cancel</value></data>
   <data name="RowDiscardButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Cancel the job; the part made so far is kept</value></data>
+  <data name="RowDiscardName" xml:space="preserve"><value>Cancel the job: {0}</value></data>
   <data name="RunEstimate" xml:space="preserve"><value>{0}, about {1}</value></data>
   <data name="RunEstimateDone" xml:space="preserve"><value>{0}, all computed</value></data>
   <data name="RunProgress.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Progress</value></data>
@@ -579,6 +585,7 @@
   <data name="ResizeBackSwitch.OnContent" xml:space="preserve"><value>On</value></data>
   <data name="ResizeBackSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Shrink the finished upscale to the original's size before it is saved or copied. Not with Resize before &gt; Auto.</value></data>
   <data name="ResizeBackSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Resize back to original size</value></data>
+  <data name="ResizeBackAutoNote.Text" xml:space="preserve"><value>Off in Auto (training buckets): each result has its bucket's size.</value></data>
   <data name="SaveAutoSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
   <data name="SaveAutoSwitch.OnContent" xml:space="preserve"><value>On</value></data>
   <data name="SaveAutoSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Save automatically</value></data>
@@ -678,8 +685,8 @@
   <data name="TimelineSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Position in the video</value></data>
   <data name="TooSmallCombo.Header" xml:space="preserve"><value>When a source is too small</value></data>
   <data name="TooSmallLower.Content" xml:space="preserve"><value>Lower tier</value></data>
-  <data name="TooSmallNote.Text" xml:space="preserve"><value>x4 keeps small sources at the set resolution, with more invented detail. Lower tier uses x2.</value></data>
-  <data name="TooSmallX4.Content" xml:space="preserve"><value>x4, then lower tier</value></data>
+  <data name="TooSmallNote.Text" xml:space="preserve"><value>4x keeps small sources at the set resolution, with more invented detail. Lower tier uses 2x.</value></data>
+  <data name="TooSmallX4.Content" xml:space="preserve"><value>4x, then lower tier</value></data>
   <data name="TrainerAiToolkit.Content" xml:space="preserve"><value>AI Toolkit</value></data>
   <data name="TrainerCombo.Header" xml:space="preserve"><value>Trainer</value></data>
   <data name="TrainerMusubi.Content" xml:space="preserve"><value>Musubi Tuner</value></data>
@@ -699,8 +706,11 @@
   <data name="TreeCopyRefusedSame" xml:space="preserve"><value>Not started: the copy of {0} ({1}) is itself being upscaled. Choose another place in Settings &gt; Output.</value></data>
   <data name="UndoButton" xml:space="preserve"><value>Undo</value></data>
   <data name="UpscaleButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Upscale</value></data>
-  <data name="UpscaleButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Upscale every waiting file (Ctrl+Enter)</value></data>
   <data name="UpscaleButtonText.Text" xml:space="preserve"><value>Upscale</value></data>
+  <data name="UpscaleTip" xml:space="preserve"><value>Upscale every waiting file (Ctrl+Enter)</value></data>
+  <data name="UnsavedClearText" xml:space="preserve"><value>Only in memory: {0}. They are lost if you clear the queue now. To keep them, use Save as first.</value></data>
+  <data name="UnsavedClearYes" xml:space="preserve"><value>Clear all</value></data>
+  <data name="UnsavedCloseText" xml:space="preserve"><value>Only in memory: {0}. They are lost if you close SR Upscale now. To keep them, use Save as first. Close SR Upscale anyway?</value></data>
   <data name="UseAppModelsFolder" xml:space="preserve"><value>Use the program's models folder</value></data>
   <data name="UseAsSourceButton" xml:space="preserve"><value>Use as source</value></data>
   <data name="VaeFolderAuto.Content" xml:space="preserve"><value>Find automatically</value></data>
@@ -790,17 +800,18 @@
   <data name="VideoRewriteFailed" xml:space="preserve"><value>{0} could not be rewritten: {1}</value></data>
   <data name="VideoRewriteNo" xml:space="preserve"><value>Leave as is</value></data>
   <data name="VideoRewriteYes" xml:space="preserve"><value>Rewrite as standard MP4</value></data>
-  <data name="VideoRewriting" xml:space="preserve"><value>Rewriting {0} as a standard MP4...</value></data>
+  <data name="VideoRewriting" xml:space="preserve"><value>Rewriting {0} as a standard MP4…</value></data>
   <data name="VideoRewritten" xml:space="preserve"><value>{0} is now a standard MP4.</value></data>
   <data name="VideoSection.Text" xml:space="preserve"><value>Video</value></data>
   <data name="VideoStillFailed" xml:space="preserve"><value>This frame could not be upscaled at the video's size.</value></data>
   <data name="VideoStopButtonText" xml:space="preserve"><value>Stop</value></data>
+  <data name="VideoStopTip" xml:space="preserve"><value>Stop (Esc). The video can be continued later.</value></data>
   <data name="VideoUnreadableJob" xml:space="preserve"><value>An unfinished video job could not be read ({0}): {1}</value></data>
   <data name="VideoWrittenAs" xml:space="preserve"><value>Videos are written as {0} by the {1} encoder.</value></data>
   <data name="VideosGroup.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Videos</value></data>
   <data name="VideosGroupLabel.Text" xml:space="preserve"><value>Videos</value></data>
   <data name="VideosSummary" xml:space="preserve"><value>{0}, {1}</value></data>
-  <data name="ViewerLoading" xml:space="preserve"><value>Reading {0}...</value></data>
+  <data name="ViewerLoading" xml:space="preserve"><value>Reading {0}…</value></data>
   <data name="ViewerPanel.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Image viewer</value></data>
   <data name="ViewerReduced" xml:space="preserve"><value>{0}; shown reduced, {1} %</value></data>
   <data name="ViewerSizeResult" xml:space="preserve"><value>{0}: {1} x {2}, upscaled result</value></data>
@@ -820,13 +831,15 @@
   <data name="UpscaleOnCombo.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Rented GPU: pictures are upscaled on a GPU rented from vast.ai for as long as they take. You see the price first.</value></data>
   <data name="RemoteStopButton" xml:space="preserve"><value>Stop and destroy</value></data>
   <data name="RemoteStopNowButton" xml:space="preserve"><value>Destroy now</value></data>
+  <data name="RemoteStopTip" xml:space="preserve"><value>Ends the run. Results that are finished are still fetched, then the GPU is destroyed.</value></data>
+  <data name="RemoteStopNowTip" xml:space="preserve"><value>Destroys the GPU at once. Results that have not arrived are lost.</value></data>
   <data name="RemoteNoKeyTitle" xml:space="preserve"><value>A key for vast.ai is needed</value></data>
   <data name="RemoteNoKeyText" xml:space="preserve"><value>Rented GPUs come from vast.ai. You need an account there with some credit, and an API key. Enter the key in Settings &gt; Remote.</value></data>
   <data name="RemoteNoKeyOpen" xml:space="preserve"><value>Open settings</value></data>
   <data name="RemoteCancel" xml:space="preserve"><value>Cancel</value></data>
   <data name="RemoteKeyUnreadable" xml:space="preserve"><value>Windows could not read the saved vast.ai key. Enter it again in Settings &gt; Remote.</value></data>
   <data name="RemoteStepsTitle" xml:space="preserve"><value>Not possible on a rented GPU</value></data>
-  <data name="RemoteStepsText" xml:space="preserve"><value>{0} works only on this PC. Upscale without it this once? Your settings stay as they are.</value></data>
+  <data name="RemoteStepsText" xml:space="preserve"><value>Only possible on this PC: {0}. Upscale without that this once? Your settings stay as they are.</value></data>
   <data name="RemoteStepsTone" xml:space="preserve"><value>Recover tones</value></data>
   <data name="RemoteStepsColor" xml:space="preserve"><value>Restore colors with the chosen model</value></data>
   <data name="RemoteStepsBoth" xml:space="preserve"><value>Recover tones and Restore colors with the chosen model</value></data>
@@ -844,7 +857,7 @@
   <data name="RemoteAskTestTitle" xml:space="preserve"><value>TEST: rent a GPU?</value></data>
   <data name="RemoteAskReal" xml:space="preserve"><value>This rents a real GPU and costs money.</value></data>
   <data name="RemoteAskReading" xml:space="preserve"><value>Reading the pictures: {0} of {1}</value></data>
-  <data name="RemoteAskSearching" xml:space="preserve"><value>Looking for a GPU...</value></data>
+  <data name="RemoteAskSearching" xml:space="preserve"><value>Looking for a GPU…</value></data>
   <data name="RemoteAskMachine" xml:space="preserve"><value>GPU (choose another here)</value></data>
   <data name="RemoteAskOffer" xml:space="preserve"><value>{0}, {1} GB, {2} an hour, about {3} in all{4}, machine {5}</value></data>
   <data name="RemoteAskEstimateOne" xml:space="preserve"><value>1 picture, about {0} and {1} in all. This is an estimate.</value></data>
@@ -885,7 +898,7 @@
   <data name="RemoteRowQueued" xml:space="preserve"><value>On the rented GPU, waiting</value></data>
   <data name="RemoteRowDownloading" xml:space="preserve"><value>Downloading {0} %</value></data>
   <data name="RemoteLate" xml:space="preserve"><value>The run is ending. Pictures added now wait for the next one.</value></data>
-  <data name="RemoteStepsLate" xml:space="preserve"><value>{0} works only on this PC. The pictures just added wait.</value></data>
+  <data name="RemoteStepsLate" xml:space="preserve"><value>Only possible on this PC: {0}. The pictures just added wait.</value></data>
   <data name="RemoteModelLate" xml:space="preserve"><value>The model was changed. The pictures just added wait for the next run.</value></data>
   <data name="RemoteKept" xml:space="preserve"><value>The result is there already and not saved. Use Save as.</value></data>
   <data name="RemoteHeld" xml:space="preserve"><value>Not enough memory on this PC for the result. It is kept: free some memory and click Upscale, or remove the picture.</value></data>
@@ -948,14 +961,16 @@
   <data name="RemoteCloseText" xml:space="preserve"><value>If you close SR Upscale now, the GPU is destroyed. Pictures that are not finished are not upscaled.</value></data>
   <data name="RemoteCloseYes" xml:space="preserve"><value>Destroy and close</value></data>
   <data name="RemoteCloseNo" xml:space="preserve"><value>Keep running</value></data>
+  <data name="RemoteCloseAsk" xml:space="preserve"><value>Destroy the GPU and close SR Upscale?</value></data>
   <data name="RemoteCloseLeftTitle" xml:space="preserve"><value>A GPU from an earlier start may still be running</value></data>
   <data name="RemoteCloseLeftText" xml:space="preserve"><value>It may cost money, also while SR Upscale is closed. The message at the top of the window says what you can do about it. You can also destroy it at vast.ai. SR Upscale has noted it and looks for it again at the next start.</value></data>
   <data name="RemoteGiveUpTitle" xml:space="preserve"><value>The GPU is not confirmed to be destroyed</value></data>
   <data name="RemoteGiveUpText" xml:space="preserve"><value>It may still cost money. SR Upscale has noted it; if it is still there at the next start, it is shown so that you can destroy it. You can also destroy it at vast.ai now.</value></data>
   <data name="RemoteUnsavedTitle" xml:space="preserve"><value>Results are not saved</value></data>
-  <data name="RemoteUnsavedText" xml:space="preserve"><value>Results from the rented GPU are only in memory. They are lost if you close SR Upscale now.</value></data>
+  <data name="RemoteUnsavedText" xml:space="preserve"><value>Some results are only in memory. They are lost if you close SR Upscale now.</value></data>
   <data name="RemoteGiveUpNo" xml:space="preserve"><value>Keep SR Upscale open</value></data>
   <data name="RemoteGiveUpYes" xml:space="preserve"><value>Close anyway</value></data>
+  <data name="RemoteGiveUpAsk" xml:space="preserve"><value>Close SR Upscale anyway?</value></data>
   <data name="RemoteErrCancelled" xml:space="preserve"><value>Cancelled.</value></data>
   <data name="RemoteErrStopped" xml:space="preserve"><value>Stopped by you.</value></data>
   <data name="RemoteErrCostLimit" xml:space="preserve"><value>The cost limit for one run is reached. It is set in Settings &gt; Remote.</value></data>
@@ -980,6 +995,8 @@
   <data name="RemoteErrJournalInUse" xml:space="preserve"><value>Another copy of SR Upscale is open and keeps the list of rented GPUs. Close it first.</value></data>
   <data name="RemoteErrOpenRental" xml:space="preserve"><value>An earlier rented GPU may still be running.</value></data>
   <data name="RemoteErrNoOffer" xml:space="preserve"><value>No suitable GPU is free within your limits. Try again later, or raise the limit in Settings &gt; Remote.</value></data>
+  <data name="RemoteAskOverCost" xml:space="preserve"><value>No free GPU can do this many pictures within your limit for one run ({0}). Upscale fewer at once, or raise the highest cost of one run in Settings &gt; Remote.</value></data>
+  <data name="RemoteAskOverTime" xml:space="preserve"><value>No free GPU can do this many pictures within the time one run may take ({0}). Upscale fewer at once.</value></data>
   <data name="RemoteErrOffersTaken" xml:space="preserve"><value>The GPUs were taken by others. Try again.</value></data>
   <data name="RemoteErrRentUnclear" xml:space="preserve"><value>It is not clear whether the GPU was rented. SR Upscale looks for it.</value></data>
   <data name="RemoteErrStartTimeout" xml:space="preserve"><value>The rented GPU did not start in time.</value></data>
@@ -1020,9 +1037,11 @@
   <data name="RemoteKeyRemoveButton.Content" xml:space="preserve"><value>Remove</value></data>
   <data name="RemoteKeyWorks" xml:space="preserve"><value>The key works. Your credit: {0}.</value></data>
   <data name="RemoteKeyWorksOnly" xml:space="preserve"><value>The key works.</value></data>
+  <data name="RemoteKeyNotSavedYet" xml:space="preserve"><value>It is not saved yet: click Save.</value></data>
+  <data name="RemoteKeyEmpty" xml:space="preserve"><value>Enter a key in the box first.</value></data>
   <data name="RemoteKeyTestAnswer" xml:space="preserve"><value>TEST, no real key was checked: {0}</value></data>
-  <data name="RemoteKeyCannotPay" xml:space="preserve"><value>The key works, but the account cannot pay yet.</value></data>
-  <data name="RemoteKeyTesting" xml:space="preserve"><value>Testing...</value></data>
+  <data name="RemoteKeyCannotPay" xml:space="preserve"><value>The key works, but the account cannot pay yet. Add credit at vast.ai.</value></data>
+  <data name="RemoteKeyTesting" xml:space="preserve"><value>Testing…</value></data>
   <data name="RemoteKeyWrong" xml:space="preserve"><value>This cannot be a key.</value></data>
   <data name="RemoteKeyNotSaved" xml:space="preserve"><value>Windows could not save the key: {0}</value></data>
   <data name="RemoteKeyNote.Text" xml:space="preserve"><value>Windows keeps the key in its Credential Manager, not in a file of SR Upscale. Make a key at vast.ai with the permissions instance_read, instance_write and misc.</value></data>
@@ -1034,7 +1053,11 @@
   <data name="RemotePerHourBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Highest price for one hour, in dollars</value></data>
   <data name="RemotePerRunBox.Header" xml:space="preserve"><value>Highest cost of one run, in dollars</value></data>
   <data name="RemotePerRunBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Highest cost of one run, in dollars</value></data>
-  <data name="RemoteLimitNote.Text" xml:space="preserve"><value>A run ends when SR Upscale counts this cost, and the GPU is destroyed. vast.ai's bill can differ.</value></data>
+  <data name="RemoteLimitNote.Text" xml:space="preserve"><value>A run ends when SR Upscale counts this cost, and the GPU is destroyed. vast.ai's bill can differ. A change counts from the next run.</value></data>
+  <data name="RemoteKeyTestButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Test the vast.ai key</value></data>
+  <data name="RemoteKeyRemoveButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Remove the vast.ai key</value></data>
+  <data name="RemoteIgnoredClear.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Clear the list of machines never to rent</value></data>
+  <data name="RemoteIgnoredBrowseName" xml:space="preserve"><value>Choose the file with machines never to rent</value></data>
   <data name="RemoteIgnoredHeader.Header" xml:space="preserve"><value>Machines never to rent</value></data>
   <data name="RemoteIgnoredHeader.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Machines never to rent</value></data>
   <data name="RemoteIgnoredClear.Content" xml:space="preserve"><value>Clear</value></data>
