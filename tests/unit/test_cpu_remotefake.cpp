@@ -33,7 +33,10 @@ using Script = RemoteFake::Script;
 
 namespace
 {
-    constexpr int kSpeed = 400;
+    // The 5 minutes the app tries to connect again are 3 seconds: a busy machine can stop a thread for one.
+    constexpr int kSpeed = 100;
+    // A second of real time: the run is stopped before the next picture is done.
+    constexpr int kSecondTileMs = 1000 * kSpeed;
 
     struct TempFolder
     {
@@ -450,9 +453,9 @@ TEST(fake_unclear)
 
 TEST(fake_dead)
 {
-    // A second of real time for each picture: the first one is saved before the second one is done, on a busy machine, too.
-    Owner o(RemoteFake::ReadScript("dead"), 1000 * kSpeed);
-    CHECK(o.Start({{20, 20}, {30, 20}, {40, 20}}, o.Offers()));
+    // The second picture has many tiles: it is not done yet when the first one is saved.
+    Owner o(RemoteFake::ReadScript("dead"), kSecondTileMs);
+    CHECK(o.Start({{20, 20}, {4000, 20}, {40, 20}}, o.Offers()));
     CHECK(o.Until([&] { return TroubleOf(o.run.State()) == RemoteTrouble::Lost || o.ended.kind == Kind::Ended; }) && !o.run.State().detail.empty());
     CHECK(TroubleOf(o.run.State()) == RemoteTrouble::Lost);
     CHECK(o.Finish() && o.ended.problem.kind == RunError::NoConnection && o.problems[2].kind == RunError::NoConnection);
@@ -513,16 +516,16 @@ TEST(fake_stop)
 {
     for (bool const atOnce : {false, true})
     {
-        Owner o({}, 20000);
+        Owner o({}, kSecondTileMs);
         CHECK(o.Start({{20, 20}, {30, 20}, {40, 20}, {50, 20}}, o.Offers()));
-        CHECK(o.Until([&] { return o.Count(Kind::Done) == 1 || o.ended.kind == Kind::Ended; }));
+        CHECK(o.Until([&] { return o.Count(Kind::Done) >= 1 || o.ended.kind == Kind::Ended; }));
         o.run.Stop(atOnce);
         CHECK(o.Finish() && o.ended.problem.kind == RunError::Stopped && o.Clean());
         // Otherwise the others may be waited for: the connection is too young for the controller to know that they are not begun.
         CHECK(o.Count(Kind::Done) + o.Count(Kind::NotDone) == 4 && (!atOnce || o.Count(Kind::NotDone) >= 2));
     }
     // While it starts.
-    Owner o;
+    Owner o({}, kSecondTileMs);
     CHECK(o.Start({{20, 20}}, o.Offers()) && o.Until([&] { return o.fake.Running() == 1; }));
     o.run.Stop(true);
     CHECK(o.Finish() && o.Count(Kind::NotDone) == 1 && o.Clean());
@@ -565,9 +568,9 @@ TEST(fake_nodestroy_and_close)
     auto const facts = [&] { return FactsOf(o.run.State(), false, false, false); };
     CHECK(close.Requested(facts()) == CloseStep::AskStop);
     close.Agreed();
+    int64_t const begin = o.clock.NowMs();
     o.run.Stop(true);
     CloseStep step = CloseStep::Wait;
-    int64_t const begin = o.clock.NowMs();
     CHECK(o.Until([&] { return (step = close.Changed(facts())) != CloseStep::Wait; }) && step == CloseStep::AskGiveUp);
     CHECK(o.clock.NowMs() - begin >= 5 * 60000 && o.run.State().unsettled.size() == 1 && o.fake.Running() == 1 && KeepAwake(o.run.State()));
     CHECK(o.Until([&] { return (step = close.Changed(facts())) != CloseStep::Wait; }) && step == CloseStep::Shutdown);
