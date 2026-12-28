@@ -33,10 +33,10 @@ namespace winrt::SRUpscale::implementation
                 m_forward = nullptr;
             }
             StopVideosForClose(); // a video job writes what it has in hand and stays to be continued
-            if (m_writers->load() > 0) // results being written are finished, a minute at most, with the window out of the way
+            if (m_writers->load() > 0) // results being written are finished, ten minutes at most, with the window out of the way
             {
                 ShowWindow(m_hwnd, SW_HIDE);
-                for (int i = 0; i < 3000 && m_writers->load() > 0; ++i) Sleep(20);
+                for (int i = 0; i < 30000 && m_writers->load() > 0; ++i) Sleep(20);
             }
             for (auto const& write : m_writesPending) // TakeWritten does not come any more
                 try
