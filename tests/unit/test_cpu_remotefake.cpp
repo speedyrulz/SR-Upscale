@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -122,8 +124,7 @@ namespace
         std::vector<RunEvent> answers;
         std::vector<RemoteBinding> bindings;
         RunEvent ended;
-        int wrong = 0, lost = 0;
-        bool connected = false;
+        int wrong = 0;
         double seconds = 0;
         std::function<void(uint64_t, RunTicket)> save = [this](uint64_t, RunTicket t) { run.Saved(t); };
 
@@ -136,6 +137,7 @@ namespace
             h.ssh = [this](std::string&) { return std::optional<RunSsh>(fake.Ssh()); };
             h.journal = fake.Journal(folder->path);
             h.clock = &clock;
+            h.records = Records();
             // Five seconds of real time for what only a dead line should reach: a busy machine can stop for one.
             int64_t const real = 5000 * speed;
             h.session.deadMs = std::max(h.session.deadMs, real), h.session.pingMs = h.session.deadMs / 4;
@@ -144,9 +146,6 @@ namespace
         }
         bool Step(int ms = 5)
         {
-            RunState const s = run.State();
-            if (connected && !s.connected && s.phase < RunPhase::Destroying) ++lost;
-            connected = s.connected;
             RunEvent e;
             if (!run.Next(e, ms)) return false;
             ++seen[e.kind];
@@ -190,6 +189,26 @@ namespace
                 return true;
             });
             return e;
+        }
+        fs::path Records() const { return folder->path / "runs"; }
+        // How often the connection was lost in the run that has ended, as its record says: a machine that is back at once is
+        // missed by whoever looks at the state now and then. -1: there is no whole record.
+        int Lost()
+        {
+            int n = -1;
+            Until([&] {
+                std::error_code ec;
+                for (fs::directory_iterator it(Records(), ec), end; !ec && it != end; it.increment(ec))
+                {
+                    std::ifstream in(it->path(), std::ios::binary);
+                    std::string const text{std::istreambuf_iterator<char>(in), {}};
+                    if (text.find("The run has ended") == std::string::npos) continue; // written last, by a thread of its own
+                    n = 0;
+                    for (size_t at = 0; (at = text.find("The connection was lost", at)) != std::string::npos; ++at) ++n;
+                }
+                return n >= 0;
+            });
+            return n;
         }
         int Count(Kind kind) const
         {
@@ -244,7 +263,7 @@ TEST(fake_run)
     CHECK(o.Start({{40, 30, 2, 0}, {2100, 40, 2, 4}, {70, 1100, 2, 8}}, offers));
     CHECK(o.Until([&] { return o.run.State().phase == RunPhase::Working || o.ended.kind == Kind::Ended; }) && o.folder->Rentals() == 1 && o.fake.Running() == 1);
     CHECK(o.Finish() && o.ended.problem.kind == RunError::None && o.Count(Kind::Done) == 3 && o.Clean() && o.fake.Rented() == 1);
-    CHECK(o.seen[Kind::Uploading] && o.seen[Kind::Running] && o.seen[Kind::Downloading] && !o.seen[Kind::Watchdog] && o.lost == 0);
+    CHECK(o.seen[Kind::Uploading] && o.seen[Kind::Running] && o.seen[Kind::Downloading] && !o.seen[Kind::Watchdog] && o.Lost() == 0);
     RunState const s = o.run.State();
     CHECK(s.finished == 3 && s.cost > 0 && s.cost < 0.2 && s.seconds > 5 && s.offer.gpuName.starts_with("TEST ") && !CannotDestroyItself(s));
     for (RemoteBinding const& b : o.bindings)
@@ -359,7 +378,7 @@ TEST(fake_cut)
     {
         Owner o(RemoteFake::ReadScript("cut"), tileMs, 50);
         CHECK(o.Start({{20, 20, 2, 8}, {30, 20, 2, 4}, {40, 20}}, o.Offers()) && o.Finish());
-        CHECK(o.lost == 1 && o.Count(Kind::Done) == 3 && o.Clean() && o.fake.Rented() == 1);
+        CHECK(o.Lost() == 1 && o.Count(Kind::Done) == 3 && o.Clean() && o.fake.Rented() == 1);
     }
 }
 
@@ -431,12 +450,13 @@ TEST(fake_unclear)
 
 TEST(fake_dead)
 {
-    Owner o(RemoteFake::ReadScript("dead"), 20000);
+    // A second of real time for each picture: the first one is saved before the second one is done, on a busy machine, too.
+    Owner o(RemoteFake::ReadScript("dead"), 1000 * kSpeed);
     CHECK(o.Start({{20, 20}, {30, 20}, {40, 20}}, o.Offers()));
-    CHECK(o.Until([&] { return o.lost > 0 || o.ended.kind == Kind::Ended; }) && !o.run.State().detail.empty());
+    CHECK(o.Until([&] { return TroubleOf(o.run.State()) == RemoteTrouble::Lost || o.ended.kind == Kind::Ended; }) && !o.run.State().detail.empty());
     CHECK(TroubleOf(o.run.State()) == RemoteTrouble::Lost);
     CHECK(o.Finish() && o.ended.problem.kind == RunError::NoConnection && o.problems[2].kind == RunError::NoConnection);
-    CHECK(o.Count(Kind::Done) == 1 && o.Count(Kind::NotDone) == 2 && o.lost == 1 && o.fake.Rented() == 1 && o.Clean());
+    CHECK(o.Count(Kind::Done) == 1 && o.Count(Kind::NotDone) == 2 && o.Lost() == 1 && o.fake.Rented() == 1 && o.Clean());
     CHECK(TroubleOf(o.run.State()) == RemoteTrouble::None && EndMachinesOf(o.run.State(), o.ended.problem.kind).last);
 }
 
