@@ -8,8 +8,7 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
                 <!-- The colours of the RulZ AI Tools design guide (its compact look) over WinUI's own: without this dictionary the window
-                     has Windows' colours again. Windows' contrast themes are left alone: there is no "HighContrast" here, and no
-                     "Default", which they would fall back to. -->
+                     has Windows' colours again. Windows' contrast themes keep their own colours: see "HighContrast" below. -->
                 <ResourceDictionary>
                     <!-- The red. WinUI fills with Light2 in the dark theme and Dark1 in the light one; its links are Light3, and Dark2 and Dark3. -->
                     <Color x:Key="SystemAccentColor">#ED000D</Color>
@@ -21,6 +20,8 @@
                     <Color x:Key="SystemAccentColorDark3">#B4000A</Color>
                     <!-- White on the red in both themes; what is picked (theme, scale, fit) is inverted, not red. -->
                     <ResourceDictionary.ThemeDictionaries>
+                        <!-- Empty, but needed: without it a contrast theme takes the colours of "Dark" or "Light". -->
+                        <ResourceDictionary x:Key="HighContrast" />
                         <ResourceDictionary x:Key="Dark">
                             <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF" />
                             <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF" />
