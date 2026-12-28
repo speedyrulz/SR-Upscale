@@ -279,6 +279,7 @@ class NodeTests(unittest.TestCase):
         self.catalog.list_colors = lambda app: []
         loader = self.nodes.SRUpscaleModelLoader
         self.assertEqual(loader.INPUT_TYPES()["required"]["model"][0], [self.nodes.NO_MODEL])
+        self.assertEqual(loader.VALIDATE_INPUTS(self.nodes.NO_MODEL, "auto"), self.nodes.NO_MODEL)
         self.catalog.engine_error = lambda app: "engine API version 12"  # its models cannot be listed
         self.assertEqual(loader.INPUT_TYPES()["required"]["model"][0], ["engine API version 12"])
         self.assertEqual(loader.VALIDATE_INPUTS("a.safetensors", "auto"), "engine API version 12")

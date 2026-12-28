@@ -21,7 +21,7 @@ SR Upscale can prepare a set of pictures for training a LoRA: upscale it into a 
 
 - **Trainer:** AI Toolkit or Musubi Tuner: whose bucket sizes the pictures are cropped to.
 - **Resolution:** 2048, 1536, 1280, 1024 (the default), 768 or 512: the tier each picture aims for.
-- **When a source is too small:** *Lower tier* (the default) or *x4, then lower tier*.
+- **When a source is too small:** *Lower tier* (the default) or *4x, then lower tier*.
 - **Minimum tier:** 512 by default, never above the resolution. A source too small even for it is skipped.
 - **Faithful recipe:** *Slightly reduced* (the default) gives the model a little less than the bucket, in whole tiles, at about half the time; *Full size* gives it the whole bucket and reduces the output by half.
 - **Detail and grain:** a slider from *Faster* (0) to *More faithful* (2), default 1: how much fine detail or film grain makes a picture get the faithful recipe instead of the cheap one (see *Which recipe* below).
@@ -30,7 +30,7 @@ SR Upscale can prepare a set of pictures for training a LoRA: upscale it into a 
 
 *Resize before > Auto (training buckets)* prepares a set for training a LoRA. Each picture goes to the family of aspect ratios nearest its own (9:16, 2:3, 4:5, 1:1, 5:4, 3:2 or 16:9) and is cropped to the bucket the trainer would use for it, so the trainer does not crop or rescale it again. The crop is centred, or a third from the top for portrait buckets.
 
-- **Which tier:** from the resolution set in Settings > Advanced down to the minimum tier, the first whose bucket the crop reaches at x2 (within 3 %), or at x4 when *x4, then lower tier* is chosen. Tiers below the resolution go into the same folders. A source too small for the minimum tier is skipped, not failed: its row says *Skipped: too small for 512*.
+- **Which tier:** from the resolution set in Settings > Advanced down to the minimum tier, the first whose bucket the crop reaches at x2 (within 3 %), or at x4 when *4x, then lower tier* is chosen. Tiers below the resolution go into the same folders. A source too small for the minimum tier is skipped, not failed: its row says *Skipped: too small for 512*.
 - **Which recipe:** each picture gets one of two. The *cheap* one gives the model half the bucket and takes the model's x2 output as it is: the fastest, and it smooths what lies below the model's input size, which is what removes the dots of a printed screen. The *faithful* one gives the model more of the source (see *Faithful recipe* above), so fine detail and film grain survive. Three numbers, measured on each picture before it goes to the model, decide:
   - *screen score*: how strongly a regular dot pattern (a printed halftone screen) stands out in the picture's spectrum, on up to 36 patches of 256 x 256 across the whole source. A score of 10 or more means a printed screen: always the cheap recipe.
   - *top*: the fine detail the cheap recipe would lose, the standard deviation of the crop at bucket size minus the crop at half size enlarged back.

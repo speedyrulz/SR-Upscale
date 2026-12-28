@@ -7,6 +7,7 @@
 #include "MainWindow.xaml.h"
 #include "TextFit.h"
 
+#include "Announce.h"
 #include "AppContext.h"
 #include "Buckets.h"
 #include "CrashLog.h"
@@ -680,7 +681,12 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::OnUpscaleClick(IInspectable const&, RoutedEventArgs const&)
     {
-        if (m_remoteRunning) return StopRemoteRun();
+        if (m_remoteRunning)
+        {
+            // The first click makes "Destroy now" of the button: a double click is not two answers.
+            if (m_remoteStopping && std::chrono::steady_clock::now() - m_remoteStopAt < std::chrono::seconds(1)) return;
+            return StopRemoteRun();
+        }
         if (m_running) CancelRun();
         else if (m_videoRunning) StopVideo(); // what is in hand is written; Continue goes on from there
         else if (ColoringWaited()) CancelColoring(); // Save as or Copy waits for the colours
@@ -689,6 +695,7 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::OnAcceleratorCancel(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)
     {
+        if (Input::FocusManager::GetFocusedElement(Content().XamlRoot()).try_as<TextBox>()) return; // Esc puts the field's text back
         if (m_remoteRunning) return; // too easy to hit: a rented GPU is destroyed with the button only
         bool const preview = !m_running && !m_videoRunning && PreviewUnderWay();
         if (!m_running && !m_videoRunning && m_colorings.empty() && !preview) return;
@@ -747,7 +754,11 @@ namespace winrt::SRUpscale::implementation
         if (QueueItem const* current = m_queue.Find(m_current); ids.empty() && !answer.given && current && !CurrentViewOnly() &&
                                                                 current->kind == ItemKind::Picture && current->state != ItemState::Saving)
             ids.push_back(m_current);
-        if (ids.empty()) return;
+        if (ids.empty())
+        {
+            if (!answer.given) ShowMessage(Str(L"MsgNothingToUpscale"), InfoBarSeverity::Informational);
+            return;
+        }
         // Copy of the folder tree: results already there are done (resume), taken names are not upscaled, and a copy
         // that would land in a source tree stops the run before anything happens.
         std::wstring treeNotice;
@@ -1539,6 +1550,7 @@ namespace winrt::SRUpscale::implementation
                 FlashWindowEx(&fi);
             }
         }
+        Announce(RunStatusText(), RunStatusText().Text());
         m_runIds.clear();
         // Not after a run that stopped without a model (not loaded, or the card lost): the videos need it too. After a
         // picture too large for the memory they run, and its message stays.
@@ -1887,10 +1899,16 @@ namespace winrt::SRUpscale::implementation
                               : m_videoRunning                         ? Str(L"VideoStopButtonText")
                                                                        : Str(L"UpscaleButtonText/Text");
         UpscaleButtonText().Text(label);
+        hstring const tip = Str(m_remoteRunning                        ? (m_remoteStopping ? L"RemoteStopNowTip" : L"RemoteStopTip")
+                                : m_running || (waited && !OtherRun()) ? L"CancelTip"
+                                : m_videoRunning                       ? L"VideoStopTip"
+                                                                       : L"UpscaleTip");
+        if (unbox_value_or<hstring>(ToolTipService::GetToolTip(UpscaleButton()), L"") != tip) ToolTipService::SetToolTip(UpscaleButton(), box_value(tip));
         Automation::AutomationProperties::SetName(UpscaleButton(), label);
         bool const anyToRun = std::any_of(m_queue.Items().begin(), m_queue.Items().end(), [](QueueItem const& q) { return !q.viewOnly && q.kind == ItemKind::Picture; });
         UpscaleButton().IsEnabled(m_running || OtherRun() || waited || (m_engine && anyToRun) || AnyVideoToRun());
         SaveAsButton().IsEnabled(CanSaveCurrent());
+        UpdateEjectUi();
         UpscaleOnCombo().IsEnabled(!m_running && !OtherRun() && !m_remoteAsking);
     }
 
@@ -2254,13 +2272,13 @@ namespace winrt::SRUpscale::implementation
                 ShowMessage(hstring(std::wstring(StrF(L"MsgSavedAs", {path})) + L". " + std::wstring(Str(L"MsgColorizeFailed"))), InfoBarSeverity::Warning);
             else if (e.Ok()) ShowMessage(StrF(L"MsgSavedAs", {path}), InfoBarSeverity::Success);
             else ShowMessage(StrF(L"MsgSaveFailed", {FileNameOf(path), std::wstring(to_hstring(e.message))}), InfoBarSeverity::Error);
-            if (item && e.Ok() && (item->state == ItemState::Finished || UnsavedRented(id)))
+            if (item && e.Ok() && (item->state == ItemState::Finished || item->state == ItemState::Failed || UnsavedRented(id)))
             {
                 std::wstring file = path, made = key; // copied before anything says Saved: there may be no memory for it
                 item->state = ItemState::Saved;
                 item->outputPath.swap(file);
                 item->resultKey.swap(made);
-                item->error.clear(); // of a remote result that could not be written before
+                item->error.clear(); // of a result that could not be written before
                 RefreshRow(id);
             }
             return;
