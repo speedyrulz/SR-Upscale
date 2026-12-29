@@ -88,6 +88,7 @@ namespace winrt::SRUpscale::implementation
         v.secondOf = nullptr;
         v.before = nullptr;
         v.options.twice = twice;
+        v.options.passes = 1; // only a 4x of one pass is paired, and 16x keeps a number that it does not use
         v.key = key;
         v.base = base;
         v.family = v.job->Id();
