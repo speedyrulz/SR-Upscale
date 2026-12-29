@@ -47,7 +47,9 @@ namespace srup_app
 
     bool AppContext::Save()
     {
-        settingsWritable = SaveSettings(settingsPath, SettingsToSave(settings, remoteOfFile, RemoteBackend() == RemoteMode::Test));
+        Settings s = SettingsToSave(settings, remoteOfFile, RemoteBackend() == RemoteMode::Test);
+        if (!crashLogRefused.empty()) s.crashLog = true; // off for this run only
+        settingsWritable = SaveSettings(settingsPath, s);
         return settingsWritable;
     }
 

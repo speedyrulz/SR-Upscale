@@ -372,7 +372,16 @@ namespace winrt::SRUpscale::implementation
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, std::wstring key,
            PrepareRequest request) -> fire_and_forget {
             co_await resume_background();
-            Prepared made = PreparePicture(request);
+            Prepared made;
+            try
+            {
+                made = PreparePicture(request);
+            }
+            catch (...) // no memory: this file only
+            {
+                made = {};
+                made.error = CaughtError();
+            }
             dispatcher.TryEnqueue([weak, id, key, options = request.options, made = std::move(made)] {
                 if (auto self = weak.get()) self->OnJobPrepared(id, key, options, made);
             });
@@ -408,6 +417,7 @@ namespace winrt::SRUpscale::implementation
         HostImage const* frame = still ? &still->image->levels[0] : nullptr;
         std::shared_ptr<ColorEstimates> colors;
         double residue = -1;
+        std::optional<bool> colourless;
         bool greyed = false;
         // The job of a picture, from its `input`: what the colours need to know of it comes first.
         auto const makeJob = [&] {
@@ -415,7 +425,9 @@ namespace winrt::SRUpscale::implementation
             if (options.colorRestore != ColorRestoreMode::Never || !toneId.empty())
             {
                 int32_t const iw = api.srup_image_width(input.get()), ih = api.srup_image_height(input.get());
-                residue = automatic ? automatic->bw.residue : MeasureBlackAndWhite(api.srup_image_rgb8(input.get()), iw, ih, size_t(iw) * 3).residue;
+                BwMeasure const bw = automatic ? automatic->bw : MeasureBlackAndWhite(api.srup_image_rgb8(input.get()), iw, ih, size_t(iw) * 3);
+                residue = bw.residue;
+                if (!automatic) colourless = bw.colourless; // else it is the source's
             }
             if (colorModels)
             {
@@ -521,6 +533,7 @@ namespace winrt::SRUpscale::implementation
             colorize->greyed = greyed;
             colorize->paintId = paintId;
             colorize->residue = residue;
+            colorize->colourless = colourless;
             if (colorizers && !colorizeId.empty())
                 if (ChromaMap chroma = colorizers->Predict(colorizeId, request.colorizeDevice, input.get())) colorize->chroma.emplace(colorizeId, std::move(chroma));
         }
@@ -588,7 +601,7 @@ namespace winrt::SRUpscale::implementation
                 StopColoring([id](ColorRun const& c) { return c.pass && c.item == id; });
             }
             w.bwResidue = p.colorize ? p.colorize->residue : -1.0;
-            w.colourless.reset();
+            w.colourless = p.colorize ? p.colorize->colourless : std::nullopt;
             w.rented = false; // the import of a remote result sets these after this
             w.colorLeftOut.clear();
             w.leftOut = {};
@@ -669,6 +682,7 @@ namespace winrt::SRUpscale::implementation
                 w.parts.clear();
             }
         }
+        NoteLostResults();
         StopColoring([this](ColorRun const& c) {
             auto it = m_work.find(c.item);
             if (it == m_work.end()) return true;
@@ -812,6 +826,7 @@ namespace winrt::SRUpscale::implementation
         m_runWrites.clear();
         m_runItem = 0;
         m_runSkipped = 0;
+        m_writesFailed = 0;
         m_reportsFailed.clear();
         m_scanNote.clear();
         m_reportSkipped.clear();
@@ -1125,6 +1140,7 @@ namespace winrt::SRUpscale::implementation
         item->tileCount = TileCount(w);
         item->tileDone = TilesHeld(w);
         w.passFailed = {};
+        if (!FitsFileType(id)) return;             // it has failed
         if (w.first && !RoomForSecond(id)) return; // it waits for memory, or has failed
         if (JobWaits(w))
         {
@@ -1291,23 +1307,31 @@ namespace winrt::SRUpscale::implementation
         RunPreview(id, w.first, std::move(wanted));
     }
 
-    // Whether a file made in two passes can go on now. If its result would not fit in the memory that is free, it waits for the results
-    // still being written; when that is not enough either, or the file type cannot hold the size, it fails, before any of the work.
-    bool MainWindow::RoomForSecond(uint64_t id)
+    // A file of the run fails before any of the work.
+    void MainWindow::RefuseItem(uint64_t id, hstring const& why)
     {
-        ItemWork& w = m_work[id];
+        QueueItem const* item = m_queue.Find(id);
+        EngineError e;
+        e.status = SRUP_E_INVALID_ARGUMENT; // this file's own: the run goes on
+        e.message = to_string(why);
+        ShowMessage(StrF(L"Msg16xFailed", {FileNameOf(item ? item->path : std::wstring()), std::wstring(why)}), InfoBarSeverity::Error);
+        DispatcherQueue().TryEnqueue([weak = get_weak(), id, generation = m_runGeneration, e] { // posted: the pump must not be re-entered
+            auto self = weak.get();
+            if (!self) return;
+            self->OnRunDone(id, generation, e);
+            // Not shown, and nothing computed: its picture need not stay in memory.
+            auto const w = self->m_work.find(id);
+            if (w != self->m_work.end() && id != self->m_current && w->second.job && TilesHeld(w->second) == 0 && !self->HeldPaid(id) && !self->InFlight(id))
+                self->m_work.erase(w);
+        });
+    }
+
+    // Whether the file type can hold the size of the result; if not, the file fails.
+    bool MainWindow::FitsFileType(uint64_t id)
+    {
+        ItemWork const& w = m_work[id];
         srup_grid const& g = w.job->Grid();
         QueueItem const* item = m_queue.Find(id);
-        auto fail = [&](hstring const& why) {
-            EngineError e;
-            e.status = SRUP_E_INVALID_ARGUMENT; // this file's own: the run goes on
-            e.message = to_string(why);
-            ShowMessage(StrF(L"Msg16xFailed", {FileNameOf(item ? item->path : std::wstring()), std::wstring(why)}), InfoBarSeverity::Error);
-            DispatcherQueue().TryEnqueue([weak = get_weak(), id, generation = m_runGeneration, e] { // posted: the pump must not be re-entered
-                if (auto self = weak.get()) self->OnRunDone(id, generation, e);
-            });
-            return false;
-        };
         PixelSize saved{uint32_t(g.output_width), uint32_t(g.output_height)}; // the file's: resized back, the original's (WriteResult)
         if (OptionsFor(id).resizeBack && w.source)
         {
@@ -1315,13 +1339,21 @@ namespace winrt::SRUpscale::implementation
             PixelSize const source{uint32_t(api.srup_image_width(w.source.get())), uint32_t(api.srup_image_height(w.source.get()))};
             if (PixelSize const back = OriginalSize(source, w.options.resize); back.w > 0) saved = back;
         }
+        if (w.automatic) saved = w.plan.result;
         int64_t const longest = std::max<int64_t>(saved.w, saved.h);
         OutputFormat const format = Ctx().settings.outputFormat;
         int64_t const most = format == OutputFormat::Webp ? 16383 : format == OutputFormat::Jpeg ? 65535 : longest;
-        if (longest > most && Ctx().settings.saveAutomatically && item && !item->pasted)
-            return fail(StrF(L"ErrorTypeTooSmall", {format == OutputFormat::Webp ? L"WebP" : L"JPEG", std::to_wstring(most), std::to_wstring(saved.w),
-                                                    std::to_wstring(saved.h)}));
+        if (longest <= most || !Ctx().settings.saveAutomatically || !item || item->pasted) return true;
+        RefuseItem(id, StrF(L"ErrorTypeTooSmall", {format == OutputFormat::Webp ? L"WebP" : L"JPEG", std::to_wstring(most), std::to_wstring(saved.w),
+                                                   std::to_wstring(saved.h)}));
+        return false;
+    }
 
+    // Whether a file made in two passes can go on now. If its result would not fit in the memory that is free, it waits for the results
+    // still being written; when that is not enough either, it fails, before any of the work.
+    bool MainWindow::RoomForSecond(uint64_t id)
+    {
+        ItemWork& w = m_work[id];
         uint64_t const needed = MemoryToCome(w);
         auto fits = [&] {
             HostMemory const m = ReadHostMemory();
@@ -1348,7 +1380,8 @@ namespace winrt::SRUpscale::implementation
             }(get_weak(), DispatcherQueue(), id, m_runGeneration);
             return false;
         }
-        return fail(StrF(L"Error16xMemory", {FormatBytes(needed), FormatBytes(ReadHostMemory().free)}));
+        RefuseItem(id, StrF(L"Error16xMemory", {FormatBytes(needed), FormatBytes(ReadHostMemory().free)}));
+        return false;
     }
 
     // A tile stored in the job, from a run or a preview: progress, the measured time per tile, the viewer.
@@ -2032,10 +2065,10 @@ namespace winrt::SRUpscale::implementation
         if (saveAs) TakeColorChoice(id); // of a rented GPU's result
         struct Pending
         {
-            std::set<uint64_t>& writes;
+            std::map<uint64_t, std::function<void()>>& writes;
             uint64_t const id;
             bool handedOver = false; // OnResultWritten comes, and takes it out
-            Pending(std::set<uint64_t>& all, uint64_t number) : writes(all), id(number) { all.insert(number); }
+            Pending(std::map<uint64_t, std::function<void()>>& all, uint64_t number) : writes(all), id(number) { all.try_emplace(number); }
             ~Pending()
             {
                 if (!handedOver) writes.erase(id);
@@ -2048,8 +2081,16 @@ namespace winrt::SRUpscale::implementation
             SidecarCopy copied;
             bool skinFailed = false; // the result is written without it
             bool noThread = false;   // it has not begun
+            std::atomic<bool> done = false; // the rest is there to be read
         };
         auto const written = std::make_shared<Written>();
+        if (!saveAs && id != m_remoteWriting) // its line of the report, which a resumed run does not add
+            m_writesPending[pending.id] = [this, written, id, path] {
+                QueueItem* const row = m_queue.Find(id);
+                if (!row || !written->done || !written->e.Ok()) return;
+                row->outputPath = path;
+                AppendReport(id, "saved", {});
+            };
         Microsoft::UI::Dispatching::DispatcherQueueHandler const over = [weak = get_weak(), written, id, pendingId = pending.id, path, key = w.key, saveAs] {
             auto self = weak.get();
             if (!self) return;
@@ -2130,13 +2171,15 @@ namespace winrt::SRUpscale::implementation
         [](Microsoft::UI::Dispatching::DispatcherQueue dispatcher, Microsoft::UI::Dispatching::DispatcherQueueHandler over, std::shared_ptr<Written> written,
            std::wstring path, std::shared_ptr<EngineJob> job, EngineImage source, PostOptions post, std::string options, std::string name, PixelSize sourceSize,
            OutputFormat format, int32_t jpegQuality, bool greyAsGrey, std::vector<std::wstring> sidecars, bool saveAs,
-           PixelSize bucket, PixelSize back, int8_t knownBw, SkinWork skin) -> fire_and_forget {
+           PixelSize bucket, PixelSize back, int8_t knownBw, SkinWork skin, std::shared_ptr<std::atomic<int>> writers) -> fire_and_forget {
+            ++*writers;
             try
             {
                 co_await resume_background();
             }
             catch (...) // still in WriteResult, which looks at this next
             {
+                --*writers;
                 written->noThread = true;
                 co_return;
             }
@@ -2233,9 +2276,11 @@ namespace winrt::SRUpscale::implementation
                 e = CaughtError();
             }
             if (record) api.srup_record_destroy(record);
+            written->done = true;
+            --*writers;
             TellWindow(dispatcher, over);
         }(DispatcherQueue(), over, written, path, w.job, w.source, post, options, name, sourceSize, format, jpegQuality,
-          greyAsGrey, std::move(sidecars), saveAs, bucket, back, knownBw, SkinFor(id));
+          greyAsGrey, std::move(sidecars), saveAs, bucket, back, knownBw, SkinFor(id), m_writers);
         if (written->noThread) throw std::bad_alloc();
         pending.handedOver = true;
     }
@@ -2302,7 +2347,7 @@ namespace winrt::SRUpscale::implementation
         }
         // The report reads the settings: for a remote result those it was made with.
         auto const report = [&](char const* status) {
-            if (ofRun) AppendReport(id, status, item->error);
+            if (ofRun || !ofRemote) AppendReport(id, status, item->error); // of a cancelled run too
             if (!ofRemote || !m_remoteNow) return;
             WithOptions const its(Ctx().settings, m_remoteNow->options, RemoteBackend() == RemoteMode::Test);
             AppendReport(id, status, item->error);
@@ -2333,13 +2378,20 @@ namespace winrt::SRUpscale::implementation
             item->error = StrF(L"ErrorWrite", {std::wstring(to_hstring(e.message))});
             report("failed");
         }
+        // Two in a row that the disk did not take: it is full, say. The rest would be upscaled in vain, and stay in memory.
+        if (ofRun) m_writesFailed = e.Ok() ? 0 : m_writesFailed + (e.status == SRUP_E_IO || e.status == SRUP_E_NOT_FOUND);
         RefreshRow(id);
         UpdateRunProgress();
         // A file that is not shown gives back the memory of its tiles; it is shown from its saved PNG later.
         if (e.Ok() && id != m_current && !(m_running && id == m_runItem) && !ColoringOf(id) && !PassOf(id)) m_work.erase(id);
         if (id == m_current) SyncAfter();
         UpdateUpscaleUi();
-        if (ofRun) PumpRun(); // its place in flight is free: the next file can be decoded
+        if (ofRun && m_writesFailed >= 2)
+        {
+            CancelRun();
+            ShowMessage(StrF(L"MsgRunNotWritten", {std::wstring(to_hstring(e.message))}), InfoBarSeverity::Error);
+        }
+        else if (ofRun) PumpRun(); // its place in flight is free: the next file can be decoded
     }
 
     bool MainWindow::CurrentViewOnly() const
@@ -2362,6 +2414,8 @@ namespace winrt::SRUpscale::implementation
         if (!CanSaveCurrent()) return;
         QueueItem* item = m_queue.Find(m_current);
         if (!item) return;
+        uint64_t const id = m_current;
+        std::shared_ptr<EngineJob> const job = m_work.at(id).job;
         auto& s = Ctx().settings;
         std::set<std::wstring> none;
         std::wstring automatic;
@@ -2393,8 +2447,14 @@ namespace winrt::SRUpscale::implementation
         OutputFormat format = s.outputFormat;
         if (!OutputFormatOfPath(path, format)) path += OutputExtension(format); // the dialog allows only these; to be safe
         s.lastSaveFolder = std::filesystem::path(path).parent_path().wstring();
+        // While the dialog was open the window went on: a folder added before may have replaced the queue.
+        if (auto const it = m_work.find(id); id != m_current || it == m_work.end() || it->second.job != job || !CanSaveCurrent())
+        {
+            ShowMessage(StrF(L"MsgSaveFailed", {FileNameOf(path), std::wstring(Str(L"ErrorResultGone"))}), InfoBarSeverity::Error);
+            return;
+        }
         // A colour adapter's colours may have to be made first (seconds on the card, with progress and Cancel).
-        WithColors(m_current, [this, id = m_current, path, format](EngineError const& e) {
+        WithColors(id, [this, id, path, format](EngineError const& e) {
             if (e.Ok())
             {
                 try
@@ -2608,13 +2668,20 @@ namespace winrt::SRUpscale::implementation
                std::string colorizer, std::string key, Engine::Fields tone, int32_t device, double residue, EngineImage input) -> fire_and_forget {
                 co_await resume_background();
                 EngineError failed;
-                EngineImage const seen = tone ? HealedImage(Ctx().engine, input, tone, 1, 1, failed) : input;
-                ChromaMap chroma = seen ? colorizers->Predict(colorizer, device, seen.get()) : nullptr;
-                if (residue < 0)
+                ChromaMap chroma;
+                try
                 {
-                    EngineApi const& api = Ctx().engine;
-                    int32_t const iw = api.srup_image_width(input.get()), ih = api.srup_image_height(input.get());
-                    residue = MeasureBlackAndWhite(api.srup_image_rgb8(input.get()), iw, ih, size_t(iw) * 3).residue;
+                    EngineImage const seen = tone ? HealedImage(Ctx().engine, input, tone, 1, 1, failed) : input;
+                    if (seen) chroma = colorizers->Predict(colorizer, device, seen.get());
+                    if (residue < 0)
+                    {
+                        EngineApi const& api = Ctx().engine;
+                        int32_t const iw = api.srup_image_width(input.get()), ih = api.srup_image_height(input.get());
+                        residue = MeasureBlackAndWhite(api.srup_image_rgb8(input.get()), iw, ih, size_t(iw) * 3).residue;
+                    }
+                }
+                catch (...) // no memory: as a colorizer that failed
+                {
                 }
                 dispatcher.TryEnqueue([weak, id, input, chroma, colorizer, key, residue] {
                     auto self = weak.get();
@@ -2652,7 +2719,13 @@ namespace winrt::SRUpscale::implementation
            std::shared_ptr<ColorModels const> models, ColorEstimates have, int32_t threads, EngineImage input) -> fire_and_forget {
             co_await resume_background();
             auto made = std::make_shared<ColorEstimates>(std::move(have));
-            models->PredictAll(input.get(), threads, *made);
+            try
+            {
+                models->PredictAll(input.get(), threads, *made);
+            }
+            catch (...) // no memory
+            {
+            }
             dispatcher.TryEnqueue([weak, id, input, made] {
                 auto self = weak.get();
                 if (!self || self->m_closing) return;
@@ -2661,7 +2734,9 @@ namespace winrt::SRUpscale::implementation
                 ItemWork& w = it->second;
                 w.colorPredicting = false;
                 if (w.input != input) return self->EnsureColorEstimate(id); // another job meanwhile: its own estimates, if it lacks them
+                size_t const had = w.colors.size();
                 for (auto const& [modelId, e] : *made) w.colors.try_emplace(modelId, e);
+                if (w.colors.size() == had) return; // it failed: SyncAfter would ask for it again at once, and so without end
                 if (id == self->m_current) self->SyncAfter();
                 self->EnsurePasses(id); // now it is known whether the photo gets its colours restored
             });
@@ -2961,16 +3036,28 @@ namespace winrt::SRUpscale::implementation
                 for (size_t i; (i = next.fetch_add(1)) < changed.size();)
                 {
                     if (current->load() != generation) return;
-                    auto patch = std::make_shared<AfterPatch>();
-                    if (!ComposePatch(*job, changed[i], post, reduction, *patch, nullptr, withPlain).Ok() || current->load() != generation) continue;
-                    patch->due = true;
-                    dispatcher.TryEnqueue([weak, patch, generation] {
-                        if (auto self = weak.get()) self->OnAfterPatch(generation, *patch);
-                    });
+                    try
+                    {
+                        auto patch = std::make_shared<AfterPatch>();
+                        if (!ComposePatch(*job, changed[i], post, reduction, *patch, nullptr, withPlain).Ok() || current->load() != generation) continue;
+                        patch->due = true;
+                        dispatcher.TryEnqueue([weak, patch, generation] {
+                            if (auto self = weak.get()) self->OnAfterPatch(generation, *patch);
+                        });
+                    }
+                    catch (...) // no memory for this area: it stays as it was
+                    {
+                    }
                 }
             };
             std::vector<std::thread> helpers;
-            for (size_t t = 1; t < n; ++t) helpers.emplace_back(work);
+            try
+            {
+                for (size_t t = 1; t < n; ++t) helpers.emplace_back(work);
+            }
+            catch (std::exception const&) // fewer of them, then
+            {
+            }
             work();
             for (auto& t : helpers) t.join();
         });
@@ -3175,6 +3262,7 @@ namespace winrt::SRUpscale::implementation
         if (FirstWaits(it->second)) return PreviewFirst(id);
         std::vector<int32_t> wanted;
         TilesUnderView(&wanted);
+        FreeUnseenWork();
         TrimVersions(); // the earlier versions go before any of these is left out
         if (size_t const room = RoomForPreview(it->second.job->Grid()); wanted.size() > room)
         {

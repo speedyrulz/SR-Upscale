@@ -401,6 +401,7 @@ namespace winrt::SRUpscale::implementation
         struct ColorizePrepared
         {
             double residue = -1;
+            std::optional<bool> colourless; // of the same measure, when it is of the input
             srup_app::ChromaMaps chroma;
             std::string toneId;
             bool greyed = false; // it is of the black-and-white copy
@@ -468,6 +469,8 @@ namespace winrt::SRUpscale::implementation
         void PreviewFirst(uint64_t id);
         void RunPreview(uint64_t id, std::shared_ptr<srup_app::EngineJob> job, std::vector<int32_t> wanted);
         bool RoomForSecond(uint64_t id);
+        bool FitsFileType(uint64_t id);
+        void RefuseItem(uint64_t id, winrt::hstring const& why);
         std::vector<int32_t> TilesNearView(uint64_t id, srup_app::EngineJob const& job, int32_t of) const; // `of`: output pixels to one of the job's
         srup_attention JobAttention() const;
         srup_job_settings JobSettingsNow() const;
@@ -830,6 +833,7 @@ namespace winrt::SRUpscale::implementation
         void ReadRunSizes();
         bool InFlight(uint64_t id) const;
         void ReleaseWork(uint64_t id);
+        void FreeUnseenWork();
         void RunItem(uint64_t id);
         void OnRunTile(uint64_t id, srup_tile_result const& t, bool fullRun);
         void OnRunDone(uint64_t id, uint64_t generation, srup_app::EngineError const& e);
@@ -894,6 +898,7 @@ namespace winrt::SRUpscale::implementation
                                 std::vector<std::pair<winrt::hstring, std::function<void()>>> actions);
         bool CurrentViewOnly() const;
         void ShowMessage(winrt::hstring const& text, Microsoft::UI::Xaml::Controls::InfoBarSeverity severity);
+        void SaveSettingsOrSay();
 
         // Files and queue (milestone 2)
         // A drop or an Open replaces the queue when nothing runs; with `append` (files another start handed over) and
@@ -904,7 +909,8 @@ namespace winrt::SRUpscale::implementation
         // Pictures through the clipboard (MainWindow.Clipboard.cpp).
         winrt::fire_and_forget CopyResult();
         winrt::fire_and_forget PastePicture(Windows::ApplicationModel::DataTransfer::DataPackageView content);
-        std::wstring PasteFolder() const;
+        static std::wstring PasteFolder();
+        static void RemoveForgottenPastes();
         void RemovePastedFiles();
         uint32_t m_pasteCounter = 0;
         std::set<std::wstring> m_pastedPaths; // pictures pasted in this session, as files in PasteFolder()
@@ -1026,6 +1032,8 @@ namespace winrt::SRUpscale::implementation
         std::shared_ptr<srup_app::IdentifyCache> m_identify = std::make_shared<srup_app::IdentifyCache>();
         srup_app::ModelCatalog m_catalog;
         bool m_scanPending = false;
+        uint64_t m_scan = 0;      // the newest one: the result of one before it is dropped
+        bool m_scanLoads = false; // it loads the model afterwards
         bool m_loadAfterScan = false; // "Upscale on" went back to this PC during the scan: the model loads after it
         std::unique_ptr<srup_app::Downloader> m_downloader; // made at the first download
         srup_app::PageView m_page;                          // the project's page of signals and styles
@@ -1065,6 +1073,7 @@ namespace winrt::SRUpscale::implementation
         bool SwitchVersion(uint64_t id);
         static bool Convert(Version& v, bool twice, std::wstring const& key); // 4x to 16x, or back
         void DropVersions();
+        void NoteLostResults();
         void TrimVersions(uint64_t besides = 0);
         // The "after" side of a state of the settings, whole, as it was when the settings changed: shown again as it is.
         struct AfterSide
@@ -1113,6 +1122,7 @@ namespace winrt::SRUpscale::implementation
         int32_t m_writesMeasured = 0;
         uint64_t m_runItem = 0, m_runRequest = 0, m_runGeneration = 0;
         size_t m_runSkipped = 0;
+        int32_t m_writesFailed = 0; // results of the run, one after the other, that the disk did not take
         // What the last run says when files of it have no result, and the picture and settings it is shown for: until another
         // picture or other settings, the next add or run.
         std::wstring m_runNote, m_runNoteKey;
@@ -1125,7 +1135,8 @@ namespace winrt::SRUpscale::implementation
         int32_t m_tilesSinceMark = 0; // tiles seen since m_lastTileAt (the time per tile is measured over one tile per card)
         std::set<std::wstring> m_reserved; // output names given in this run
         std::unique_ptr<srup_app::FolderFiles> m_treeSources; // copy of the folder tree: the source folders, read once per run
-        std::set<uint64_t> m_writesPending;
+        std::map<uint64_t, std::function<void()>> m_writesPending; // by m_writeCounter: called when the window closes before TakeWritten; may be empty
+        std::shared_ptr<std::atomic<int>> const m_writers = std::make_shared<std::atomic<int>>(0); // threads writing a result: waited for when the window closes
         uint64_t m_writeCounter = 0;
         winrt::com_ptr<ITaskbarList3> m_taskbar;
         std::unordered_map<uint64_t, DroppedResult> m_dropped; // rows made from a dropped result, with its record
@@ -1195,7 +1206,7 @@ namespace winrt::SRUpscale::implementation
         srup_app::SaveFirst m_saveFirst; // the results of a "Save first", and what starts after it
         RunAnswer m_saveFirstRun;
         uint64_t m_remoteWriting = 0;   // the picture whose WriteResult is `m_remoteNow`'s; 0 while it is imported
-        int m_remoteBad = 0;            // imports and writes that failed in a row
+        int m_remoteBad = 0;            // results in a row that could not be received, imported or written
         bool m_remoteNotWritten = false; // the run was stopped because of them
         bool m_remoteStopping = false;  // Stop was asked for: the next click is "Destroy now"
         std::chrono::steady_clock::time_point m_remoteStopAt{}; // when: the rest of a double click is no click

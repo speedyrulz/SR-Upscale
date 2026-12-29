@@ -360,10 +360,16 @@ namespace winrt::SRUpscale::implementation
 
     // The player's frame sources for a video item: the source, and the output as far as it is written (the job's,
     // the unfinished file's, or the finished file's). reopen: the player showing it is opened again at its position.
+    // Only the video shown has them: each open file keeps a decoder, with 40 to 400 MB of pictures.
     void MainWindow::RefreshVideoSources(uint64_t id, bool reopen)
     {
         QueueItem const* item = m_queue.Find(id);
         if (!item || !m_videoBackend || !item->video.probed) return;
+        if (id != m_current)
+        {
+            m_videoSources.erase(id);
+            return;
+        }
         PlayerSources& s = m_videoSources[id];
         std::string error;
         if (!s.before) s.before = m_videoBackend->OpenSource(item->path, error);
@@ -374,7 +380,7 @@ namespace winrt::SRUpscale::implementation
             VideoJobInfo info;
             if (m_videoBackend->Inspect(item->video.jobFile, info, error) && info.framesDone > 0) s.after = m_videoBackend->OpenUnfinished(info, error);
         }
-        else if (item->state == ItemState::Saved && !item->outputPath.empty())
+        else if (item->state == ItemState::Saved && !item->outputPath.empty() && !item->video.rewriting)
         {
             auto f = m_videoFacts.find(id);
             s.after = m_videoBackend->OpenFinished(item->outputPath, f == m_videoFacts.end() ? 0 : f->second.startMicroseconds, error);
@@ -710,6 +716,8 @@ namespace winrt::SRUpscale::implementation
                                               _wcsicmp(p.outputPath.c_str() + p.outputPath.size() - 4, L".mp4") == 0;
                 item->error.clear();
             }
+            // A clip so short that its first whole piece came with the file's end: the player had nothing to open before.
+            if (auto s = m_videoSources.find(id); s == m_videoSources.end() || !s->second.after) RefreshVideoSources(id, true);
             RefreshRow(id);
             RunStatusText().Text(StrF(L"RunStatusVideoDone", {name}));
             Announce(RunStatusText(), RunStatusText().Text());

@@ -211,7 +211,7 @@ namespace winrt::SRUpscale::implementation
         }
     }
 
-    std::wstring MainWindow::PasteFolder() const
+    std::wstring MainWindow::PasteFolder()
     {
         wchar_t temp[MAX_PATH + 1];
         DWORD const n = GetTempPathW(MAX_PATH + 1, temp);
@@ -224,5 +224,21 @@ namespace winrt::SRUpscale::implementation
         if (m_pasteCounter == 0) return;
         std::error_code ec;
         std::filesystem::remove_all(PasteFolder(), ec);
+    }
+
+    // The folders of earlier starts that did not close (a crash, or ended from outside). Not on the UI thread.
+    void MainWindow::RemoveForgottenPastes()
+    {
+        std::error_code ec, ignored;
+        std::filesystem::directory_iterator it(std::filesystem::path(PasteFolder()).parent_path(), ec), end;
+        for (; !ec && it != end; it.increment(ec))
+        {
+            std::wstring const name = it->path().filename().wstring();
+            if (name.rfind(L"pasted-", 0) != 0 || name.size() == 7 || name.find_first_not_of(L"0123456789", 7) != std::wstring::npos) continue;
+            HANDLE const process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, wcstoul(name.c_str() + 7, nullptr, 10));
+            bool const ended = !process && GetLastError() == ERROR_INVALID_PARAMETER; // anything else: it may be running
+            if (process) CloseHandle(process);
+            if (ended) std::filesystem::remove_all(it->path(), ignored);
+        }
     }
 }

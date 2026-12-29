@@ -91,12 +91,9 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::OpenCommandLineFiles()
     {
         SetupVideo(); // the video jobs left unfinished come first, as paused items
-        int count = 0;
-        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &count);
         std::vector<std::wstring> paths;
-        for (int i = 1; argv && i < count; ++i)
-            if (GetFileAttributesW(argv[i]) != INVALID_FILE_ATTRIBUTES) paths.emplace_back(argv[i]);
-        if (argv) LocalFree(argv);
+        for (auto& p : srup_single::CommandLinePaths())
+            if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) paths.push_back(std::move(p));
         m_commandLineOpened = true;
         auto const early = std::exchange(m_forwardedEarly, {});
         if (paths.empty() && early.empty()) OpenPlayerTest(); // a test video for the player, when asked for (MainWindow.Player.cpp)
@@ -119,12 +116,6 @@ namespace winrt::SRUpscale::implementation
         m_forward = CreateWindowExW(0, srup_single::kForwardClass, key.c_str(), 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!m_forward) return;
         SetWindowLongPtrW(m_forward, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-        Closed([this](auto const&, auto const&) {
-            if (!m_forward) return;
-            SetWindowLongPtrW(m_forward, GWLP_USERDATA, 0);
-            DestroyWindow(m_forward);
-            m_forward = nullptr;
-        });
     }
 
     // Another start's files (none: just to the front). The window comes to the front at once, while the sender, which

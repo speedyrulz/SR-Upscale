@@ -103,6 +103,12 @@ namespace winrt::SRUpscale::implementation
             m_current = 0;
         }
         auto added = m_queue.Add(std::move(plan), !replacing);
+        if (replacing) // as ApplyPlan: the files of the videos are closed, and one that is kept has its size again
+        {
+            ClosePlayer();
+            m_videoSources.clear();
+            ProbeVideos();
+        }
         if (added.empty())
         {
             // Already in the queue (during a run, or handed over by another start): show it, its state and its tiles

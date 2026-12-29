@@ -430,6 +430,7 @@ namespace winrt::SRUpscale::implementation
                 AppendReport(e.picture, "failed", item->error);
             }
             ForgetRemoteItem(e.picture, false);
+            if (e.problem.kind == RunError::NoMemoryHere) Try([&] { RemoteNotSaved(); }); // computed, paid for and lost here
             RefreshRow(e.picture);
             break;
         }
@@ -722,7 +723,7 @@ namespace winrt::SRUpscale::implementation
             }
             asked->stop->store(true);
             m_remoteDialog = nullptr;
-            if (m_closing || !m_remote) co_return;
+            if (m_closing || !m_remote || m_remoteClose.Closing()) co_return;
             if (answer == ContentDialogResult::Secondary)
             {
                 OpenRemoteSettings();
@@ -1671,7 +1672,7 @@ namespace winrt::SRUpscale::implementation
         PostSaveFirst();
     }
 
-    // Two results in a row that could not be imported or written: a full disk, say. The rest would be paid for in vain.
+    // Two results in a row that could not be received, imported or written: a full disk, say. The rest would be paid for in vain.
     void MainWindow::RemoteNotSaved()
     {
         if (!m_remoteRunning) return;
