@@ -218,6 +218,7 @@
     <ClInclude Include="FaceLanes.h" />
     <ClInclude Include="FaceRules.h" />
     <ClInclude Include="SmallFaces.h" />
+    <ClInclude Include="RedEyes.h" />
     <None Include="FaceLanes.inl" />
     <ClInclude Include="Measures.h" />
     <ClInclude Include="Sizes.h" />
@@ -422,6 +423,7 @@
     <ClCompile Include="FaceFinder.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="FaceRules.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SmallFaces.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RedEyes.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="FaceLanes.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <!-- For processors with AVX2 alone; FaceFinder.cpp asks for it. -->
     <ClCompile Include="FaceLanes8.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet></ClCompile>

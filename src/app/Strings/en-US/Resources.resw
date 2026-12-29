@@ -83,6 +83,12 @@
   <data name="SmallFacesSwitch.OnContent" xml:space="preserve"><value>On</value></data>
   <data name="SmallFacesSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Small face fix</value></data>
   <data name="SmallFacesSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Finds faces too small to come out well and draws them again, larger. A rebuilt face is a guess.</value></data>
+  <data name="RedEyeLabel.Text" xml:space="preserve"><value>Red eye removal</value></data>
+  <data name="RedEyeRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Makes pupils that the flash has turned red dark again, before the upscale. Only in faces, and only for photos.</value></data>
+  <data name="RedEyeSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
+  <data name="RedEyeSwitch.OnContent" xml:space="preserve"><value>On</value></data>
+  <data name="RedEyeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Red eye removal</value></data>
+  <data name="RedEyeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Makes pupils that the flash has turned red dark again, before the upscale. Only in faces, and only for photos.</value></data>
   <data name="ToneSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
   <data name="ToneSwitch.OnContent" xml:space="preserve"><value>On</value></data>
   <data name="ToneSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Recover tones</value></data>
@@ -615,6 +621,10 @@
   <data name="RowDiscardName" xml:space="preserve"><value>Cancel the job: {0}</value></data>
   <data name="RunEstimate" xml:space="preserve"><value>{0}, about {1}</value></data>
   <data name="RunEstimateDone" xml:space="preserve"><value>{0}, all computed</value></data>
+  <data name="RedEyeNone" xml:space="preserve"><value>No red eyes found.</value></data>
+  <data name="RedEyeDone" xml:space="preserve"><value>{0} red eyes fixed.</value></data>
+  <data name="RedEyeDoneOne" xml:space="preserve"><value>1 red eye fixed.</value></data>
+  <data name="RedEyeFailed" xml:space="preserve"><value>Red eyes could not be looked for.</value></data>
   <data name="SmallFacesNone" xml:space="preserve"><value>No small faces found.</value></data>
   <data name="SmallFacesDone" xml:space="preserve"><value>{0} small faces rebuilt.</value></data>
   <data name="SmallFacesDoneOne" xml:space="preserve"><value>1 small face rebuilt.</value></data>
@@ -1407,6 +1417,7 @@
   <data name="StepFilmGrain" xml:space="preserve"><value>film grain</value></data>
   <data name="StepSkinTones" xml:space="preserve"><value>skin tones</value></data>
   <data name="StepSmallFaces" xml:space="preserve"><value>rebuild small faces</value></data>
+  <data name="StepRedEye" xml:space="preserve"><value>red eye removal</value></data>
   <data name="StepRecoverTones" xml:space="preserve"><value>recover tones</value></data>
   <data name="StepToneHighlights" xml:space="preserve"><value>recover tones, highlights</value></data>
   <data name="StepToneShadows" xml:space="preserve"><value>recover tones, shadows</value></data>

@@ -36,6 +36,30 @@ namespace winrt::SRUpscale::implementation
         UpdateRunEstimate(); // of a photo without small faces only this line changes
     }
 
+    std::shared_ptr<MainWindow::FaceFile> const& MainWindow::Faces()
+    {
+        static std::shared_ptr<FaceFile> const file = std::make_shared<FaceFile>(Ctx().exeDir + L"faces\\faces-1.safetensors");
+        return file;
+    }
+
+    // The photo itself becomes another one, and all its tiles with it.
+    void MainWindow::OnRedEyeToggled(Windows::Foundation::IInspectable const&, RoutedEventArgs const&)
+    {
+        if (m_loading) return;
+        Ctx().settings.options.redEye = RedEyeSwitch().IsOn();
+        OnJobOptionsChanged();
+    }
+
+    // Or the switch would seem to do nothing. "": it is off for this one.
+    std::wstring MainWindow::RedEyeNote(ItemWork const& w) const
+    {
+        if (!w.job || w.redEyes == -1) return {};
+        return std::wstring(w.redEyes < 0    ? Str(L"RedEyeFailed")
+                            : w.redEyes == 0 ? Str(L"RedEyeNone")
+                            : w.redEyes == 1 ? Str(L"RedEyeDoneOne")
+                                             : StrF(L"RedEyeDone", {std::to_wstring(w.redEyes)}));
+    }
+
     // The network that finds them, read when it is wanted first; any thread but this one. nullptr: its file is not there, or damaged.
     std::shared_ptr<FaceNet const> MainWindow::FaceFile::Net()
     {
@@ -139,7 +163,6 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::LookForFaces(uint64_t id, PhotoFaces& f, std::vector<RedrawnCutPtr> windows, double enlarged)
     {
         f.search = std::make_unique<FaceSearchUnderWay>();
-        if (!m_faceFile) m_faceFile = std::make_shared<FaceFile>(Ctx().exeDir + L"faces\\faces-1.safetensors");
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, std::shared_ptr<std::atomic<bool>> stop,
            std::shared_ptr<FaceFile> file, EngineImage photo, std::vector<RedrawnCutPtr> windows, double enlarged) -> fire_and_forget {
             co_await resume_background();
@@ -195,6 +218,6 @@ namespace winrt::SRUpscale::implementation
                 else f.failed = true;
                 self->SmallFacesChanged(id);
             });
-        }(get_weak(), DispatcherQueue(), id, f.search->stop, m_faceFile, m_work.at(id).input, std::move(windows), enlarged);
+        }(get_weak(), DispatcherQueue(), id, f.search->stop, Faces(), m_work.at(id).input, std::move(windows), enlarged);
     }
 }
