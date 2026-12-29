@@ -37,6 +37,9 @@ namespace srup_app
                                       // stays for the next start, until it is forgotten
             bool mutewatchdog = false; // no machine says whether it can destroy itself
             bool nomemory = false;     // this PC has no memory to import the first result (RemoteImportFails); Upscale imports it again
+            bool published = false;    // the machines are as the published worker (kWorkerImage), which is older than this application: they
+                                       // give its number, take no picture with a field that it does not know, and each part of a result
+                                       // has a brightness of its own (OwnTone), as the tiles of a model have
         };
         static Script ReadScript(std::string_view words); // comma-separated, as in SRUP_REMOTE_FAKE; others mean nothing
 
@@ -57,6 +60,9 @@ namespace srup_app
 
         // Whether a pixel of a result of this size lies on a stripe.
         static bool OnStripe(int x, int y, int width, int height);
+        // With `published`: how much of its brightness a pixel of a result has.
+        static float OwnTone(int x, int y);
+        static constexpr int kPublishedApi = 1011;
 
     private:
         class Account;

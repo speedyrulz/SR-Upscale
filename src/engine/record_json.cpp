@@ -64,9 +64,12 @@ std::string quote(const std::string& s) {
 
 namespace {
 
+// Each value takes about a hundred bytes: a file that is nothing but short values must not take gigabytes. A record has some hundred.
+constexpr size_t kMostValues = 200000;
+
 struct Parser {
     const std::string& s;
-    size_t i = 0;
+    size_t i = 0, values = 0;
     std::string err;
 
     bool fail(const char* what) {
@@ -183,6 +186,7 @@ struct Parser {
     }
     bool value(Value* v, int depth) {
         if (depth > 64) return fail("nesting too deep");
+        if (++values > kMostValues) return fail("too many values");
         ws();
         if (i >= s.size()) return fail("unexpected end");
         const char c = s[i];

@@ -7,6 +7,7 @@
 
 #include "adapter_fields.h"
 #include "cielab.h"
+#include "cut_pixel.h"
 #include "parallel.h"
 
 namespace srup {
@@ -42,9 +43,8 @@ void colorize_apply(const float* ab, int aw, int ah, float strength, float* rgb,
         src_index(y0 + y, sy, ah, r0, r1, ly);
         float* p = rgb + static_cast<size_t>(y) * width * 3;
         for (int x = 0; x < width; ++x, p += 3) {
-            const float r = std::min(std::max(p[0], 0.0f), 1.0f), g = std::min(std::max(p[1], 0.0f), 1.0f),
-                        b = std::min(std::max(p[2], 0.0f), 1.0f);
-            const float Y = 0.212671f * srgb_lin(r) + 0.715160f * srgb_lin(g) + 0.072169f * srgb_lin(b);
+            const CutPixel in(p);
+            const float Y = 0.212671f * srgb_lin(in.q[0]) + 0.715160f * srgb_lin(in.q[1]) + 0.072169f * srgb_lin(in.q[2]);
             float fy = Y > 0.008856f ? std::cbrt(std::max(Y, 1e-12f)) : 7.787f * Y + 16.0f / 116.0f;
             if (curve) fy = curve_fy(*curve, fy);
             const float lx = xl[x];
@@ -56,9 +56,10 @@ void colorize_apply(const float* ab, int aw, int ah, float strength, float* rgb,
             const float X = lab_finv(fy + strength * a / 500.0f) * 0.95047f;
             const float Yv = lab_finv(fy);
             const float Z = lab_finv(fy - strength * bb / 200.0f) * 1.08883f;
+            const float past = in.mean_rest();  // light only: the pixel's own color goes
             for (int c = 0; c < 3; ++c) {
                 const float lin = kLab.minv[3 * c] * X + kLab.minv[3 * c + 1] * Yv + kLab.minv[3 * c + 2] * Z;
-                p[c] = std::min(std::max(lin_srgb(lin), 0.0f), 1.0f);
+                p[c] = lin_srgb(lin) + past;
             }
         }
     });

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "safetensors.h"
+#include "stroke_colors.h"
 
 namespace srup {
 
@@ -29,10 +30,15 @@ namespace srup {
 //             and is guided by them (adapter_pass.h). From there on the photo is black-and-white: so it is upscaled, and the
 //             tiles go over that. If wanted, its tones take the contrast the first pass proposes, by one curve.
 //   Paint     "paint-photo": one pass over the whole photo, in its own colours or without them, paints its colours; they are
-//             laid on the photo before its upscale, whose tiles fit them to the borders of things. No pass after that.
+//             laid on the photo before its upscale, whose tiles fit them to the borders of things. No pass after that. From
+//             version 2 of the recipe on it may take the photo's lightness from the pass as well ("take"): a blurred print
+//             drawn anew, a black-and-white photo with its tones put right. With "strokes" it was taught with lines of color on
+//             black-and-white photos as well, and gives each thing the color of the line on it (adapter_paint_strokes).
+//   Strokes   "paint-strokes": colors a gray photo too, and gives each thing the color of the stroke on it (stroke_colors.h). For the
+//             colors a user asks for by hand, whatever colors the rest of the photo.
 //   Upscale   "upscale-painted": runs in the tiles of the upscale of a photo painted that way. The broad colour is then taken
 //             from the paint again (color_hold.h).
-enum class AdapterKind { Colorize = 0, Tone = 1, Restore = 2, Guided = 3, Paint = 4, Upscale = 5 };
+enum class AdapterKind { Colorize = 0, Tone = 1, Restore = 2, Guided = 3, Paint = 4, Upscale = 5, Strokes = 6 };
 
 enum class AdapterForm { Lora = 0, Signal = 1 };
 
@@ -67,13 +73,23 @@ struct AdapterRecipe {
     // Upscale too: what is broader than sigma (pixels) comes from the first pass
     double keep_sigma = 0.0, keep_gain = 0.0;
     int curve_steps = 0;        // Guided and Paint: of the tone curve
+    // Paint, from version 2 on: the photo is drawn anew as well, in tiles of the photo enlarged, with the same adapter (api_draw.cpp).
+    bool draws = false;
+    double tone_share = 0.0;    // how far its lightness goes towards the pass's before that (paint_tones)
+    double tone_sigma = 0.0;    // what is broader than this (pixels of the pass) of the pass's lightness is taken beside the curve
+    int draw_scale = 0, draw_least = 0, draw_most = 0;  // the enlargement, and the long side it stays between
+    bool neutral = false;       // the result is black-and-white
     bool grey_only = false;     // Paint: taught with black-and-white photos only, so its pass never sees a photo's colours
+    bool sees_own = false;      // Paint: taught with toned prints as they are, so its pass sees them with their tone
     std::vector<int> scales;    // Upscale: the scales it was made for
     ToneNumbers tone;
     RestoreNumbers restore;
+    StrokeRule strokes;
+    double strokes_shown = 0.0;  // Paint: "strokes.shown", the share of a line's color that it was taught with; 0: it never saw a line
 
     bool two_passes() const { return kind == AdapterKind::Colorize || kind == AdapterKind::Guided; }
     bool whole_photo() const { return kind != AdapterKind::Upscale; }  // it has a pass over the whole photo
+    bool in_tiles() const { return kind == AdapterKind::Upscale || draws; }  // the tiles of a job can run with it
 };
 
 struct AdapterInfo {
@@ -81,6 +97,7 @@ struct AdapterInfo {
     AdapterForm form = AdapterForm::Lora;
     std::map<std::string, double> alphas;  // Lora: layer name -> alpha
     AdapterRecipe recipe;
+    bool light = false;                    // Signal: it brings the numbers for the lightness (kSignalLightModulation)
 };
 
 // The file is an adapter of a format, base model or recipe this version does not know or run (a file that is not an adapter,
@@ -93,9 +110,13 @@ public:
 // The two tensors of a signal, a row for each block.
 inline constexpr const char* kSignalModulation = "visual_modulation_table";
 inline constexpr const char* kSignalBias = "xattn_bias_table";
+// A signal that draws photos anew may bring two more: other numbers, for drawing the lightness of a blurred print from a grey
+// copy of it (api_draw.cpp). Everything else runs with the first two.
+inline constexpr const char* kSignalLightModulation = "light.visual_modulation_table";
+inline constexpr const char* kSignalLightBias = "light.xattn_bias_table";
 
 // Reads and checks the header: the form, the format, the base model, the recipe with every number in it, and that the
-// tensors are exactly the two halves of each layer in `alphas`, or a signal's two. Shapes are checked against the
+// tensors are exactly the two halves of each layer in `alphas`, or a signal's two (or four). Shapes are checked against the
 // transformer when the adapter is put beside it.
 AdapterInfo read_adapter_info(const SafeTensors& st);
 

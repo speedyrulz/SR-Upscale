@@ -234,7 +234,8 @@ namespace srup_app
     // ---- a run ---------------------------------------------------------------------------------------------------
 
     std::vector<TreeCopyStep> PlanTreeCopy(std::vector<QueueItem> const& queue, std::vector<uint64_t> const& run,
-                                           Settings const& settings, FolderFiles& sources, FolderFiles& targets)
+                                           Settings const& settings, FolderFiles& sources, FolderFiles& targets,
+                                           std::set<uint64_t> const& again)
     {
         std::set<uint64_t> const inRun(run.begin(), run.end());
         std::unordered_map<std::wstring, std::wstring> claimed; // lower-case target -> the source that has it
@@ -257,7 +258,7 @@ namespace srup_app
             if (!mine) continue;
             TreeCopyStep step{item.id, TreeCopyAction::Run, target, {}, {}};
             std::wstring const dir(ParentOf(target));
-            if (targets.Contains(dir, FileNameOf(target)))
+            if (!again.count(item.id) && targets.Contains(dir, FileNameOf(target)))
             {
                 step.action = TreeCopyAction::Done;
                 for (auto const& side : sources.SidecarsOf(item.path))

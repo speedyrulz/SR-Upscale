@@ -354,8 +354,8 @@ class Session:
         library = self._api
         area = library.area_tiles if tiling is None else tiling == "area"
         if area and not library.area_tiles:
-            raise SRUpError("Area tiling needs engine API version 11 or 1011 (the original SR Upscale 0.4.1, this "
-                            "fork's 0.6.0): set tiling to Auto or Fitted.")
+            raise SRUpError("Area tiling needs engine API version 11 (SR Upscale 0.4.1) "
+                            "or later: set tiling to Auto or Fitted.")
         overlap, tiling = (_OVERLAP_AREA, api.TILING_AREA) if area else (_OVERLAP, api.TILING_FITTED)
         h, w = rgb8.shape[:2]
         toned = tones is not None and (tones.highlights > 0 or tones.shadows > 0)
@@ -535,7 +535,9 @@ class Session:
                           "recover the tones")
             return healed
 
-        return _to_8bit(apply(tones.highlights, tones.shadows)), apply(1.0, 1.0) if want_full else None
+        # Engine 13 no longer cuts what its steps give, and the models take 0..1 (Engine.cpp: Cut).
+        full = np.clip(apply(1.0, 1.0), 0, 1) if want_full else None
+        return _to_8bit(apply(tones.highlights, tones.shadows)), full
 
     def _restore_auto_weight(self, rgb8):
         """Auto for a restoration adapter goes by the first small colour model, else by black-and-white or not."""

@@ -57,7 +57,8 @@ void row_to_bgr(const EncodePixels& px, int y, uint8_t* d) {
     }
 }
 
-// APP1 segments for the EXIF block and the XMP packet; a block that does not fit one segment is left out.
+// APP1 segments for the EXIF block and the XMP packet; a block that does not fit one segment is left out, but for the
+// record's extension, which has several.
 std::vector<uint8_t> jpeg_metadata_segments(const ResultMetadata& m) {
     std::vector<uint8_t> out;
     static const char kExif[6] = {'E', 'x', 'i', 'f', 0, 0};
@@ -74,6 +75,18 @@ std::vector<uint8_t> jpeg_metadata_segments(const ResultMetadata& m) {
         out.insert(out.end(), kXmpNs, kXmpNs + sizeof kXmpNs);
         out.insert(out.end(), m.xmp.begin(), m.xmp.end());
     }
+    static const char kExtensionNs[] = "http://ns.adobe.com/xmp/extension/";  // with its NUL: 35 bytes
+    constexpr size_t kPart = 65400;                                             // the XMP standard's advice
+    if (!m.xmp_extension.empty() && m.xmp_extension_name.size() == 32)
+        for (size_t at = 0; at < m.xmp_extension.size(); at += kPart) {  // name, length of all, place of this part, part
+            const size_t n = std::min(kPart, m.xmp_extension.size() - at);
+            out.push_back(0xFF), out.push_back(0xE1);
+            put_be16(out, 2 + sizeof kExtensionNs + 40 + n);
+            out.insert(out.end(), kExtensionNs, kExtensionNs + sizeof kExtensionNs);
+            out.insert(out.end(), m.xmp_extension_name.begin(), m.xmp_extension_name.end());
+            for (const size_t v : {m.xmp_extension.size(), at}) put_be16(out, v >> 16 & 0xFFFF), put_be16(out, v & 0xFFFF);
+            out.insert(out.end(), m.xmp_extension.begin() + static_cast<ptrdiff_t>(at), m.xmp_extension.begin() + static_cast<ptrdiff_t>(at + n));
+        }
     return out;
 }
 

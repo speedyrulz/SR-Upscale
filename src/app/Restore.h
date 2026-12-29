@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "Settings.h"
+#include "TouchRecord.h"
 
 namespace srup_app
 {
@@ -29,6 +30,7 @@ namespace srup_app
     bool ParseJson(std::string_view text, JsonValue& out);
 
     // What a record says about the picture, in the application's terms.
+    struct SmallFaces;
     struct RecordSettings
     {
         UpscaleOptions options;                  // every field the record holds; the rest keep their defaults
@@ -36,6 +38,7 @@ namespace srup_app
         double overlap = 0.25;
         // The tile plan as recorded, "upscale.tiling" or that of 16x's first pass, "" when absent (TilingOf).
         std::string tilingName;
+        bool evenTones = false;                  // "upscale.even_tones" (record 1.4): the tiles got the photo's broad brightness (UnevenTiles)
         std::string sourceName, sourceSha256;    // the original
         std::string modelName, modelFingerprint; // the checkpoint that made it
         std::string modelPrecision;              // "bf16", "int8-convrot"
@@ -53,9 +56,15 @@ namespace srup_app
         // Restore colors: options.colorRestore, colorModel and keepTint hold the record's; the weight it applied to the
         // picture (information only, -1 when the record has none: off, or made before colour restoration).
         double colorWeight = -1;
+        bool paintedFromGrey = false; // by a signal or style that saw the photo in black and white, and did not draw it anew
+        std::string colorSha256; // of the signal's or style's file that painted it: one with the same id can be another file since
         // Recolor strength, 0..100; -1 when the record says nothing of it: not painted, or painted from a black-and-white copy, which
-        // is always at full strength.
+        // is always at full strength. Of a result made black-and-white it is 0, which is not the setting (MainWindow.Restore.cpp).
         int32_t recolorStrength = -1;
+        TouchRecord touch; // options.touch_up
+        // options.small_faces: the faces that were drawn again, with those left as they were (out of focus), for the scale of `options`; nullptr with options.smallFaces on: no model looked for them.
+        // Without the entry the switch is off: a picture made before there was such a thing comes out as it was.
+        std::shared_ptr<SmallFaces const> smallFaces;
     };
     // False when a required field is missing (the engine's reader has checked the rest).
     bool ReadRecordSettings(std::string_view json, RecordSettings& out);
@@ -64,6 +73,8 @@ namespace srup_app
     // with the 1024 grid; "Fitted to the picture" and "Fitted tiles only" are the same but for Flash with a picture that needs
     // more than one tile (`oneTile`: it does not).
     Tiling TilingOf(RecordSettings const& r, Tiling now, bool oneTile);
+    // Whether its tiles kept a brightness each of their own (4B in 0.4.1 and 0.4.2): made again, the picture has other pixels.
+    bool UnevenTiles(RecordSettings const& r, bool oneTile);
 
     // Lower-case hex SHA-256 of a file's bytes (Windows CNG), or "" when it cannot be read.
     std::string Sha256OfFile(std::wstring const& path);

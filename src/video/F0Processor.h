@@ -25,6 +25,7 @@ namespace srup_video
         // The tiles of a frame: always tiles, with Flash too (SRUP_TILING_AREA, or a plan of earlier versions).
         srup_tiling tiling = SRUP_TILING_AREA;
         double overlap = 0.10;
+        bool ownTones = false; // srup_job_settings.own_tones: for a job from before the tiles were given the frame's brightness
         // The Creativity presets at x1, x2 and x4 and the values baked into the transformer file (srup_get_timesteps).
         // The scale-1 route (HD, Full HD, anamorphic sources) needs them; without them only exact 2x and 4x run.
         TimestepTable timesteps;

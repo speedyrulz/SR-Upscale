@@ -33,8 +33,12 @@ namespace srup_app
 
     struct GpuSteps
     {
-        bool tone = false, color = false;
-        explicit operator bool() const { return tone || color; }
+        bool tone = false, color = false, faces = false; // faces: Small face fix, which draws on tiles of this PC
+        explicit operator bool() const { return tone || color || faces; }
+        // Those of these that are not in `other`.
+        GpuSteps Without(GpuSteps other) const { return {tone && !other.tone, color && !other.color, faces && !other.faces}; }
+        // Those that the user is asked about. Small face fix is on from the start, so that a run is without it is only said.
+        GpuSteps Asked() const { return {tone, color, false}; }
     };
     GpuSteps GpuStepsOf(UpscaleOptions const& o, RemoteColor kind); // by the settings, whatever models are installed
     UpscaleOptions WithoutGpuSteps(UpscaleOptions o, GpuSteps steps);
@@ -53,7 +57,18 @@ namespace srup_app
 
     // ---- the pictures --------------------------------------------------------------------------------------------
 
-    enum class PictureRefusal { None, Unreadable, TooLarge, ResultTooLarge, TooManyTiles, TooSmall };
+    enum class PictureRefusal
+    {
+        None,
+        Unreadable,
+        TooLarge,
+        ResultTooLarge,
+        TooManyTiles,
+        TooSmall,
+        TouchedUp // not of the picture itself: a machine cannot make its touch-up. Its row stays as it is (Waits)
+    };
+    // Whether a picture that is not sent waits for a run on this PC. The others have failed.
+    inline bool Waits(PictureRefusal refusal) { return refusal == PictureRefusal::TouchedUp; }
 
     struct PlannedPicture
     {
@@ -85,7 +100,8 @@ namespace srup_app
     RemotePicture PictureFor(PlannedPicture const& p, PictureChoices const& c, UpscaleOptions const& o); // without `pixels`
 
     // JobKey of a result that is not saved yet (`held`), against `key`, the settings' without a colour step in it: whether the two
-    // differ in nothing but that step, which the held one has at its end ("|paint ...", "|grey", "|grey?").
+    // differ in nothing but that step, which the held one has at its end ("|paint ...", "|grey", "|grey?"). A touch-up ("|touch ...") is
+    // something else.
     bool SameButColors(std::wstring_view held, std::wstring_view key);
 
     // ---- paid results that are not saved ---------------------------------------------------------------------------

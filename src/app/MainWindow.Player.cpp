@@ -79,6 +79,7 @@ namespace winrt::SRUpscale::implementation
         }
         ClosePlayer();
         ++*m_decodeGeneration; // a picture still being decoded is not shown
+        ClearTouchView(); // of a photo that was removed: the video had its place already
         m_image = nullptr;
         m_imageId = 0;
         m_renderer->SetSource(nullptr);

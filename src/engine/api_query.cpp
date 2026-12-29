@@ -9,6 +9,7 @@
 
 #include "adapter.h"
 #include "adapter_colorize.h"
+#include "adapter_palette.h"
 #include "adapter_pass.h"
 #include "api_internal.h"
 #include "api_memory.h"
@@ -424,6 +425,23 @@ void srup_adapter_info_init(srup_adapter_info* info) {
     info->size = sizeof *info;
 }
 
+srup_status srup_adapter_palette(const wchar_t* path, srup_palette_color* colors, int32_t capacity, int32_t* count) {
+    static_assert(SRUP_PALETTE_COLORS == kPaletteColors && sizeof srup_palette_color::name > 4 * kPaletteNameLength);
+    return api_guard([&] {
+        if (!path || !count || capacity < 0 || (!colors && capacity)) throw ApiError(SRUP_E_INVALID_ARGUMENT, "path, colors or count is null, or capacity is below 0");
+        SafeTensors st;
+        open_adapter(path, st);
+        const auto text = st.metadata().find("palette");
+        const std::vector<PaletteColor> all = text == st.metadata().end() ? std::vector<PaletteColor>() : read_palette(text->second);
+        for (size_t i = 0; i < std::min(all.size(), static_cast<size_t>(capacity)); ++i) {
+            colors[i] = {all[i].l, all[i].a, all[i].b, {}};
+            copy_str(colors[i].name, sizeof colors[i].name, all[i].name);
+        }
+        *count = static_cast<int32_t>(all.size());
+        return SRUP_OK;
+    });
+}
+
 srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out) {
     return api_guard([&] {
         if (!path || !size_ok(out)) throw ApiError(SRUP_E_INVALID_ARGUMENT, "path or out is null");
@@ -448,12 +466,20 @@ srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out) {
             numbers = {t.from, t.to, double(t.radius), double(t.lay_radius), t.color_from, t.color_to};
         if (a.recipe.kind == AdapterKind::Restore)
             numbers = {double(g.steps), double(g.radius), g.eps, double(g.remainder), g.saturation};
-        if (a.recipe.kind == AdapterKind::Guided || a.recipe.kind == AdapterKind::Paint) numbers = {double(a.recipe.curve_steps)};
+        if (a.recipe.kind == AdapterKind::Guided) numbers = {double(a.recipe.curve_steps)};
+        if (a.recipe.kind == AdapterKind::Paint)
+            numbers = {double(a.recipe.curve_steps), !a.recipe.draws ? 0.0 : a.light ? 2.0 : 1.0, a.recipe.tone_share, a.recipe.neutral ? 1.0 : 0.0,
+                       a.recipe.tone_sigma, double(a.recipe.draw_scale), double(a.recipe.draw_least), double(a.recipe.draw_most)};
+        if (const StrokeRule& s = a.recipe.strokes; a.recipe.kind == AdapterKind::Strokes)
+            numbers = {s.shown, s.mark_a, s.mark_b, double(s.cell), s.mark_below, s.mark_none};
         if (a.recipe.kind == AdapterKind::Upscale) numbers = {a.recipe.keep_sigma, a.recipe.keep_gain};
+        r.strokes_shown = static_cast<float>(a.recipe.kind == AdapterKind::Strokes ? a.recipe.strokes.shown : a.recipe.strokes_shown);
         r.form = a.form == AdapterForm::Signal ? SRUP_ADAPTER_SIGNAL : SRUP_ADAPTER_LORA;
         for (const int s : a.recipe.scales) r.scales |= scale_bit(s);
         r.variant = SRUP_VARIANT_4B;  // no other is read (adapter.cpp)
-        r.pass_input = a.recipe.grey_only ? SRUP_PASS_INPUT_GREY : SRUP_PASS_INPUT_ANY;
+        r.pass_input = a.recipe.grey_only  ? SRUP_PASS_INPUT_GREY
+                       : a.recipe.sees_own ? SRUP_PASS_INPUT_OWN
+                                           : SRUP_PASS_INPUT_ANY;
         std::transform(numbers.begin(), numbers.end(), r.numbers, [](double v) { return static_cast<float>(v); });
         write_struct(out, r);
         return SRUP_OK;
@@ -487,7 +513,8 @@ srup_status srup_adapter_step_count(const srup_adapter_info* info, int32_t width
         srup_adapter_info d;
         srup_adapter_info_init(&d);
         const srup_adapter_info i = read_struct(info, d);
-        const bool one_pass = i.kind == SRUP_ADAPTER_TONE || i.kind == SRUP_ADAPTER_RESTORE || i.kind == SRUP_ADAPTER_PAINT;
+        const bool one_pass = i.kind == SRUP_ADAPTER_TONE || i.kind == SRUP_ADAPTER_RESTORE || i.kind == SRUP_ADAPTER_PAINT ||
+                              i.kind == SRUP_ADAPTER_STROKES;
         if (one_pass && i.first_long_side >= 16) {  // and no tiles
             *count = 1;
             return SRUP_OK;

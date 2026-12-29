@@ -191,6 +191,9 @@ public:
                                                 : SRUP_ATTENTION_DEFAULT;
         set.exact_input = s.exact_input, set.seed = s.seed;
         set.tiling = tiling_of(s.tiling);
+        // What the protocol does not name, as every worker so far has it, whatever this engine's defaults are: the timestep of the
+        // usual creativity scale, and each tile with the brightness that the model gave it.
+        set.gentle = 0, set.own_tones = 1;
 
         srup_image* image = nullptr;
         srup_status st = srup_image_from_pixels(s.width, s.height, SRUP_FORMAT_RGB8, rgb.get(),

@@ -7,6 +7,8 @@
 #include <thread>
 
 #include "cielab.h"
+#include "color_hold.h"
+#include "cut_pixel.h"
 #include "parallel.h"
 
 namespace srup {
@@ -165,6 +167,20 @@ Plane box(const Plane& in, int r) {
 }
 Plane soft(const Plane& in, int r) { return box(box(box(in, r), r), r); }
 
+// The highest value within r pixels, across and down.
+Plane widest(const Plane& in, int r) {
+    Plane mid(in.w, in.h), out(in.w, in.h);
+    rows(in.h, [&](int y) {
+        for (int x = 0; x < in.w; ++x) mid.row(y)[x] = *std::max_element(in.row(y) + std::max(0, x - r), in.row(y) + std::min(in.w, x + r + 1));
+    });
+    rows(in.h, [&](int y) {
+        double* d = out.row(y);
+        for (int k = std::max(0, y - r); k <= std::min(in.h - 1, y + r); ++k)
+            for (int x = 0; x < in.w; ++x) d[x] = std::max(d[x], mid.row(k)[x]);
+    });
+    return out;
+}
+
 Plane product(const Plane& p, const Plane& q) {
     Plane o(p.w, p.h);
     each(p.w, p.h, [&](size_t i) { o.v[i] = p.v[i] * q.v[i]; });
@@ -280,14 +296,19 @@ float unit(float v) { return std::clamp(v, 0.0f, 1.0f); }
 
 }  // namespace
 
-void adapter_pass_input(const float* rgb, int width, int height, int w, int h, SeenAs as, float* out) {
+void resize_photo(const float* rgb, int width, int height, int w, int h, std::vector<uint8_t>& px) {
     if (width < 1 || height < 1 || w < 1 || h < 1) throw std::invalid_argument("adapter pass: empty picture");
-    std::vector<uint8_t> px(static_cast<size_t>(width) * height * 3);
+    px.resize(static_cast<size_t>(width) * height * 3);
     rows(height, [&](int y) {
         const size_t a = static_cast<size_t>(y) * width * 3;
         for (size_t i = a; i < a + static_cast<size_t>(width) * 3; ++i) px[i] = static_cast<uint8_t>(unit(rgb[i]) * 255.0f + 0.5f);
     });
     px = resize8(px, width, height, w, h, std::max(width, height) < std::max(w, h));
+}
+
+void adapter_pass_input(const float* rgb, int width, int height, int w, int h, SeenAs as, float* out) {
+    std::vector<uint8_t> px;
+    resize_photo(rgb, width, height, w, h, px);
     each(w, h, [&](size_t i) {
         const uint8_t* p = px.data() + i * 3;
         float* o = out + i * 3;
@@ -369,8 +390,9 @@ void tone_apply(const float* fields, int fw, int fh, float highlights, float sha
                 const ToneTint* tint, float* rgb, const FieldRect& r) {
     if (highlights == 0.0f && shadows == 0.0f) return;
     lay<kToneFields>(fields, fw, fh, rgb, r, [&](float* p, const float* f) {
+        const CutPixel in(p);
         float fy, a, b;
-        lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, a, b);
+        lab_from_srgb(in.q[0], in.q[1], in.q[2], fy, a, b);
         const float l = 116.0f * fy - 16.0f;
         const float dark = unit(f[0] * l / 100.0f + f[1]), light = unit(f[2] * l / 100.0f + f[3]);
         if ((dark == 0.0f || highlights == 0.0f) && (light == 0.0f || shadows == 0.0f)) return;  // nothing to change here
@@ -394,10 +416,11 @@ void tone_apply(const float* fields, int fw, int fh, float highlights, float sha
         }
         // a neutral pixel that gets no colour stays neutral to the last bit; the matrices alone leave a* and b* up to 0.005
         const float fy2 = (l2 + 16.0f) / 116.0f;
-        if (p[0] == p[1] && p[1] == p[2] && std::fabs(a) < 0.01f && std::fabs(b) < 0.01f)
-            p[0] = p[1] = p[2] = unit(lin_srgb(lab_finv(fy2)));
+        if (in.neutral() && std::fabs(a) < 0.01f && std::fabs(b) < 0.01f)
+            p[0] = p[1] = p[2] = lin_srgb(lab_finv(fy2));
         else
-            srgb_from_lab(fy2, a, b, p);
+            srgb_from_lab_open(fy2, a, b, p);
+        in.add_rest(p);
     });
 }
 
@@ -476,6 +499,283 @@ void guided_fields(int curve_steps, const float* seen, const float* made, int w,
     for (size_t i = 0; i < n; ++i) fields[i] = static_cast<float>(m.a.v[i]), fields[n + i] = static_cast<float>(m.b.v[i]);
 }
 
+void broad_light(const float* seen, const float* made, int w, int h, const RestoreCurve& curve, double sigma, float* light) {
+    hold::Plane p(w, h);
+    each(w, h, [&](size_t i) {
+        const float m = (seen[i * 3] + seen[i * 3 + 1] + seen[i * 3 + 2]) / 3.0f;
+        float fy, a, b;
+        lab_from_srgb(made[i * 3], made[i * 3 + 1], made[i * 3 + 2], fy, a, b);
+        p.v[i] = 116.0f * (fy - curve_fy(curve, lab_f(srgb_lin(m))));
+    });
+    hold::blur_cells(p, sigma, 1);
+    std::copy(p.v.begin(), p.v.end(), light);
+}
+
+void paint_tones(const float* light, int fw, int fh, const RestoreCurve& curve, float from, float to, float* rgb, const FieldRect& r) {
+    if (from == to) return;
+    // back to the photo's own lightness: the share's curve with its points' two numbers exchanged
+    RestoreCurve back = curve.share(from);
+    std::swap(back.x, back.y);
+    lay<1>(light, fw, fh, rgb, r, [&](float* p, const float* f) {
+        const CutPixel in(p);
+        float fy, a, b;
+        lab_from_srgb(in.q[0], in.q[1], in.q[2], fy, a, b);
+        float l = 116.0f * fy - 16.0f;
+        if (from > 0.0f) l = on_curve(back, l - from * f[0]);
+        l = std::clamp(l + to * (on_curve(curve, l) - l + f[0]), 0.0f, 100.0f);
+        fy = (l + 16.0f) / 116.0f;
+        if (in.neutral()) p[0] = p[1] = p[2] = lin_srgb(lab_finv(fy));  // neutral to the last bit
+        else srgb_from_lab_open(fy, a, b, p);
+        in.add_rest(p);
+    });
+}
+
+void hold_light(const float* before, double sigma, float* drawn, int w, int h) {
+    const int k = hold::cell_side(sigma), cw = (w + k - 1) / k, ch = (h + k - 1) / k;
+    auto light = [](const float* p) {
+        float fy, a, b;
+        lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, a, b);
+        return 116.0f * fy;
+    };
+    hold::Plane off(cw, ch);
+    rows(ch, [&](int cy) {
+        for (int cx = 0; cx < cw; ++cx) {
+            double sum = 0;
+            int n = 0;
+            for (int y = cy * k; y < std::min(h, (cy + 1) * k); ++y)
+                for (int x = cx * k; x < std::min(w, (cx + 1) * k); ++x, ++n) {
+                    const size_t i = (static_cast<size_t>(y) * w + x) * 3;
+                    sum += light(before + i) - light(drawn + i);
+                }
+            off.row(cy)[cx] = static_cast<float>(sum / n);
+        }
+    });
+    hold::blur_cells(off, sigma, k);
+    lay<1>(off.v.data(), cw, ch, drawn, {0, 0, w, h, w, h}, [&](float* p, const float* f) {
+        float fy, a, b;
+        lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, a, b);
+        srgb_from_lab(std::clamp(fy + f[0] / 116.0f, 16.0f / 116.0f, 1.0f), a, b, p);
+    });
+}
+
+void calm_detail(const float* before, double texture, float* drawn, int w, int h) {
+    constexpr int kBands = 6;  // finer than a Gaussian of 1, 2, 4 .. 32 pixels
+    constexpr float kLeast = 0.05f;  // L* that is no contrast yet
+    constexpr float kEdge[kBands] = {0.79f, 0.835f, 0.887f, 0.93f, 0.96f, 0.0f};  // an edge's band against the next broader one
+    constexpr float kFine[kBands] = {1.0f, 1.0f, 1.0f, 0.5f, 0.0f, 0.0f};  // how far `texture` counts: a veil would lie over broader ones
+    constexpr float kApart = 0.45f, kTogether = 0.8f;  // how alike the two are where there is texture, and at an edge
+    struct Bands {
+        hold::Plane of[kBands], rest;
+    };
+    auto split = [&](const float* rgb, Bands& b) {
+        b.rest = hold::Plane(w, h);
+        rows(h, [&](int y) {
+            for (int x = 0; x < w; ++x) {
+                const float* p = rgb + (static_cast<size_t>(y) * w + x) * 3;
+                float fy, ca, cb;
+                lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, ca, cb);
+                b.rest.row(y)[x] = 116.0f * fy;
+            }
+        });
+        const hold::Plane whole = b.rest;
+        for (int i = 0; i < kBands; ++i) {
+            hold::Plane broader = whole;
+            hold::blur_cells(broader, 1 << i, 1);
+            each(w, h, [&](size_t k) { b.rest.v[k] -= broader.v[k]; });
+            b.of[i] = std::move(b.rest);
+            b.rest = std::move(broader);
+        }
+    };
+    // the mean of two bands' product around each cell of k x k pixels
+    auto product = [&](const hold::Plane& a, const hold::Plane& b, double sigma, int k) {
+        hold::Plane cells((w + k - 1) / k, (h + k - 1) / k);
+        rows(cells.h, [&](int cy) {
+            for (int cx = 0; cx < cells.w; ++cx) {
+                double sum = 0;
+                int n = 0;
+                for (int y = cy * k; y < std::min(h, (cy + 1) * k); ++y)
+                    for (int x = cx * k; x < std::min(w, (cx + 1) * k); ++x, ++n) sum += double(a.row(y)[x]) * b.row(y)[x];
+                cells.row(cy)[cx] = static_cast<float>(sum / n);
+            }
+        });
+        hold::blur_cells(cells, sigma, k);
+        return cells;
+    };
+    Bands was, is;
+    split(before, was), split(drawn, is);
+    hold::Plane out = is.rest, most(w, h);
+    for (int i = kBands; i-- > 0;) {
+        const double sigma = (2 << i) + 6;
+        const int k = hold::cell_side(sigma);
+        const bool broadest = i + 1 == kBands;
+        hold::Plane a = product(was.of[i], was.of[i], sigma, k), b = product(is.of[i], is.of[i], sigma, k), ratio(a.w, a.h);
+        if (!broadest) {
+            const hold::Plane both = product(is.of[i], is.of[i + 1], sigma, k), next = product(is.of[i + 1], is.of[i + 1], sigma, k);
+            for (size_t c = 0; c < ratio.v.size(); ++c) {
+                const float alike = both.v[c] / (std::sqrt(b.v[c] * next.v[c]) + 0.02f), edge = std::clamp((alike - kApart) / (kTogether - kApart), 0.0f, 1.0f);
+                ratio.v[c] = kEdge[i] * (1.0f - kFine[i] * (1.0f - static_cast<float>(texture)) * (1.0f - edge));
+            }
+        }
+        for (hold::Plane* p : {&a, &b})
+            for (float& v : p->v) v = std::sqrt(v);
+        rows(h, [&](int y) {
+            int i0, i1, j0, j1;
+            float fy, fx;
+            hold::bilinear_at(y, a.h, h, i0, i1, fy);
+            for (int x = 0; x < w; ++x) {
+                hold::bilinear_at(x, a.w, w, j0, j1, fx);
+                auto at = [&](const hold::Plane& p) {
+                    return (1 - fy) * ((1 - fx) * p.row(i0)[j0] + fx * p.row(i0)[j1]) + fy * ((1 - fx) * p.row(i1)[j0] + fx * p.row(i1)[j1]);
+                };
+                float& m = most.row(y)[x];
+                m = std::max(at(a), at(ratio) * m);
+                const float part = std::min(1.0f, (m + kLeast) / (at(b) + kLeast));
+                out.row(y)[x] += is.of[i].row(y)[x] * part;
+            }
+        });
+    }
+    // the new lightness as a factor of the light, so that the colours stay
+    rows(h, [&](int y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t k = static_cast<size_t>(y) * w + x;
+            float* p = drawn + k * 3;
+            float fy, ca, cb;
+            lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, ca, cb);
+            const float f = std::clamp(out.v[k] / 116.0f, 16.0f / 116.0f, 1.0f) / fy;
+            for (int c = 0; c < 3; ++c) p[c] = unit(lin_srgb(srgb_lin(unit(p[c])) * f * f * f));
+        }
+    });
+}
+
+double edge_blur(const float* rgb, int width, int height, int side) {
+    constexpr double kLess = 1.5, kMore = 3.0;  // sigmas of the two blurs, pixels
+    constexpr int kCell = 32, kBorder = 12;
+    const double scale = double(side) / std::max(width, height);
+    const int w = std::max(1, static_cast<int>(std::lround(width * scale))), h = std::max(1, static_cast<int>(std::lround(height * scale)));
+    const int cols = (w - 2 * kBorder) / kCell, lines = (h - 2 * kBorder) / kCell;
+    if (cols < 1 || lines < 1) return 0.0;
+    std::vector<uint8_t> px;
+    resize_photo(rgb, width, height, w, h, px);
+    hold::Plane blurred[2] = {{w, h}, {w, h}};
+    for (int k = 0; k < 2; ++k) {
+        rows(h, [&](int y) {
+            for (int x = 0; x < w; ++x) {
+                const uint8_t* p = px.data() + (static_cast<size_t>(y) * w + x) * 3;
+                blurred[k].row(y)[x] = (p[0] + p[1] + p[2]) / 3.0f;
+            }
+        });
+        hold::blur_cells(blurred[k], k ? kMore : kLess, 1);
+    }
+    auto steep = [&](int k, int x, int y) {
+        return std::hypot(blurred[k].row(y)[x + 1] - blurred[k].row(y)[x - 1], blurred[k].row(y + 1)[x] - blurred[k].row(y - 1)[x]) / 2;
+    };
+    struct Edge {
+        float less, more;
+    };
+    std::vector<Edge> edges(static_cast<size_t>(cols) * lines);  // the steepest place of every cell
+    rows(lines, [&](int cy) {
+        for (int cx = 0; cx < cols; ++cx) {
+            Edge& e = edges[static_cast<size_t>(cy) * cols + cx] = {-1, 0};
+            for (int y = kBorder + cy * kCell; y < kBorder + (cy + 1) * kCell; ++y)
+                for (int x = kBorder + cx * kCell; x < kBorder + (cx + 1) * kCell; ++x)
+                    if (const float s = steep(0, x, y); s > e.less) e = {s, steep(1, x, y)};
+        }
+    });
+    std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) { return a.less > b.less; });
+    edges.resize(std::max<size_t>(1, edges.size() * 2 / 5));
+    while (!edges.empty() && edges.back().less < 1.5f) edges.pop_back();
+    if (edges.empty()) return 0.0;
+    std::vector<double> width_of;
+    for (const Edge& e : edges) {  // an edge of the width s has the steepness 1 / sqrt(s^2 + blur^2)
+        const double r = double(e.less) / std::max(e.more, 1e-6f), r2 = r * r;
+        width_of.push_back(std::sqrt(std::clamp((kMore * kMore - r2 * kLess * kLess) / std::max(r2 - 1.0, 1e-3), 0.0, 400.0)));
+    }
+    std::nth_element(width_of.begin(), width_of.begin() + width_of.size() / 2, width_of.end());
+    return width_of[width_of.size() / 2];
+}
+
+namespace {
+
+// The median of the (2 r + 1) x (2 r + 1) pixels around each, those outside as the nearest one inside.
+std::vector<uint8_t> median(const std::vector<uint8_t>& in, int w, int h, int r) {
+    std::vector<uint8_t> out(in.size());
+    const int half = (2 * r + 1) * (2 * r + 1) / 2;
+    rows(h, [&](int y) {
+        int count[256] = {}, below = 0, m = 0;  // below: how many are less than m
+        auto column = [&](int x, int by) {
+            x = std::clamp(x, 0, w - 1);
+            for (int k = y - r; k <= y + r; ++k) {
+                const int v = in[static_cast<size_t>(std::clamp(k, 0, h - 1)) * w + x];
+                count[v] += by;
+                if (v < m) below += by;
+            }
+        };
+        for (int x = -r; x <= r; ++x) column(x, 1);
+        for (int x = 0; x < w; ++x) {
+            if (x) column(x + r, 1), column(x - r - 1, -1);
+            while (below > half) below -= count[--m];
+            while (below + count[m] <= half) below += count[m++];
+            out[static_cast<size_t>(y) * w + x] = static_cast<uint8_t>(m);
+        }
+    });
+    return out;
+}
+
+}  // namespace
+
+void take_specks(float* rgb, int width, int height, double sigma, double share) {
+    constexpr int kSide = 1280, kAround = 30;
+    constexpr double kClear = 3.5, kEdge = 1.2, kMost = 12.0;  // against the noise around, against the edge it lies on; levels
+    const double scale = std::min(1.0, double(kSide) / std::max(width, height)), s = sigma * scale;
+    const int w = std::max(1, static_cast<int>(std::lround(width * scale))), h = std::max(1, static_cast<int>(std::lround(height * scale)));
+    const int r = static_cast<int>(std::lround(2 * s)) | 1;
+    const size_t n = static_cast<size_t>(w) * h;
+    std::vector<uint8_t> px;
+    resize_photo(rgb, width, height, w, h, px);
+    std::vector<float> fields(n * 4);  // how much of a pixel is a speck, then the colour around it
+    hold::Plane fine(w, h), around(w, h), broad(w, h);
+    for (int c = 0; c < 4; ++c) {
+        std::vector<uint8_t> one(n);
+        for (size_t i = 0; i < n; ++i) {
+            const int sum = px[i * 3] + px[i * 3 + 1] + px[i * 3 + 2];
+            one[i] = c ? px[i * 3 + c - 1] : static_cast<uint8_t>((sum + 1) / 3);
+            if (!c) fine.v[i] = broad.v[i] = sum / 3.0f;
+        }
+        const std::vector<uint8_t> m = median(one, w, h, r);
+        for (size_t i = 0; i < n; ++i) (c ? fields[n * c + i] : around.v[i]) = c ? m[i] / 255.0f : m[i];
+    }
+    hold::blur_cells(fine, 0.6, 1);
+    hold::blur_cells(around, 1.0, 1);
+    hold::blur_cells(broad, s, 1);
+    Plane off(w, h);
+    each(w, h, [&](size_t i) { off.v[i] = std::min(double(std::abs(fine.v[i] - around.v[i])), kMost); });
+    const Plane noise = box(off, kAround);
+    std::vector<uint8_t> speck(n);
+    rows(h, [&](int y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t i = static_cast<size_t>(y) * w + x;
+            const double dx = broad.row(y)[std::min(w - 1, x + 1)] - broad.row(y)[std::max(0, x - 1)];
+            const double dy = broad.row(std::min(h - 1, y + 1))[x] - broad.row(std::max(0, y - 1))[x];
+            const double d = std::abs(fine.v[i] - around.v[i]);
+            speck[i] = d > kClear * std::max(1.0, 1.25 * noise.v[i]) && d > kEdge * s * std::hypot(dx, dy) / 2;
+        }
+    });
+    hold::Plane part(w, h);
+    rows(h, [&](int y) {
+        for (int x = 0; x < w; ++x) {
+            bool any = false;
+            for (int v = std::max(0, y - 1); v <= std::min(h - 1, y + 1); ++v)
+                for (int u = std::max(0, x - 1); u <= std::min(w - 1, x + 1); ++u) any |= speck[static_cast<size_t>(v) * w + u] != 0;
+            part.row(y)[x] = any;
+        }
+    });
+    hold::blur_cells(part, 1.0, 1);
+    for (size_t i = 0; i < n; ++i) fields[i] = static_cast<float>(share) * std::min(1.0f, 1.6f * part.v[i]);
+    lay<4>(fields.data(), w, h, rgb, {0, 0, width, height, width, height}, [](float* p, const float* f) {
+        for (int c = 0; c < 3; ++c) p[c] += f[0] * (f[1 + c] - p[c]);
+    });
+}
+
 void restore_fields(const RestoreNumbers& n, const float* seen, const float* made, int w, int h, float* fields,
                     RestoreCurve& curve, std::vector<float>* full) {
     const Lab s = lab_of(seen, w, h), m = lab_of(made, w, h);
@@ -543,11 +843,160 @@ void restore_apply(const float* fields, int fw, int fh, const RestoreCurve& curv
     if (weight == 0.0f) return;
     const float tint = weight * (1.0f - keep_tint);
     lay<kRestoreFields>(fields, fw, fh, rgb, r, [&](float* p, const float* f) {
+        const CutPixel in(p);
         float fy, a, b;
-        lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, a, b);
+        lab_from_srgb(in.q[0], in.q[1], in.q[2], fy, a, b);
         const float l = 116.0f * fy - 16.0f, l2 = on_curve(curve, l);
         const float a2 = f[0] * l + f[1] * a + f[2] * b + f[3], b2 = f[4] * l + f[5] * a + f[6] * b + f[7];
-        srgb_from_lab((l + weight * (l2 - l) + 16.0f) / 116.0f, a + tint * (a2 - a), b + tint * (b2 - b), p);
+        srgb_from_lab_open((l + weight * (l2 - l) + 16.0f) / 116.0f, a + tint * (a2 - a), b + tint * (b2 - b), p);
+        in.add_rest(p);
+    });
+}
+
+void take_grain(std::vector<uint8_t>& px, int w, int h, double level) {
+    constexpr int kReach = 7, kPatch = 2;
+    const size_t n = static_cast<size_t>(w) * h;
+    std::vector<uint8_t> grey(n);
+    for (size_t i = 0; i < n; ++i) grey[i] = static_cast<uint8_t>((px[i * 3] + px[i * 3 + 1] + px[i * 3 + 2] + 1) / 3);
+    const std::vector<uint8_t> around = median(grey, w, h, 1);
+    for (size_t i = 0; i < n; ++i)  // a single pixel that stands out has no surroundings to be found by
+        if (const int off = around[i] - grey[i]; std::abs(off) > 3 * level) {
+            grey[i] = around[i];
+            for (int c = 0; c < 3; ++c) px[i * 3 + c] = static_cast<uint8_t>(std::clamp(px[i * 3 + c] + off, 0, 255));
+        }
+    // with a border, so that no neighbour has to be looked for
+    constexpr int kBorder = kReach + kPatch;
+    const int gw = w + 2 * kBorder;
+    std::vector<int16_t> g(static_cast<size_t>(gw) * (h + 2 * kBorder));
+    for (int y = 0; y < h + 2 * kBorder; ++y)
+        for (int x = 0; x < gw; ++x) g[static_cast<size_t>(y) * gw + x] = grey[static_cast<size_t>(std::clamp(y - kBorder, 0, h - 1)) * w + std::clamp(x - kBorder, 0, w - 1)];
+    const std::vector<uint8_t> in = px;
+    const float all = static_cast<float>(level * level);
+    rows(h, [&](int y) {
+        for (int x = 0; x < w; ++x) {
+            const int16_t* const here = g.data() + static_cast<size_t>(y + kBorder) * gw + x + kBorder;
+            float sum[3] = {}, weights = 0;
+            for (int dy = std::max(-kReach, -y); dy <= std::min(kReach, h - 1 - y); ++dy)
+                for (int dx = std::max(-kReach, -x); dx <= std::min(kReach, w - 1 - x); ++dx) {
+                    const int16_t* const there = here + static_cast<ptrdiff_t>(dy) * gw + dx;
+                    int d = 0;
+                    for (int v = -kPatch; v <= kPatch; ++v)
+                        for (int u = -kPatch; u <= kPatch; ++u) {
+                            const int e = here[v * gw + u] - there[v * gw + u];
+                            d += e * e;
+                        }
+                    const float m = d / static_cast<float>((2 * kPatch + 1) * (2 * kPatch + 1)), f = std::exp(-std::max(m - all, 0.0f) / all);
+                    const uint8_t* p = in.data() + (static_cast<size_t>(y + dy) * w + x + dx) * 3;
+                    for (int c = 0; c < 3; ++c) sum[c] += f * p[c];
+                    weights += f;
+                }
+            for (int c = 0; c < 3; ++c) px[(static_cast<size_t>(y) * w + x) * 3 + c] = static_cast<uint8_t>(sum[c] / weights + 0.5f);
+        }
+    });
+}
+
+void hold_mean_light(const float* before, float* drawn, int w, int h) {
+    auto mean = [&](const float* rgb) {
+        std::vector<double> line(h);
+        rows(h, [&](int y) {
+            for (int x = 0; x < w; ++x) {
+                const float* p = rgb + (static_cast<size_t>(y) * w + x) * 3;
+                float fy, a, b;
+                lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, a, b);
+                line[y] += fy;
+            }
+        });
+        double sum = 0;
+        for (const double v : line) sum += v;
+        return sum / (static_cast<double>(w) * h);
+    };
+    const float off = static_cast<float>(mean(before) - mean(drawn));
+    rows(h, [&](int y) {
+        float* p = drawn + static_cast<size_t>(y) * w * 3;
+        for (int x = 0; x < w; ++x, p += 3) {
+            float fy, a, b;
+            lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, a, b);
+            srgb_from_lab(std::clamp(fy + off, 16.0f / 116.0f, 1.0f), a, b, p);
+        }
+    });
+}
+
+void without_colours(std::vector<uint8_t>& px, int w, int h) {
+    rows(h, [&](int y) {
+        uint8_t* p = px.data() + static_cast<size_t>(y) * w * 3;
+        for (int x = 0; x < w; ++x, p += 3) {
+            float fy, a, b, grey[3];
+            lab_from_srgb(p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f, fy, a, b);
+            srgb_from_lab(fy, 0.0f, 0.0f, grey);
+            for (int c = 0; c < 3; ++c) p[c] = static_cast<uint8_t>(unit(grey[c]) * 255.0f + 0.5f);
+        }
+    });
+}
+
+void take_lines(float* light, float* drawn, int w, int h) {
+    constexpr double kTones = 24;                    // what is broader than this stays as `drawn` has it
+    constexpr int kNear = 16, kReach = 28;           // where they disagree is told in this neighbourhood, and taken with this much around it
+    constexpr double kAgree = 5.5, kDisagree = 7.5;  // L*, the mean difference there: skin stays below, letters are above
+    constexpr int kColour = 12, kBorder = 6;
+    constexpr double kSoft = 30, kFrom = 2, kTo = 7;  // L*
+    hold_light(drawn, kTones, light, w, h);
+    Lab own = lab_of(drawn, w, h);
+    Plane to(w, h), off(w, h);
+    each(w, h, [&](size_t i) {
+        float fy, a, b;
+        lab_from_srgb(unit(light[i * 3]), unit(light[i * 3 + 1]), unit(light[i * 3 + 2]), fy, a, b);
+        to.v[i] = 116.0 * fy - 16.0, off.v[i] = std::abs(to.v[i] - own.l.v[i]);
+    });
+    Plane share = box(off, kNear);
+    each(w, h, [&](size_t i) { share.v[i] = fade(share.v[i], kAgree, kDisagree); });
+    if (*std::max_element(share.v.begin(), share.v.end()) <= 0) return;  // they agree
+    share = box(widest(share, kReach), kReach / 2);
+    // Two drawings of one blur do not put every border at the same place. Where their lightness differs, a colour goes with the
+    // lightness it had: in every neighbourhood a line through both (solve), read at the new lightness.
+    off = box(off, kBorder);
+    for (Plane* c : {&own.a, &own.b}) {
+        const Line l = solve(own.l, *c, kColour, kSoft);
+        each(w, h, [&](size_t i) { c->v[i] += share.v[i] * fade(off.v[i], kFrom, kTo) * (l.a.v[i] * to.v[i] + l.b.v[i] - c->v[i]); });
+    }
+    each(w, h, [&](size_t i) {
+        if (!(share.v[i] > 0)) return;  // stays as it is, bit for bit
+        const double l = own.l.v[i] + share.v[i] * (to.v[i] - own.l.v[i]);
+        srgb_from_lab(static_cast<float>((l + 16.0) / 116.0), static_cast<float>(own.a.v[i]), static_cast<float>(own.b.v[i]), drawn + i * 3);
+    });
+}
+
+void hold_strength(const float* before, float* drawn, int w, int h) {
+    const int k = std::max(1, std::max(w, h) / 128), cw = (w + k - 1) / k, ch = (h + k - 1) / k;
+    auto strength = [&](const float* rgb) {  // of cells, so that coloured grain does not count
+        std::vector<double> line(ch);
+        rows(ch, [&](int cy) {
+            for (int cx = 0; cx < cw; ++cx) {
+                double a = 0, b = 0;
+                int n = 0;
+                for (int y = cy * k; y < std::min(h, (cy + 1) * k); ++y)
+                    for (int x = cx * k; x < std::min(w, (cx + 1) * k); ++x, ++n) {
+                        const float* p = rgb + (static_cast<size_t>(y) * w + x) * 3;
+                        float fy, pa, pb;
+                        lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, pa, pb);
+                        a += pa, b += pb;
+                    }
+                line[cy] += std::hypot(a, b) / n;
+            }
+        });
+        double sum = 0;
+        for (const double v : line) sum += v;
+        return sum;
+    };
+    const double had = strength(before), has = strength(drawn);
+    if (!(has > had)) return;
+    const float share = static_cast<float>(had / has);
+    rows(h, [&](int y) {
+        float* p = drawn + static_cast<size_t>(y) * w * 3;
+        for (int x = 0; x < w; ++x, p += 3) {
+            float fy, a, b;
+            lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, a, b);
+            srgb_from_lab(fy, a * share, b * share, p);
+        }
     });
 }
 

@@ -1,8 +1,9 @@
 @echo off
 rem Builds the SR Upscale desktop application (WinUI 3, C++/WinRT, unpackaged and self-contained) and its launcher.
-rem Usage: build-app.cmd [Release|Debug] [old-color]   (default Release)
+rem Usage: build-app.cmd [Release|Debug] [old-color|window-tests]   (default Release)
 rem old-color: with the earlier color methods as well (SRUP_OLD_COLOR), for comparison. It takes the engine of
 rem build.cmd release-old-color and has folders of its own: build\app\<Configuration>-old-color, RELEASE-old-color.
+rem window-tests: a build that tests of its window can steer (SRUP_WINDOW_TESTS). It goes to the usual folders and must not be released.
 rem Output: build\app\<Configuration>\SRUpscale.App.exe and build\launcher\<Configuration>\SRUpscale.exe under the
 rem repository root. A Release build is then laid out in RELEASE\ at the repository root, the portable folder that
 rem becomes the release: the launcher SRUpscale.exe and licenses\ at the top, the application and everything it loads
@@ -13,9 +14,12 @@ set "CONFIG=%~1"
 if "%CONFIG%"=="" set "CONFIG=Release"
 set "OLD="
 set "OLDCOLOR=0"
+set "WINDOWTESTS=0"
 if /i "%~2"=="old-color" (
     set "OLD=-old-color"
     set "OLDCOLOR=1"
+) else if /i "%~2"=="window-tests" (
+    set "WINDOWTESTS=1"
 ) else if not "%~2"=="" (
     echo Unknown option: %~2
     exit /b 1
@@ -55,7 +59,7 @@ rem would otherwise go into res\.
 for %%f in (SRUpscale.exe SRUpscale.pdb SRUpscale.exp SRUpscale.lib SRUpscale.pri cublasLt64_13.dll) do if exist "%OUT%\%%f" del /q "%OUT%\%%f"
 
 echo Building %CONFIG%%OLD%...
-"%MSBUILD%" "%APPDIR%SRUpscale.vcxproj" -t:Build -p:Configuration=%CONFIG% -p:Platform=x64 -p:SRUP_OLD_COLOR=%OLDCOLOR% -m -nologo -v:m
+"%MSBUILD%" "%APPDIR%SRUpscale.vcxproj" -t:Build -p:Configuration=%CONFIG% -p:Platform=x64 -p:SRUP_OLD_COLOR=%OLDCOLOR% -p:SRUP_WINDOW_TESTS=%WINDOWTESTS% -m -nologo -v:m
 if errorlevel 1 exit /b 1
 
 echo Building the launcher...
@@ -74,15 +78,16 @@ echo Laying out RELEASE%OLD%...
 rem res\ mirrors the build output, without debug symbols, link by-products, settings files, logs, the licence files
 rem (the root ones are copied by build.cmd, the Windows App SDK ones go to licenses\) and empty folders. srupengine.dll
 rem is copied by the engine build as well and is left in place when this build has none.
-rem The folders of signals, styles and color models also hold what the user downloaded: nothing is deleted there. What
-rem ships goes in by itself, below. (A signal that is retired one day has to be deleted here by its name.)
-robocopy "%OUT%" "%REL%\res" /S /PURGE /XF *.pdb *.lib *.exp *.ilk *.ini *.settings.txt *-log.txt LICENSE THIRD_PARTY_NOTICES.md srupengine.dll /XD licenses signals styles color skin adapters colorize /NFL /NDL /NJH /NJS /NP
+rem The folders of signals, styles, selection models and color models also hold what the user downloaded: nothing is deleted
+rem there. What ships goes in by itself, below. (A signal that is retired one day has to be deleted here by its name.)
+robocopy "%OUT%" "%REL%\res" /S /PURGE /XF *.pdb *.lib *.exp *.ilk *.ini *.settings.txt *-log.txt LICENSE THIRD_PARTY_NOTICES.md srupengine.dll /XD licenses signals styles selection color skin adapters colorize /NFL /NDL /NJH /NJS /NP
 if errorlevel 8 exit /b 1
 set "ASSETS=%APPDIR%..\..\assets"
 set "COLORS=faded-prints-1.safetensors"
-set "FOLDERS=color signals skin"
+set "FOLDERS=color signals skin selection"
 if defined OLD set "COLORS=*.safetensors"
-if defined OLD set "FOLDERS=color signals skin adapters colorize"
+if defined OLD set "FOLDERS=color signals skin selection adapters colorize"
+for %%f in (signal-modern-1 signal-vintage-2) do if exist "%REL%\res\signals\%%f.safetensors" del "%REL%\res\signals\%%f.safetensors"
 for %%d in (%FOLDERS%) do if exist "%ASSETS%\%%d\" (
     if "%%d"=="color" (
         robocopy "%ASSETS%\color" "%REL%\res\color" "%COLORS%" /NFL /NDL /NJH /NJS /NP
@@ -90,6 +95,13 @@ for %%d in (%FOLDERS%) do if exist "%ASSETS%\%%d\" (
         robocopy "%ASSETS%\%%d" "%REL%\res\%%d" *.safetensors /NFL /NDL /NJH /NJS /NP
     )
     if errorlevel 8 exit /b 1
+)
+rem The selection model is too large for the repository: build.cmd package fetches it into build\selection (cmake\fetch-selection.ps1).
+set "SELECTION=%APPDIR%..\..\build\selection\selection-1.safetensors"
+if exist "%SELECTION%" (
+    copy /y "%SELECTION%" "%REL%\res\selection\" >nul || exit /b 1
+) else if not exist "%REL%\res\selection\selection-1.safetensors" (
+    echo The selection model is not in build\selection, so RELEASE%OLD% has none: Fill offers to download it. build.cmd package adds it.
 )
 if exist "%OUT%\srupengine.dll" copy /y "%OUT%\srupengine.dll" "%REL%\res\" >nul || exit /b 1
 robocopy "%OUT%\licenses" "%REL%\licenses" /MIR /NFL /NDL /NJH /NJS /NP

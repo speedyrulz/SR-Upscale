@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "Restore.h"
+#include "Settings.h" // FromUtf8
 
 namespace srup_app
 {
@@ -18,6 +19,17 @@ namespace srup_app
             if (hyphen != std::string_view::npos)
                 for (size_t i = hyphen + 1; i < id.size() && id[i] >= '0' && id[i] <= '9' && n < 1'000'000'000'000'000ull; ++i) n = n * 10 + uint64_t(id[i] - '0');
             return n;
+        }
+
+        std::shared_ptr<LookPalette const> PaletteOf(EngineApi const& api, std::wstring const& path)
+        {
+            srup_palette_color colors[SRUP_PALETTE_COLORS] = {};
+            int32_t count = 0;
+            if (api.srup_adapter_palette(path.c_str(), colors, SRUP_PALETTE_COLORS, &count) != SRUP_OK || count < 1) return nullptr;
+            LookPalette all;
+            for (int32_t i = 0; i < std::min(count, SRUP_PALETTE_COLORS); ++i)
+                all.push_back({FromUtf8(colors[i].name), PanelColorOf(HintColor{int16_t(100 * colors[i].a), int16_t(100 * colors[i].b)}, colors[i].l)});
+            return std::make_shared<LookPalette const>(std::move(all));
         }
     }
 
@@ -51,10 +63,20 @@ namespace srup_app
             // A file of another kind, a damaged one, one of an earlier method in a build without those, or one a newer version is
             // needed for: not listed.
             if (api.srup_adapter_identify(e.path.c_str(), &e.info) != SRUP_OK) continue;
+            if (e.Paints()) e.palette = PaletteOf(api, e.path);
             bool const style = e.Paints() && !e.Signal();
             if (holds == Folder::Signals ? e.Signal() : holds == Folder::Styles ? style : !e.Signal() && !style) Add(std::move(e));
         }
+        std::vector<Entry> kept;
+        for (Entry const& e : m_entries)
+            if (!Has(ReplacedBy(e.info.id), e.info.variant)) kept.push_back(e);
+        m_entries = std::move(kept);
         return m_entries.size();
+    }
+
+    std::string_view ReplacedBy(std::string_view id)
+    {
+        return id == "signal-modern-1" ? "signal-modern-2" : id == "signal-vintage-2" ? "signal-vintage-3" : std::string_view();
     }
 
     void Adapters::Add(Entry e)
@@ -87,6 +109,15 @@ namespace srup_app
         return latest;
     }
 
+    Adapters::Entry const* Adapters::LatestRedraw() const
+    {
+        Entry const* latest = nullptr;
+        for (auto const& e : m_entries)
+            if (e.Signal() && RedrawsPhoto(e.info) && !MakesBlackAndWhite(e.info) && e.info.variant == m_variant && (!latest || LaterVersion(e.info.id, latest->info.id)))
+                latest = &e;
+        return latest;
+    }
+
     std::string Adapters::Sha256(std::wstring const& path)
     {
         std::lock_guard<std::mutex> guard(m_lock);
@@ -106,7 +137,7 @@ namespace srup_app
             return n ? name.substr(0, n) : name;
         };
         int const order = _stricmp(look(nameA).c_str(), look(nameB).c_str());
-        return order ? order < 0 : LaterVersion(idA, idB);
+        return order ? order < 0 : LaterVersion(idB, idA);
     }
 
     std::vector<ColorChoice> ColorChoices(std::vector<Adapters::Entry> const& entries)
@@ -117,7 +148,7 @@ namespace srup_app
             if (!e.Paints()) continue;
             auto const same = std::find_if(out.begin(), out.end(), [&](ColorChoice const& c) { return !c.style && c.id == e.info.id; });
             if (e.Signal() && same != out.end()) same->variant = 0; // for the other model too
-            else out.push_back({e.info.id, e.info.name, e.info.description, e.info.variant, !e.Signal(), e.GreyOnly()});
+            else out.push_back({e.info.id, e.info.name, e.info.description, e.info.variant, !e.Signal(), e.GreyOnly(), RedrawsPhoto(e.info)});
         }
         std::sort(out.begin(), out.end(), [](ColorChoice const& a, ColorChoice const& b) {
             return a.style != b.style ? b.style : LookBefore(a.name, a.id, b.name, b.id);
@@ -125,5 +156,30 @@ namespace srup_app
         for (auto& c : out)
             if (c.variant) c.name += ModelMark(c.variant);
         return out;
+    }
+
+    // "signal-modern-2" without the version.
+    static std::string_view LookOf(std::string_view id) { return id.substr(0, id.find_last_of('-')); }
+
+    std::string InstalledVersion(std::vector<Adapters::Entry> const& entries, std::string const& id)
+    {
+        if (id.empty() || VersionNumber(id) == 0) return id;
+        std::string found;
+        for (Adapters::Entry const& e : entries)
+        {
+            if (!e.Paints()) continue;
+            if (e.info.id == id) return id;
+            if (LookOf(e.info.id) == LookOf(id) && (found.empty() || LaterVersion(e.info.id, found))) found = e.info.id;
+        }
+        return found.empty() ? id : found;
+    }
+
+    std::string FirstColorChoice(std::vector<ColorChoice> const& choices)
+    {
+        if (choices.empty()) return {};
+        ColorChoice const* first = nullptr;
+        for (ColorChoice const& c : choices) // sorted: later ones of the same look are later versions
+            if (!c.redraws && (!first || LookOf(c.id) == LookOf(first->id))) first = &c;
+        return first ? first->id : choices.front().id;
     }
 }

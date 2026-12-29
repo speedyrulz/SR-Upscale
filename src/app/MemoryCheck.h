@@ -24,6 +24,19 @@ namespace srup_app
     };
     HostMemory ReadHostMemory();
 
+    // Memory given up that another thread is still freeing: ReadHostMemory counts it as free already, or the next look would give up more for it.
+    class BeingFreed
+    {
+    public:
+        explicit BeingFreed(uint64_t bytes);
+        ~BeingFreed();
+        BeingFreed(BeingFreed const&) = delete;
+        BeingFreed& operator=(BeingFreed const&) = delete;
+
+    private:
+        uint64_t m_bytes;
+    };
+
     // What of it stays free for the system and other programs: an eighth of the RAM, at least 2 GB.
     inline uint64_t HostReserve(HostMemory const& m) { return m.total / 8 > (2ull << 30) ? m.total / 8 : 2ull << 30; }
 

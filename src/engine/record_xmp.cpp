@@ -1,6 +1,7 @@
 #include "record_xmp.h"
 
 #include <cstdint>
+#include <initializer_list>
 #include <string_view>
 #include <vector>
 
@@ -18,14 +19,16 @@ bool is_name_char(char c) {
 // makes: each costs a pass over the packet, so a packet made of thousands of them took minutes. Such a packet is read
 // as damaged, and dropped when a source's metadata is copied.
 constexpr size_t kMaxRecordPrefixes = 16;
+constexpr size_t kMaxPrefixLength = 100;  // a long one is searched for at every place of a packet of up to 32 MB
 constexpr int kMaxRecordEdits = 64;
 
-// The prefixes bound to the record's namespace anywhere in the packet (xmlns:p="uri" or xmlns:p='uri'); *too_many
-// set (and the list cut short) when there are more than kMaxRecordPrefixes.
-std::vector<std::string> prefixes_of(const std::string& x, bool* too_many) {
+constexpr const char* kNoteNamespace = "http://ns.adobe.com/xmp/note/";
+
+// The prefixes bound to a namespace (the record's) anywhere in the packet (xmlns:p="uri" or xmlns:p='uri'); *too_many
+// set (and the list cut short) when there are more than kMaxRecordPrefixes, or one is too long.
+std::vector<std::string> prefixes_of(const std::string& x, bool* too_many, std::string_view ns = kRecordXmpNamespace) {
     *too_many = false;
     std::vector<std::string> out;
-    const std::string_view ns(kRecordXmpNamespace);
     for (size_t p = 0; (p = x.find("xmlns:", p)) != std::string::npos; p += 6) {
         size_t q = p + 6;
         const size_t name_start = q;
@@ -40,6 +43,7 @@ std::vector<std::string> prefixes_of(const std::string& x, bool* too_many) {
         const size_t end = x.find(x[q], q + 1);
         if (end == std::string::npos) continue;
         if (std::string_view(x).substr(q + 1, end - q - 1) == ns) {
+            if (name.size() > kMaxPrefixLength) return *too_many = true, out;
             bool seen = false;
             for (const auto& o : out) seen = seen || o == name;
             if (!seen) {
@@ -215,14 +219,75 @@ size_t closing_rdf(const std::string& x, std::string* prefix) {
 }
 
 // The record's Description, starting with a line break and ending at its closing tag: inserted right after a '>', it
-// is removed again by erase_with_indent with nothing of the packet around it changed.
-std::string description(const std::string& rdf, const std::string& json, const std::string& software, const char* indent) {
+// is removed again by erase_with_indent with nothing of the packet around it changed. `extension`: the name of the
+// packet that has the record instead.
+std::string description(const std::string& rdf, const std::string& json, const std::string& software, const char* indent,
+                        const std::string& extension = {}) {
     const std::string in = std::string("\n") + indent;
-    std::string d = in + "<" + rdf + ":Description " + rdf + ":about=\"\" xmlns:srup=\"" + kRecordXmpNamespace + "\">";
-    d += in + " <srup:Record>" + escape(json) + "</srup:Record>";
-    if (!software.empty()) d += in + " <srup:Software>" + escape(software) + "</srup:Software>";
+    std::string d = in + "<" + rdf + ":Description " + rdf + ":about=\"\" xmlns:srup=\"" + kRecordXmpNamespace + "\"";
+    if (!extension.empty()) d += std::string(" xmlns:xmpNote=\"") + kNoteNamespace + "\"";
+    d += ">";
+    if (extension.empty()) d += in + " <srup:Record>" + escape(json) + "</srup:Record>";
+    else d += in + " <xmpNote:HasExtendedXMP>" + escape(extension) + "</xmpNote:HasExtendedXMP>";
+    if (!software.empty() || !extension.empty()) d += in + " <srup:Software>" + escape(software) + "</srup:Software>";
     d += in + "</" + rdf + ":Description>";
     return d;
+}
+
+// Removes these properties of a namespace; false when there are too many of them.
+bool remove_properties(std::string& x, const std::vector<std::string>& prefixes, std::initializer_list<const char*> names, int& edits) {
+    for (const auto& p : prefixes)
+        for (const char* name : names)
+            for (Found f = find_property(x, p, name); f.found; f = find_property(x, p, name, f.begin)) {
+                if (++edits > kMaxRecordEdits) return false;
+                if (x[f.begin] == '<') erase_with_indent(x, f.begin, f.end);
+                else x.erase(f.begin, f.end - f.begin);
+            }
+    return true;
+}
+
+// Whether the record is in an extension: its Software is here without it.
+bool record_elsewhere(const std::string& x, const std::vector<std::string>& prefixes) {
+    bool software = false;
+    for (const auto& p : prefixes) {
+        if (find_property(x, p, "Record").found) return false;
+        software = software || find_property(x, p, "Software").found;
+    }
+    return software;
+}
+
+std::string software_of(const std::string& x, const std::vector<std::string>& prefixes) {
+    std::string software, ignored;
+    for (const auto& p : prefixes) {
+        const Found s = find_property(x, p, "Software");
+        if (s.found && s.closed && unescape(s.raw, &software, &ignored)) return software;
+    }
+    return {};
+}
+
+// The packet with a Description added before its closing RDF tag; "" when it has none.
+std::string with_description(const std::string& source_xmp, const std::string& json, const std::string& software, const std::string& extension) {
+    std::string rdf;
+    const size_t at = closing_rdf(source_xmp, &rdf);
+    if (at == std::string::npos) return {};
+    // after the last '>' before the closing tag, so that the white space in front of the tag stays where it is
+    size_t b = at;
+    while (b > 0 && is_space(source_xmp[b - 1])) --b;
+    if (b == 0 || source_xmp[b - 1] != '>') b = at;
+    std::string x = source_xmp;
+    x.insert(b, description(rdf, json, software, "  ", extension));
+    return x;
+}
+
+std::string minimal_packet(const std::string& description_text, bool wrapped) {
+    std::string x = wrapped ? "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n" : "";
+    x += "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n";
+    x += " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">";
+    x += description_text;
+    x += "\n </rdf:RDF>\n";
+    x += "</x:xmpmeta>";
+    if (wrapped) x += "\n<?xpacket end=\"w\"?>";
+    return x;
 }
 
 }  // namespace
@@ -234,13 +299,11 @@ std::string xmp_without_record(const std::string& xmp) {
     if (prefixes.empty()) return xmp;
     std::string x = xmp;
     int edits = 0;
-    for (const auto& p : prefixes)
-        for (const char* name : {"Record", "Software"})
-            for (Found f = find_property(x, p, name); f.found; f = find_property(x, p, name, f.begin)) {
-                if (++edits > kMaxRecordEdits) return {};
-                if (x[f.begin] == '<') erase_with_indent(x, f.begin, f.end);
-                else x.erase(f.begin, f.end - f.begin);
-            }
+    if (record_elsewhere(x, prefixes)) {
+        const std::vector<std::string> notes = prefixes_of(x, &too_many, kNoteNamespace);
+        if (too_many || !remove_properties(x, notes, {"HasExtendedXMP"}, edits)) return {};
+    }
+    if (!remove_properties(x, prefixes, {"Record", "Software"}, edits)) return {};
     // A Description that declares the namespace and holds nothing else now goes too.
     const std::string ns = std::string("\"") + kRecordXmpNamespace + "\"";
     for (size_t p = 0; (p = x.find(":Description", p)) != std::string::npos;) {
@@ -294,29 +357,48 @@ std::string xmp_without_record(const std::string& xmp) {
     return x;
 }
 
-std::string xmp_minimal_record(const std::string& json, const std::string& software) {
-    std::string x = "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n";
-    x += "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n";
-    x += " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">";
-    x += description("rdf", json, software, "  ");
-    x += "\n </rdf:RDF>\n";
-    x += "</x:xmpmeta>\n";
-    x += "<?xpacket end=\"w\"?>";
+std::string xmp_without_extension(const std::string& xmp) {
+    bool too_many = false;
+    int edits = 0;
+    std::string x = xmp;
+    const std::vector<std::string> notes = prefixes_of(x, &too_many, kNoteNamespace);
+    if (too_many || !remove_properties(x, notes, {"HasExtendedXMP"}, edits)) return {};
     return x;
 }
 
-std::string xmp_with_record(const std::string& source_xmp, const std::string& json, const std::string& software) {
-    if (source_xmp.empty()) return xmp_minimal_record(json, software);
-    std::string rdf;
-    const size_t at = closing_rdf(source_xmp, &rdf);
-    if (at == std::string::npos) return xmp_minimal_record(json, software);
-    // after the last '>' before the closing tag, so that the white space in front of the tag stays where it is
-    size_t b = at;
-    while (b > 0 && is_space(source_xmp[b - 1])) --b;
-    if (b == 0 || source_xmp[b - 1] != '>') b = at;
-    std::string x = source_xmp;
-    x.insert(b, description(rdf, json, software, "  "));
-    return x;
+std::string xmp_minimal_record(const std::string& json, const std::string& software) {
+    return minimal_packet(description("rdf", json, software, "  "), true);
+}
+
+std::string xmp_packet_of(const std::string& description) { return minimal_packet(description, true); }
+
+std::string xmp_with_record(const std::string& source_xmp, const std::string& json, const std::string& software, const std::string& least) {
+    std::string x = with_description(source_xmp, json, software, {});
+    if (x.empty()) x = with_description(least, json, software, {});
+    return x.empty() ? xmp_minimal_record(json, software) : x;
+}
+
+std::string xmp_extension_record(const std::string& json) { return minimal_packet(description("rdf", json, {}, "  "), false); }
+
+std::string xmp_with_extension(const std::string& source_xmp, const std::string& software, const std::string& name, const std::string& least) {
+    std::string x = with_description(xmp_without_extension(source_xmp), {}, software, name);
+    if (x.empty()) x = with_description(least, {}, software, name);
+    return x.empty() ? minimal_packet(description("rdf", {}, software, "  ", name), true) : x;
+}
+
+std::string xmp_extension_of(const std::string& xmp, bool* ours, std::string* software) {
+    bool too_many = false;
+    const std::vector<std::string> prefixes = prefixes_of(xmp, &too_many);
+    *ours = !too_many && !prefixes.empty() && record_elsewhere(xmp, prefixes);
+    const std::vector<std::string> notes = prefixes_of(xmp, &too_many, kNoteNamespace);
+    for (const auto& p : notes) {
+        const Found f = find_property(xmp, p, "HasExtendedXMP");
+        std::string name, why;
+        if (!f.found || !f.closed || !unescape(f.raw, &name, &why) || name.size() != 32) continue;
+        if (*ours) *software = software_of(xmp, prefixes);
+        return name;
+    }
+    return {};
 }
 
 std::string xmp_without_padding(const std::string& xmp) {
@@ -345,12 +427,7 @@ XmpRecord xmp_find_record(const std::string& xmp, std::string* json, std::string
         if (!r.found) continue;
         if (!r.closed) return *why = "srup:Record is not closed", XmpRecord::Damaged;
         if (!unescape(r.raw, json, why)) return XmpRecord::Damaged;
-        for (const auto& q : prefixes) {
-            const Found s = find_property(xmp, q, "Software");
-            std::string ignored;
-            if (s.found && s.closed && unescape(s.raw, software, &ignored)) break;
-            software->clear();
-        }
+        *software = software_of(xmp, prefixes);
         return XmpRecord::Found;
     }
     return XmpRecord::None;

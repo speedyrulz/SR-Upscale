@@ -171,8 +171,13 @@ namespace winrt::SRUpscale::implementation
                         if (!self || generation->load() != mine) return;
                         self->m_scanning = false;
                         self->RunStatusText().Text(L"");
-                        self->OnResultDropped(std::move(d), append);
-                        self->NextAdd();
+                        auto const dropped = std::make_shared<DroppedResult>(std::move(d));
+                        auto const open = [self, dropped, append] {
+                            self->OnResultDropped(std::move(*dropped), append);
+                            self->NextAdd();
+                        };
+                        if (append || self->PictureRun() || self->AnyRentedKept()) open(); // then nothing is replaced
+                        else self->BeforeTouchLoss({.replaces = true}, open);
                     });
                     co_return;
                 }
@@ -186,8 +191,13 @@ namespace winrt::SRUpscale::implementation
             if (!self || generation->load() != mine) return;
             self->m_scanning = false;
             self->RunStatusText().Text(L"");
-            self->ApplyPlan(std::move(*plan), paths, append);
-            self->NextAdd();
+            auto const open = [self, plan, paths, append] {
+                self->ApplyPlan(std::move(*plan), paths, append);
+                self->NextAdd();
+            };
+            bool const nothing = plan->files.empty() && plan->skipped.empty(); // the list stays (results that are left out replace it too)
+            if (append || self->PictureRun() || self->AnyRentedKept() || nothing) open(); // then nothing is replaced
+            else self->BeforeTouchLoss({.replaces = true}, open);
         });
     }
 
@@ -241,6 +251,7 @@ namespace winrt::SRUpscale::implementation
             StopPreview();
             StopColoring();
             m_work.clear(); // the tiles of the files replaced
+            ForgetTouches();
             m_sizeById.clear();
             m_current = 0;
         }
@@ -555,12 +566,29 @@ namespace winrt::SRUpscale::implementation
         else ClearAll();
     }
 
-    void MainWindow::ClearAll()
+    void MainWindow::ClearAll(bool asked)
     {
+        // Those in progress now stay, also when they are done before the question is answered: it does not name them.
         std::vector<uint64_t> ids;
-        for (auto const& item : m_queue.Items()) ids.push_back(item.id);
-        if (std::vector<uint64_t> paid = PaidToRemove(ids); !paid.empty()) AskToRemove(std::move(paid), true);
-        else ClearQueue({});
+        for (QueueItem const& item : m_queue.Items())
+            if (m_remoteItems.count(item.id) || (item.state != ItemState::Decoding && item.state != ItemState::Running && item.state != ItemState::Saving))
+                ids.push_back(item.id); // of a rented run too, as long as its result is not here (RemoteLetsGo)
+        if (std::vector<uint64_t> paid = PaidToRemove(ids); !paid.empty()) AskToRemove(std::move(ids), std::move(paid), true, asked);
+        else RemoveAfterTouch(std::move(ids), {}, true, asked);
+    }
+
+    // The last question before `ids` go, unless it was asked already.
+    void MainWindow::RemoveAfterTouch(std::vector<uint64_t> ids, std::vector<uint64_t> paid, bool clear, bool asked)
+    {
+        if (ids.empty() && !clear) return;
+        TouchLoss loss;
+        if (!clear) loss.only = ids.front();
+        auto const remove = [this, ids = std::move(ids), paid = std::move(paid), clear] {
+            if (clear) ClearQueue(ids, paid);
+            else RemoveNow(ids.front(), paid);
+        };
+        if (asked) remove();
+        else BeforeTouchLoss(loss, remove);
     }
 
     // ---- results that are only in memory ("Done, not saved") -------------------------------------------------------
@@ -583,9 +611,17 @@ namespace winrt::SRUpscale::implementation
         auto strong = get_strong();
         try
         {
-            ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteUnsavedTitle"), StrF(L"UnsavedClearText", {std::to_wstring(UnsavedHere())}));
+            // Touch-ups that would be lost with them are in the same question.
+            std::wstring const touched = Ctx().settings.Silenced(kTouchLossQuestion) ? L"" : TouchesAtRisk({});
+            ContentDialog const dialog = MakeRemoteDialog(Str(L"UnsavedTitle"), {});
+            TextBlock text;
+            text.Text(touched.empty() ? StrF(L"UnsavedClearText", {std::to_wstring(UnsavedHere())})
+                                      : StrF(L"UnsavedClearTouchText", {std::to_wstring(UnsavedHere()), touched}));
+            text.TextWrapping(TextWrapping::Wrap);
+            dialog.Content(text);
             dialog.PrimaryButtonText(Str(L"UnsavedClearYes"));
-            if (co_await dialog.ShowAsync() == ContentDialogResult::Primary && !m_closing) ClearAll();
+            dialog.CloseButtonText(Str(L"CancelButtonText"));
+            if (co_await dialog.ShowAsync() == ContentDialogResult::Primary && !m_closing) ClearAll(true);
         }
         catch (...) // another dialog is open: as Cancel
         {
@@ -595,19 +631,23 @@ namespace winrt::SRUpscale::implementation
     // The X, or Alt+F4. A message box: it answers at once, so closing goes on as it would have.
     bool MainWindow::AgreedToLoseUnsaved()
     {
-        if (m_closeDecided || m_closeAsking || m_remote) return true; // with a rental, RequestClose asks, after what costs money
+        if (m_closeDecided || m_closeAnyway || GetSystemMetrics(SM_SHUTTINGDOWN)) return true;
         size_t const count = UnsavedHere();
         if (!count) return true;
-        hstring const text = StrF(L"UnsavedCloseText", {std::to_wstring(count)}), title = Str(L"RemoteUnsavedTitle");
-        return MessageBoxW(m_hwnd, text.c_str(), title.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+        std::wstring const touched = Ctx().settings.Silenced(kTouchLossQuestion) ? L"" : TouchesAtRisk({.closing = true});
+        hstring const text = touched.empty() ? StrF(L"UnsavedCloseText", {std::to_wstring(count)})
+                                             : StrF(L"UnsavedCloseTouchText", {std::to_wstring(count), touched});
+        hstring const title = Str(L"UnsavedTitle");
+        if (MessageBoxW(m_hwnd, text.c_str(), title.c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) return false;
+        m_closeAnyway = true; // MayClose does not ask again
+        m_closeLoses = count; // nor RequestClose, for these
+        return true;
     }
 
-    void MainWindow::ClearQueue(std::vector<uint64_t> const& agreed)
+    void MainWindow::ClearQueue(std::vector<uint64_t> const& ids, std::vector<uint64_t> const& agreedPaid)
     {
-        std::vector<uint64_t> ids;
-        for (auto const& item : m_queue.Items()) ids.push_back(item.id);
         std::vector<uint64_t> keep = PaidToRemove(ids); // come since the question
-        std::erase_if(keep, [&](uint64_t id) { return std::find(agreed.begin(), agreed.end(), id) != agreed.end(); });
+        std::erase_if(keep, [&](uint64_t id) { return std::find(agreedPaid.begin(), agreedPaid.end(), id) != agreedPaid.end(); });
         for (auto it = ids.rbegin(); it != ids.rend(); ++it) // from the end: the queue moves up all that come after one removed
             if (uint64_t const id = *it; std::find(keep.begin(), keep.end(), id) == keep.end() && RemoteLetsGo(id) && m_queue.Remove(id))
             {
@@ -616,10 +656,12 @@ namespace winrt::SRUpscale::implementation
                 if (id == m_previewItem) StopPreview();
                 StopColoringOf(id);
                 m_work.erase(id);
+                ForgetTouch(id);
                 if (id == m_playerItem) ClosePlayer();
                 m_videoSources.erase(id);
             }
         if (m_queue.Items().empty()) m_queue.Clear(); // also forgets the skipped files
+        if (!m_queue.Find(m_current)) m_redrawnShown = nullptr; // (ShowItem cannot see that it is another photo)
         if (!m_queue.Find(m_current)) m_current = m_queue.Items().empty() ? 0 : m_queue.Items().front().id;
         RefreshQueueRows();
         ShowItem(m_current);
@@ -639,12 +681,13 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::RemoveItem(uint64_t id)
     {
-        if (std::vector<uint64_t> paid = PaidToRemove({id}); !paid.empty()) AskToRemove(std::move(paid), false);
-        else RemoveRow(id);
+        if (std::vector<uint64_t> paid = PaidToRemove({id}); !paid.empty()) AskToRemove({id}, std::move(paid), false, false);
+        else RemoveAfterTouch({id}, {}, false, false);
     }
 
-    void MainWindow::RemoveRow(uint64_t id)
+    void MainWindow::RemoveNow(uint64_t id, std::vector<uint64_t> const& agreedPaid)
     {
+        if (std::find(agreedPaid.begin(), agreedPaid.end(), id) == agreedPaid.end() && !PaidToRemove({id}).empty()) return RemoveItem(id); // come since the question
         auto const& items = m_queue.Items();
         auto it = std::find_if(items.begin(), items.end(), [&](QueueItem const& q) { return q.id == id; });
         if (it == items.end()) return;
@@ -661,10 +704,12 @@ namespace winrt::SRUpscale::implementation
         if (id == m_previewItem) StopPreview();
         StopColoringOf(id);
         m_work.erase(id);
+        ForgetTouch(id);
         if (id == m_playerItem) ClosePlayer();
         m_videoSources.erase(id);
         if (m_current == id)
         {
+            m_redrawnShown = nullptr; // (ShowItem cannot see that it is another photo)
             m_current = 0;
             if (!items.empty()) m_current = items[std::min(index, items.size() - 1)].id; // the next row, or the new last
         }
@@ -693,24 +738,36 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::ShowItem(uint64_t id)
     {
         uint64_t const previous = m_current;
+        if (previous != id) // a stroke, a slider or a number that is still under way belongs to the photo before
+        {
+            LeaveStroke();
+            TakeMoving();
+        }
         m_current = id;
         if (previous != id)
         {
             if (QueueItem const* p = m_queue.Find(previous); p && p->video.probed) m_videoSources.erase(previous); // its files are closed
             if (previous == m_previewItem) StopPreview();
+            ClearTouchView();
             StopColoring([previous](ColorRun const& c) { return c.item == previous && c.waiters.empty(); }); // as a preview
+            if (!RedrawWaited(previous)) StopRedraw(previous);
+            m_redrawnShown = nullptr; // of the "after" side, which is another now
+            m_laid.clear();
             ReleaseWork(previous);
             FreeUnseenWork();
         }
-        ResetHistory(id);
+        OpenHistory(id);
         QueueItem* item = m_queue.Find(id);
         UpdateVideoUi();
+        UpdateSmallFacesUi();
+        UpdateTouchUi();
         if (m_playerItem != 0 && (!item || id != m_playerItem)) ClosePlayer();
         if (!item)
         {
             m_current = 0;
             UpdateSizesText();
             LoadViewerImage(0);
+            UpdateTouchUi();
             return;
         }
         if (auto row = m_rowById.find(id); row != m_rowById.end() && QueueList().SelectedItem() != row->second)

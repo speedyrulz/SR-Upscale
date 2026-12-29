@@ -1,5 +1,5 @@
 // Resources of the application: the icon and the version (both shared with the launcher) and the viewer's cursors
-// (drawn by a script; open hand, closed hand, magnifier).
+// (drawn by a script; open hand, closed hand, magnifier, and for the tools of Touch-up a small cross and an eyedropper).
 #include "CursorIds.h"
 #include "IconIds.h"
 
@@ -12,3 +12,5 @@ IDI_SRUP_APP ICON "..\\..\\assets\\icons\\app.ico"
 IDC_SRUP_HAND_OPEN CURSOR "Assets\\hand-open.cur"
 IDC_SRUP_HAND_CLOSED CURSOR "Assets\\hand-closed.cur"
 IDC_SRUP_ZOOM_IN CURSOR "Assets\\zoom-in.cur"
+IDC_SRUP_CROSS CURSOR "Assets\\cross.cur"
+IDC_SRUP_PICK CURSOR "Assets\\pick.cur"

@@ -1,8 +1,7 @@
 // Earlier versions of the picture shown, for a quick comparison (Settings.h: earlierVersions): the upscale made with other
 // settings stays in host memory with the tiles it has and its colours, finished or as far as they came, and is there again,
-// at once, when the settings come back to it. And undo and redo of the settings (Ctrl+Z, Ctrl+Y), which step through them.
-// Only for the picture shown: all of it goes with another file, a video or a run over several files. Videos and their
-// stills have none.
+// at once, when the settings come back to it, also by undo and redo (MainWindow.History.cpp). Only for the picture shown: all of
+// it goes with another file, a video or a run over several files. Videos and their stills have none.
 #include "pch.h"
 #include "MainWindow.xaml.h"
 
@@ -23,7 +22,9 @@ namespace winrt::SRUpscale::implementation
         // 8 for the side on screen and what the colours are laid on, 8 for a colour adapter's colours.
         constexpr uint64_t kResultBytes = 24;
 
-        uint64_t InputBytes(srup_grid const& g) // of a job: its padded copy (float), and the picture itself, also healed
+        // Of a job: its padded copy (float), and the picture itself, also healed. (The 16 bits that edits read from a file which has them are not in
+        // it: 6 bytes for each of its pixels, a small part of what an upscale of it takes.)
+        uint64_t InputBytes(srup_grid const& g)
         {
             return uint64_t(g.padded_width) * uint64_t(g.padded_height) * 12 + uint64_t(g.width) * uint64_t(g.height) * 6;
         }
@@ -55,13 +56,15 @@ namespace winrt::SRUpscale::implementation
     uint64_t MainWindow::MemoryToCome(Version const& v)
     {
         srup_grid const& g = v.job->Grid();
-        return TileBytes(g, g.tile_count - v.job->TilesDone()) + (v.job->IsPlanned() ? InputBytes(g) : 0) +
-               (v.first ? TileBytes(v.first->Grid(), v.first->Grid().tile_count - v.first->TilesDone()) : 0) +
+        // (16x after a stroke: nearly all tiles come from the second pass before it, and are in memory)
+        int32_t const lacks = v.job->IsPlanned() && v.before && v.before->Grid().tile_count == g.tile_count ? g.tile_count - v.before->TilesDone() : v.job->TilesToCome();
+        return TileBytes(g, lacks) + (v.job->IsPlanned() ? InputBytes(g) : 0) +
+               (v.first ? TileBytes(v.first->Grid(), v.first->TilesToCome()) : 0) +
                SavedBytes(uint64_t(g.output_width) * uint64_t(g.output_height));
     }
 
     // 16x is made of the 4x upscale with the same settings: one goes on where the other is.
-    bool MainWindow::Convert(Version& v, bool twice, std::wstring const& key)
+    bool MainWindow::Convert(Version& v, bool twice, std::wstring const& key, std::wstring const& base)
     {
         if (!v.job || twice == bool(v.first)) return false;
         if (twice)
@@ -77,8 +80,12 @@ namespace winrt::SRUpscale::implementation
             v.firstView = nullptr;
         }
         v.secondFailed = false;
+        v.secondOf = nullptr;
+        v.before = nullptr;
         v.options.twice = twice;
         v.key = key;
+        v.base = base;
+        v.family = v.job->Id();
         return true;
     }
 
@@ -106,42 +113,55 @@ namespace winrt::SRUpscale::implementation
         pair.twice = !twice;
         pair.scale = 4;
         std::wstring const pairKey = paired ? JobKey(id, pair) : std::wstring();
+        std::wstring const base = JobKeyBase(id), pairBase = paired ? JobKeyBase(id, pair) : std::wstring();
+        TouchStatePtr const touch = TouchOf(id);
         if (w.job && TilesHeld(w) > 0)
         {
-            std::erase_if(w.kept, [&](Version const& v) { return v.key == w.key; });
+            // (one of these settings with a touch-up before this one, too: each is there once)
+            std::erase_if(w.kept, [&](Version const& v) { return v.key == w.key || (v.base == w.base && !SameTouch(v.touch, w.touch)); });
             w.kept.push_back(w); // the last one is the newest
             w.job.reset();       // what else belongs to the input stays for the job to come (OnJobPrepared)
             w.first.reset();
             w.firstView.reset();
             w.healing.reset();
             w.second.reset();
+            w.before.reset();
             w.input.reset();
+            w.touchPicture.reset();
+            w.redrawn.reset();
+            w.secondOf.reset();
+            w.redrawMaking.reset();
             w.chroma.clear();
             w.parts.clear();
         }
-        auto keptAs = [&](std::wstring const& k) { return std::find_if(w.kept.begin(), w.kept.end(), [&](Version const& v) { return v.key == k; }); };
+        // Or one of these settings from before the last strokes: it gets them (TakeTouch), and keeps the tiles they leave as they are.
+        auto keptAs = [&](std::wstring const& k, std::wstring const& b) {
+            auto const same = std::find_if(w.kept.begin(), w.kept.end(), [&](Version const& v) { return v.key == k; });
+            // (Not one of a rented GPU: TouchChanged.)
+            return same != w.kept.end() ? same : std::find_if(w.kept.begin(), w.kept.end(), [&](Version const& v) { return v.base == b && !v.rented && !SameTouch(v.touch, touch); });
+        };
         Version v;
         bool back = false;
-        if (auto const found = keptAs(key); found != w.kept.end())
+        if (auto const found = keptAs(key, base); found != w.kept.end())
         {
             v = std::move(*found);
             w.kept.erase(found);
             back = true;
         }
-        if (auto const other = paired ? keptAs(pairKey) : w.kept.end(); other != w.kept.end() && !other->rented) // a rented one may lack tones or colours
+        if (auto const other = paired ? keptAs(pairKey, pairBase) : w.kept.end(); other != w.kept.end() && !other->rented) // a rented one may lack tones or colours
         {
             if (!back)
             {
                 v = *other;
-                back = Convert(v, twice, key);
+                back = Convert(v, twice, key, base);
             }
-            else // the colours made since: both have them of the same job
+            else if (SameTouch(v.touch, other->touch)) // the colours made since: both have them of the same job
             {
                 v.chroma.insert(other->chroma.begin(), other->chroma.end());
                 for (auto const& [k, part] : other->parts) v.parts.insert_or_assign(k, part);
                 std::erase_if(v.parts, [&](auto const& p) { return v.chroma.count(p.first) > 0; });
             }
-            if (back && (twice || other->job->IsPlanned())) w.kept.erase(other); // the one taken has all of it
+            if (back && SameTouch(v.touch, other->touch) && (twice || (other->job->IsPlanned() && !other->before))) w.kept.erase(other); // the one taken has all of it
         }
         if (back)
         {
@@ -159,7 +179,10 @@ namespace winrt::SRUpscale::implementation
             }
             static_cast<Version&>(w) = std::move(v);
             w.healing = nullptr;
+            w.healFailed = false;
             w.second = nullptr;
+            w.redrawMaking = nullptr;
+            if (!SameTouch(w.touch, touch)) TakeTouch(id, w);
             w.skipped = false;
             w.error.clear();
             // A preparation under way was for other settings; who waits for it gets this job.
@@ -199,7 +222,7 @@ namespace winrt::SRUpscale::implementation
     // The "after" side on screen, before another state of the settings takes its place: kept when it is whole.
     void MainWindow::KeepSide()
     {
-        if (!m_afterWhole || !m_after || m_patchesDue != 0 || m_afterSignature.empty() || m_afterJob.expired() || !KeepsVersions(m_current)) return;
+        if (!m_afterWhole || !m_after || m_patchesDue != 0 || !m_partsToLay.empty() || m_recolor.Open() || m_afterSignature.empty() || m_afterJob.expired() || !KeepsVersions(m_current)) return;
         auto it = m_work.find(m_current);
         std::shared_ptr<EngineJob> const job = m_afterJob.lock();
         // of this picture, not of the one shown before it
@@ -207,7 +230,7 @@ namespace winrt::SRUpscale::implementation
         if (it == m_work.end() || (!of(it->second) && std::none_of(it->second.kept.begin(), it->second.kept.end(), of))) return;
         if (!PartThere(it->second, m_afterPart)) return; // the same settings, whose colours have just been finished
         std::erase_if(m_sides, [&](AfterSide const& s) { return s.signature == m_afterSignature; });
-        m_sides.push_back({m_afterSignature, m_plainKey, m_sharpKey, m_afterJob, m_afterPart, m_after, m_plainKey.empty() ? nullptr : m_afterPlain});
+        m_sides.push_back({m_afterSignature, m_plainKey, m_sharpKey, m_afterJob, m_afterPart, m_after, m_plainKey.empty() ? nullptr : m_afterPlain, m_redrawnShown});
         TrimVersions();
     }
 
@@ -220,27 +243,54 @@ namespace winrt::SRUpscale::implementation
         ++*m_afterGeneration;
         if (m_composer) m_composer->Clear();
         m_patchesDue = 0;
-        m_recolorAll = false;
+        m_recolor.Stops();
         m_afterStats = std::make_shared<ColorStats>();
         m_afterStatsTiles = w.job->Grid().tile_count;
-        m_after = std::move(side.after);
-        m_afterPlain = std::move(side.plain);
+        AfterIsWhole(true);
+        auto old = std::exchange(m_after, std::move(side.after));
+        GiveBack(std::exchange(m_afterPlain, std::move(side.plain)));
         m_afterSignature = signature;
         m_afterPlace = place;
         m_afterBase = base;
+        m_afterJobId = m_afterSettled = w.job->Id();
         m_plainKey = std::move(side.plainKey);
         m_sharpKey = std::move(side.sharpKey);
         m_afterWhole = true;
         m_afterJob = w.job;
         m_afterPart = side.part;
+        m_redrawnShown = std::move(side.redrawn); // (ShowRedrawn: if it is another by now)
+        m_touchShow.AfterIs(MadeOf(w), {m_after->Width(), m_after->Height()});
         m_renderer->SetAfter(m_after);
+        GiveBack(std::move(old)); // after the viewer has let go of it
         RequestRender();
         return true;
     }
 
+    void MainWindow::GiveUpSides(size_t oldest)
+    {
+        if (!oldest) return;
+        auto const begin = m_sides.begin(), end = begin + std::ptrdiff_t(oldest);
+        uint64_t bytes = 0; // only of pictures nobody else has: the one on screen stays, and several sides can have the same plain one
+        for (auto s = begin; s != end; ++s)
+        {
+            if (s->after.use_count() == 1) bytes += SideBytes(*s->after, nullptr);
+            auto const same = [&](AfterSide const& other) { return other.plain == s->plain; };
+            if (s->plain && std::find_if(begin, end, same) == s && s->plain.use_count() == std::count_if(begin, end, same)) bytes += uint64_t(s->plain->stride) * s->plain->h;
+        }
+        struct Given
+        {
+            BeingFreed count; // goes after the sides
+            std::vector<AfterSide> sides;
+        };
+        GiveBack(std::shared_ptr<Given>(new Given{BeingFreed(bytes), {std::make_move_iterator(begin), std::make_move_iterator(end)}}));
+        m_sides.erase(begin, end);
+    }
+
     void MainWindow::DropVersions()
     {
-        m_sides.clear();
+        GiveUpSides(m_sides.size());
+        m_undoTiles->Clear();
+        m_redrawStore->Trim(RedrawStore::kMost / 4);
         for (auto& [id, w] : m_work)
         {
             w.kept.clear();
@@ -285,7 +335,7 @@ namespace winrt::SRUpscale::implementation
             double const reduction = std::min(1.0, 16384.0 / std::max(g.output_width, g.output_height));
             return (made ? MemoryToCome(it->second) : TileBytes(g, g.tile_count) + InputBytes(g) + SavedBytes(pixels)) + uint64_t(double(pixels) * reduction * reduction * 10) + pixels / 2;
         }
-        return TileBytes(g, g.tile_count - (made ? it->second.job->TilesDone() : 0)) + (made ? 0 : InputBytes(g)) + pixels * kResultBytes;
+        return TileBytes(g, made ? it->second.job->TilesToCome() : g.tile_count) + (made ? 0 : InputBytes(g)) + pixels * kResultBytes;
     }
 
     // How many more tiles of the picture shown the preview may make. The earlier versions have made room by then (TrimVersions).
@@ -310,7 +360,7 @@ namespace winrt::SRUpscale::implementation
             ItemWork const& w = it->second;
             QueueItem* const item = m_queue.Find(id);
             if (!item || item->state != ItemState::Waiting || id == m_current || id == m_previewItem || id == m_playerItem || w.preparing || w.healing || w.second ||
-                InFlight(id) || ColoringOf(id) || PassOf(id) || HeldPaid(id))
+                InFlight(id) || ColoringOf(id) || PassOf(id) || RedrawWaited(id) || HeldPaid(id))
             {
                 ++it;
                 continue;
@@ -325,37 +375,49 @@ namespace winrt::SRUpscale::implementation
     // The earlier versions the setting and the memory allow, the oldest going first. The memory: what the picture shown can still
     // need must be free, and beside it an eighth of the RAM (at least 2 GB) for the system and other programs. Looked at whenever
     // a version is added, at every tile, before a model is loaded (`besides`: what that takes), and every two seconds as long as
-    // there are any. The sides kept for the screen go first: they can be made again without the card. The colour steps of the
+    // there are any. The sides kept for the screen go first: they can be made again without the card. Then the tiles kept for undo. The colour steps of the
     // picture shown that were stopped, for another adapter, go last.
     void MainWindow::TrimVersions(uint64_t besides)
     {
         auto it = m_work.find(m_current);
-        auto none = [&] { return it->second.kept.empty() && it->second.parts.empty() && m_sides.empty(); };
+        auto none = [&] { return it->second.kept.empty() && it->second.parts.empty() && m_sides.empty() && m_undoTiles->Bytes() == 0 && m_redrawStore->Idle() == 0; };
         if (it == m_work.end() || none())
         {
             if (m_versionTimer) m_versionTimer.Stop();
             return;
         }
         ItemWork& w = it->second;
-        auto dropGone = [&] { std::erase_if(m_sides, [&](AfterSide const& s) { return s.job.expired() || !PartThere(w, s.part); }); };
+        auto dropGone = [&] {
+            auto const gone = std::stable_partition(m_sides.begin(), m_sides.end(), [&](AfterSide const& s) { return s.job.expired() || !PartThere(w, s.part); });
+            GiveUpSides(size_t(gone - m_sides.begin()));
+        };
         dropGone();
         size_t const most = size_t(std::max(0, Ctx().settings.earlierVersions));
         if (w.kept.size() > most) w.kept.erase(w.kept.begin(), w.kept.end() - std::ptrdiff_t(most));
-        if (m_sides.size() > most) m_sides.erase(m_sides.begin(), m_sides.end() - std::ptrdiff_t(most));
+        if (m_sides.size() > most) GiveUpSides(m_sides.size() - most);
         HostMemory const memory = ReadHostMemory();
         if (memory.total)
         {
             uint64_t const wanted = besides + HostMemoryToCome() + HostReserve(memory);
             uint64_t free = memory.free;
-            while (!m_sides.empty() && free < wanted)
+            size_t given = 0;
+            for (; given < m_sides.size() && free < wanted; ++given) free += SideBytes(*m_sides[given].after, m_sides[given].plain.get());
+            GiveUpSides(given);
+            if (uint64_t const undo = m_undoTiles->Bytes(); undo && free < wanted) // the touch-ups before this one: they are computed again
             {
-                free += SideBytes(*m_sides.front().after, m_sides.front().plain.get());
-                m_sides.erase(m_sides.begin());
+                m_undoTiles->Trim(undo - std::min(undo, wanted - free));
+                free += undo - m_undoTiles->Bytes();
+            }
+            if (uint64_t const idle = m_redrawStore->Idle(); idle && free < wanted) // the drawings of strokes and faces that are not in the picture
+            {
+                m_redrawStore->Trim(idle - std::min(idle, wanted - free));
+                free += idle - m_redrawStore->Idle();
             }
             while (!w.kept.empty() && free < wanted)
             {
                 Version const& v = w.kept.front();
                 free += TileBytes(v.job->Grid(), v.job->TilesDone()) + (v.job->IsPlanned() ? 0 : InputBytes(v.job->Grid()));
+                if (v.before) free += TileBytes(v.before->Grid(), v.before->TilesDone()) + InputBytes(v.before->Grid());
                 if (v.first && v.first != FirstJob(w)) free += TileBytes(v.first->Grid(), v.first->TilesDone()) + InputBytes(v.first->Grid());
                 for (auto const& [key, chroma] : v.chroma)
                     if (chroma) free += chroma->ab.size() * sizeof(float);
@@ -383,123 +445,5 @@ namespace winrt::SRUpscale::implementation
             });
         }
         if (!m_versionTimer.IsRunning()) m_versionTimer.Start();
-    }
-
-    // ---- undo and redo -----------------------------------------------------------------------------------------
-
-    MainWindow::SettingsStep MainWindow::CurrentStep() const
-    {
-        auto const& s = Ctx().settings;
-        return {s.options, s.overlap, s.tiling, s.model, s.vaePrecision, s.fastVae, s.flashAttention, s.int8Attention, s.int8Fused};
-    }
-
-    // Another file is shown (or the same one again): with another one, everything here starts anew.
-    void MainWindow::ResetHistory(uint64_t id)
-    {
-        if (m_stepsItem == id) return;
-        m_stepsItem = id;
-        DropVersions();
-        if (m_stepTimer) m_stepTimer.Stop();
-        m_steps.clear();
-        m_step = 0;
-        CommitStep();
-    }
-
-    // The settings changed: a step of their own once they have been left alone for a moment, so that a drag of a slider is one.
-    void MainWindow::NoteStep()
-    {
-        if (m_closing || !StepsHere()) return;
-        if (!m_stepTimer)
-        {
-            m_stepTimer = DispatcherQueue().CreateTimer();
-            m_stepTimer.Interval(std::chrono::milliseconds(500));
-            m_stepTimer.IsRepeating(false);
-            m_stepTimer.Tick([weak = get_weak()](auto const&, auto const&) {
-                if (auto self = weak.get()) self->CommitStep();
-            });
-        }
-        m_stepTimer.Stop();
-        m_stepTimer.Start();
-    }
-
-    bool MainWindow::StepsHere()
-    {
-        QueueItem const* item = m_queue.Find(m_current);
-        return Ctx().settings.earlierVersions > 0 && item && item->kind == ItemKind::Picture && !item->viewOnly;
-    }
-
-    void MainWindow::CommitStep()
-    {
-        if (m_stepTimer) m_stepTimer.Stop();
-        if (m_closing || !StepsHere())
-        {
-            m_steps.clear();
-            m_step = 0;
-            return;
-        }
-        SettingsStep now = CurrentStep();
-        if (!m_steps.empty())
-        {
-            if (now == m_steps[m_step]) return;
-            m_steps.resize(m_step + 1); // what was undone is replaced
-        }
-        m_steps.push_back(std::move(now));
-        size_t const most = size_t(Ctx().settings.earlierVersions) + 1;
-        if (m_steps.size() > most) m_steps.erase(m_steps.begin(), m_steps.end() - std::ptrdiff_t(most));
-        m_step = m_steps.size() - 1;
-    }
-
-    // One step back (-1) or forward (1) through the settings of the picture shown.
-    void MainWindow::StepSettings(int32_t by)
-    {
-        if (m_closing || m_settingsOpen || m_running || OtherRun() || m_scanPending || !StepsHere()) return;
-        CommitStep(); // a change not yet a step of its own
-        if (by < 0 ? m_step == 0 : m_step + 1 >= m_steps.size()) return;
-        m_step = by < 0 ? m_step - 1 : m_step + 1;
-        ApplyStep(m_steps[m_step]);
-        m_steps[m_step] = CurrentStep(); // as they could be set: a model may be gone by now
-    }
-
-    void MainWindow::ApplyStep(SettingsStep const step)
-    {
-        auto& s = Ctx().settings;
-        s.options = step.options;
-        if (!s.showFidelity) s.options.fidelity = 0; // hidden since
-        s.overlap = step.overlap;
-        s.tiling = step.tiling;
-        s.vaePrecision = step.vaePrecision;
-        s.fastVae = step.fastVae;
-        s.flashAttention = step.flashAttention;
-        s.int8Attention = step.int8Attention;
-        s.int8Fused = step.int8Fused;
-        LoadOptionsToUi();
-        for (size_t i = 0; i < m_catalog.transformers.size(); ++i)
-            if (SamePath(m_catalog.transformers[i].path, step.model) && int32_t(i) != ModelCombo().SelectedIndex()) ModelCombo().SelectedIndex(int32_t(i));
-        CheckScaleForModel();
-        UpdateScaleButtons();
-        // Another VAE or precision: loaded again (nothing happens when the model is loaded as it is wanted).
-        if (!m_ejected && (m_modelState == ModelState::Loaded || m_modelState == ModelState::Loading)) LoadSelectedModel();
-        Ctx().Save();
-        ReleaseColorizer();
-        UpdateViewerGeometry();
-        UpdateSizesText();
-        DropStaleJobs();
-        OnColorStepsChanged();
-        OnJobOptionsChanged();
-    }
-
-    // Text being edited keeps its own undo and redo.
-    void MainWindow::OnAcceleratorUndo(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)
-    {
-        if (Input::FocusManager::GetFocusedElement(Content().XamlRoot()).try_as<TextBox>()) return;
-        e.Handled(true);
-        StepSettings(-1);
-    }
-
-    void MainWindow::OnAcceleratorRedo(Input::KeyboardAccelerator const&, Input::KeyboardAcceleratorInvokedEventArgs const& e)
-    {
-        if (Input::FocusManager::GetFocusedElement(Content().XamlRoot()).try_as<TextBox>()) return;
-        e.Handled(true);
-        StepSettings(1);
     }
 }

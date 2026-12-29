@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "cielab.h"
+#include "cut_pixel.h"
 #include "parallel.h"
 
 namespace srup {
@@ -262,8 +263,9 @@ void skin_apply(const SkinMap& map, const SkinCorrection& c, float* rgb, int w, 
             const float top = r0[u.a] + (r0[u.b] - r0[u.a]) * u.t, low = r1[u.a] + (r1[u.b] - r1[u.a]) * u.t;
             const float reach = (top + (low - top) * v.t) / 255.0f;
             if (reach <= 0.0f) continue;
+            const CutPixel in(p);
             float fy, a, b;
-            lab_from_srgb(unit(p[0]), unit(p[1]), unit(p[2]), fy, a, b);
+            lab_from_srgb(in.q[0], in.q[1], in.q[2], fy, a, b);
             const float chroma = std::hypot(a, b);
             if (chroma < 1e-3f) continue;
             const float hue = hue_of(a, b);
@@ -280,7 +282,10 @@ void skin_apply(const SkinMap& map, const SkinCorrection& c, float* rgb, int w, 
             }
             const float k = 1.0f + m * (calm / chroma - 1.0f);
             if (k >= 1.0f) continue;
+            // Cut, unlike the results of the other steps: calmer colors lie further inside, and Sharpen, which looks at the pixels around
+            // one, gives every photo with the usual settings what it always gave.
             srgb_from_lab(fy, a * k, b * k, p);
+            in.add_rest(p, k);
         }
     });
 }

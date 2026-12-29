@@ -4,7 +4,9 @@
 #include "MainWindow.xaml.h"
 
 #include "AppContext.h"
+#include "Colorize.h"
 #include "Pickers.h"
+#include "SelectionModel.h"
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -17,6 +19,7 @@ namespace srup_app
     std::wstring DownloadName(DownloadFile const& f)
     {
         if (!f.name) return std::wstring(Str(f.nameKey));
+        if (f.kind == DownloadKind::Selection) return f.name; // "Selection model"
         return std::wstring(StrF(L"PageNameAdapter", {f.name}));
     }
 
@@ -30,6 +33,7 @@ namespace srup_app
         case PageGroup::Colors: return Str(L"GroupColors");
         case PageGroup::Tones: return Str(L"GroupTones");
         case PageGroup::Styles: return Str(L"GroupStyles");
+        case PageGroup::Selection: return Str(L"GroupSelection");
         default: return {};
         }
     }
@@ -56,7 +60,8 @@ namespace srup_app
 
     std::wstring DownloadFailureText(Downloader::Status const& s)
     {
-        std::wstring const name = DownloadName(DownloadAt(s.key));
+        DownloadFile const& f = DownloadAt(s.key);
+        std::wstring const name = f.kind == DownloadKind::Selection ? std::wstring(Str(L"DownloadNameSelection")) : DownloadName(f); // inside a sentence
         switch (s.failure)
         {
         case Downloader::Failure::Network: return std::wstring(StrF(L"MsgDownloadNetwork", {name, s.detail}));
@@ -305,6 +310,7 @@ namespace winrt::SRUpscale::implementation
     std::wstring MainWindow::AdapterFolder() const { return Ctx().exeDir + L"adapters"; } // colour adapters likewise
     std::wstring MainWindow::SignalFolder() const { return Ctx().exeDir + L"signals"; }
     std::wstring MainWindow::StyleFolder() const { return Ctx().exeDir + L"styles"; }
+    std::wstring MainWindow::SelectionFolder() const { return Ctx().exeDir + L"selection"; }
 
     // Where a downloaded VAE goes: the VAE folder when one is settled or chosen, else the models folder (UI design 7).
     std::wstring MainWindow::VaeTarget() const
@@ -322,11 +328,13 @@ namespace winrt::SRUpscale::implementation
 
     // ---- downloads ---------------------------------------------------------------------------------------------
 
-    // The VAE: any VAE will do. An upscaler: a file the engine identified as that one (model, generation, precision).
+    // The VAE: any VAE will do. The selection model: that version or a later one. An upscaler: a file the engine identified as
+    // that one (model, generation, precision).
     bool MainWindow::Installed(DownloadFile const& f) const
     {
         if (std::string_view(f.id) == "taef1") return !m_catalog.tinyVae.path.empty();
         if (f.kind == DownloadKind::Vae) return !m_catalog.vae.path.empty();
+        if (f.kind == DownloadKind::Selection) return HasSelectionModel() && !LaterVersion(f.id, m_selectionModel->id);
         if (f.group != PageGroup::None) return m_adapters && m_adapters->Has(f.id, f.variant);
         std::string_view const id = f.id;
         srup_variant const variant = id == "flash-int8" ? SRUP_VARIANT_FLASH : SRUP_VARIANT_4B;
@@ -334,6 +342,34 @@ namespace winrt::SRUpscale::implementation
         for (auto const& m : m_catalog.transformers)
             if (m.info.variant == variant && m.info.generation == SRUP_GEN_B && m.info.precision == precision) return true;
         return false;
+    }
+
+    std::wstring const& MainWindow::SelectionModelFile() const
+    {
+        if (!m_selectionModel)
+        {
+            std::wstring path = FindSelectionModel(SelectionFolder());
+            std::string id = path.empty() ? std::string() : SafetensorsMetadata(path, "id");
+            m_selectionModel = SelectionFound{std::move(path), std::move(id)};
+        }
+        return m_selectionModel->path;
+    }
+
+    bool MainWindow::HasSelectionModel() const { return !SelectionModelFile().empty(); }
+
+    // Its folder looked at again, for a file that was put there or taken away by hand.
+    void MainWindow::RenewSelectionModel()
+    {
+        auto const before = std::exchange(m_selectionModel, std::nullopt);
+        if (before && before->path != SelectionModelFile()) OnSelectionModelChanged();
+    }
+
+    // Another file is the selection model now, or there is none any more: the Settings dialog's list and the Touch-up panel follow.
+    void MainWindow::OnSelectionModelChanged()
+    {
+        UpdateDownloadUi();
+        NotifyModelsListener(true);
+        UpdateTouchUi();
     }
 
     std::optional<Downloader::Status> MainWindow::DownloadState(DownloadFile const& f) const
@@ -396,7 +432,7 @@ namespace winrt::SRUpscale::implementation
 
     // A model is saved into the models folder, the VAE into the VAE folder, a file of the page into the application's own
     // folder for its kind (made if missing). What the file needs and is missing (a model: the VAE; a signal or a style: its
-    // model) comes with it, first (UI design 7).
+    // model; the selection model: nothing) comes with it, first (UI design 7).
     void MainWindow::StartDownload(DownloadFile const& f)
     {
         if (!m_downloader)
@@ -411,10 +447,11 @@ namespace winrt::SRUpscale::implementation
             r.key = DownloadKey(o);
             r.url = o.url;
             bool const own = o.group != PageGroup::None;
-            r.folder = o.kind == DownloadKind::Vae      ? VaeTarget()
-                       : o.kind == DownloadKind::Signal ? SignalFolder()
-                       : o.kind == DownloadKind::Style  ? StyleFolder()
-                                                        : Ctx().ModelsFolder();
+            r.folder = o.kind == DownloadKind::Vae         ? VaeTarget()
+                       : o.kind == DownloadKind::Signal    ? SignalFolder()
+                       : o.kind == DownloadKind::Style     ? StyleFolder()
+                       : o.kind == DownloadKind::Selection ? SelectionFolder()
+                                                           : Ctx().ModelsFolder();
             r.fileName = own ? FreeName(r.folder, o.fileName) : std::wstring(o.fileName);
             r.bytes = o.bytes;
             r.sha256 = o.sha256;
@@ -448,6 +485,13 @@ namespace winrt::SRUpscale::implementation
         if (!removed && s.state == Downloader::State::Done)
         {
             m_downloader->Forget(s.key); // its row goes; the file is now in the list
+            if (f.kind == DownloadKind::Selection)
+            {
+                m_selectionModel.reset();
+                ShowMessage(Str(L"MsgSelectionDownloaded"), InfoBarSeverity::Success);
+                OnSelectionModelChanged();
+                return;
+            }
             if (f.group != PageGroup::None)
             {
                 // Listed under Color model (or in use by Recover tones) at once; it loads on the card at its first use.

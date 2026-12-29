@@ -17,7 +17,7 @@ namespace srup_app
     std::wstring DownloadFailureText(Downloader::Status const& s); // of one that failed: why, and what helps
     std::wstring DownloadStatusText(Downloader::Status const& s); // "INT8 model: 1.4 of 4.0 GB, 48 MB/s, about 1 min left"
 
-    // The project's page of colour and tone files, as last read (ModelPage.h).
+    // The project's page of files for colors, tones and Fill, as last read (ModelPage.h).
     enum class PageState { Unread, Reading, Ready, Failed };
     struct PageView
     {
@@ -34,8 +34,8 @@ namespace srup_app
         virtual ModelCatalog const& Catalog() const = 0;
         virtual ModelFile const* Selected() const = 0;     // the model chosen in the main window, or none
         virtual bool CatalogPending() const = 0;           // a scan is running
-        virtual bool Installed(DownloadFile const& f) const = 0; // the file (or, for the VAE, any VAE) is in the list
-        virtual bool Superseded(DownloadFile const& f) const = 0; // an adapter for tones of which a later version is here or on the page
+        virtual bool Installed(DownloadFile const& f) const = 0; // the file (or, for the VAE, any VAE; for the selection model, a later one) is here
+        virtual bool Superseded(DownloadFile const& f) const = 0; // an adapter for tones, or a selection model, of which a later version is here or on the page
         virtual std::optional<Downloader::Status> DownloadState(DownloadFile const& f) const = 0;
         virtual std::vector<Downloader::Status> Downloads() const = 0; // every one there is
         virtual DownloadFile const* Needed(DownloadFile const& f) const = 0; // the file it needs that is missing (the VAE), or null
@@ -47,6 +47,7 @@ namespace srup_app
         virtual void ChangeModelsFolder(std::wstring const& folder) = 0; // empty: the application's own models folder
         virtual void ChangeVaeFolder(std::wstring const& folder) = 0;    // empty: found automatically again
         virtual void RescanModelsNow() = 0;
+        virtual bool LookChanged() = 0; // another look or color is in the settings: the window behind the dialog takes it over; false: at the next start
         // One listener (the open dialog): called with true when the list changed, false for download progress only.
         virtual void SetModelsListener(std::function<void(bool catalogChanged)> listener) = 0;
 

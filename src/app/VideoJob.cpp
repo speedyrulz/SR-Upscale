@@ -33,6 +33,7 @@ namespace srup_app
         size_t const end = identity.find_first_of(",; ", from);
         m.fingerprint = identity.substr(from, end == std::string::npos ? std::string::npos : end - from);
         m.vaePrecision = "bf16";
+        m.ownTones = identity.find(", even tones") == std::string::npos;
         static constexpr char kVae[] = "vae ";
         if (size_t const v = identity.find(kVae, from); v != std::string::npos)
         {

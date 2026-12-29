@@ -297,6 +297,7 @@ namespace winrt::SRUpscale::implementation
         v.modelHeadline = m.headline;
         v.jobCreativity = m.creativity;
         v.jobVaePrecision = m.vaePrecision;
+        v.jobOwnTones = m.ownTones;
     }
 
     // The model as the Model list names it when its file is there, else as the job file does; empty without a model.
@@ -448,7 +449,9 @@ namespace winrt::SRUpscale::implementation
         if (PictureRun() || m_remoteAsking || !m_videoBackend) return;
         if (!m_videoRunning)
         {
+            EndEdits();
             m_videoRunning = true;
+            UpdateTouchUi();
             DropVersions(); // the memory is the videos'
             m_runNote.clear(); // the videos say how they went
             m_videoTried.clear();
@@ -926,6 +929,7 @@ namespace winrt::SRUpscale::implementation
         q->video.modelHeadline.clear();
         q->video.jobCreativity = -1;
         q->video.jobVaePrecision.clear();
+        q->video.jobOwnTones = false;
         q->video.jobEncodeKnown = false;
         q->video.jobEncodingNote.clear();
         q->error.clear();

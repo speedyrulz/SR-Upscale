@@ -19,6 +19,10 @@ void adapter_pass(Transformer& tr, Vae& vae, const AdapterRecipe& r, const float
     int w = 0, h = 0;
     adapter_first_size(r, width, height, w, h);
     adapter_pass_input(rgb, width, height, w, h, adapter_sees(r.kind, grey), seen);
+    adapter_step_on(tr, vae, r, w, h, seen, made, dump);
+}
+
+void adapter_step_on(Transformer& tr, Vae& vae, const AdapterRecipe& r, int w, int h, const float* seen, float* made, SafeTensorsWriter* dump) {
     const size_t n = static_cast<size_t>(w) * h;
     std::vector<float> x(3 * n);
     for (size_t i = 0; i < n; ++i)

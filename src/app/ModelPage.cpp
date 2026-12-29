@@ -10,6 +10,7 @@
 #include "Adapters.h"
 #include "Colorize.h"
 #include "Restore.h"
+#include "SelectionModel.h"
 
 namespace srup_app
 {
@@ -21,10 +22,12 @@ namespace srup_app
         struct PageFolder
         {
             char const* path;
-            bool signals; // else styles
+            DownloadKind holds; // a file of another kind in it is not listed
             uint64_t largest;
         };
-        constexpr PageFolder kFolders[] = {{"signals/", true, 16ull << 20}, {"adapters_v2/", false, 512ull << 20}};
+        constexpr PageFolder kFolders[] = {{"signals/", DownloadKind::Signal, 16ull << 20},
+                                           {"adapters_v2/", DownloadKind::Style, 512ull << 20},
+                                           {"selection/", DownloadKind::Selection, 256ull << 20}};
         constexpr size_t kListLimit = 8u << 20;    // of the list; about 400 bytes a file
         constexpr size_t kFirstBytes = 128u << 10; // the first request for a header: enough for today's
         constexpr size_t kHeaderLimit = 4u << 20;  // of a header; today's have up to 104 KB
@@ -122,7 +125,7 @@ namespace srup_app
         {
             std::string path, sha256;
             uint64_t bytes = 0;
-            bool signals = false; // of that folder
+            DownloadKind holds = DownloadKind::Signal; // of its folder
         };
 
         // The page's answer: an array of {"type": "file", "path": ..., "size": ..., "lfs": {"oid": <SHA-256>, "size": ...}}. Of it
@@ -142,7 +145,7 @@ namespace srup_app
                 if (!PlainPath(path->string) || !IsSha256(oid->string) || !(size->number >= 16)) continue;
                 for (PageFolder const& folder : kFolders)
                     if (path->string.starts_with(folder.path) && size->number <= double(folder.largest))
-                        out.push_back({path->string, oid->string, uint64_t(size->number), folder.signals});
+                        out.push_back({path->string, oid->string, uint64_t(size->number), folder.holds});
             }
             return true;
         }
@@ -194,10 +197,27 @@ namespace srup_app
 
     ModelPage::ModelPage(std::wstring userAgent, std::wstring host) : m_userAgent(std::move(userAgent)), m_host(std::move(host)) {}
 
-    // What a file is, from its header alone, with the code that lists the files here (Adapters).
+    // What a file is, from its header alone, with the code that lists the files here (Adapters, SelectionModel.h).
     ModelPage::Verdict ModelPage::Identify(EngineApi const& api, std::wstring const& path, PageFile& f)
     {
         std::string const kind = SafetensorsMetadata(path, "srup.kind");
+        if (kind == "selection")
+        {
+            SelectionFile s;
+            bool newer = false;
+            if (!IdentifySelectionModel(path, s, &newer)) return newer ? Verdict::NeedsNewer : Verdict::Unusable;
+            // Texts no longer than an adapter's.
+            if (s.id.empty() || s.id.size() >= sizeof(srup_adapter_info::id) || s.name.empty() || s.name.size() >= sizeof(srup_adapter_info::name) ||
+                s.description.size() >= sizeof(srup_adapter_info::description))
+                return Verdict::Unusable;
+            f.kind = DownloadKind::Selection;
+            f.group = PageGroup::Selection;
+            f.id = s.id;
+            f.look = s.name;
+            f.name = Wide(s.name.c_str());
+            f.note = Wide(s.description.c_str());
+            return Verdict::Usable;
+        }
         if (kind != "signal" && kind != "adapter") // of an earlier method; or one of ours, of a kind made since
             return kind.empty() || kind == "colorize" || kind == "color-restore" ? Verdict::Unusable : Verdict::NeedsNewer;
         if (kind == "adapter") // a LoRA of an earlier method, which no newer version will use either
@@ -211,6 +231,7 @@ namespace srup_app
         srup_status const st = api.srup_adapter_identify(path.c_str(), &info);
         if (st != SRUP_OK) return st == SRUP_E_UNSUPPORTED_SETTING ? Verdict::NeedsNewer : Verdict::Unusable;
         bool const signal = info.form == SRUP_ADAPTER_SIGNAL;
+        if (!ReplacedBy(info.id).empty()) return Verdict::Unusable;
         if (info.kind == SRUP_ADAPTER_PAINT) f.group = signal ? PageGroup::Colors : PageGroup::Styles;
         else if (info.kind == SRUP_ADAPTER_TONE && signal) f.group = PageGroup::Tones;
         else return Verdict::Unusable; // a signal for the tiles, which comes with the application
@@ -281,7 +302,7 @@ namespace srup_app
             if (known->second.verdict == Verdict::NeedsNewer) ++out.newer;
             if (known->second.verdict != Verdict::Usable) continue;
             PageFile f = known->second.file;
-            if ((f.kind == DownloadKind::Signal) != l.signals) continue; // in the other's folder
+            if (f.kind != l.holds) continue; // in another's folder
             // There twice: once.
             if (std::any_of(out.files.begin(), out.files.end(), [&](PageFile const& o) { return o.id == f.id && o.variant == f.variant; })) continue;
             f.url = url;
@@ -292,16 +313,17 @@ namespace srup_app
         }
         std::stable_sort(out.files.begin(), out.files.end(), [](PageFile const& a, PageFile const& b) {
             if (a.group != b.group) return a.group < b.group;
-            if (a.group == PageGroup::Tones) return LaterVersion(a.id, b.id); // the latest first: it is the one to have
+            if (a.group == PageGroup::Tones || a.group == PageGroup::Selection) return LaterVersion(a.id, b.id); // the latest first: it is the one to have
             return LookBefore(a.look, a.id, b.look, b.id); // as in the Color model list
         });
-        // The model at the end of the name, as in that list: not of a signal that is there for both.
+        // The model at the end of the name, as in that list: not of a signal that is there for both, nor of the selection model,
+        // which needs none.
         std::vector<PageFile> const& files = out.files;
         std::vector<bool> both;
         for (PageFile const& f : files)
             both.push_back(f.kind == DownloadKind::Signal && std::count_if(files.begin(), files.end(), [&](PageFile const& o) { return o.kind == f.kind && o.id == f.id; }) > 1);
         for (size_t i = 0; i < out.files.size(); ++i)
-            if (!both[i]) out.files[i].name += Wide(ModelMark(out.files[i].variant));
+            if (!both[i] && out.files[i].kind != DownloadKind::Selection) out.files[i].name += Wide(ModelMark(out.files[i].variant));
         out.ok = true;
         return out;
     }

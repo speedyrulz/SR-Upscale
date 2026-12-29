@@ -15,6 +15,7 @@
 #include "SendTo.h"
 #include "CrashLog.h"
 #include "VastWin.h"
+#include "Looks.h"
 
 #include <shlobj.h>
 
@@ -61,6 +62,7 @@ namespace winrt::SRUpscale::implementation
         VideoPanel().Visibility(tag == L"video" ? Visibility::Visible : Visibility::Collapsed);
         EnginePanel().Visibility(tag == L"engine" ? Visibility::Visible : Visibility::Collapsed);
         RemotePanel().Visibility(tag == L"remote" ? Visibility::Visible : Visibility::Collapsed);
+        ThemePanel().Visibility(tag == L"theme" ? Visibility::Visible : Visibility::Collapsed);
         AdvancedPanel().Visibility(tag == L"advanced" ? Visibility::Visible : Visibility::Collapsed);
         AboutPanel().Visibility(tag == L"about" ? Visibility::Visible : Visibility::Collapsed);
     }
@@ -93,12 +95,15 @@ namespace winrt::SRUpscale::implementation
             if (name == to_hstring(TilingName(s.tiling))) TilingCombo().SelectedIndex(int32_t(i));
             else if (kWorkerTakesArea && name == to_hstring(TilingName(Tiling::Fitted896))) TilingCombo().Items().RemoveAt(i); // else RemoteTilesHere names it
         }
+        LookCombo().SelectedIndex(static_cast<int32_t>(s.look));
+        ListColors();
         VaePrecisionCombo().SelectedIndex(static_cast<int32_t>(s.vaePrecision)); // in the order of VaePrecision
         VersionsBox().Value(s.earlierVersions);
         LoadOnDemandSwitch().IsOn(s.loadOnDemand);
         RecolorStrengthBox().NumberFormatter(MakeValueFormatter(0));
         RecolorStrengthBox().Value(s.options.recolorStrength);
         ShowFidelitySwitch().IsOn(s.showFidelity);
+        AskAgainButton().IsEnabled(!s.silenced.empty());
         CrashLogSwitch().IsOn(s.crashLog);
         BuildGpuList();
         auto const& b = s.options.buckets;
@@ -138,6 +143,7 @@ namespace winrt::SRUpscale::implementation
             auto self = weak.get();
             if (!self || !self->m_host) return;
             self->m_host->SetModelsListener(nullptr);
+            if (std::exchange(self->m_lookWaits, false)) self->m_host->LookChanged(); // chosen just before
             self->m_host = nullptr;
         });
         RefreshModels();
@@ -429,9 +435,13 @@ namespace winrt::SRUpscale::implementation
         PageScroll().Visibility(page.files.empty() ? Visibility::Collapsed : Visibility::Visible);
         PageRing().IsActive(reading);
         PageRing().Visibility(reading ? Visibility::Visible : Visibility::Collapsed);
+        hstring noSelection; // with the line on a newer version, which may be what a selection model there needs
+        if (m_selectionAsked && std::none_of(page.files.begin(), page.files.end(), [](DownloadFile const* f) { return f->group == PageGroup::Selection; }))
+            noSelection = Str(L"PageNoSelection") + (page.newer > 0 ? L" " + Str(L"PageNewer") : hstring());
         hstring const note = reading                          ? Str(L"PageReading")
                              : page.state == PageState::Failed ? StrF(L"PageFailed", {page.error})
                              : page.state == PageState::Unread ? hstring()
+                             : !noSelection.empty()            ? noSelection
                              : page.newer > 0                  ? Str(L"PageNewer")
                              : page.files.empty()              ? Str(L"PageEmpty")
                                                                : hstring();
@@ -548,6 +558,7 @@ namespace winrt::SRUpscale::implementation
     void SettingsDialog::ShowDownloads(std::optional<PageGroup> wanted)
     {
         m_wanted = wanted;
+        m_selectionAsked = wanted == PageGroup::Selection;
         SectionBar().SelectedItem(ModelsSectionItem());
         Opened([weak = get_weak()](auto const&, auto const&) {
             auto self = weak.get();
@@ -1038,6 +1049,71 @@ namespace winrt::SRUpscale::implementation
     {
         if (m_loading) return;
         Ctx().settings.loadOnDemand = LoadOnDemandSwitch().IsOn();
+    }
+
+    void SettingsDialog::OnAskAgainClick(IInspectable const&, RoutedEventArgs const&)
+    {
+        Ctx().settings.silenced.clear();
+        Ctx().Save();
+        AskAgainButton().IsEnabled(false);
+    }
+
+    void SettingsDialog::ListColors()
+    {
+        constexpr wchar_t const* kNames[] = {L"AccentWindows", L"AccentRed", L"AccentBlue", L"AccentTeal", L"AccentGray"}; // in the order of Accent
+        for (size_t i = 0; i < std::size(kNames); ++i)
+        {
+            hstring const name = Str(kNames[i]);
+            Shapes::Rectangle sample;
+            sample.Width(16);
+            sample.Height(16);
+            sample.RadiusX(3);
+            sample.RadiusY(3);
+            Media::SolidColorBrush const color(SampleOf(Ctx().settings.look, static_cast<Accent>(i)));
+            m_samples.push_back(color);
+            sample.Fill(color);
+            TextBlock text;
+            text.Text(name);
+            StackPanel line;
+            line.Orientation(Orientation::Horizontal);
+            line.Spacing(8);
+            line.Children().Append(sample);
+            line.Children().Append(text);
+            ComboBoxItem item;
+            item.Content(line);
+            Automation::AutomationProperties::SetName(item, name);
+            AccentCombo().Items().Append(item);
+        }
+        AccentCombo().SelectedIndex(static_cast<int32_t>(Ctx().settings.accent));
+    }
+
+    void SettingsDialog::OnLookChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        if (m_loading || LookCombo().SelectedIndex() < 0 || AccentCombo().SelectedIndex() < 0) return;
+        auto& s = Ctx().settings;
+        s.look = static_cast<Look>(LookCombo().SelectedIndex());
+        s.accent = static_cast<Accent>(AccentCombo().SelectedIndex());
+        m_lookWaits = true;
+        ShowLook();
+    }
+
+    void SettingsDialog::OnLookListClosed(IInspectable const&, IInspectable const&)
+    {
+        ShowLook();
+    }
+
+    // Not while a list is open, nor from within its events: the list itself would change its colors while it is closing.
+    void SettingsDialog::ShowLook()
+    {
+        DispatcherQueue().TryEnqueue(Microsoft::UI::Dispatching::DispatcherQueuePriority::Low, [self = get_strong()] {
+            if (!self->m_lookWaits || !self->m_host || self->LookCombo().IsDropDownOpen() || self->AccentCombo().IsDropDownOpen()) return;
+            self->m_lookWaits = false;
+            for (size_t i = 0; i < self->m_samples.size(); ++i) // red is another one in Ink
+                self->m_samples[i].Color(SampleOf(Ctx().settings.look, static_cast<Accent>(i)));
+            bool const shown = self->m_host->LookChanged();
+            self->LookLaterText().Visibility(shown ? Visibility::Collapsed : Visibility::Visible);
+            if (shown) srup_app::Refresh(*self); // a dialog is not inside the window's own tree
+        });
     }
 
     // The options pane follows when the dialog closes (OpenSettings).

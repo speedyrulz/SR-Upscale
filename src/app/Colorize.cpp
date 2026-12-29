@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 
 #include "Restore.h"
@@ -42,16 +43,22 @@ namespace srup_app
             return out + "\"";
         }
 
-        // The "__metadata__" object of a safetensors file: an 8-byte little-endian length, then that much JSON.
-        bool ReadMetadata(std::wstring const& path, JsonValue& metadata)
+        // The header of a safetensors file: an 8-byte little-endian length, then that much JSON.
+        bool ReadHeader(std::wstring const& path, JsonValue& root, uint64_t& length)
         {
             std::ifstream f(path, std::ios::binary);
-            uint64_t length = 0;
+            length = 0;
             if (!f.read(reinterpret_cast<char*>(&length), 8) || length < 2 || length > (64ull << 20)) return false;
             std::string header(size_t(length), '\0');
-            if (!f.read(header.data(), std::streamsize(length))) return false;
+            return f.read(header.data(), std::streamsize(length)) && ParseJson(header, root);
+        }
+
+        // Its "__metadata__" object.
+        bool ReadMetadata(std::wstring const& path, JsonValue& metadata)
+        {
             JsonValue root;
-            if (!ParseJson(header, root)) return false;
+            uint64_t length = 0;
+            if (!ReadHeader(path, root, length)) return false;
             JsonValue const* m = root.Find("__metadata__");
             if (!m || m->type != JsonValue::Type::Object) return false;
             metadata = *m;
@@ -69,6 +76,19 @@ namespace srup_app
     {
         JsonValue metadata;
         return ReadMetadata(path, metadata) ? StringOf(metadata, key) : std::string();
+    }
+
+    bool SafetensorsComplete(std::wstring const& path)
+    {
+        JsonValue root;
+        uint64_t length = 0;
+        if (!ReadHeader(path, root, length)) return false;
+        double end = 0;
+        for (auto const& member : root.members)
+            if (JsonValue const* const at = member.second.Find("data_offsets"); at && at->items.size() == 2) end = std::max(end, at->items[1].number);
+        std::error_code unknown;
+        auto const size = std::filesystem::file_size(path, unknown);
+        return !unknown && double(size) >= 8 + double(length) + end;
     }
 
     double ColorizeWeight(ColorRestoreMode mode, double residue)

@@ -12,6 +12,15 @@ namespace {
 void check(NTSTATUS s, const char* what) {
     if (s < 0) throw std::runtime_error(std::string("SHA-256 (CNG) failed in ") + what);
 }
+
+std::string digits(const UCHAR* d, size_t n, const char* k) {
+    std::string s;
+    for (size_t i = 0; i < n; ++i) {
+        s += k[d[i] >> 4];
+        s += k[d[i] & 15];
+    }
+    return s;
+}
 }  // namespace
 
 Sha256::Sha256() {
@@ -45,13 +54,14 @@ void Sha256::update(const void* data, size_t bytes) {
 std::string Sha256::hex() {
     UCHAR d[32];
     check(BCryptFinishHash(static_cast<BCRYPT_HASH_HANDLE>(hash_), d, sizeof d, 0), "finish");
-    static const char* k = "0123456789abcdef";
-    std::string s;
-    for (UCHAR c : d) {
-        s += k[c >> 4];
-        s += k[c & 15];
-    }
-    return s;
+    return digits(d, sizeof d, "0123456789abcdef");
+}
+
+std::string md5_name(const void* data, size_t bytes) {
+    UCHAR d[16];
+    if (bytes > 0x40000000u || BCryptHash(BCRYPT_MD5_ALG_HANDLE, nullptr, 0, static_cast<PUCHAR>(const_cast<void*>(data)), static_cast<ULONG>(bytes), d, sizeof d) < 0)
+        throw std::runtime_error("MD5 (CNG) failed");
+    return digits(d, sizeof d, "0123456789ABCDEF");
 }
 
 }  // namespace srup
