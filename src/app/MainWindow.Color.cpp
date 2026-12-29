@@ -633,7 +633,7 @@ namespace winrt::SRUpscale::implementation
                 if (!w.plain || w.plainKey != plain) w.plain = std::make_shared<Engine::PlainColors>(), w.plainKey = plain;
                 request.plain = w.plain;
             }
-            if (QueueItem const* const item = m_queue.Find(id); item && item->kind == ItemKind::Picture && w.source && w.source != w.input)
+            if (QueueItem const* const item = m_queue.Find(id); item && item->kind == ItemKind::Picture && w.source && w.source != w.input && !EarlierPasses(w.options))
             {
                 EngineApi const& api = Ctx().engine;
                 SourceRect const region =

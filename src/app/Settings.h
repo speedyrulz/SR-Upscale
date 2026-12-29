@@ -92,10 +92,14 @@ namespace srup_app
     ColorInput ColorInputFromKey(std::string_view key, ColorInput otherwise);
 
     // Options that change pixels and travel in the parameter record (with the engine choices).
+    constexpr int32_t kMaxPasses = 5;
+
     struct UpscaleOptions
     {
         int32_t scale = 2;       // 1, 2 or 4
         bool twice = false;      // 16x: 4x, and that result 4x again (TwoPasses.h). Not kept: `scale` holds the choice it goes back to
+        int32_t passes = 1;      // 1..kMaxPasses: a picture is upscaled so many times, each time from the result before (Sizes.h: EarlierPasses)
+        bool passesResize = false; // that result brought back to the first pass's input size before it is upscaled again
         int32_t creativity = 4;  // 0..8
         int64_t seed = 42;       // -1 = new random seed per upscale
         double fidelity = 0.0;   // 0..1, step 0.05; 0 while its slider is hidden (Settings::showFidelity)

@@ -35,6 +35,13 @@ namespace srup_app
     // cropped before the upscale keeps its shape). Empty in Auto (training buckets), whose results are exactly their bucket.
     PixelSize OriginalSize(PixelSize source, ResizeSettings const& r);
 
+    // Passes: how many upscales come before the last one, whose result is the picture's. None in Auto (training buckets), whose results
+    // are exactly their bucket, and with 16x, which has two passes of its own (TwoPasses.h).
+    int32_t EarlierPasses(UpscaleOptions const& o);
+
+    // What pass `pass` (0: the first) upscales, when the first one gets `first`: the result before it, or that brought back to `first`.
+    PixelSize PassInput(PixelSize first, int32_t pass, UpscaleOptions const& o);
+
     inline PixelSize Upscaled(PixelSize in, int32_t scale)
     {
         return {in.w * static_cast<uint32_t>(scale), in.h * static_cast<uint32_t>(scale)};

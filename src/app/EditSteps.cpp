@@ -117,6 +117,7 @@ namespace srup_app
             if (other) name = name == StepName::None ? n : StepName::Settings;
         };
         row(StepName::Scale, a.scale, b.scale, a.twice, b.twice);
+        row(StepName::Passes, a.passes, b.passes, a.passesResize, b.passesResize);
         row(StepName::Creativity, a.creativity, b.creativity, a.buckets.creativity, b.buckets.creativity);
         row(StepName::Fidelity, a.fidelity, b.fidelity);
         row(StepName::Sharpen, a.sharpen, b.sharpen);

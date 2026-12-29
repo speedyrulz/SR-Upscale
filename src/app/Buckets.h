@@ -130,7 +130,7 @@ namespace srup_app
         bool automatic = false;  // Auto (training buckets)
         bool skipped = false;    // Auto: too small for the minimum tier
         SourceRect region;       // the part of the source used
-        PixelSize input;         // what goes into the model
+        PixelSize input;         // what goes into the model; with several passes (EarlierPasses) into the last one
         int32_t scale = 2;
         bool twice = false;      // 16x: `scale` (4) twice
         PixelSize modelOutput;   // input times scale, or times 16

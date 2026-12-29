@@ -477,12 +477,13 @@ namespace winrt::SRUpscale::implementation
         return steps;
     }
 
-    // 16x is made of a finished 4x result, on this PC only. Whether the settings ask for it; then it is said.
+    // 16x is made of a finished 4x result, and several passes of one another's, on this PC only. Whether the settings ask for it; then it is said.
     bool MainWindow::SixteenHere()
     {
         auto const& o = Ctx().settings.options;
-        if (!o.twice || o.resize.mode == ResizeMode::Auto) return false;
-        ShowMessage(Str(L"Remote16xHere"), InfoBarSeverity::Informational);
+        bool const passes = EarlierPasses(o) > 0;
+        if (!passes && (!o.twice || o.resize.mode == ResizeMode::Auto)) return false;
+        ShowMessage(Str(passes ? L"RemotePassesHere" : L"Remote16xHere"), InfoBarSeverity::Informational);
         return true;
     }
 
@@ -509,6 +510,7 @@ namespace winrt::SRUpscale::implementation
         auto setup = std::make_shared<RemoteSetup>();
         setup->options = s.options;
         setup->options.twice = false; // of Auto, which does not use it (SixteenHere)
+        setup->options.passes = 1;    // nor this
         setup->skinLeftOut = WithoutSkin(setup->options, ColorizeDevice());
         setup->steps = GpuStepsNow();
         setup->js = JobSettingsNow();

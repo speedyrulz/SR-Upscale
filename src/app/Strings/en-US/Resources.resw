@@ -227,6 +227,7 @@
   <data name="EngineVersionMessage" xml:space="preserve"><value>srupengine.dll is version {0}; this SR Upscale needs {1}. Copy the whole SR Upscale folder again.</value></data>
   <data name="ErrorNoGraphicsMemory" xml:space="preserve"><value>not enough graphics memory</value></data>
   <data name="Error16xMemory" xml:space="preserve"><value>16x of this picture needs about {0} of memory, {1} available</value></data>
+  <data name="ErrorPassesMemory" xml:space="preserve"><value>the last pass makes {0} x {1} pixels and needs about {2} of memory, {3} available</value></data>
   <data name="ErrorNoHostMemory" xml:space="preserve"><value>the system is out of memory</value></data>
   <data name="ErrorNoModel" xml:space="preserve"><value>no model loaded</value></data>
   <data name="ErrorSameResultName" xml:space="preserve"><value>not upscaled: {0} has the same result name ({1})</value></data>
@@ -526,6 +527,7 @@
   <data name="QueueStateCancelled" xml:space="preserve"><value>Cancelled</value></data>
   <data name="QueueStateDecoded" xml:space="preserve"><value>Decoded, waiting</value></data>
   <data name="QueueStateDecoding" xml:space="preserve"><value>Decoding</value></data>
+  <data name="QueueStatePass" xml:space="preserve"><value>Pass {0} of {1}</value></data>
   <data name="QueueStateDoneEarlier" xml:space="preserve"><value>Done earlier</value></data>
   <data name="QueueStateFailed" xml:space="preserve"><value>Failed: {0}</value></data>
   <data name="QueueStateFinished" xml:space="preserve"><value>Done, not saved</value></data>
@@ -656,6 +658,8 @@
   <data name="RunStatusUpscalingLeft" xml:space="preserve"><value>{0}: upscaling, about {1} left</value></data>
   <data name="RunStatusTile" xml:space="preserve"><value>{0}: tile {1} of {2}</value></data>
   <data name="RunStatusTileLeft" xml:space="preserve"><value>{0}: tile {1} of {2}, about {3} left</value></data>
+  <data name="RunStatusPass" xml:space="preserve"><value>{0}: pass {1} of {2}</value></data>
+  <data name="RunStatusPassLeft" xml:space="preserve"><value>{0}: pass {1} of {2}, about {3} left</value></data>
   <data name="RunStatusVideo" xml:space="preserve"><value>{0}: frame {1} of {2}, {3} frames/s, about {4} left</value></data>
   <data name="RunStatusVideoDone" xml:space="preserve"><value>{0}: done</value></data>
   <data name="RunStatusVideoFailed" xml:space="preserve"><value>{0}: {1}</value></data>
@@ -685,6 +689,18 @@
   <data name="Scale2Button.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale 2x</value></data>
   <data name="Scale4Button.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale 4x</value></data>
   <data name="ScaleAutoNote.Text" xml:space="preserve"><value>Set for each picture by Auto (training buckets).</value></data>
+  <data name="PassesLabel.Text" xml:space="preserve"><value>Passes</value></data>
+  <data name="PassesRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Upscales the picture this many times, each time from the result before. 2x with 2 passes makes 4x. Every pass has the same Creativity.</value></data>
+  <data name="PassesSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Upscales the picture this many times, each time from the result before. 2x with 2 passes makes 4x. Every pass has the same Creativity.</value></data>
+  <data name="PassesSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Passes</value></data>
+  <data name="PassesValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Passes value</value></data>
+  <data name="PassesResizeLabel.Text" xml:space="preserve"><value>Resize to original size between passes</value></data>
+  <data name="PassesResizeRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Shrinks each pass's result to the size the first pass started from before it is upscaled again. The last result keeps its upscaled size.</value></data>
+  <data name="PassesResizeSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
+  <data name="PassesResizeSwitch.OnContent" xml:space="preserve"><value>On</value></data>
+  <data name="PassesResizeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Shrinks each pass's result to the size the first pass started from before it is upscaled again. The last result keeps its upscaled size.</value></data>
+  <data name="PassesResizeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Resize to original size between passes</value></data>
+  <data name="PassesNote.Text" xml:space="preserve"><value>No preview with more than one pass: click Upscale to see the result.</value></data>
   <data name="ScaleLabel.Text" xml:space="preserve"><value>Scale</value></data>
   <data name="ScaleRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>1x keeps the size and restores detail. 2x and 4x enlarge.</value></data>
   <data name="ScaleSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale</value></data>
@@ -736,6 +752,7 @@
   <data name="StillsGroupLabel.Text" xml:space="preserve"><value>Stills</value></data>
   <data name="StillsSummaryAuto" xml:space="preserve"><value>Auto</value></data>
   <data name="StillsSummaryScale" xml:space="preserve"><value>{0}x</value></data>
+  <data name="StillsSummaryPasses" xml:space="preserve"><value>{0}x, {1} passes</value></data>
   <data name="SuffixBox.Header" xml:space="preserve"><value>Suffix</value></data>
   <data name="SuffixBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>File name suffix</value></data>
   <data name="SuffixExample" xml:space="preserve"><value>photo.jpg becomes photo_{0}{1}, then photo_{0}_2{1}. Files ending in _{0} are skipped in folders.</value></data>
@@ -938,6 +955,7 @@
   <data name="RemoteStepsBoth" xml:space="preserve"><value>Recover tones and Restore colors with the chosen model</value></data>
   <data name="RemoteStepsGo" xml:space="preserve"><value>Continue without it</value></data>
   <data name="Remote16xHere" xml:space="preserve"><value>16x is possible only on this PC. For the rented GPU, choose 1x, 2x or 4x.</value></data>
+  <data name="RemotePassesHere" xml:space="preserve"><value>More than one pass is possible only on this PC. For the rented GPU, set Passes to 1.</value></data>
   <data name="RemoteTilesHere" xml:space="preserve"><value>The rented GPU cannot make the fitted tiles of this version yet. Set Tiles to "Fitted, 0.4.0 and earlier" or "1024 grid" (Settings &gt; Advanced), or upscale on this PC.</value></data>
   <data name="RemoteSkinHere" xml:space="preserve"><value>Skin tones needs an NVIDIA graphics card in this PC, so the results are made without it.</value></data>
   <data name="RemoteFacesHere" xml:space="preserve"><value>Small face fix works only on this PC, so the results are made without it.</value></data>
@@ -1394,6 +1412,7 @@
   <data name="StepTouch" xml:space="preserve"><value>touch-up</value></data>
   <data name="StepModel" xml:space="preserve"><value>model</value></data>
   <data name="StepScale" xml:space="preserve"><value>scale</value></data>
+  <data name="StepPasses" xml:space="preserve"><value>passes</value></data>
   <data name="StepCreativity" xml:space="preserve"><value>creativity</value></data>
   <data name="StepFidelity" xml:space="preserve"><value>fidelity</value></data>
   <data name="StepSharpen" xml:space="preserve"><value>sharpen</value></data>
