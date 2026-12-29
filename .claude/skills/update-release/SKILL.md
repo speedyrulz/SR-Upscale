@@ -13,7 +13,7 @@ update in the cloud. What to build: $ARGUMENTS (nothing given: `main`).
 ## Never
 
 - Delete, move or rename `RELEASE\SRUpscale.ini`, `RELEASE\models` or anything in `RELEASE\res\signals`, `styles`, `color`, `skin`,
-  `adapters` or `colorize`: they hold the user's settings and downloads. The build scripts leave them alone; keep it that way. No
+  `faces`, `selection`, `adapters` or `colorize`: they hold the user's settings and downloads. The build scripts leave them alone; keep it that way. No
   `robocopy /MIR` or `/PURGE` of your own into `RELEASE`, and no emptying it first.
 - End an SR Upscale that you did not start. If one runs from this folder, ask the user to close it: it may hold unsaved results or a
   rented machine.
@@ -41,6 +41,9 @@ In the root of the checkout. Stop at the first step that fails.
    .\build.cmd release
    .\src\app\build-app.cmd Release
    ```
+
+   The selection model (62 MB, for Fill) is in neither. When `RELEASE\res\selection\selection-1.safetensors` is missing, run
+   `cmake\fetch-selection.ps1` before the first, or tell the user that Fill will offer the download.
 
    When the first succeeds and the second fails, `RELEASE` holds a new engine with the old app: fix that or go back (below).
 5. **Check** with the folder of step 2:
