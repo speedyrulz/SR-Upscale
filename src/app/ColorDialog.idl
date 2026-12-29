@@ -1,0 +1,8 @@
+namespace SRUpscale
+{
+    [default_interface]
+    runtimeclass ColorDialog : Microsoft.UI.Xaml.Controls.ContentDialog
+    {
+        ColorDialog();
+    }
+}

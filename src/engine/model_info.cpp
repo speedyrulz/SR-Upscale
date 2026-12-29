@@ -296,6 +296,12 @@ const std::vector<float>& creativity_timesteps(int scale) {
     }
 }
 
+const std::vector<float>& gentle_timesteps(int scale) {
+    static const std::vector<float> x2 = {0.015f, 0.025f, 0.035f, 0.05f, 0.07f, 0.086f, 0.10f, 0.118f, 0.15f};
+    static const std::vector<float> x4 = {0.05f, 0.07f, 0.086f, 0.10f, 0.118f, 0.134f, 0.15f, 0.17f, 0.207f};
+    return scale == 2 ? x2 : scale == 4 ? x4 : creativity_timesteps(scale);
+}
+
 ModelInfo identify(const SafeTensors& st) {
     ModelInfo info;
     std::string why_t, why_v;

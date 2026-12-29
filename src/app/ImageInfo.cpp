@@ -2,7 +2,8 @@
 #include "ImageInfo.h"
 
 #include <wincodec.h>
-#include <propvarutil.h>
+
+#include "ImageDecode.h"
 
 namespace srup_app
 {
@@ -78,18 +79,7 @@ namespace srup_app
         UINT w = 0, h = 0;
         if (FAILED(frame->GetSize(&w, &h))) return {};
         // EXIF orientations 5 to 8 turn the picture by a quarter: the displayed size is swapped.
-        winrt::com_ptr<IWICMetadataQueryReader> query;
-        if (SUCCEEDED(frame->GetMetadataQueryReader(query.put())))
-        {
-            PROPVARIANT v;
-            PropVariantInit(&v);
-            if (SUCCEEDED(query->GetMetadataByName(L"System.Photo.Orientation", &v)))
-            {
-                USHORT o = 0;
-                if (SUCCEEDED(PropVariantToUInt16(v, &o)) && o >= 5 && o <= 8) std::swap(w, h);
-            }
-            PropVariantClear(&v);
-        }
+        if (ReadOrientation(frame.get(), path) >= 5) std::swap(w, h);
         return {w, h};
     }
 }

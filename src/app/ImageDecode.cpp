@@ -61,19 +61,55 @@ namespace srup_app
             }
         }
 
-        USHORT ReadOrientation(IWICBitmapFrameDecode* frame)
+        // Tag 274 of an EXIF block, 1 to 8; 0 when it has none.
+        uint16_t OrientationOf(std::vector<uint8_t> const& exif)
         {
-            USHORT o = 1;
-            Com<IWICMetadataQueryReader> query;
-            if (FAILED(frame->GetMetadataQueryReader(query.put()))) return o;
-            PROPVARIANT v;
-            PropVariantInit(&v);
-            if (SUCCEEDED(query->GetMetadataByName(L"System.Photo.Orientation", &v)))
+            size_t const n = exif.size();
+            if (n < 8) return 0;
+            bool const little = exif[0] == 'I' && exif[1] == 'I' && exif[2] == 42 && exif[3] == 0;
+            if (!little && !(exif[0] == 'M' && exif[1] == 'M' && exif[2] == 0 && exif[3] == 42)) return 0;
+            auto const two = [&](size_t at) { return little ? uint32_t(exif[at] | exif[at + 1] << 8) : uint32_t(exif[at] << 8 | exif[at + 1]); };
+            auto const four = [&](size_t at) { return little ? two(at) | two(at + 2) << 16 : two(at) << 16 | two(at + 2); };
+            size_t const tags = four(4);
+            if (tags < 8 || tags > n - 2) return 0;
+            size_t const count = two(tags);
+            if (count > (n - tags - 2) / 12) return 0; // cut off: the engine takes nothing of such a block
+            for (size_t i = 0; i < count; ++i)
             {
-                USHORT read = 0;
-                if (SUCCEEDED(PropVariantToUInt16(v, &read)) && read >= 1 && read <= 8) o = read;
+                size_t const at = tags + 2 + 12 * i;
+                uint32_t const type = two(at + 2);
+                if (two(at) != 0x0112 || (type != 3 && type != 4)) continue;
+                uint32_t const o = type == 3 ? two(at + 8) : four(at + 8);
+                return uint16_t(o >= 1 && o <= 8 ? o : 0);
             }
-            PropVariantClear(&v);
+            return 0;
+        }
+
+        // What a PNG file has in its eXIf chunk, of which Windows says nothing. 0: no such file, or it has none.
+        uint16_t PngOrientation(std::wstring const& path)
+        {
+            HANDLE const file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE) return 0;
+            auto const read = [&](void* to, DWORD n) {
+                DWORD got = 0;
+                return ReadFile(file, to, n, &got, nullptr) && got == n;
+            };
+            uint16_t o = 0;
+            uint8_t head[8];
+            if (read(head, 8) && std::memcmp(head, "\x89PNG\r\n\x1a\n", 8) == 0)
+                while (read(head, 8) && std::memcmp(head + 4, "IEND", 4) != 0)
+                {
+                    uint32_t const size = uint32_t(head[0]) << 24 | uint32_t(head[1]) << 16 | uint32_t(head[2]) << 8 | head[3];
+                    if (std::memcmp(head + 4, "eXIf", 4) == 0)
+                    {
+                        std::vector<uint8_t> exif(size <= 1u << 24 ? size : 0);
+                        if (!exif.empty() && read(exif.data(), size)) o = OrientationOf(exif);
+                        break;
+                    }
+                    LARGE_INTEGER const over{.QuadPart = int64_t(size) + 4}; // and its checksum
+                    if (!SetFilePointerEx(file, over, nullptr, FILE_CURRENT)) break;
+                }
+            CloseHandle(file);
             return o;
         }
 
@@ -130,6 +166,22 @@ namespace srup_app
                 }
             }
         }
+    }
+
+    uint16_t ReadOrientation(IWICBitmapFrameDecode* frame, std::wstring const& path)
+    {
+        USHORT o = 0;
+        Com<IWICMetadataQueryReader> query;
+        if (SUCCEEDED(frame->GetMetadataQueryReader(query.put())))
+        {
+            PROPVARIANT v;
+            PropVariantInit(&v);
+            USHORT read = 0;
+            if (SUCCEEDED(query->GetMetadataByName(L"System.Photo.Orientation", &v)) && SUCCEEDED(PropVariantToUInt16(v, &read)) && read >= 1 && read <= 8) o = read;
+            PropVariantClear(&v);
+        }
+        if (!o) o = PngOrientation(path);
+        return o ? o : 1;
     }
 
     bool HostImage::Allocate(uint32_t width, uint32_t height)
@@ -206,7 +258,7 @@ namespace srup_app
 
         Com<IWICBitmap> decoded;
         Com<IWICBitmapFlipRotator> rotator;
-        WICBitmapTransformOptions const transform = OrientationTransform(ReadOrientation(frame.p));
+        WICBitmapTransformOptions const transform = OrientationTransform(ReadOrientation(frame.p, path));
         // The whole picture first: turned straight from the file, it would be decoded again for every band read below.
         if (transform != WICBitmapTransformRotate0 && SUCCEEDED(factory->CreateBitmapFromSource(source, WICBitmapCacheOnLoad, decoded.put())))
             source = decoded.p;
@@ -257,7 +309,7 @@ namespace srup_app
         IWICBitmapSource* source = frame.p;
         Com<IWICBitmap> decoded; // as in DecodeImage
         Com<IWICBitmapFlipRotator> rotator;
-        WICBitmapTransformOptions const transform = OrientationTransform(ReadOrientation(frame.p));
+        WICBitmapTransformOptions const transform = OrientationTransform(ReadOrientation(frame.p, path));
         if (transform != WICBitmapTransformRotate0 && SUCCEEDED(factory->CreateBitmapFromSource(source, WICBitmapCacheOnLoad, decoded.put())))
             source = decoded.p;
         if (transform != WICBitmapTransformRotate0 && SUCCEEDED(factory->CreateBitmapFlipRotator(rotator.put())) &&
@@ -307,6 +359,7 @@ namespace srup_app
             HostImage const& src = pyramid.levels.back();
             if (!next.Allocate((src.w + 1) / 2, (src.h + 1) / 2)) return false;
             std::vector<std::thread> workers;
+            workers.reserve(threads);
             uint32_t const per = (next.h + threads - 1) / threads;
             for (unsigned t = 0; t < threads; ++t)
             {
@@ -316,7 +369,7 @@ namespace srup_app
                 {
                     workers.emplace_back([&src, &next, y0, y1] { Downsample(src, next, y0, y1); });
                 }
-                catch (std::system_error const&) // no more threads to be had: done here, then
+                catch (std::system_error const&) // no more threads: this part here
                 {
                     Downsample(src, next, y0, y1);
                 }

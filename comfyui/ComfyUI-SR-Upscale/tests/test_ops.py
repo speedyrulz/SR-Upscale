@@ -52,7 +52,8 @@ class AgainstCpp(unittest.TestCase):
         (cls.dir / "measure_stats.inc").write_text(compose[start:end], encoding="utf-8")
         cls.exe = cls.dir / "ref"
         sources = [HERE / "ops_reference.cpp", SRC / "app" / "ImageOps.cpp", SRC / "app" / "Sizes.cpp",
-                   SRC / "app" / "Grey.cpp", SRC / "video" / "Modes.cpp"]
+                   SRC / "app" / "Grey.cpp", SRC / "video" / "Modes.cpp",
+                   SRC / "app" / "TouchUp.cpp"]  # ImageOps.cpp lays the touch-up's colors with it
         subprocess.run(["g++", "-std=c++20", "-O2", "-ffp-contract=off", "-DSRUP_STATIC", "-pthread",
                         f"-I{cls.dir}", f"-I{REPO / 'include'}", f"-I{SRC / 'app'}", f"-I{SRC / 'video'}",
                         *map(str, sources), "-o", str(cls.exe)], check=True)

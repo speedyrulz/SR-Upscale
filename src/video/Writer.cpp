@@ -883,6 +883,13 @@ namespace srup_video
                     }
                 }
             }
+            if (!opt_.note.empty())
+            {
+                auto const* had = av_dict_get(oc_->metadata, "comment", nullptr, 0);
+                std::string comment = had && had->value ? had->value : "";
+                if (comment.find(opt_.note) == std::string::npos) comment += (comment.empty() ? "" : "; ") + opt_.note; // (a result as the source has it)
+                av_dict_set(&oc_->metadata, "comment", comment.c_str(), 0);
+            }
             src.Close();
 
             // Resume thresholds.

@@ -119,10 +119,12 @@ namespace srup_app
                AdapterJson(adapter) + ", \"before_upscale\": true}";
     }
 
-    std::string PaintRecordJson(AdapterFields const& adapter, double strength, double const* contrast, bool afterTone)
+    std::string PaintRecordJson(AdapterFields const& adapter, double strength, double const* contrast, bool afterTone, ColorInput input, double filmGrain)
     {
         return "{\"model\": " + JsonString(adapter.info.id) + ", \"strength\": " + Number(strength) + AdapterJson(adapter) + ", \"before_upscale\": true" +
-               (contrast ? ", \"contrast\": " + Number(*contrast) : std::string()) + (afterTone ? ", \"after_tone\": true}" : "}");
+               (adapter.drawn ? ", \"redrawn\": true" : "") + (contrast ? ", \"contrast\": " + Number(*contrast) : std::string()) +
+               (filmGrain > 0 ? ", \"film_grain\": " + Number(filmGrain) : std::string()) +
+               (input != ColorInput::Auto ? std::string(", \"colors\": \"") + ColorInputKey(input) + "\"" : std::string()) + (afterTone ? ", \"after_tone\": true}" : "}");
     }
 
     ColorModels::~ColorModels()

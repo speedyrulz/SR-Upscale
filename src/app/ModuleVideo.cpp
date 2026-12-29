@@ -934,6 +934,7 @@ namespace srup_app
                 js.copyAudio = spec.copyAudio;
                 js.unfinishedListFolder = m_listFolder;
                 js.overwrite = spec.overwrite;
+                if (m_engine) js.note = sv::kAiNote; // (else the stand-in, which is no model)
                 js.sizePolicy.h265WhenH264TooLarge = !NoH265Switch();
                 std::unique_ptr<sv::Job> job;
                 s = sv::Job::Create(js, *processor, job); // starts the frame function (Begin), for its identity

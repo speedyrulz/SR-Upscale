@@ -125,7 +125,8 @@ namespace srup_app
     // names theirs). `sources` lists the source folders (for sidecars), `targets` the folders of the copy (for results
     // already there).
     std::vector<TreeCopyStep> PlanTreeCopy(std::vector<QueueItem> const& queue, std::vector<uint64_t> const& run,
-                                           Settings const& settings, FolderFiles& sources, FolderFiles& targets);
+                                           Settings const& settings, FolderFiles& sources, FolderFiles& targets,
+                                           std::set<uint64_t> const& again = {}); // of the run: upscaled also when the result is there
 
     struct SidecarCopy
     {

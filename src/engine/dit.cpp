@@ -323,7 +323,7 @@ void Transformer::set_adapter(const SafeTensors& st, const AdapterInfo& info) {
 
 void Transformer::set_tile_adapter(const SafeTensors& st, const AdapterInfo& info) {
     clear_tile_adapter();
-    if (info.recipe.whole_photo()) throw AdapterUnsupported("adapter: it is for whole photos, not for the tiles of an upscale");
+    if (!info.recipe.in_tiles()) throw AdapterUnsupported("adapter: it is for whole photos, not for the tiles of an upscale");
     tiles_ = read_adapter(st, info);
 }
 
@@ -343,12 +343,14 @@ std::unique_ptr<Transformer::Signal> Transformer::read_signal(const SafeTensors&
         return v;
     };
     s->mod = read(kSignalModulation, 6 * D), s->bias = read(kSignalBias, D);
+    if (info.light) s->light_mod = read(kSignalLightModulation, 6 * D), s->light_bias = read(kSignalLightBias, D);
     s->mod_row.alloc(s->mod.size() * 2), s->bias_row.alloc(s->bias.size() * 4);
     return s;
 }
 
-void Transformer::signal_rows(Signal& s, int idx) {
-    if (s.idx == idx) return;
+void Transformer::signal_rows(Signal& s, int idx, float share, bool light) {
+    if (s.idx == idx && s.share == share && s.light == light) return;
+    SRUP_REQUIRE(!light || !s.light_mod.empty(), "transformer: the signal has no numbers for the lightness");
     SRUP_CUDA(cudaDeviceSynchronize());  // no queued pass still reads the rows
     s.idx = -1;
     const size_t M = static_cast<size_t>(6) * D_, D = static_cast<size_t>(D_);
@@ -358,11 +360,11 @@ void Transformer::signal_rows(Signal& s, int idx) {
         SRUP_CUDA(cudaMemcpy(mod.data() + bi * M, blocks_[bi].mod.as<bf16>() + idx * M, M * 2, cudaMemcpyDeviceToHost));
         SRUP_CUDA(cudaMemcpy(bias.data() + bi * D, blocks_[bi].xbias.as<float>() + idx * D, D * 4, cudaMemcpyDeviceToHost));
     }
-    for (size_t i = 0; i < mod.size(); ++i) mod[i] = f32_to_bf16(bf16_to_f32(mod[i]) + s.mod[i]);
-    for (size_t i = 0; i < bias.size(); ++i) bias[i] += s.bias[i];
+    for (size_t i = 0; i < mod.size(); ++i) mod[i] = f32_to_bf16(bf16_to_f32(mod[i]) + share * (light ? s.light_mod : s.mod)[i]);
+    for (size_t i = 0; i < bias.size(); ++i) bias[i] += share * (light ? s.light_bias : s.bias)[i];
     SRUP_CUDA(cudaMemcpy(s.mod_row.get(), mod.data(), mod.size() * 2, cudaMemcpyHostToDevice));
     SRUP_CUDA(cudaMemcpy(s.bias_row.get(), bias.data(), bias.size() * 4, cudaMemcpyHostToDevice));
-    s.idx = idx;
+    s.idx = idx, s.share = share, s.light = light;
 }
 
 std::unique_ptr<Transformer::AdapterWeights> Transformer::read_adapter(const SafeTensors& st, const AdapterInfo& info) {
@@ -583,13 +585,14 @@ void Transformer::tile_linear(const bf16* X, const bf16* W, const bf16* bias, bf
     gemm_.linear(X, W, bias, Y, L, N, K, stream);
 }
 
-void Transformer::predict(const float* lq, int lh, int lw, float t, float* pred, cudaStream_t stream, AdapterUse use) {
+void Transformer::predict(const float* lq, int lh, int lw, float t, float* pred, cudaStream_t stream, AdapterUse use,
+                          float share, bool light) {
     const int idx = timestep_index(t);
     AdapterWeights* const with = use == AdapterUse::Photo ? adapter_.get() : use == AdapterUse::Tiles ? tiles_.get() : nullptr;
     SRUP_REQUIRE(use == AdapterUse::None || with, "transformer: no adapter is loaded");
     active_ = with && !with->signal ? with : nullptr;
     signal_ = with ? with->signal.get() : nullptr;
-    if (signal_) signal_rows(*with->signal, idx);
+    if (signal_) signal_rows(*with->signal, idx, share, light);
     SRUP_REQUIRE(fits(lh, lw), "transformer: latent sides must be even and at most " + std::to_string(kMaxLatent) + ", and their product at most " +
                                    std::to_string(4 * kMaxTokens));
     rope_for(lh / 2, lw / 2, stream);

@@ -145,6 +145,7 @@ int cmd_video(const std::vector<std::string>& args) {
         else if (k == "--bicubic") a.bicubic = true;
         else if (k == "--rewrite") a.rewrite = true;
         else if (k == "--quiet") a.quiet = true;
+        else if (k == "--small-faces") return usage_error("--small-faces is for photos, not for videos");
         else if (k.rfind("--", 0) == 0) return usage_error("unknown option " + k + " for video");
         else pos.push_back(k);
     }
@@ -155,6 +156,7 @@ int cmd_video(const std::vector<std::string>& args) {
     JobSpec spec;
     spec.source = absolute(wide(a.in));
     spec.output = absolute(wide(a.out));
+    if (!a.bicubic) spec.note = kAiNote;
     if (a.mode.empty()) return usage_error("--mode is needed: hd, fullhd, 2x or 4x");
     if (!ParseMode(a.mode, spec.mode)) return usage_error("--mode is hd, fullhd, 2x or 4x");
     if (a.codec == "h264") spec.encode.codec = Codec::H264;

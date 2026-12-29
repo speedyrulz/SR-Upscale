@@ -7,70 +7,10 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
-                <!-- The colours of the RulZ AI Tools design guide (its compact look) over WinUI's own: without this dictionary the window
-                     has Windows' colours again. Windows' contrast themes keep their own colours: see "HighContrast" below. -->
-                <ResourceDictionary>
-                    <!-- The red. WinUI fills with Light2 in the dark theme and Dark1 in the light one; its links are Light3, and Dark2 and Dark3. -->
-                    <Color x:Key="SystemAccentColor">#ED000D</Color>
-                    <Color x:Key="SystemAccentColorLight1">#ED000D</Color>
-                    <Color x:Key="SystemAccentColorLight2">#ED000D</Color>
-                    <Color x:Key="SystemAccentColorLight3">#FF6B72</Color>
-                    <Color x:Key="SystemAccentColorDark1">#ED000D</Color>
-                    <Color x:Key="SystemAccentColorDark2">#D0000B</Color>
-                    <Color x:Key="SystemAccentColorDark3">#B4000A</Color>
-                    <!-- White on the red in both themes; what is picked (theme, scale, fit) is inverted, not red. -->
-                    <ResourceDictionary.ThemeDictionaries>
-                        <!-- Empty, but needed: without it a contrast theme takes the colours of "Dark" or "Light". -->
-                        <ResourceDictionary x:Key="HighContrast" />
-                        <ResourceDictionary x:Key="Dark">
-                            <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="RadioButtonCheckGlyphFill" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="RadioButtonCheckGlyphFillPointerOver" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="RadioButtonCheckGlyphFillPressed" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#F2F2F3" />
-                            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#D4D4D8" />
-                            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#A3A3AB" />
-                            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#050505" />
-                            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#050505" />
-                            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#050505" />
-                            <SolidColorBrush x:Key="InfoBarInformationalSeverityIconBackground" Color="#A3A3AB" />
-                            <SolidColorBrush x:Key="SystemControlFocusVisualPrimaryBrush" Color="#ED000D" />
-                            <SolidColorBrush x:Key="ApplicationPageBackgroundThemeBrush" Color="#050505" />
-                            <SolidColorBrush x:Key="LayerFillColorDefaultBrush" Color="#0C0C0E" />
-                            <SolidColorBrush x:Key="ContentDialogBackground" Color="#0C0C0E" />
-                            <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#0C0C0E" />
-                            <SolidColorBrush x:Key="ContentDialogBorderBrush" Color="#232328" />
-                        </ResourceDictionary>
-                        <ResourceDictionary x:Key="Light">
-                            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#C8000B" />
-                            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#A60009" />
-                            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#111114" />
-                            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#2A2A30" />
-                            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#5F6068" />
-                            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="InfoBarInformationalSeverityIconBackground" Color="#5F6068" />
-                            <SolidColorBrush x:Key="SystemControlFocusVisualPrimaryBrush" Color="#ED000D" />
-                            <SolidColorBrush x:Key="ApplicationPageBackgroundThemeBrush" Color="#FFFFFF" />
-                            <SolidColorBrush x:Key="LayerFillColorDefaultBrush" Color="#F5F5F7" />
-                            <SolidColorBrush x:Key="ContentDialogBackground" Color="#F5F5F7" />
-                            <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#F5F5F7" />
-                            <SolidColorBrush x:Key="ContentDialogBorderBrush" Color="#D9D9DE" />
-                        </ResourceDictionary>
-                    </ResourceDictionary.ThemeDictionaries>
-                </ResourceDictionary>
+                <ResourceDictionary Source="ms-appx:///PaneStyles.xaml" />
+                <!-- The last one, in code: the look and the color chosen in Settings > Theme (Looks.h) -->
             </ResourceDictionary.MergedDictionaries>
-            <!-- Colours for elements made in code. A brush looked up there is that of Windows' theme, whatever theme the window
+            <!-- Colors for elements made in code. A brush looked up there is that of Windows' theme, whatever theme the window
                  has; a style's follows the element's. -->
             <Style x:Key="SecondaryTextStyle" TargetType="TextBlock">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />

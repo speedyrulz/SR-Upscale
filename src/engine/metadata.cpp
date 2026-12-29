@@ -1,5 +1,6 @@
 #include "metadata.h"
 
+#include "ai_mark.h"
 #include "record_xmp.h"
 
 #include <algorithm>
@@ -372,9 +373,15 @@ SourceMetadata extract_metadata(const uint8_t* d, size_t n) {
         from_jpeg(d, n, m);
     else if (n >= 12 && !std::memcmp(d, "RIFF", 4) && !std::memcmp(d + 8, "WEBP", 4))
         from_webp(d, n, m);
+    else {  // TIFF, HEIC and AVIF have the packet as it is
+        const std::string_view file(reinterpret_cast<const char*>(d), n);
+        constexpr std::string_view kEnd = "</x:xmpmeta>";
+        const size_t from = file.find("<x:xmpmeta"), to = from == file.npos ? from : file.find(kEnd, from);
+        if (to != file.npos) m.xmp_said = file.substr(from, to + kEnd.size() - from);
+    }
     if (m.exif.size() >= 6 && !std::memcmp(m.exif.data(), "Exif\0\0", 6))  // some writers keep the JPEG prefix
         m.exif.erase(m.exif.begin(), m.exif.begin() + 6);
-    if (!valid_utf8(reinterpret_cast<const uint8_t*>(m.xmp.data()), m.xmp.size())) m.xmp.clear();
+    if (!valid_utf8(reinterpret_cast<const uint8_t*>(m.xmp.data()), m.xmp.size())) m.xmp_said = std::move(m.xmp), m.xmp.clear();
     return m;
 }
 
@@ -385,7 +392,7 @@ ResultMetadata result_metadata(const SourceMetadata& src, int width, int height)
         if (!Exif(r.exif, src.converted).clean(width, height)) r.exif.clear();
     }
     if (!src.xmp.empty()) {
-        r.xmp = xmp_without_record(src.xmp);  // a record from an earlier upscale does not describe this result
+        r.xmp = xmp_without_extension(xmp_without_record(src.xmp));  // a record from an earlier upscale does not describe this result
     }
     if (!r.xmp.empty()) {
         xmp_set(r.xmp, "tiff:Orientation", "1");
@@ -398,9 +405,16 @@ ResultMetadata result_metadata(const SourceMetadata& src, int width, int height)
     return r;
 }
 
-std::vector<uint8_t> metadata_chunks(const SourceMetadata& src, int width, int height) {
+void add_source_type(ResultMetadata& r, const std::string& source_type) {
+    if (source_type.empty()) return;
+    r.xmp_least = xmp_of_source_type(source_type);
+    r.xmp = xmp_with_source_type(r.xmp, source_type);
+}
+
+std::vector<uint8_t> metadata_chunks(const SourceMetadata& src, int width, int height, const std::string& source_type) {
     std::vector<uint8_t> out;
-    const ResultMetadata r = result_metadata(src, width, height);
+    ResultMetadata r = result_metadata(src, width, height);
+    add_source_type(r, source_type);
     if (!r.exif.empty()) append_png_chunk(out, "eXIf", r.exif.data(), r.exif.size());
     if (!r.xmp.empty()) {
         std::string itxt("XML:com.adobe.xmp");

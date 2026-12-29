@@ -63,6 +63,9 @@ namespace srup_video
         virtual void End() {}
     };
 
+    // JobSpec::note of a job whose frames F0 makes (F0Processor.h): other programs show it as the file's comment.
+    inline constexpr char kAiNote[] = "Upscaled with AI by SR Upscale";
+
     struct JobSpec
     {
         std::wstring source;
@@ -73,6 +76,7 @@ namespace srup_video
         std::wstring unfinishedListFolder; // where the list of unfinished jobs is kept; empty = no list
         bool overwrite = false; // replace an existing output file at the end (else creation fails if it exists)
         std::string encoderNameOverride; // test aid (WriterOptions::encoderNameOverride); stored in the job file
+        std::string note;       // WriterOptions::note; stored in the job file: a job of an earlier version has none, and goes on without if some of its file is there
         // What to do when the encoder cannot take the output's size (ResolveEncodingForSize); not checked with an
         // encoderNameOverride. The settings as resolved are stored in the job file.
         SizePolicy sizePolicy;

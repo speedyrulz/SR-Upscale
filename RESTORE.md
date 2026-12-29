@@ -1,17 +1,19 @@
 # Restoration
 
 > [!NOTE]
-> Everything described here is in SR Upscale 0.4.1 and later, and the signals come with the program: [get it](https://github.com/aoleg/SR-Upscale/releases). Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.4.0.
+> Tones and colors work in SR Upscale 0.4.1 and later, [blurred prints](#blurred-prints) in 0.4.2 and later, and [small faces](#small-faces) take 0.5.0. The signals come with the program: [get it](https://github.com/aoleg/SR-Upscale/releases). Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.4.0.
 
-SR Upscale can repair two things in old photos besides their resolution: tones that were lost to clipping, and colors that faded or took on a tint. Both are done by the upscaler itself, Kandinsky ImageSR 2.0, with a small adapter to tell it what to do. This page is about how that works, and about what I tried before. If your photo is black and white and you want it in color, that's [the other page](COLORIZE.md).
+SR Upscale can repair four things in old photos besides their resolution: tones that were lost to clipping, colors that faded or took on a tint, prints that are blurred, and faces that are too small. All of it is done by the upscaler itself, Kandinsky ImageSR 2.0, mostly with a small adapter to tell it what to do. This page is about how that works, and about what I tried before. If your photo is black and white and you want it in color, that's [the other page](COLORIZE.md).
 
-## Two kinds of damage
+## Three kinds of damage
 
-Lost tones and lost colors are different faults, and they need different cures.
+Lost tones, lost colors and blur are different faults, and they need different cures.
 
 Clipping destroys information. A burnt-out sky or a blocked shadow is one flat value, and no curve can bring back what is no longer in the file. Something has to be made up.
 
 Fading mostly shifts it. Each dye goes at its own rate and the paper yellows, so the picture gets a tint, weak blacks and low contrast, but a lot of the original color is still in there. Until it isn't.
+
+And some prints were never sharp in the first place. There's nothing to bring back and nothing to shift. Somebody has to draw the thing again.
 
 ## What I started from
 
@@ -27,13 +29,13 @@ Add it up: four LoRAs, 1.2 GB, and three different workflows, just to fix old ph
 
 The long version is [over here](COLORIZE.md#and-then-i-decided-to-hack-the-model). The short one: this upscaler used to be a text-to-image model. The place where the prompt went in is still there, only the prompt is always empty. A *signal* is a small set of learned settings, some for that place and some for the rest of the model: 896,000 numbers, 1.8 MB, that tell the model to do something else for a change. The model itself stays as it is, and nothing runs beside it.
 
-For old photos, there are three kinds:
+For faded and clipped photos, there are three kinds:
 
 - **The tones signal** looks at the whole photo and says where it should be darker or lighter.
 - **A color signal** looks at the whole photo and paints its colors anew. These are the same files that color black-and-white photos.
 - **The upscale signal** is on during the upscale and keeps the new colors inside the lines.
 
-That's 5.4 MB instead of 1.2 GB. And one workflow.
+That's 5.4 MB instead of 1.2 GB. And one workflow. There's a fourth kind, for [blurred prints](#blurred-prints), and that one does more than just color.
 
 ## Recovering tones
 
@@ -59,7 +61,7 @@ What's different from the LoRA? The size. 1.8 MB instead of 296. The method work
 Here, the method is new, too. As it turned out, a faded photo is just a black-and-white photo with hints. So the same signal does both.
 
 1. **One look at the whole photo, in color,** tint and all, with a color signal on. The model paints the photo the way it thinks it looked before the chemistry gave up. Where something is left, it follows. Where nothing is, it guesses.
-2. **Two things are kept:** the colors, and one curve for the tones. The [Contrast](COLORIZE.md#contrast) slider sets how much of that curve you get.
+2. **Two things are kept:** the colors, and one curve for the tones. The [Auto contrast](COLORIZE.md#auto-contrast) slider sets how much of that curve you get.
 3. **The new colors go on a black-and-white copy of the photo,** at its full size. A tint that isn't there can't get into the upscale.
 4. **One upscale,** with the upscale signal on.
 
@@ -89,16 +91,79 @@ The problem? It has no idea what's in the photo. It has one correction for the w
 
 ## Both at once
 
-Tones first, then colors, then the upscale. That's two quick looks at the small photo instead of one, because a single run only takes a single signal. The colors are painted on the photo with its tones recovered, all the way, wherever the sliders are. So a sky that got its tones back can also get its color. In that case, try Contrast at 0: the tones have been taken care of already, no need to do it twice.
+Tones first, then colors, then the upscale. That's two quick looks at the small photo instead of one, because a single run only takes a single signal. The colors are painted on the photo with its tones recovered, all the way, wherever the sliders are. So a sky that got its tones back can also get its color. In that case, try Auto contrast at 0: the tones have been taken care of already, no need to do it twice.
 
 ![Two photos, upscaled only, with their colors restored, and with their tones recovered as well: a street with an orange tint, where the tint is gone and the shadows open up, and an underexposed one that loses its blue tint and stays dark](img/restore-5.jpg)
+
+## Blurred prints
+
+You know the kind. The scan is 2,000 pixels wide, the paper is sharp, every speck of dust is sharp, and the photo isn't. A small print, a cheap enlarger, an unsteady hand; take your pick.
+
+Upscale that, and the upscaler does its job: it finds the sharpest thing in the picture and draws it sharper. That's the grain. The face stays soft, only now it's a soft face made of sand.
+
+Funny enough, the model can do this. Turning a small sharp picture into a large sharp one is what it was made for. The trouble is, a blurred print isn't a small sharp picture. It's a large soft one. So let's make it one:
+
+1. **How blurred is it?** The app measures how wide the edges are. The colors are made at this point, too, with the usual look at the whole photo.
+2. **Make it small,** until the blur is about one pixel wide. The scan below goes from 2322 pixels to 483. Sounds brutal, but there was nothing in between. Dust, scratches and most of the grain come off on the way.
+3. **Draw it again,** at four times that size, with the Blurry prints signal on. One step, and as freely as the model can, wherever Creativity is.
+4. **And once more, from a gray copy.** This one is for the letters. Give the model blurred letters with some color on them, and it takes them for something fancy: double outlines, emblems, whatever. Give it the same letters in gray, and it draws letters. So where the two drawings disagree, the gray one wins.
+5. **Then the regular upscale,** only gentler. Most of the drawing is done.
+
+![How Blurry prints works: a large, soft scan is made small until its blur is one pixel wide, and loses its dust and grain; the model draws it again at four times that size, once in color and once from a gray copy for the letters; then a gentle upscale follows](img/restore-8.jpg)
+
+You'll find it under Restore colors, in the same list as the looks: Blurry prints. The photo comes out in color, that's part of the deal. (There's one more signal, Black and white, if you don't want any.) The file is twice the size, 3.6 MB, because it holds two sets of numbers, and the second one is just for the letters. Does it help? I had Windows read 74 words from blurred photos. As they were: 7. Drawn anew: 19. The sharp originals got 56, so no, it's not magic.
+
+Mind you, it's a drawing. The faces look natural, but they are drawn from very little, so a likeness is a guess. Show it to somebody who knew them before you hang it on the wall.
+
+### Prints that are just poor
+
+Truly blurred prints are rare, as it turns out. I had the app measure a few thousand old photos, and hardly any made it over the line. Most of them are something else: a copy of a copy, a faded print, a coarse one, or a perfectly good photo in which the faces are just two dark spots and a shadow.
+
+The signal takes these, too. They don't have to be made small first. They are drawn twice as well, large at first and then at their own size, and come out without the grain, the dust and most of the scratches.
+
+![Three poor prints, upscaled only, colored with Vintage colors, and drawn anew with Blurry prints: the first two keep the soft faces, the dust and the scratches, the last one has clear faces and cloth, and is clean](img/restore-9.jpg)
+
+It's gentler than the one in 0.4.2, by the way. That one gave every face more pores than the camera could have seen. Now they look less like AI and more like people.
+
+So, if a print looks tired, try it both ways: a color signal keeps what's there, this one replaces it.
+
+### And the helmets were orange
+
+You were there, so you know. Pick a color, draw a line on the helmet, and there you go: [guided color](COLORIZE.md#guided-color) works with Blurry prints as well. It has to work a little harder for it. The colors come first, without your strokes and with them, and only the helmets are taken over. Then the whole thing is drawn anew, and since no two drawings are the same, the app takes only the helmets from the new one, too.
+
+![Colored strokes on a soft old print of construction workers: two orange lines and a blue one on their helmets; the print is colored without the strokes and with them, only the three helmets are taken over, and then it is drawn anew. Side by side: brown helmets without the strokes, two orange ones and a blue one with them, and everything else stays the same](img/restore-11.jpg)
+
+Nobody's nose changes because you've painted a helmet. That was not a given. The price is two to four seconds for a new color, because the thing has to be drawn, too.
+
+## Small faces
+
+Every group photo has a back row. The model draws a face beautifully if the face is large enough, and makes a mess of it if it isn't. I shrank some good portraits to find out where that starts. At 2x, a head of 40 pixels, hair included, is fine. At 28, it's so-so. At 20, it's a potato. At 4x, 20 pixels are fine. See the pattern? It's not about the photo. It's about how large the head is when the model gets to draw it, and 80 pixels is the least it needs.
+
+So enlarge the small ones first:
+
+1. **Find them.** That's one more small network, [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), 230 KB. It gets the photo at three times its size, so that the back row has a chance. Now and then, it takes a flower on the wallpaper for a face. No harm done, it stays a flower.
+2. **Cut them out.** Not one by one: a window holds as many as fit.
+3. **Draw each window again,** at twice its size to begin with, and then at 4x. Now the heads are large enough.
+4. **Look once more.** The new drawing is clearer than the photo, so the finder goes over it again and gets a few that it has missed.
+5. **Only the heads go back,** reduced to the size of the result, with a soft edge. Everything around them stays as it was, and so do the broad light and the colors.
+
+![How Small face fix works: a small network finds the small faces in a group photo; windows with these faces are cut out, enlarged and drawn again; only the heads are laid back into the normal upscale; below, faces before and after](img/restore-10.jpg)
+
+It's called Small face fix, and it's on by default for photos, at 2x and 4x, with the 4B model. A crowd of 73 took twelve windows and about three seconds. If there are no small faces, all it costs is the search, and you won't notice. Faces that are out of focus stay as they are.
+
+A new face is a guess, of course. Under a dozen pixels, there's nothing left to go by, and the best it can do is a face that doesn't scare anybody.
+
+> [!NOTE]
+> The **Restore** brush is coming soon. It's not in the app yet.
+
+And if it has missed one, or you don't like what you got, you will be able to do it by hand. That's what the **Restore** brush is for, and it's still in the works. Once it's good enough, it goes into [Touch-up](README.md#touch-up). Paint over a face, and it goes the same way. There are three kinds. *Faithful* is what Small face fix does. *Clean* gives you clearer eyes and skin, and may lose the glasses. *Blurred* is for faces out of focus, and mostly fiction. Don't like it? Paint again, and you get another try.
 
 ## Where it gives up
 
 Whatever appears in a fully clipped area is made up. It looks plausible, and it may never have been there. A burnt-out face gets darker but stays flat, and a sky that has gone completely white stays pale. White paper can turn slightly gray. Film grain gets stronger in lifted shadows.
 
-It also paints when it shouldn't. A real sunset looks a lot like a tint, so on Always, it loses most of its orange. On Auto, the app leaves this one alone. And if there's only one color in the whole photo, taking it off doesn't bring the others back: the snow stays beige, the sky stays gray.
+It also paints when it shouldn't. A real sunset looks a lot like a tint, so on Always, it loses most of its orange. On Auto, the app leaves this one alone. It works the other way, too: a strong sepia tone can pass for faded color, and then the photo comes back in better sepia. If you know it's a black-and-white print, say so: **Treat as**, Black-and-white. And if there's only one color in the whole photo, taking it off doesn't bring the others back: the snow stays beige, the sky stays gray.
 
 ![A real sunset that loses most of its orange, and a slide that is yellow all through: the yellow is off, but the snow is beige and the sky is gray](img/restore-7.jpg)
 
-Scratches and dust stay, as always. This is not that kind of tool. And it's for photos and the 4B model only: no video, no Flash.
+Scratches and dust stay, unless you send the photo through Blurry prints, which draws everything again and leaves them out. And all of this is for photos and the 4B model only: no video, no Flash.

@@ -25,8 +25,9 @@ constexpr KnownRecipe kRecipes[] = {
     {"tone-fields", AdapterKind::Tone, 1},
     {"restore-guided", AdapterKind::Restore, 1},
     {"colorize-guided", AdapterKind::Guided, 1},
-    {"paint-photo", AdapterKind::Paint, 1},
+    {"paint-photo", AdapterKind::Paint, 2},
     {"upscale-painted", AdapterKind::Upscale, 1},
+    {"paint-strokes", AdapterKind::Strokes, 1},
 };
 
 std::string meta(const SafeTensors& st, const std::string& key) {
@@ -130,10 +131,24 @@ AdapterRecipe read_recipe(const std::string& text) {
         r.first_t = static_cast<float>(pass.number("t", 1e-6, 1.0));
         r.first_long_side = pass.whole("long_side", 256, kFitCeiling);
         if (r.kind == AdapterKind::Paint && pass.has("input")) {  // left out: it learnt photos in colour too
-            if (pass.text("input") != "grey") unknown("recipe.pass.input is outside what this version can run");
-            r.grey_only = true;
+            const std::string input = pass.text("input");
+            r.grey_only = input == "grey", r.sees_own = input == "photo" && r.version >= 2;
+            if (!r.grey_only && !r.sees_own) unknown("recipe.pass.input is outside what this version can run");
         }
         pass.done();
+    }
+    if (r.kind == AdapterKind::Strokes) {
+        Fields shown(f.get("strokes"), "recipe.strokes");
+        r.strokes.shown = shown.number("shown", 0.05, 1.0);
+        Fields mark(shown.get("mark"), "recipe.strokes.mark");
+        r.strokes.mark_a = mark.number("a", -60.0, 60.0), r.strokes.mark_b = mark.number("b", -60.0, 60.0);
+        r.strokes.cell = mark.whole("cell", 1, 64);
+        r.strokes.mark_below = mark.number("below", 0.0, 60.0), r.strokes.mark_none = mark.number("none", 0.0, 60.0);
+        if (!(r.strokes.mark_none > r.strokes.mark_below)) unknown("recipe.strokes.mark.none must be above mark.below");
+        mark.done();
+        shown.done();
+        f.done();
+        return r;
     }
     if (r.kind == AdapterKind::Tone) {
         // two numbers between which something fades in
@@ -156,6 +171,24 @@ AdapterRecipe read_recipe(const std::string& text) {
     }
     if (r.kind == AdapterKind::Paint) {
         read_curve(f, r);
+        if (r.version >= 2) {
+            r.draws = true;
+            Fields tones(f.get("tones"), "recipe.tones");
+            r.tone_share = tones.number("share", 0.0, 0.95);
+            r.tone_sigma = tones.number("sigma", 2.0, 256.0);
+            tones.done();
+            Fields draw(f.get("draw"), "recipe.draw");
+            r.draw_scale = draw.whole("scale", 1, 4);
+            r.draw_least = draw.whole("least", 256, 1 << 13);
+            r.draw_most = draw.whole("most", r.draw_least, 1 << 13);
+            draw.done();
+            r.neutral = f.whole("neutral", 0, 1) != 0;
+        }
+        if (!r.neutral && f.has("strokes")) {
+            Fields shown(f.get("strokes"), "recipe.strokes");
+            r.strokes_shown = shown.number("shown", 0.05, 1.0);
+            shown.done();
+        }
         f.done();
         return r;
     }
@@ -219,7 +252,11 @@ AdapterInfo read_adapter_info(const SafeTensors& st) {
             unknown("the recipe \"" + a.recipe.name + "\" is not run with a signal");
         for (const char* t : {kSignalModulation, kSignalBias})
             if (!st.has(t)) bad(std::string("the tensor ") + t + " is missing");
-        if (st.tensors().size() != 2) bad("a signal has two tensors, not " + std::to_string(st.tensors().size()));
+        a.light = st.has(kSignalLightModulation) && st.has(kSignalLightBias);
+        if (a.light && !(a.recipe.draws && !a.recipe.neutral))
+            unknown("the recipe \"" + a.recipe.name + "\" does not draw the lightness apart");
+        if (st.tensors().size() != (a.light ? 4u : 2u))
+            bad("a signal has two tensors, or four with those for the lightness, not " + std::to_string(st.tensors().size()));
         return a;
     }
 

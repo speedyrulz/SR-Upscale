@@ -3,14 +3,18 @@
 These nodes put the options of the SR Upscale app into a ComfyUI workflow. They run the engine of the app you have
 installed, with your downloaded models and adapters.
 
-Status: tested without a GPU only, with stand-ins for the engine and for ComfyUI. Not yet run on a real GPU or in a
-real ComfyUI.
+Status: the original author ran them in ComfyUI 0.50.0 on an RTX 5090, with engine API version 12 and the INT8 4B
+model: a plain 2x upscale and Recover Tones gave the same pixels as the command line. This fork's engine has not been
+tried in ComfyUI: the nodes are tested with stand-ins for it. Not tried yet either: two GPUs, Flash, TAEF1, the
+earlier engines, long videos.
 
 ## Requirements
 
 - ComfyUI running natively on Windows. WSL and Linux do not work.
-- SR Upscale, installed, with at least one model downloaded in the app. The nodes run with engine API versions 7, 8,
-  9 (this fork's 0.5.0), 11 (the original author's 0.4.1) and 1011 (this fork's 0.6.0).
+- SR Upscale, installed, with at least one model downloaded in the app. The nodes run with engine API versions 7
+  (SR Upscale 0.4.0), 8, 11 (0.4.1), 12 (0.4.2) and 13 (0.5.0), and with this fork's 9 (its 0.5.0), 1011 and 1013
+  (its 0.6.0). They refuse a newer engine until its version is added to `API_VERSIONS` in `api.py`, after the structs
+  there got its new fields.
 - A GeForce RTX 30-series card or newer.
 
 ## Install
@@ -66,10 +70,10 @@ ComfyUI, then pick your picture and your model.
 Download adapters in the app: Settings > Models > Choose adapters (0.4.0: Choose adapters and color models, which has the
 color models too). Then restart ComfyUI or refresh the page. Tone adapters and the Kandinsky color adapters need the 4B model, not Flash.
 
-## Engine 11 and 1011 (the original's 0.4.1, this fork's 0.6.0)
+## Engine 11 and later (SR Upscale 0.4.1 and later, this fork's 0.6.0)
 
-These replaced the earlier color methods with signals. Their normal build does not have DDColor (Colorize (fast)), the
-Kandinsky color adapters or the earlier tone adapters, and the nodes work like this with it:
+Engine 11 replaced the earlier color methods with signals. The normal builds since then do not have DDColor (Colorize
+(fast)), the Kandinsky color adapters or the earlier tone adapters, and the nodes work like this with it:
 
 - **Recover Tones** runs the tone signal that comes with the app (`res/signals`). A workflow that names one of the
   earlier tone adapters is refused: set `adapter` to `latest`.
@@ -82,7 +86,7 @@ A build of the engine with the earlier color methods (the app's `old-color` buil
 ## Tiling
 
 `tiling` on SR Upscale is **Auto**, the app's default tiles: fitted by area with engine 11 and later, fitted
-tiles before that. **Area** needs engine 11 or 1011. **Fitted** cuts the picture as earlier versions did (the original's
+tiles before that. **Area** needs engine 11 or later. **Fitted** cuts the picture as earlier versions did (the original's
 0.4.0, this fork's 0.5.0); pick it to get an earlier result of a workflow again.
 
 ## Videos
@@ -115,6 +119,8 @@ card in the list.
 
 The app and ComfyUI each load their own copy of the model. Close the app, or press Eject there, before running here.
 
+ComfyUI keeps the engine's file open until it is closed. Close it before you update SR Upscale.
+
 With `keep_loaded` on, the model stays in video memory where ComfyUI cannot see or evict it. If a later model in the
 workflow runs out of memory, turn it off.
 
@@ -127,6 +133,7 @@ workflow runs out of memory, turn it off.
 - The app's parameter record in saved files, so the app cannot restore settings from them.
 - One pass for the whole picture: with a Flash model the app can do that instead of tiles, so its result can differ.
 - Tile overlap (the app's default for the tiling is used), the 1024 grid and the INT8 variants.
-- The color signals and styles, and Skin tones (engine 11 and 1011).
+- The color signals and styles and Skin tones (engine 11 and later), the signals that redraw a photo and film grain
+  (engines 12, 13 and 1013).
 - Saving black-and-white pictures as greyscale files, and copying the source file's EXIF data.
 - The app's output folders and file name suffixes. Use `filename_prefix`.

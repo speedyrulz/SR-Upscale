@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../../src/app/RemotePlan.h"
+#include "../../src/app/TouchRules.h"
 #include "test.h"
 #include "vast_fake.h"
 
@@ -171,10 +172,15 @@ TEST(plan_gpu_steps_follow_the_settings)
             GpuSteps const steps = GpuStepsOf(o, kind);
             bool const heavy = kind == RemoteColor::Colorizer || kind == RemoteColor::Adapter || kind == RemoteColor::Restorer ||
                                kind == RemoteColor::Painter;
-            CHECK(steps.color == (heavy && mode != ColorRestoreMode::Never) && !steps.tone);
-            CHECK(static_cast<bool>(steps) == steps.color);
+            CHECK(steps.color == (heavy && mode != ColorRestoreMode::Never) && !steps.tone && steps.faces == o.smallFaces);
+            CHECK(static_cast<bool>(steps) == (steps.color || steps.faces));
         }
     UpscaleOptions o;
+    o.smallFaces = true;
+    GpuSteps const faces = GpuStepsOf(o, RemoteColor::None);
+    CHECK(faces && faces.faces && !faces.tone && !faces.color);
+    o.smallFaces = false;
+    CHECK(!GpuStepsOf(o, RemoteColor::Model));
     o.tone = true;
     CHECK(GpuStepsOf(o, RemoteColor::None).tone);
     o.toneHighlights = 0;
@@ -201,6 +207,40 @@ TEST(plan_without_gpu_steps_leaves_the_rest)
     expected = o;
     expected.colorRestore = ColorRestoreMode::Never;
     CHECK(WithoutGpuSteps(o, {false, true}) == expected);
+    o.smallFaces = true;
+    expected = o;
+    expected.smallFaces = false;
+    CHECK(WithoutGpuSteps(o, {false, false, true}) == expected && !(expected == o));
+    expected.tone = false;
+    expected.colorRestore = ColorRestoreMode::Never;
+    CHECK(WithoutGpuSteps(o, {true, true, true}) == expected);
+}
+
+// Pictures that join a run: only a step that the user has not agreed to leave out keeps them out of it.
+TEST(plan_steps_not_agreed_to)
+{
+    GpuSteps const all{true, true, true}, none, faces{false, false, true}, tone{true, false, false};
+    CHECK(!all.Without(all) && !none.Without(all) && !faces.Without(faces) && !faces.Without(all));
+    CHECK(faces.Without(none).faces && faces.Without(tone).faces && !faces.Without(tone).tone);
+    CHECK(!faces.Asked() && tone.Asked() && all.Asked().tone && all.Asked().color && !all.Asked().faces); // of Small face fix it is only said
+    GpuSteps const left = all.Without(faces);
+    CHECK(left.tone && left.color && !left.faces);
+}
+
+// One with a touch-up is not sent, and has not failed either: it waits for a run on this PC, and costs nothing in the estimate.
+TEST(plan_touched_up_pictures_wait)
+{
+    for (PictureRefusal r : {PictureRefusal::None, PictureRefusal::Unreadable, PictureRefusal::TooLarge, PictureRefusal::ResultTooLarge, PictureRefusal::TooManyTiles,
+                             PictureRefusal::TooSmall})
+        CHECK(!Waits(r));
+    CHECK(Waits(PictureRefusal::TouchedUp));
+    PlannedPicture const sent = Planned(1000, 1000, 2, 4, 1.0);
+    PlannedPicture touched;
+    touched.id = 2;
+    touched.refusal = PictureRefusal::TouchedUp;
+    RemoteLoad const load = LoadFor(RemoteModel::Int8, false, VaePrecision::Fp16, true);
+    VastNeeds const with = NeedsFor(RemoteModel::Int8, load, {sent, touched}, 8), without = NeedsFor(RemoteModel::Int8, load, {sent}, 8);
+    CHECK(with.job.pictures == 1 && with.job.tiles == without.job.tiles && with.job.bytesUp == without.job.bytesUp && with.job.bytesDown == without.job.bytesDown);
 }
 
 // It is made of the finished result, on this PC's card.
@@ -333,7 +373,9 @@ TEST(plan_paid_result_stays_whatever_the_colors)
     for (std::wstring const more : {L"", L"|grey", L"|grey?", L"|paint signal-vintage-3?,signal-upscale-3", L"|paint signal-modern-1,signal-upscale-3", L"|paint my-style,"})
         CHECK(SameButColors(key + more, key));
     // Anything else makes other tiles.
-    for (std::wstring const more : {L"|taef1", L"|tsignal-tones-2,1.000000,1.000000", L",512,512,0,0", L"|frame 12", L"1", L"|greyish", L"|painted", L"|", L"|grey|taef1"})
+    for (std::wstring const more : {L"|taef1", L"|tsignal-tones-2,1.000000,1.000000", L",512,512,0,0", L"|frame 12", L"1", L"|greyish", L"|painted", L"|", L"|grey|taef1",
+                                    // a touch-up, after the colours or without them (MainWindow::TouchPart)
+                                    L"|touch b1", L"|touch b1,50|by signal-strokes-3", L"|grey|touch b1", L"|paint signal-vintage-3,signal-upscale-3|touch b1"})
         CHECK(!SameButColors(key + more, key));
     CHECK(!SameButColors(key, key + L"|taef1") && !SameButColors(L"C:\\models\\bf16" + key.substr(14) + L"|grey", key) && !SameButColors(L"", key));
     // With other steps before it, of the same tones and size.
@@ -828,6 +870,45 @@ TEST(plan_close_asked_for_the_first_time)
 
     RemoteClose agreed = Stopping();
     CHECK(agreed.Closing());
+}
+
+// The window has questions of its own (touch-ups, results made here) and asks this again after each "yes", or lets go of all after a "no":
+// neither way does it close while a machine can cost money, or before a paid result was asked about.
+TEST(plan_close_asked_again_after_the_windows_own_questions)
+{
+    for (CloseFacts const& f : {Facts(Running()), Facts(Running(), true, true), Facts(Going()), Facts(RunState{}, true), Facts(Unconfirmed()), Gone(true)})
+    {
+        RemoteClose c;
+        CloseStep const first = c.Requested(f);
+        CHECK(first != CloseStep::Close && first != CloseStep::Shutdown);
+        for (int i = 0; i < 3; ++i)
+        {
+            CloseStep const step = c.Requested(f);
+            CHECK(step != CloseStep::Close && step != CloseStep::Shutdown);
+        }
+        c.Stay();
+        CHECK(c.Closing() == (first == CloseStep::Wait)); // nothing was asked then, and it closes once the machine is gone
+        CloseStep const again = c.Requested(f);
+        CHECK(again != CloseStep::Close && again != CloseStep::Shutdown);
+    }
+    // Once the paid ones are agreed to, all of it is over.
+    RemoteClose c = Leaving();
+    CHECK(c.LoseUnsaved() == CloseStep::Shutdown && c.Closing());
+}
+
+// A photo on a rented GPU, or whose result from there is in no file: its touch-up is shown but cannot be changed; the other photos' can.
+TEST(plan_touch_up_of_a_rented_picture_waits)
+{
+    TouchSituation s;
+    s.item = s.engine = s.image = true;
+    CHECK(WhyNotTouch(s) == TouchBlock::None);
+    s.rented = true;
+    CHECK(WhyNotTouch(s) == TouchBlock::Rented);
+    TouchLook const look = LookOf(TouchBlock::Rented, true);
+    CHECK(look.button && look.enabled && look.panel && !look.contents && !look.drawing);
+    CHECK(std::wstring(TouchTipKey(TouchBlock::Rented)) == L"TouchUpTipRented");
+    s.running = true; // a run on this PC: said first
+    CHECK(WhyNotTouch(s) == TouchBlock::Running);
 }
 
 TEST(plan_close_while_stopping)

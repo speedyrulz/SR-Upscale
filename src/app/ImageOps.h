@@ -8,6 +8,7 @@
 
 #include <srup.h>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -64,6 +65,7 @@ namespace srup_app
     // the picture the engine upscales (srup_adapter_make_fields) and laid on whatever is shown or saved of it, pixel by
     // pixel, by srup_tone_apply (on the picture, before the upscale) or srup_restore_apply (on the upscale). No GPU: a control's
     // change needs no new pass.
+    struct PaintedStrokes; // StrokeWishes.h
     struct AdapterFields
     {
         srup_adapter_info info{};   // the adapter's: its id, its recipe and the recipe's numbers
@@ -73,6 +75,26 @@ namespace srup_app
         bool ownTint = false;       // a tone adapter on a black-and-white or toned photo: what was healed gets `tint`
         srup_tone_tint tint{};
         std::string sha256;         // the adapter file's, for the record
+        // From an adapter that draws photos anew (RedrawsPhoto): the photo so drawn, at its own size, of which the upscale is made.
+        std::shared_ptr<srup_image const> drawn;
+        int32_t gentle = 0; // srup_job_settings.gentle of that upscale: 1 for a blurred print
+        // And the grain it had, from one that makes it black-and-white (srup_make_grain): of the photo's size in its file, if that is larger.
+        std::vector<int8_t> grain;
+        int32_t grainWidth = 0, grainHeight = 0;
+        // From one that colors what strokes are on: the part of the photo that the planes show, in the photo's pixels. None: it is not known.
+        SourceRect region;
+        // Colors of a photo that was colored with strokes and fills on it (Engine::FieldsRequest::Lines): these. They are in the planes: nothing of them
+        // is laid on the photo. Else nullptr. And whose pass it was; "": the adapter's own, for nothing of them can be seen.
+        std::shared_ptr<PaintedStrokes const> strokes;
+        std::string strokesBy;
+        // Then also: the same photo without what was painted (its colors; `strokes` as here), and where it differs from this one, `around`, 0..1 at the size
+        // of the planes: outside of that the upscale is to stay as it is without them, too (EngineJob::KeepOutside). `unpainted`: what `without` was
+        // made of, the same object from one stroke to the next. nullptr: nothing differs.
+        std::shared_ptr<AdapterFields const> without, unpainted;
+        std::vector<float> around;
+        bool thingsMissed = false; // the network was to say what things they are on and could not
+        // How long that took, for the log: without the strokes, with them, finding the things, the mask, drawing, laying together. Milliseconds.
+        std::array<float, 6> strokesTook{};
     };
     // Recover tones: burnt-out highlights and blocked shadows, before the colours.
     struct ToneStep
@@ -82,6 +104,7 @@ namespace srup_app
         double highlights = 0, shadows = 0;          // 0..2, 1 as the adapter wants it
         bool Active() const { return apply && fields && (highlights > 0 || shadows > 0); }
     };
+    class TouchHints; // TouchUp.h
     // Skin tones: the last of the colours, on the picture with everything before it.
     struct SkinStep
     {
@@ -108,17 +131,31 @@ namespace srup_app
         std::shared_ptr<AdapterFields const> restored;   // for a restoration adapter
         // Set instead of all of these for a photo painted before its upscale: the colours are there, and only the contrast that goes
         // with them (`curve`, `contrast`) and their strength are to come.
-        decltype(&srup_contrast_apply) contrasted = nullptr;
+        decltype(&srup_contrast_apply_kept) contrasted = nullptr;
+        // For a photo drawn anew before its upscale, before all other colours: its tones go the share `contrast` of the way to those the pass
+        // proposed (srup_paint_tones). `drawn`: the picture is the upscale, which has a share of them; else it is the photo.
+        decltype(&srup_paint_tones) toned = nullptr;
+        std::shared_ptr<AdapterFields const> tones;
+        bool drawn = false;
+        bool Tones() const { return toned && tones && (!drawn || float(contrast) != tones->info.numbers[2]); }
+        // Film grain, of a photo drawn anew: laid on the upscale last, after Sharpen (ApplyGrain).
+        decltype(&srup_grain_apply) grained = nullptr;
+        std::shared_ptr<AdapterFields const> grain;
+        double grainAmount = 0;       // 0..1
+        bool Grain() const { return grained && grain && !grain->grain.empty() && grainAmount > 0; }
         double strength = 1;          // 0..1, of the painted colours, here and laid over the source (Recolor strength)
         double weight = 0;            // 0..1, as ColorWeight or ColorizeWeight gives it for the mode
         double keepTint = 0;          // 0..1 (Keep tone)
         SkinStep skin;                // after all of these
+        // Color laid on by hand before the upscale: `strength` and `skin` leave it as it is. It is no step of its own, so it says nothing to
+        // Colors and Active.
+        std::shared_ptr<TouchHints const> hints;
         bool Colors() const
         {
             if (contrasted) return (curve && contrast > 0) || strength != 1;
             return weight > 0 && (restore ? restored != nullptr : colorize ? chroma && chroma->width > 0 && chroma->height > 0 : apply != nullptr);
         }
-        bool Active() const { return tone.Active() || Colors() || skin.Active(); }
+        bool Active() const { return tone.Active() || Tones() || Colors() || skin.Active() || Grain(); }
     };
 
     // Where an image being processed lies in the whole picture (a colorizer's chroma and an adapter's fields are stretched
@@ -132,7 +169,10 @@ namespace srup_app
     void ApplyToneStep(ToneStep const& tone, float* rgb, int32_t width, int32_t height, ImagePlace const& place);
     // Recover tones, Restore colors and Skin tones, the same way.
     void ApplyColorStep(ColorStep const& color, float* rgb, int32_t width, int32_t height, ImagePlace const& place);
+    // Film grain, the same way.
+    void ApplyGrain(ColorStep const& color, float* rgb, int32_t width, int32_t height, ImagePlace const& place);
 
+    class RedrawLayer;
     struct PostOptions
     {
         double fidelity = 0;   // 0..1: 0 the upscaled image only, 1 the original enlarged
@@ -145,6 +185,8 @@ namespace srup_app
         bool waveletLightness = false;
         ColorStats stats;      // for AdaIN
         ColorStep color;       // Recover tones and Restore colors; per picture, so PostOptionsFrom leaves it off
+        // What has been redrawn of the upscale (RedrawLayer.h), which lies on it before all these: Compose.h's, not one of these operations.
+        std::shared_ptr<RedrawLayer const> redrawn;
 
         bool IsIdentity() const { return fidelity <= 0 && sharpen <= 0 && colorFix == ColorFix::None && !color.Active(); }
         bool NeedsBicubic() const { return fidelity > 0 || colorFix == ColorFix::Wavelet; }
@@ -173,6 +215,9 @@ namespace srup_app
     // The pre-resize (UI design 3.3): `region` of the 8-bit RGB source resampled to dw x dh with a Lanczos-3 filter,
     // widened when reducing so that it averages, as image editors do. Rounds to the nearest 8-bit value.
     std::vector<uint8_t> ResizeRgb8(uint8_t const* src, int32_t sw, int32_t sh, SourceRect region, int32_t dw, int32_t dh);
+    // The same, not rounded and not cut: 0..1, and a little past it beside sharp edges. Also of a source with 16 bits (65535 = white).
+    FloatImage ResizeRgbF(uint8_t const* src, int32_t sw, int32_t sh, SourceRect region, int32_t dw, int32_t dh);
+    FloatImage ResizeRgbF(uint16_t const* src, int32_t sw, int32_t sh, SourceRect region, int32_t dw, int32_t dh);
 
     // The engine's 8-bit conversion (truncating, as the reference does): v -> uint8(min(max(v * 255, 0), 255)).
     inline uint8_t ToByte(float v)

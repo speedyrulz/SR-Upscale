@@ -22,11 +22,12 @@ namespace srup_app
     // whose URLs name the upstream commit, so the files cannot change under the hashes. Everything for colours and tones
     // comes from the project's page (ModelPage.h, owner 2026-12-23) and is added as it is read there.
     // Upscalers and the VAE go to the models and VAE folders; signals and styles to the application's own signals\ and styles\
-    // folders, where Adapters::Scan lists them (owner, 2026-12-20: never the models folder).
-    enum class DownloadKind { Upscaler, Vae, Signal, Style };
+    // folders, where Adapters::Scan lists them (owner, 2026-12-20: never the models folder); the selection model, which Fill
+    // needs, to its selection\ folder (SelectionModel.h).
+    enum class DownloadKind { Upscaler, Vae, Signal, Style, Selection };
 
     // What a file of the page is for: the headings of its list, in this order.
-    enum class PageGroup { None, Colors, Tones, Styles };
+    enum class PageGroup { None, Colors, Tones, Styles, Selection };
 
     // A file of the page that this version can run (ModelPage::Read).
     struct PageFile
@@ -36,7 +37,7 @@ namespace srup_app
         std::string id;
         std::wstring name, note; // from the file's own metadata; the name with the model, as the Color model list has it
         std::string look;        // the name as the file has it
-        int32_t variant = 0;     // srup_variant: the model it was made for
+        int32_t variant = 0;     // srup_variant: the model it was made for; 0: it runs without one
         std::wstring url, fileName;
         uint64_t bytes = 0;
         std::string sha256;
@@ -53,7 +54,7 @@ namespace srup_app
         uint64_t bytes;
         char const* sha256;      // 64 lower-case hex digits
         uint64_t deviceBytes;    // graphics memory the engine's estimate gives for it with the other default choices (0: a VAE)
-        char const* needs;       // id of the file it cannot run without (the VAE; an adapter: "int8", or any 4B model), or null
+        char const* needs;       // id of the file it cannot run without (the VAE; an adapter: "int8", or any 4B model), or null (a VAE, the selection model)
         bool firstRun;           // offered in the first-run banner's menu
         // A file of the page only (AddPageFile); its nameKey and noteKey are null.
         wchar_t const* name = nullptr;

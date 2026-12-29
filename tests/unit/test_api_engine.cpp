@@ -267,7 +267,7 @@ TEST(grid_with_too_many_tiles_is_rejected_quickly) {
 // ---- the version, and tiles fitted by their area (SRUP_TILING_AREA) -------------------------------------------------
 
 TEST(the_api_version_is_upstreams_and_1000) {
-    static_assert(SRUP_API_VERSION == 1000 + SRUP_UPSTREAM_API_VERSION && SRUP_UPSTREAM_API_VERSION == 11);
+    static_assert(SRUP_API_VERSION == 1000 + SRUP_UPSTREAM_API_VERSION && SRUP_UPSTREAM_API_VERSION == 13);
     CHECK(srup_api_version() == SRUP_API_VERSION);
 }
 
@@ -919,8 +919,48 @@ TEST(partial_blend_of_a_complete_flash_job_equals_the_final_blend) {
     check_partial_blend_of_a_flash_job(SRUP_TILING_AREA, 700, 1100);
 }
 
+// Tiles that are lighter or darker than the photo as a whole: own_tones 0 gives them the photo's brightness, 1 leaves them.
+// A part of a blend, and a partial one, get the same light as the whole.
+TEST(own_tones_decides_whether_the_tiles_get_the_brightness_of_the_photo) {
+    const int W = 700, H = 1100;
+    const std::vector<uint8_t> px(static_cast<size_t>(W) * H * 3, 128);
+    for (const int own : {0, 1}) {
+        srup_job_settings s;
+        srup_job_settings_init(&s);
+        CHECK(s.own_tones == 0 && s.gentle == 0);
+        s.scale = 2;
+        s.tiling = SRUP_TILING_AREA;
+        s.own_tones = own;
+        srup::Job job(px.data(), W, H, s);
+        job.binding.bound = true;
+        job.binding.vae_precision = SRUP_VAE_BF16;
+        job.binding.transformer.variant = SRUP_VARIANT_4B;
+        const int count = job.grid().count();
+        CHECK(count > 1);
+        for (int i = 0; i + 1 < count; ++i) job.store(i, flat_tile(job, i, i % 2 ? -0.25f : 0.25f));
+        const srup_rect all{0, 0, W * 2, H * 2}, part{301, 77, 640, 300};
+        CHECK(blend_f32(job, SRUP_BLEND_PARTIAL, part) == blend_f32(job, SRUP_BLEND_FINAL, part));  // away from the last tile
+        job.store(count - 1, flat_tile(job, count - 1, 0.25f));
+        const std::vector<float> whole = blend_f32(job, SRUP_BLEND_FINAL, all), cut = blend_f32(job, SRUP_BLEND_FINAL, part);
+        CHECK(whole == blend_f32(job, SRUP_BLEND_PARTIAL, all));
+        bool same = true;
+        for (int y = 0; y < part.height; ++y)
+            same = same && std::equal(cut.begin() + static_cast<size_t>(y) * part.width * 3, cut.begin() + static_cast<size_t>(y + 1) * part.width * 3,
+                                      whole.begin() + (static_cast<size_t>(part.y + y) * W * 2 + part.x) * 3);
+        CHECK(same);
+        const auto [low, high] = std::minmax_element(whole.begin(), whole.end());
+        std::printf("  own_tones %d: %.4f to %.4f\n", own, *low, *high);
+        if (own) CHECK(std::fabs(*low - 0.375f) < 1e-4f && std::fabs(*high - 0.625f) < 1e-4f);
+        else CHECK(std::fabs(*low - 128 / 255.0f) < 1e-3f && std::fabs(*high - 128 / 255.0f) < 1e-3f);
+        // the bicubic layer is the photo itself
+        const std::vector<float> plain = blend_f32(job, SRUP_BLEND_FINAL, all, SRUP_LAYER_BICUBIC);
+        CHECK(std::all_of(plain.begin(), plain.end(), [](float v) { return std::fabs(v - 128 / 255.0f) < 1e-4f; }));
+    }
+}
+
 // ---- a model layer from another machine (srup_job_import_layer) ---------------------------------------------------
 
+#include "api_internal.h"
 #include "api_objects.h"
 
 namespace {
@@ -1129,4 +1169,169 @@ TEST(the_job_of_a_painted_photo_takes_no_imported_layer) {
     CHECK(srup_job_blend(job, &o, nullptr) == SRUP_OK);
     CHECK(out == std::vector<uint8_t>(out.size(), 0x80));
     CHECK(srup_job_destroy(job) == SRUP_OK);
+}
+
+// ---- an imported layer has no single tiles: what works on those refuses it ----------------------------------------
+
+namespace {
+
+// The call was refused with this status, for this reason and not for another one with the same status.
+bool refused(srup_status got, srup_status status, const char* reason) {
+    const std::string message = srup_last_error_message();
+    if (got == status && message.find(reason) != std::string::npos) return true;
+    std::printf("  %s: %s\n", srup_status_name(got), message.c_str());
+    return false;
+}
+
+template <typename Fn>
+bool throws(srup_status status, const char* reason, Fn&& fn) {
+    return refused(srup::api_guard([&] {
+        fn();
+        return SRUP_OK;
+    }), status, reason);
+}
+
+// Two tiles by area, x2.
+constexpr int kPairW = 1100, kPairH = 600;
+srup_job* make_pair_job() {
+    srup_job* job = make_grey_job(kPairW, kPairH, 0.10, SRUP_TILING_AREA);
+    CHECK(job->job->grid().count() > 1);
+    return job;
+}
+
+srup_status import_grey(srup_job* job, srup_variant variant = SRUP_VARIANT_4B) {
+    const AnySource source(variant);
+    const std::vector<uint16_t> px(static_cast<size_t>(3) * 2 * kPairW * 2 * kPairH, 0x8000);
+    return srup_job_import_layer(job, &source, px.data(), static_cast<size_t>(kPairW) * 12, 0, nullptr);
+}
+
+// The imported layer is there and unchanged.
+bool still_imported(const srup_job* job) {
+    std::vector<uint8_t> out(static_cast<size_t>(3) * 2 * kPairW * 2 * kPairH);
+    srup_blend_options o;
+    srup_blend_options_init(&o);
+    o.pixels = out.data(), o.stride = static_cast<size_t>(kPairW) * 6;
+    return job->job->imported() && !job->job->running && !job->job->users && srup_job_blend(job, &o, nullptr) == SRUP_OK &&
+           out == std::vector<uint8_t>(out.size(), 0x80);
+}
+
+}  // namespace
+
+TEST(an_imported_layer_gives_no_tiles) {
+    srup_job* job = make_pair_job();
+    CHECK(import_grey(job) == SRUP_OK);
+    CHECK(srup_job_tile_done(job, 0) == 1 && !job->job->tile(0));
+    const char* const why = "imported whole";
+    srup_tile* tile = nullptr;
+    CHECK(refused(srup_job_share_tile(job, 0, &tile), SRUP_E_TILES_MISSING, why) && !tile);
+    std::vector<uint8_t> px(3 * job->job->grid().pixels(0));
+    CHECK(refused(srup_job_tile_pixels(job, 0, SRUP_FORMAT_RGB8, px.data(), static_cast<size_t>(3) * job->job->grid().output_rect(0).w),
+                  SRUP_E_TILES_MISSING, why));
+    CHECK(throws(SRUP_E_TILES_MISSING, why, [&] { job->job->pixels(0); }));
+    CHECK(throws(SRUP_E_TILES_MISSING, why, [&] { job->job->tile_key(0); }));
+    CHECK(still_imported(job));
+    CHECK(srup_job_destroy(job) == SRUP_OK);
+}
+
+TEST(an_imported_layer_takes_no_tiles) {
+    const AnySource source(SRUP_VARIANT_4B);
+    srup_job *from = make_pair_job(), *job = make_pair_job(), *open = make_pair_job();
+    finish_job(from, source, "t.safetensors", "v.safetensors");
+    srup_tile* tile = nullptr;
+    CHECK(srup_job_share_tile(from, 1, &tile) == SRUP_OK && tile);
+    CHECK(import_grey(job) == SRUP_OK);
+    CHECK(refused(srup_job_take_tile(job, 1, tile), SRUP_E_EXISTS, "an imported layer, which takes no tiles"));
+    CHECK(still_imported(job) && !job->job->tile(1));
+    // the tile is a good one: the same job without the import takes it, and then no import
+    CHECK(srup_job_take_tile(open, 1, tile) == SRUP_OK && open->job->tile(1) == from->job->tile(1));
+    CHECK(refused(import_grey(open), SRUP_E_EXISTS, "computed tiles or an imported layer"));
+    CHECK(srup_tile_destroy(tile) == SRUP_OK);
+    for (srup_job* j : {from, job, open}) CHECK(srup_job_destroy(j) == SRUP_OK);
+}
+
+TEST(hints_and_an_imported_layer_do_not_go_together) {
+    const std::vector<uint16_t> weight(20 * 20, 65535);
+    const srup_hint_part part{{40, 40, 20, 20}, weight.data()};
+    srup_hint_hold hold;
+    srup_hint_hold_init(&hold);
+    hold.width = kPairW, hold.height = kPairH, hold.count = 1, hold.parts = &part;
+
+    srup_job* job = make_pair_job();
+    CHECK(srup_job_hold_hints(job, &hold) == SRUP_OK && job->job->holds_hints());
+    CHECK(refused(import_grey(job), SRUP_E_UNSUPPORTED_SETTING, "holds hints"));
+    CHECK(srup_job_tiles_done(job) == 0 && !job->job->binding.bound && !job->job->imported() && !job->job->running);
+    CHECK(srup_job_hold_hints(job, nullptr) == SRUP_OK && !job->job->holds_hints());  // no longer
+    CHECK(import_grey(job) == SRUP_OK);
+    CHECK(refused(srup_job_hold_hints(job, &hold), SRUP_E_UNSUPPORTED_SETTING, "hints of an imported layer"));
+    CHECK(!job->job->holds_hints() && srup_job_hold_hints(job, nullptr) == SRUP_OK);
+    CHECK(still_imported(job));
+    CHECK(srup_job_destroy(job) == SRUP_OK);
+}
+
+TEST(a_job_with_an_imported_layer_is_not_kept_outside_a_mask) {
+    const std::vector<float> nothing(4 * 4, 0.0f), all(4 * 4, 1.0f);
+    srup_job *before = make_pair_job(), *job = make_pair_job();
+    CHECK(import_grey(before) == SRUP_OK);
+    CHECK(refused(srup_job_keep_outside(job, before, nothing.data(), 4, 4), SRUP_E_UNSUPPORTED_SETTING, "the job before has an imported layer"));
+    CHECK(!job->job->outside() && still_imported(before));
+    // nor does it keep another one itself
+    CHECK(refused(srup_job_keep_outside(before, job, nothing.data(), 4, 4), SRUP_E_INVALID_ARGUMENT, "the job has tiles"));
+    CHECK(srup_job_destroy(before) == SRUP_OK);
+
+    before = make_pair_job();
+    CHECK(srup_job_keep_outside(job, before, nothing.data(), 4, 4) == SRUP_OK);
+    CHECK(refused(import_grey(job), SRUP_E_UNSUPPORTED_SETTING, "keeps the tiles of another job"));
+    CHECK(srup_job_tiles_done(job) == 0 && !job->job->binding.bound && !job->job->imported() && !job->job->running);
+    job->job->check_before();  // nothing to say yet
+    for (srup_job* j : {job, before}) CHECK(srup_job_destroy(j) == SRUP_OK);
+
+    // The job before may still get a layer after that: it has no tile, and does not know who keeps it. Then nothing reads its tiles.
+    const AnySource source(SRUP_VARIANT_4B);
+    srup_job* from = make_pair_job();
+    finish_job(from, source, "t.safetensors", "v.safetensors");
+    srup_tile* tile = nullptr;
+    CHECK(srup_job_share_tile(from, 0, &tile) == SRUP_OK);
+    for (const std::vector<float>& mask : {nothing, all}) {
+        job = make_pair_job(), before = make_pair_job();
+        CHECK(srup_job_keep_outside(job, before, mask.data(), 4, 4) == SRUP_OK && job->job->touched(0) == (mask == all));
+        CHECK(import_grey(before) == SRUP_OK);
+        CHECK(throws(SRUP_E_UNSUPPORTED_SETTING, "the job before the change has an imported layer", [&] { job->job->check_before(); }));  // a run
+        std::vector<uint16_t> px(3 * job->job->grid().pixels(0));
+        CHECK(throws(SRUP_E_TILES_MISSING, "imported whole", [&] { job->job->mix(0, px.data(), true); }));
+        CHECK(refused(srup_job_take_tile(job, 0, tile), SRUP_E_TILES_MISSING, "imported whole"));
+        CHECK(srup_job_tiles_done(job) == 0 && !job->job->binding.bound && still_imported(before));
+        for (srup_job* j : {job, before}) CHECK(srup_job_destroy(j) == SRUP_OK);
+    }
+    CHECK(srup_tile_destroy(tile) == SRUP_OK && srup_job_destroy(from) == SRUP_OK);
+}
+
+// The even brightness is given to tiles when they are joined: an imported layer is as it came, and its record says so.
+TEST(an_imported_layer_has_no_even_tones) {
+    const AnySource source(SRUP_VARIANT_4B);
+    srup_job *local = make_pair_job(), *job = make_pair_job();
+    CHECK(local->job->settings().own_tones == 0);
+    finish_job(local, source, "t.safetensors", "v.safetensors");
+    CHECK(record_json_of(local).find("\"even_tones\"") != std::string::npos);
+    CHECK(import_grey(job) == SRUP_OK && still_imported(job));
+    CHECK(record_json_of(job).find("\"even_tones\"") == std::string::npos);
+    for (srup_job* j : {local, job}) CHECK(srup_job_destroy(j) == SRUP_OK);
+}
+
+// Which settings of a job a layer from an earlier worker goes with: its timestep is that of the usual creativity scale.
+TEST(an_imported_layer_goes_with_the_usual_creativity_scale) {
+    const std::vector<uint8_t> grey(static_cast<size_t>(3) * kPairW * kPairH, 128);
+    srup_image* img = nullptr;
+    CHECK(srup_image_from_pixels(kPairW, kPairH, SRUP_FORMAT_RGB8, grey.data(), static_cast<size_t>(3) * kPairW, &img) == SRUP_OK);
+    for (const int gentle : {0, 1})
+        for (const int own_tones : {0, 1}) {
+            srup_job_settings s;
+            srup_job_settings_init(&s);
+            s.gentle = gentle, s.own_tones = own_tones;
+            srup_job* job = nullptr;
+            CHECK(srup_job_create(img, &s, &job) == SRUP_OK);
+            if (gentle) CHECK(refused(import_grey(job), SRUP_E_MISMATCH, "timestep"));
+            else CHECK(import_grey(job) == SRUP_OK && still_imported(job));
+            CHECK(srup_job_destroy(job) == SRUP_OK);
+        }
+    srup_image_destroy(img);
 }

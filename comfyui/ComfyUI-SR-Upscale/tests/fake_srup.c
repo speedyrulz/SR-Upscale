@@ -12,7 +12,7 @@ enum { LIVE_ENGINE, LIVE_CANCEL, LIVE_IMAGE, LIVE_JOB, LIVE_COLOR, LIVE_COLORIZE
 static int live[KINDS], created[KINDS];
 static int delay_ms, lost, seen_grey = -1;
 static int version = SRUP_API_VERSION, old_color = 1;
-static int grid_tiling, job_tiling, job_attention;
+static int grid_tiling, job_tiling, job_attention, job_fields[3];
 static double grid_overlap, job_overlap;
 static float seen_values[4];
 static __thread char message[256];
@@ -28,7 +28,11 @@ void fake_set_old_color(int on) { old_color = on; }
 int fake_tiling(int job) { return job ? job_tiling : grid_tiling; }
 double fake_overlap(int job) { return job ? job_overlap : grid_overlap; }
 int fake_attention(void) { return job_attention; }
-static int newest(void) { return version >= 11; } /* 11 and 1011: the fork's 9 has the structs of 8 */
+/* what the last job was made with, as the engine reads it: 0 the struct's size, 1 gentle, 2 own_tones */
+int fake_job(int which) { return job_fields[which]; }
+/* The interface whose structs the version has: the fork's 9 has those of 8, its 1000 + n those of n. */
+static int layout(void) { return version == 9 ? 8 : version >= 1000 ? version - 1000 : version; }
+static int newest(void) { return layout() >= 11; }
 int fake_seen_grey(void) { return seen_grey; }
 /* what was shown to: 0 the adapter pass, 1 the colour adapter, 2 the small colour model, 3 the colouriser */
 float fake_value(int which) { return seen_values[which]; }
@@ -112,7 +116,9 @@ void srup_image_destroy(srup_image* i) { free(i->px), free(i), died(LIVE_IMAGE);
 
 /* As the engine does: it writes its whole struct, which for an older version is shorter. */
 void srup_job_settings_init(srup_job_settings* s) {
-    const size_t n = newest() ? sizeof *s : offsetof(srup_job_settings, upscale_adapter);
+    const size_t n = layout() >= 13 ? sizeof *s
+                     : newest()     ? offsetof(srup_job_settings, own_tones) /* 11 and 12: gentle is in 11's padding */
+                                    : (offsetof(srup_job_settings, upscale_adapter) + 7) / 8 * 8;
     memset(s, 0, n);
     s->size = (uint32_t)n, s->scale = 2;
     s->overlap = newest() ? 0.10 : 0.25;
@@ -122,6 +128,9 @@ srup_status srup_job_create(const srup_image* i, const srup_job_settings* s, sru
     if (s->scale != 1 && s->scale != 2 && s->scale != 4) return fail(SRUP_E_INVALID_ARGUMENT, "scale is 1, 2 or 4");
     if (s->timestep < 0) return fail(SRUP_E_INVALID_ARGUMENT, "timestep");
     job_tiling = s->tiling, job_overlap = s->overlap, job_attention = s->attention;
+    job_fields[0] = (int)s->size;
+    job_fields[1] = s->size > offsetof(srup_job_settings, gentle) ? s->gentle : 0;
+    job_fields[2] = s->size > offsetof(srup_job_settings, own_tones) ? s->own_tones : 1;
     srup_job* j = calloc(1, sizeof *j);
     j->w = i->w, j->h = i->h, j->scale = s->scale, j->px = malloc((size_t)i->w * i->h * 3);
     memcpy(j->px, i->px, (size_t)i->w * i->h * 3);
@@ -252,7 +261,9 @@ srup_status srup_colorize_apply(const float* ab, int32_t aw, int32_t ah, const s
 }
 
 void srup_adapter_info_init(srup_adapter_info* i) {
-    const size_t n = newest() ? sizeof *i : offsetof(srup_adapter_info, form);
+    const size_t n = layout() >= 13 ? sizeof *i
+                     : newest()     ? offsetof(srup_adapter_info, strokes_shown)
+                                    : offsetof(srup_adapter_info, form);
     memset(i, 0, n);
     i->size = (uint32_t)n;
 }

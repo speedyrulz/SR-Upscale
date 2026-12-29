@@ -52,8 +52,11 @@ namespace winrt::SRUpscale::implementation
             if (m_remoteTimer) m_remoteTimer.Stop();
             if (m_remotePlanStop) m_remotePlanStop->store(true);
             m_remote.reset(); // before the engine. No machine is there by now (RequestClose), or it is noted for the next start
+            ++*m_afterGeneration; // what is being composed ends with the parts in hand
             m_composer.reset();
+            m_redrawer.reset(); // it has requests on the engine
             m_engine.reset();
+            m_fillWorker.reset();
             m_downloader.reset(); // stops the transfer; its .part stays for the next start
             m_modelsListener = nullptr;
             RemovePastedFiles();
@@ -108,7 +111,9 @@ namespace winrt::SRUpscale::implementation
             Ctx().engine = *api;
             RefreshGpus();
             auto dispatcher = DispatcherQueue();
-            m_engine = std::make_unique<Engine>(Ctx().engine, [dispatcher](std::function<void()> fn) { dispatcher.TryEnqueue(std::move(fn)); });
+            Engine::Post const post = [dispatcher](std::function<void()> fn) { dispatcher.TryEnqueue(std::move(fn)); };
+            m_engine = std::make_unique<Engine>(Ctx().engine, post);
+            m_redrawer = std::make_unique<Redrawer>(*m_engine, post, m_redrawStore);
             // A lost graphics device unloads the model by itself, in a run, a preview or a video's frame: it is loaded no more,
             // and Upscale loads it again.
             m_engine->StateChanged = [this](Engine::State state) {
@@ -189,6 +194,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::OnModelsScanned(ModelCatalog catalog, bool loadAfter)
     {
         std::wstring const keyBefore = JobKey();
+        SettleSteps();
         m_catalog = std::move(catalog);
         auto& s = Ctx().settings;
         if (!s.vaeFolderManual && !m_catalog.vaeFolder.empty() && s.vaeFolder != Ctx().StoredPath(m_catalog.vaeFolder))
@@ -213,7 +219,9 @@ namespace winrt::SRUpscale::implementation
             UpdateSizesText();
             UpdateVideoUi(); // the Videos group's line on what a started job keeps names the model too
         }
+        RenewSelectionModel(); // its folder is looked at whenever the models folder is
         NotifyModelsListener(true); // the dialog shows the folders too, which the drop-down does not
+        m_steps.Renew(CurrentStep()); // nobody chose what the scan has set
         // A dropped result that came in during the scan: its settings, and the model it names, now (before loading,
         // so that a different recorded model is not loaded first and then replaced).
         if (uint64_t const id = std::exchange(m_restoreAfterScan, 0); id != 0) ApplyDroppedSettings(id);
@@ -258,6 +266,12 @@ namespace winrt::SRUpscale::implementation
         Ctx().settings.model = m->path;
         CheckScaleForModel();
         StopColoring([](ColorRun const& c) { return !c.ofRun; }); // of upscales the old model made
+        if (!m_running) StopRedraw(0);
+        else
+        {
+            StopRedrawRun(0); // the new model must not go on with it; the run hears of that (StepRedraw)
+            CancelRedraws(false);
+        }
         UpdateColorUi(); // a colour adapter runs on the 4B model only
         SwitchVersion(m_current); // what the model chosen now had made of the picture is there again
         // Switching is an unload and a load (UI design 10.1).

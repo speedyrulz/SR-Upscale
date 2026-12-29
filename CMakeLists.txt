@@ -64,16 +64,29 @@ if(SRUP_RELEASE_DIR)
     if(SRUP_OLD_COLOR AND EXISTS "${CMAKE_SOURCE_DIR}/assets/colorize")
         set(SRUP_COLORIZE_COPY COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_SOURCE_DIR}/assets/colorize" "${SRUP_RELEASE_DIR}/res/colorize")
     endif()
+    # The selection model is too large for the repository. build.cmd package fetches it (cmake/fetch-selection.ps1); other builds take the
+    # copy that is there already, if any, and need none.
+    set(SRUP_SELECTION "${CMAKE_SOURCE_DIR}/build/selection/selection-1.safetensors")
+    set(SRUP_SELECTION_COPY COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SRUP_SELECTION}" "${SRUP_RELEASE_DIR}/res/selection")
+    set(SRUP_SELECTION_THERE "")
+    if(EXISTS "${SRUP_SELECTION}")
+        set(SRUP_SELECTION_THERE ${SRUP_SELECTION_COPY})
+    else()
+        message(STATUS "The selection model is not in build/selection, so this build does not add it to the release folder (cmake/fetch-selection.ps1 gets it)")
+    endif()
     add_custom_target(release_folder ALL
         COMMAND ${CMAKE_COMMAND} -E make_directory "${SRUP_RELEASE_DIR}"
         # earlier builds shipped cuBLASLt; the engine no longer uses it, so a copy left from them is removed
         COMMAND ${CMAKE_COMMAND} -E rm -f "${SRUP_RELEASE_DIR}/cublasLt64_${CUDAToolkit_VERSION_MAJOR}.dll"
         # the engine DLL used to sit at the top level; now it is in res\ only
         COMMAND ${CMAKE_COMMAND} -E rm -f "${SRUP_RELEASE_DIR}/srupengine.dll"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${SRUP_RELEASE_DIR}/res/color" "${SRUP_RELEASE_DIR}/res/skin"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SRUP_RELEASE_DIR}/res/color" "${SRUP_RELEASE_DIR}/res/skin" "${SRUP_RELEASE_DIR}/res/faces" "${SRUP_RELEASE_DIR}/res/selection"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:srupengine>" "${SRUP_RELEASE_DIR}/res"
         COMMAND ${CMAKE_COMMAND} -E ${SRUP_COLOR_COPY} "${SRUP_RELEASE_DIR}/res/color"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/assets/skin/skin-1.safetensors" "${SRUP_RELEASE_DIR}/res/skin" # finds skin, for Skin tones
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/assets/faces/faces-1.safetensors" "${SRUP_RELEASE_DIR}/res/faces" # finds faces, for Rebuild small faces
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/assets/selection/sky-1.safetensors" "${SRUP_RELEASE_DIR}/res/selection" # finds the sky, for Fill
+        ${SRUP_SELECTION_THERE}
         ${SRUP_COLORIZE_COPY}
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:srupscale>"
                 "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.md" "${CMAKE_SOURCE_DIR}/README.md"
@@ -84,6 +97,8 @@ if(SRUP_RELEASE_DIR)
         DEPENDS srupscale srupengine
         VERBATIM)
     add_custom_target(package_release
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_SOURCE_DIR}/cmake/fetch-selection.ps1"
+        ${SRUP_SELECTION_COPY}
         COMMAND ${CMAKE_COMMAND} -DSRC=${SRUP_RELEASE_DIR} -DOUT_DIR=${CMAKE_BINARY_DIR}/package
                 -DOLD_COLOR=${SRUP_OLD_COLOR} -DSIGNALS=${CMAKE_SOURCE_DIR}/assets/signals
                 -DNAME=SR-Upscale-${PROJECT_VERSION}-win-x64 -P ${CMAKE_SOURCE_DIR}/cmake/package.cmake

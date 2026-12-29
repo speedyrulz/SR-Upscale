@@ -71,6 +71,12 @@ jobs:
           "version=$app" >> $env:GITHUB_OUTPUT
           "name=SR-Upscale-$app-win-x64" >> $env:GITHUB_OUTPUT
 
+      # The one file of the archive that is not in the repository: 62 MB from the project's page, checked by its SHA-256. "Make the archive"
+      # would fetch it as well; here a page that cannot be reached stops the run at once and not after the long build.
+      - name: Fetch the selection model
+        shell: pwsh
+        run: ./cmake/fetch-selection.ps1
+
       - name: Install the CUDA Toolkit
         shell: pwsh
         run: |

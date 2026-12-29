@@ -49,12 +49,13 @@ namespace winrt::SRUpscale::implementation
 
     fire_and_forget MainWindow::CopyResult()
     {
+        TakeMoving();
         QueueItem const* item = m_queue.Find(m_current);
         if (!item) co_return;
         auto weak = get_weak();
 
         // A colour adapter's colours may have to be made first (seconds on the card, with progress and Cancel).
-        if (CanSaveCurrent() && (NeedsPass(m_current) || NeedsColoring(m_current)))
+        if (CanSaveCurrent() && (NeedsPass(m_current) || NeedsColoring(m_current) || RedrawLacks(m_current)))
         {
             WithColors(m_current, [this, id = m_current](EngineError const& e) {
                 if (e.Ok() && id == m_current) CopyResult();
@@ -69,12 +70,12 @@ namespace winrt::SRUpscale::implementation
         {
             auto job = it->second.job;
             PostOptions post = PostFor(m_current, true);
+            SkinWork const skin = SkinFor(m_current);
             // As it would be saved: at the original's size with Resize back to original size.
             PixelSize back{};
             if (EngineImage const& source = it->second.source; source && Ctx().settings.options.resizeBack)
                 back = OriginalSize({uint32_t(Ctx().engine.srup_image_width(source.get())), uint32_t(Ctx().engine.srup_image_height(source.get()))},
                                     it->second.options.resize);
-            SkinWork const skin = SkinFor(m_current);
             RunStatusText().Text(Str(L"CopyStatus"));
             auto dispatcher = DispatcherQueue();
             co_await resume_background();

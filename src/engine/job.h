@@ -14,7 +14,10 @@
 
 #include "color_hold.h"
 #include "common.h"
+#include "hint_hold.h"
+#include "merge_tile.h"
 #include "srup.h"
+#include "tile_tones.h"
 #include "tiling.h"
 
 namespace srup {
@@ -35,22 +38,62 @@ struct ModelBinding {
     int upscale_recipe_version = 0;
 };
 
+// The stored pixels of a tile: the job's and every SharedTile's of it.
+using TilePixels = std::shared_ptr<const uint16_t[]>;
+
+// A finished tile outside its job, for another one that would compute the same (api_tile.cpp).
+struct SharedTile {
+    std::string key;         // Job::tile_key
+    ModelBinding made_with;  // the rest of what makes a tile: the model and what goes with it
+    TilePixels pixels;
+    std::shared_ptr<const TileTones> tones;  // of a tile that a mask reaches into: they take the job before it
+};
+
+// What a tile of the picture needs of a mask of the whole (srup_job_keep_outside); its values; and whether there is anything in it.
+MaskPart mask_part(const Grid& g, const Rect& out, int mask_w, int mask_h);
+std::vector<float> cut_mask(const std::vector<float>& mask, const MaskPart& p);
+bool mask_touches(const std::vector<float>& mask, const MaskPart& p);
+
 class Job {
 public:
     Job(const uint8_t* rgb, int W, int H, const srup_job_settings& s);
 
     const Grid& grid() const { return grid_; }
     const srup_job_settings& settings() const { return set_; }
+    float timestep() const;  // that its tiles are made with: the settings' own, or that of creativity
     const std::vector<float>& padded() const { return padded_; }  // planar [3, Hp, Wp], v / 255, the picture at (padX, padY)
 
     bool has(int i) const;  // also every tile of an imported layer, for which tile() is null
     int done() const { return done_.load(); }
     // The tile's stored pixels (BF16 planar [3, h, w] of its own size, clamp(v, -1, 1)), or null. Stable once stored.
     const uint16_t* tile(int i) const;
-    void store(int i, std::unique_ptr<uint16_t[]> t);
+    void store(int i, TilePixels t);
     // The finished result and its model (see srup_job_import_layer), for a job without tiles. The caller holds `running`
     // and has checked b. On an exception (a cancel too) the job is as it was.
     void import_layer(ModelBinding b, const uint16_t* pixels, size_t stride, int low_bits, CancelFlag cancel);
+    TilePixels pixels(int i) const;  // tile(i), and it stays; an imported layer has none: SRUP_E_TILES_MISSING
+
+    // srup_job_keep_outside. before(): the job whose tiles stay outside the mask, or null; touched(i): the mask reaches into the tile.
+    struct Outside {
+        std::shared_ptr<Job> before;
+        std::vector<float> mask;
+        int w = 0, h = 0;
+        std::vector<char> touched;  // per tile
+    };
+    void keep_outside(std::shared_ptr<Job> before, std::vector<float> mask, int w, int h);
+    const Outside* outside() const { return outside_.get(); }
+    Job* before() const { return outside_ ? outside_->before.get() : nullptr; }
+    void check_before() const;  // of a run, which uses its tiles: SRUP_E_UNSUPPORTED_SETTING when it got an imported layer since
+    bool touched(int i) const { return !outside_ || outside_->touched[i]; }
+    void mix(int i, uint16_t* px, bool f16) const;  // mix_tile, on the processor
+
+    // What the tile is made of, as far as the job knows it: a hash of its part of the padded input, its place in the plan and
+    // the settings. Equal keys and equal models make equal tiles. The keys of all tiles are made at the first call.
+    const std::string& tile_key(int i) const;
+    SharedTile share(int i) const;  // SRUP_E_TILES_MISSING: it is not there
+    // In place of computing it. SRUP_E_MISMATCH: it is not what the job would compute, and the job stays as it is. Not during a
+    // run or a blend.
+    void take(int i, const SharedTile& t);
 
     // Tile pixels of one tile in an output format.
     void tile_pixels(int i, srup_pixel_format fmt, void* dst, size_t stride) const;
@@ -58,15 +101,29 @@ public:
     void blend(const srup_blend_options& o, CancelFlag cancel) const;
     // Holds the broad colour of the blend at the paint's (color_hold.h); nullptr: as the tiles have it. Not during a
     // blend.
-    void hold_colors(std::unique_ptr<ColorHold> h) { hold_ = std::move(h); }
+    void hold_colors(std::unique_ptr<ColorHold> h) {
+        hold_ = std::move(h);
+        if (hints_) hints_->forget();  // with Flash the blend that they are measured in depends on it
+    }
+    // Whether the tiles are given the broad brightness of the picture before they are joined (tile_tones.h): those of the default plan, two or
+    // more, not Flash's. Not before the job is bound.
+    bool evens_tones() const;
     bool holds_colors() const { return hold_ != nullptr; }
     const ColorHold* held() const { return hold_.get(); }
     bool imported() const { return layer() != nullptr; }  // the model layer came from another machine
+    // After that, or alone: holds the colors laid on by hand (hint_hold.h); nullptr: no longer. Not during a blend.
+    void hold_hints(std::unique_ptr<HintHold> h) { hints_ = std::move(h); }
+    bool holds_hints() const { return hints_ != nullptr; }
+
+    // How much of its signal the tiles run with (a LoRA always whole), and with which of its numbers: those for the lightness
+    // (AdapterInfo::light). Not changed after the first tile or key.
+    float signal_share = 1.0f;
+    bool signal_light = false;
 
     // in-use accounting for the C interface: a run (exclusive) and readers (blend, tile reads)
     std::atomic<bool> running{false};
     std::atomic<int> users{0};
-    ModelBinding binding;  // written only by the run or import holding `running`
+    ModelBinding binding;  // written only by the run, the import or the take of a tile, holding `running`
     mutable std::mutex binding_mutex;
 
 private:
@@ -76,21 +133,25 @@ private:
     using RowSink = std::function<void(int y, const float* rgb, const uint8_t* any)>;
     void blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cancel, const RowSink& sink,
                     bool texture = true) const;
+    void need_tiles(const Rect& r) const;  // SRUP_E_TILES_MISSING unless every tile that covers r is there
     // The seams' part of it: the pixels of r, interleaved, of the tiles in `tiles` that are stored.
-    void blend_seam(const Rect& r, const std::vector<int>& tiles, const std::vector<const uint16_t*>& stored, bool f16, float* rgb) const;
+    void blend_seam(const Rect& r, const std::vector<int>& tiles, const std::vector<const uint16_t*>& stored, bool f16,
+                    const std::vector<std::shared_ptr<const TileTones>>& tones, float* rgb) const;
     Rect support(int i) const;  // where the tile weighs something, of the result
+    // What is added to the tiles of `which` then, by index; they are there.
+    std::vector<std::shared_ptr<const TileTones>> tones(const std::vector<int>& which) const;
     bool tiles_f16() const;  // the stored tiles hold FP16 values (the job is bound to an FP16 VAE)
     // The final blend of a Flash job's model layer (also a partial one with every tile present): the blend, then the
     // wavelet step (wavelet.h).
-    void blend_wavelet(const srup_blend_options& o, const Rect& r, CancelFlag cancel) const;
+    void blend_wavelet(const Rect& r, bool partial, CancelFlag cancel, const RowSink& sink, bool texture = true) const;
     struct Layer {
         std::unique_ptr<uint16_t[]> pixels;  // interleaved RGB, outW x outH, read by fixed_value
         int low_bits = 0;
     };
     const Layer* layer() const;  // null without one; stable once there
     void blend_layer(const Layer& l, const srup_blend_options& o, const Rect& r, CancelFlag cancel) const;
-    // Rows of the blend, as `o` wants them. alter(y, rgb, any): applied to each row first, or empty.
-    void blend_out(const srup_blend_options& o, const Rect& r, CancelFlag cancel,
+    // Rows of the blend, with the wavelet step or without, as `o` wants them. alter(y, rgb, any): applied to each row first, or empty.
+    void blend_out(const srup_blend_options& o, const Rect& r, bool wavelet, CancelFlag cancel,
                    const std::function<void(int y, float* rgb, const uint8_t* any)>& alter) const;
 
     Grid grid_;
@@ -108,9 +169,15 @@ private:
     std::vector<TileProfiles> weights_;  // per tile
     std::vector<Rect> seams_;  // Area: where two tiles or more weigh something, and kTextureReach around that; clipped to the result
     std::unique_ptr<ColorHold> hold_;
+    std::unique_ptr<HintHold> hints_;
+    std::unique_ptr<const Outside> outside_;
     mutable std::shared_mutex m_;
-    std::vector<std::unique_ptr<uint16_t[]>> tiles_;
+    std::vector<TilePixels> tiles_;
     std::unique_ptr<const Layer> layer_;  // in place of tiles
+    mutable std::mutex tones_m_;
+    mutable std::vector<std::shared_ptr<const TileTones>> tones_;  // per tile; made when it is first joined
+    mutable std::once_flag keys_made_;
+    mutable std::vector<std::string> keys_;  // tile_key
     std::atomic<int> done_{0};
 };
 

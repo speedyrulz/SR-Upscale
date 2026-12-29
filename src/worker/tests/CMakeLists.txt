@@ -23,7 +23,8 @@ add_executable(srup_remote_tests ${SRUP_ROOT}/tests/unit/main.cpp remote_test.cp
     ${SRUP_ROOT}/tests/unit/test_cpu_remotefake.cpp ${SRUP_ROOT}/src/app/RemoteFake.cpp
     ${SRUP_ROOT}/tests/unit/test_cpu_runrecord.cpp ${SRUP_ROOT}/src/app/RunRecord.cpp
     ${SRUP_ROOT}/src/app/RemoteRun.cpp ${SRUP_ROOT}/src/app/RemoteSession.cpp ${SRUP_ROOT}/src/app/Vast.cpp ${SRUP_ROOT}/src/engine/json.cpp
-    ${SRUP_ROOT}/src/engine/area_plan.cpp)
+    ${SRUP_ROOT}/src/engine/area_plan.cpp
+    ${SRUP_ROOT}/src/app/TouchRules.cpp ${SRUP_ROOT}/src/app/TouchPanel.cpp) # what a rented photo locks; Settings.h needs the panel's
 target_include_directories(srup_remote_tests PRIVATE ${SRUP_ROOT}/tests/unit)
 target_link_libraries(srup_remote_tests PRIVATE srup_worker_core)
 target_compile_definitions(srup_remote_tests PRIVATE SRUP_RESOURCES_RESW="${SRUP_ROOT}/src/app/Strings/en-US/Resources.resw")

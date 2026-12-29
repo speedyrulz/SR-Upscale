@@ -8,6 +8,7 @@
 
 #include "Announce.h"
 #include "AppContext.h"
+#include "CrashLog.h"
 #include "ImageInfo.h"
 #include "RemoteHost.h"
 #include "RemoteImport.h"
@@ -46,13 +47,17 @@ namespace winrt::SRUpscale::implementation
         hstring announced; // to screen readers
 
         ContentDialog dialog{nullptr};
-        TextBlock status{nullptr}, leftOut{nullptr}, modelNote{nullptr}, estimate{nullptr}, limit{nullptr}, other{nullptr}, ignoredNote{nullptr};
+        TextBlock status{nullptr}, leftOut{nullptr}, touched{nullptr}, modelNote{nullptr}, estimate{nullptr}, limit{nullptr}, other{nullptr}, ignoredNote{nullptr};
         ComboBox modelList{nullptr}, machineList{nullptr};
         HyperlinkButton again{nullptr}, billing{nullptr};
 
         size_t Refused() const
         {
             return static_cast<size_t>(std::count_if(plans.begin(), plans.end(), [](PlannedItem const& p) { return p.picture.refusal != PictureRefusal::None; }));
+        }
+        size_t Waiting() const // of those: with touch-ups
+        {
+            return static_cast<size_t>(std::count_if(plans.begin(), plans.end(), [](PlannedItem const& p) { return Waits(p.picture.refusal); }));
         }
         bool NoneLeft() const { return planned && Refused() == plans.size(); }
         VastOffer const* Offer() const { return planned && !search && chosen < offers.size() ? &offers[chosen] : nullptr; }
@@ -112,6 +117,7 @@ namespace winrt::SRUpscale::implementation
             case PictureRefusal::TooManyTiles: return std::wstring(Str(L"RemoteTooManyTiles"));
             case PictureRefusal::None:
             case PictureRefusal::Unreadable:
+            case PictureRefusal::TouchedUp: // no row says it (RefusePictures)
             case PictureRefusal::TooSmall: break; // TooSmall has its own, with the tier
             }
             return std::wstring(Str(L"ErrorUnreadable"));
@@ -463,6 +469,14 @@ namespace winrt::SRUpscale::implementation
         return std::wstring(Str(steps.tone && steps.color ? L"RemoteStepsBoth" : steps.tone ? L"RemoteStepsTone" : L"RemoteStepsColor"));
     }
 
+    // Small faces only where this PC could make them: else their switch shows off (UpdateSmallFacesUi), and nothing is left out.
+    GpuSteps MainWindow::GpuStepsNow()
+    {
+        GpuSteps steps = GpuStepsOf(Ctx().settings.options, static_cast<RemoteColor>(SelectedColorKind()));
+        steps.faces = steps.faces && RedrawWorks();
+        return steps;
+    }
+
     // 16x is made of a finished 4x result, on this PC only. Whether the settings ask for it; then it is said.
     bool MainWindow::SixteenHere()
     {
@@ -496,7 +510,7 @@ namespace winrt::SRUpscale::implementation
         setup->options = s.options;
         setup->options.twice = false; // of Auto, which does not use it (SixteenHere)
         setup->skinLeftOut = WithoutSkin(setup->options, ColorizeDevice());
-        setup->steps = GpuStepsOf(s.options, static_cast<RemoteColor>(SelectedColorKind()));
+        setup->steps = GpuStepsNow();
         setup->js = JobSettingsNow();
         setup->choices = PictureChoices{s.overlap, setup->js.attention, setup->js.tiling, s.tilePipeline, setup->js.seed};
         setup->taef1 = s.fastVae && !m_catalog.tinyVae.path.empty();
@@ -513,7 +527,7 @@ namespace winrt::SRUpscale::implementation
         if (s.options.colorRestore != ColorRestoreMode::Never) setup->colorModels = m_colorModels;
         setup->colorThreads = s.threadCount;
         for (uint64_t id : ids)
-            if (QueueItem const* item = m_queue.Find(id)) setup->pictures[id] = {item->path, JobKey(id), item->pasted};
+            if (QueueItem const* item = m_queue.Find(id)) setup->pictures[id] = {item->path, JobKeyBase(id), item->pasted, TouchOf(id) != nullptr};
         return setup;
     }
 
@@ -522,6 +536,11 @@ namespace winrt::SRUpscale::implementation
         PlannedItem made;
         PlannedPicture& p = made.picture;
         p.id = id;
+        if (setup.pictures.at(id).touched)
+        {
+            p.refusal = PictureRefusal::TouchedUp;
+            return made;
+        }
         p.refusal = PictureRefusal::Unreadable;
         UpscaleOptions options = WithoutGpuSteps(setup.options, setup.steps);
         InputPlan plan;
@@ -697,12 +716,12 @@ namespace winrt::SRUpscale::implementation
                 LookForLeftovers();
                 co_return;
             }
-            if (setup->steps)
+            if (GpuSteps const steps = setup->steps.Asked())
             {
                 ContentDialogResult answer = ContentDialogResult::None;
                 try
                 {
-                    ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteStepsTitle"), StrF(L"RemoteStepsText", {GpuStepsText(setup->steps)}));
+                    ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteStepsTitle"), StrF(L"RemoteStepsText", {GpuStepsText(steps)}));
                     dialog.PrimaryButtonText(Str(L"RemoteStepsGo"));
                     answer = co_await dialog.ShowAsync();
                 }
@@ -800,6 +819,8 @@ namespace winrt::SRUpscale::implementation
         add(d->other);
         d->leftOut = Text({}, true);
         add(d->leftOut);
+        d->touched = Text({}, true);
+        add(d->touched);
         if (!setup->saveAutomatically) add(Text(Str(L"RemoteAskNotSaved"), true));
         else if (d->pasted) add(Text(Str(L"RemoteAskPasted"), true));
         add(Text(Str(L"RemoteAskEnd"), true));
@@ -877,12 +898,13 @@ namespace winrt::SRUpscale::implementation
     {
         auto const d = m_remoteDialog;
         if (!d) return;
-        size_t const refused = d->Refused();
-        bool const none = d->NoneLeft();
+        size_t const refused = d->Refused(), touched = d->Waiting();
+        bool const none = d->NoneLeft(), allTouched = none && touched == refused;
+        hstring const touchedText = touched ? StrF(L"RemoteAskTouched", {std::to_wstring(touched)}) : hstring();
         VastOffer const* const offer = d->Offer();
         std::wstring status, detail;
         if (!d->planned) status = StrF(L"RemoteAskReading", {std::to_wstring(d->read), std::to_wstring(d->count)});
-        else if (none) status = Str(L"RemoteAskNoneLeft");
+        else if (none) status = allTouched ? touchedText : Str(L"RemoteAskNoneLeft");
         else if (d->search) status = Str(L"RemoteAskSearching");
         else if (d->refused) status = Str(L"RemoteStillDestroying");
         else if (d->problem)
@@ -900,8 +922,10 @@ namespace winrt::SRUpscale::implementation
         Show(d->machineList, offer != nullptr);
         Show(d->modelNote, !d->setup->remoteModel);
         Show(d->modelList, d->chooseModel && !none);
-        d->leftOut.Text(StrF(L"RemoteAskLeftOut", {std::to_wstring(refused)}));
-        Show(d->leftOut, d->planned && refused > 0 && !none);
+        d->leftOut.Text(StrF(L"RemoteAskLeftOut", {std::to_wstring(refused - touched)}));
+        Show(d->leftOut, d->planned && refused > touched && !none);
+        d->touched.Text(touchedText);
+        Show(d->touched, d->planned && touched > 0 && !allTouched);
         bool stand = false;
         if (offer)
         {
@@ -956,7 +980,8 @@ namespace winrt::SRUpscale::implementation
         {
             uint64_t const id = p.picture.id;
             QueueItem const* const item = m_queue.Find(id);
-            if (p.picture.refusal != PictureRefusal::None || !item || item->path != setup.pictures.at(id).path) continue; // refused, or removed meanwhile
+            // Refused, or removed meanwhile, or touched up.
+            if (p.picture.refusal != PictureRefusal::None || !item || item->path != setup.pictures.at(id).path || TouchOf(id)) continue;
             if (std::wstring const* const paid = PaidKey(id); paid && !AgreedToLose(replace, id, *paid)) // come since the question
             {
                 ++keep;
@@ -974,6 +999,7 @@ namespace winrt::SRUpscale::implementation
         std::wstring said = notice;
         AddTo(said, kept, L" ");
         if (setup.skinLeftOut) AddTo(said, std::wstring(Str(L"RemoteSkinHere")), L" ");
+        if (setup.steps.faces) AddTo(said, std::wstring(Str(L"RemoteFacesHere")), L" ");
         std::wstring model = setup.model;
         StartRemoteTimer(true); // it sees to the run's events too. Without a run it stops at its next tick
         RunStart started = RunStart::Closing;
@@ -1008,6 +1034,7 @@ namespace winrt::SRUpscale::implementation
         });
         // The run as events, Stop and closing know it: nothing here throws.
         m_remoteSkinTold = setup.skinLeftOut;
+        m_remoteFacesTold = setup.steps.faces;
         m_runNote.clear();
         m_reportsFailed.clear();
         m_scanNote.clear();
@@ -1067,6 +1094,10 @@ namespace winrt::SRUpscale::implementation
         request.path = picture.path;
         request.js = setup.js;
         request.js.upscale_adapter[0] = '\0'; // no colours before the upscale there: `paintId` and the rest stay empty too
+        // Each tile of a rented GPU keeps its own tones: the published worker does not know the newer ways. The job that takes the result is to
+        // say so of it, in the record.
+        request.js.gentle = 0;
+        request.js.own_tones = 1;
         request.options = item.options;
         if (item.options.colorRestore != ColorRestoreMode::Never) request.colorModels = setup.colorModels;
         request.colorThreads = setup.colorThreads;
@@ -1101,7 +1132,7 @@ namespace winrt::SRUpscale::implementation
             {
                 uint64_t const id = p.picture.id;
                 QueueItem* const item = m_queue.Find(id);
-                if (p.picture.refusal == PictureRefusal::None || !item || item->path != setup.pictures.at(id).path) continue;
+                if (p.picture.refusal == PictureRefusal::None || Waits(p.picture.refusal) || !item || item->path != setup.pictures.at(id).path) continue;
                 bool const tooSmall = p.picture.refusal == PictureRefusal::TooSmall && p.automatic;
                 bool const held = HeldPaid(id); // it keeps a paid result, made with other settings, that is not saved
                 if (!held) DropPaid(id);        // saved: else, with the state Failed, it would count as one that is not
@@ -1153,8 +1184,7 @@ namespace winrt::SRUpscale::implementation
         if (SixteenHere()) return; // they wait for the next run
         std::shared_ptr<RemoteSetup const> setup = ReadRemoteSetup(ids);
         // A step the user has not agreed to leave out, or another model than the machine has: they wait for the next run.
-        GpuSteps const late{setup->steps.tone && !m_remoteWithout.tone, setup->steps.color && !m_remoteWithout.color};
-        if (late)
+        if (GpuSteps const late = setup->steps.Asked().Without(m_remoteWithout))
         {
             ShowMessage(StrF(L"RemoteStepsLate", {GpuStepsText(late)}), InfoBarSeverity::Informational);
             return;
@@ -1169,6 +1199,11 @@ namespace winrt::SRUpscale::implementation
         {
             m_remoteSkinTold = true;
             ShowMessage(Str(L"RemoteSkinHere"), InfoBarSeverity::Informational);
+        }
+        if (setup->steps.faces && !m_remoteFacesTold)
+        {
+            m_remoteFacesTold = true;
+            ShowMessage(Str(L"RemoteFacesHere"), InfoBarSeverity::Informational);
         }
         m_remoteBatches.push_back({std::move(setup), std::move(ids)});
         PlanNextBatch();
@@ -1192,6 +1227,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::OnBatchPlanned(RemoteSetup const& setup, std::vector<PlannedItem> const& plans)
     {
         bool late = false;
+        size_t touched = 0;
         std::vector<PlannedItem> refused;
         for (PlannedItem const& p : plans)
         {
@@ -1199,6 +1235,11 @@ namespace winrt::SRUpscale::implementation
             QueueItem* const item = m_queue.Find(id);
             if (!item || item->state != ItemState::Waiting || item->path != setup.pictures.at(id).path || m_remoteItems.count(id)) continue; // removed meanwhile
             if (HeldPaid(id)) continue; // nobody was asked
+            if (Waits(p.picture.refusal) || TouchOf(id))
+            {
+                ++touched;
+                continue;
+            }
             if (p.picture.refusal != PictureRefusal::None)
             {
                 refused.push_back(p);
@@ -1230,6 +1271,7 @@ namespace winrt::SRUpscale::implementation
         }
         RefusePictures(refused, setup);
         if (late) ShowMessage(Str(L"RemoteLate"), InfoBarSeverity::Informational);
+        else if (touched) ShowMessage(StrF(L"RemoteAskTouched", {std::to_wstring(touched)}), InfoBarSeverity::Informational);
         UpdateRemoteUi();
     }
 
@@ -1261,6 +1303,8 @@ namespace winrt::SRUpscale::implementation
     }
 
     bool MainWindow::HoldsRented(uint64_t id) const { return (id != 0 && id == m_remoteWriting) || (id != 0 && UnsavedRented(id)); }
+
+    bool MainWindow::TouchHeld(uint64_t id) const { return id != 0 && (m_remoteItems.count(id) || RemoteQueued(id) || HoldsRented(id) || HeldPaid(id)); }
 
     // One that is being written has the state Saving, and is only in memory as long as that has not worked.
     bool MainWindow::AnyRentedKept() const { return m_remoteNow.has_value() || !m_remoteDone.empty() || HeldPaid(); }
@@ -1306,9 +1350,7 @@ namespace winrt::SRUpscale::implementation
         auto const it = m_work.find(id);
         if (it == m_work.end()) return;
         it->second.held.reset();
-        if (!it->second.rented) return;
-        it->second.job.reset();
-        it->second.input.reset();
+        if (it->second.rented) DropJob(it->second);
     }
 
     // Before an unsaved result is saved with the settings as they are: from then on it is the job of their choice of colours, which
@@ -1316,11 +1358,21 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::TakeColorChoice(uint64_t id)
     {
         auto const it = m_work.find(id);
-        if (it == m_work.end() || id == m_remoteWriting || !UnsavedRented(id) || it->second.key != JobKey(id)) return;
+        if (it == m_work.end() || id == m_remoteWriting || !UnsavedRented(id) || it->second.base != JobKeyBase(id)) return;
         it->second.rented = false; // as if made here, for the key alone
-        std::wstring key = JobKey(id);
+        std::wstring key, base;
+        try
+        {
+            key = base = JobKeyBase(id);
+        }
+        catch (...) // it stays the paid one
+        {
+            it->second.rented = true;
+            throw;
+        }
         it->second.rented = true;
-        it->second.key = std::move(key);
+        it->second.key = std::move(key); // it has no touch-up (TouchHeld)
+        it->second.base = std::move(base);
     }
 
     // At a click on Upscale: results of a rented GPU that could not be written are written from memory, and those that could not be
@@ -1337,7 +1389,7 @@ namespace winrt::SRUpscale::implementation
             PaidStep const step = PaidStepOf(kind, PaidStands(id), s.saveAutomatically, item && item->pasted);
             if (!item || step == PaidStep::None || step == PaidStep::Ask) return false; // for other settings: it is upscaled anew
             std::wstring savedAs;
-            if (step == PaidStep::Import) savedAs = JobKey(id); // no job holds it to its own key: this is with the colours
+            if (step == PaidStep::Import) savedAs = JobKeyBase(id); // no job holds it to its own key: this is with the colours
             else TakeColorChoice(id);
             if (step == PaidStep::Stays)
             {
@@ -1347,7 +1399,7 @@ namespace winrt::SRUpscale::implementation
                 stays = true;
                 return true;
             }
-            GpuSteps const steps = GpuStepsOf(s.options, static_cast<RemoteColor>(SelectedColorKind()));
+            GpuSteps const steps = GpuStepsNow();
             UpscaleOptions options = WithoutGpuSteps(s.options, steps);
             WithoutSkin(options, ColorizeDevice());
             m_remoteDone.push_back({id, {}, m_work[id].held, std::move(options), steps, steps.color ? ColorSetting(s.options) : std::string(), std::move(savedAs)});
@@ -1466,6 +1518,9 @@ namespace winrt::SRUpscale::implementation
         QueueItem* const item = m_queue.Find(id);
         if (!item || !box->job)
         {
+            // Not for want of memory: the result is lost, and why is to be found later.
+            if (item && box->error.status != SRUP_E_HOST_OUT_OF_MEMORY)
+                Try([&] { LogCrashNote("a result of a rented GPU was not taken: status " + std::to_string(static_cast<int>(box->error.status)) + ", " + box->error.message); });
             RemoteNotImported(*std::exchange(m_remoteNow, std::nullopt), box->error);
             return;
         }
@@ -1476,8 +1531,9 @@ namespace winrt::SRUpscale::implementation
             StopColoringOf(id);
             ItemWork& into = m_work[id];
             made.job = box->job;
-            TakePrepared(into, id, m_remoteNow->savedAs.empty() ? m_remoteNow->held->key : m_remoteNow->savedAs, m_remoteNow->held->options, made);
+            TakePrepared(into, id, m_remoteNow->savedAs.empty() ? m_remoteNow->held->key : m_remoteNow->savedAs, m_remoteNow->held->options, made, true);
             into.colorLeftOut = m_remoteNow->colorLeftOut;
+            into.leftOut = m_remoteNow->without;
         }
         catch (...) // half of it: as if it had not been imported
         {
@@ -1837,18 +1893,16 @@ namespace winrt::SRUpscale::implementation
         return paid;
     }
 
-    fire_and_forget MainWindow::AskToRemove(std::vector<uint64_t> ids, bool clear)
+    fire_and_forget MainWindow::AskToRemove(std::vector<uint64_t> ids, std::vector<uint64_t> paid, bool clear, bool asked)
     {
         auto strong = get_strong();
         try
         {
-            ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteRemoveTitle"), StrF(L"RemoteRemoveText", {std::to_wstring(ids.size())}));
+            ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteRemoveTitle"), StrF(L"RemoteRemoveText", {std::to_wstring(paid.size())}));
             dialog.PrimaryButtonText(Str(L"RemoteRemoveYes"));
             ContentDialogResult const chosen = co_await dialog.ShowAsync();
             if (m_closing || chosen != ContentDialogResult::Primary) co_return;
-            if (clear) ClearQueue(ids);
-            else
-                for (uint64_t id : ids) RemoveRow(id);
+            RemoveAfterTouch(std::move(ids), std::move(paid), clear, asked);
         }
         catch (...) // another dialog is open: as Cancel
         {
@@ -2010,6 +2064,7 @@ namespace winrt::SRUpscale::implementation
             UpdateRentBar({});
             return;
         }
+        if (m_touchHost && TouchBlocked() != m_touchWhy) Try([&] { UpdateTouchUi(); }); // the photo shown has come to the run, or its result is saved
         RunState const state = m_remote->State();
         UpdateRentBar(state);
         UpdateRemoteStatus(state);
@@ -2324,26 +2379,34 @@ namespace winrt::SRUpscale::implementation
         RunState const state = m_remote->State();
         bool const writing = !m_remoteDone.empty() || m_remoteNow || (m_remoteRunning && !state.running);
         bool const late = m_closeSince != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() - m_closeSince >= std::chrono::seconds(30);
-        return FactsOf(state, writing, HeldPaid() || UnsavedHere() > 0, late, LeftoverShown(state, m_remoteRunning, m_remoteLeftProblem.kind, m_remoteLeft, m_remoteNoted));
+        // Of those made here only what has come since AgreedToLoseUnsaved asked: no question twice.
+        bool const unsaved = HeldPaid() || UnsavedHere() > m_closeLoses;
+        return FactsOf(state, writing, unsaved, late, LeftoverShown(state, m_remoteRunning, m_remoteLeftProblem.kind, m_remoteLeft, m_remoteNoted));
     }
 
-    // The X, or Alt+F4.
-    void MainWindow::RequestClose(Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args)
+    // The X, or Alt+F4. First what is in no file, results and touch-ups; then what costs money.
+    bool MainWindow::LetClose()
     {
-        if (m_closeDecided || !m_remote) return;
-        if (m_closeAsking) // the question is open already
-        {
-            args.Cancel(true);
-            return;
-        }
+        if (m_closeDecided) return true;
+        if (m_closeAsking || m_closeBox) return false; // the question is open already
+        // While it waits to close, both have been answered: this is the X once more, for a machine that cannot be destroyed.
+        if (!m_remoteClose.Closing() && (!AgreedToLoseUnsaved() || !MayClose())) return false;
+        return RequestClose();
+    }
+
+    // True: the window may close. Else TakeCloseStep closes it later, unless the user says no to a question.
+    bool MainWindow::RequestClose()
+    {
+        if (m_closeDecided || !m_remote) return true;
         CloseStep const step = m_remoteClose.Requested(RemoteCloseFacts());
         if (step == CloseStep::Close)
         {
             m_closeDecided = true;
-            return;
+            return true;
         }
-        args.Cancel(true);
+        m_closeAnyway = false; // it was for this closing, which has not come to its end
         TakeCloseStep(step);
+        return false;
     }
 
     // After every event, write and tick.
@@ -2442,7 +2505,13 @@ namespace winrt::SRUpscale::implementation
         m_closeAsking = false;
         if (m_closing || !m_remote) co_return;
         CloseStep next = CloseStep::Wait;
-        if (!yes) m_remoteClose.Stay();
+        if (!yes)
+        {
+            m_remoteClose.Stay();
+            m_closeAnyway = false; // the next closing asks anew
+            m_closeLoses = 0;
+            if (m_openAfter) BeforeTouchLoss({.replaces = true}, std::exchange(m_openAfter, nullptr)); // as after the question it waited for
+        }
         else if (stop)
         {
             m_remoteClose.Agreed();

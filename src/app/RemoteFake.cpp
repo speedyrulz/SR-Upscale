@@ -200,6 +200,16 @@ namespace srup_app
             return std::any_of(names.begin(), names.end(), [&](char const* n) { return name == n; });
         }
 
+        // Whether a picture is asked for with nothing but the fields of the worker 0.6.0.
+        bool KnownToPublished(Json const& asked)
+        {
+            Json known = Json::object();
+            for (char const* key : {"type", "id", "width", "height", "sha256", "scale", "creativity", "timestep", "overlap", "attention", "exact_input", "seed",
+                                    "tiling", "tile_pipeline", "low_bits", "codec"})
+                if (Json const* const value = asked.find(key)) known.set(key, *value);
+            return known == asked;
+        }
+
         // ---- the machine's worker
 
         class Worker
@@ -208,7 +218,7 @@ namespace srup_app
             struct Plan
             {
                 int64_t tileMs = 150;
-                bool cut = false, failSecond = false, noModel = false, noKey = false, silent = false, dead = false;
+                bool cut = false, failSecond = false, noModel = false, noKey = false, silent = false, dead = false, published = false;
                 std::string gpu;
                 int64_t memory = 0;
             };
@@ -278,6 +288,7 @@ namespace srup_app
                 std::vector<bool> have;
                 std::string state = "receiving", code, message;
                 double seconds = 0;
+                bool ownTones = false; // Script::published
             };
             struct Line
             {
@@ -553,10 +564,11 @@ namespace srup_app
                     {
                         bool const stripe = RemoteFake::OnStripe(x, y, p.out.width, p.out.height);
                         uint8_t const* const pixel = row + size_t{3} * static_cast<size_t>(x / p.scale);
+                        float const tone = p.ownTones ? RemoteFake::OwnTone(x, y) : 1.0f;
                         for (int c = 0; c < 3; ++c)
                         {
                             float const from = static_cast<float>(pixel[c]);
-                            *v++ = ((stripe ? (from + kStripeColor[c]) / 2 : from) + 0.25f) / 255.0f;
+                            *v++ = ((stripe ? (from + kStripeColor[c]) / 2 : from) * tone + 0.25f) / 255.0f;
                         }
                     }
                 }
@@ -614,7 +626,8 @@ namespace srup_app
             {
                 Json pictures = Json::array();
                 for (auto const& [id, p] : m_pictures) pictures.add(StateOf(*p));
-                Say(Object({{"type", "welcome"}, {"protocol", wire::kProtocol}, {"worker", "TEST"}, {"api", SRUP_API_VERSION},
+                int const api = m_plan.published ? RemoteFake::kPublishedApi : SRUP_API_VERSION;
+                Say(Object({{"type", "welcome"}, {"protocol", wire::kProtocol}, {"worker", "TEST"}, {"api", api},
                             {"boot", "TEST"}, {"watchdog", m_plan.silent ? Json() : Json(m_plan.noKey ? "no_key" : "ok")},
                             {"gpu", Object({{"name", m_plan.gpu}, {"memory", m_plan.memory}, {"compute", "TEST"}, {"driver", "TEST"}})},
                             {"limits", Object({{"pictures", 8}, {"pixels_in", kPixelsIn}, {"pixels_out", kPixelsOut}, {"result_bytes", int64_t{4} << 30}})},
@@ -648,6 +661,8 @@ namespace srup_app
                 std::string const attention = in.str("attention"), tiling = in.str("tiling"), sha = in.str("sha256");
                 std::optional<wire::Codec> const codec = wire::codec_from_name(in.str("codec"));
                 in.boolean("exact_input"), in.boolean("tile_pipeline"), in.integer("seed");
+                // The real one would overlook a field that it does not know, and make something else than was asked for.
+                if (m_plan.published && !KnownToPublished(h)) return Refuse("invalid", id);
                 float const preset = PresetTimestep(scale, creativity);
                 if (!in.ok() || id.empty() || width < 1 || height < 1 || preset <= 0 || !wire::valid_low_bits(low) || !(timestep >= 0) || !(overlap > 0 && overlap < 1) ||
                     !OneOf(attention, {"default", "flash2", "mea", "int8"}) || !OneOf(tiling, {"area", "fitted", "grid1024", "whole"}) || !codec || !wire::is_sha256_hex(sha))
@@ -663,6 +678,7 @@ namespace srup_app
                 p->scale = static_cast<int>(scale), p->low = static_cast<int>(low);
                 p->timestep = timestep > 0 ? static_cast<float>(timestep) : preset;
                 p->tiles = tiles;
+                p->ownTones = m_plan.published;
                 p->have.assign(static_cast<size_t>(p->in.count()), false);
                 p->rgb.resize(size_t{3} * static_cast<size_t>(width) * static_cast<size_t>(height));
                 m_pictures[id] = p;
@@ -871,7 +887,7 @@ namespace srup_app
             bool const first = m_rented == 0;
             m.exited = m_script.nostart && first;
             plan.noModel = m_script.nomodel && first, plan.dead = m_script.dead && first, plan.noKey = m_script.nowatchdog;
-            plan.silent = m_script.mutewatchdog;
+            plan.silent = m_script.mutewatchdog, plan.published = m_script.published;
             plan.gpu = c->name, plan.memory = int64_t{c->ram} << 20;
             m.worker = std::make_shared<Worker>(m_clock, std::move(plan));
             int64_t const id = m_nextId++;
@@ -980,6 +996,7 @@ namespace srup_app
             s.otherkey = s.otherkey || word == "otherkey";
             s.mutewatchdog = s.mutewatchdog || word == "mutewatchdog";
             s.nomemory = s.nomemory || word == "nomemory";
+            s.published = s.published || word == "published";
         }
         return s;
     }
@@ -1007,4 +1024,6 @@ namespace srup_app
         int const broad = std::clamp(std::min(width, height) / 12, 4, 64);
         return (x + y) / broad % 4 == 0;
     }
+
+    float RemoteFake::OwnTone(int x, int y) { return 1.0f - 0.04f * static_cast<float>((x / 256 + 2 * (y / 256)) % 3); }
 }

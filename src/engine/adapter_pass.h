@@ -29,6 +29,10 @@ inline std::string adapter_needs_grey(const std::string& id) {
 void adapter_pass(Transformer& tr, Vae& vae, const AdapterRecipe& recipe, const float* rgb, int width, int height, bool grey,
                   float* seen, float* made, SafeTensorsWriter* dump = nullptr);
 
+// The step alone: `seen` of w x h as it is shown, `made`.
+void adapter_step_on(Transformer& tr, Vae& vae, const AdapterRecipe& recipe, int w, int h, const float* seen, float* made,
+                     SafeTensorsWriter* dump = nullptr);
+
 // For tests: when set, srup_engine_adapter_pass on this thread writes the step's pictures and latents here.
 inline thread_local SafeTensorsWriter* adapter_pass_dump = nullptr;
 

@@ -39,6 +39,8 @@ namespace srup_app
 
     // One metadata string of a safetensors file, read from its header only; empty when it has none, or is no such file.
     std::string SafetensorsMetadata(std::wstring const& path, std::string_view key);
+    // The file is as long as its header says: a copy that was broken off is not.
+    bool SafetensorsComplete(std::wstring const& path);
 
     // The chroma a colorizer predicted for one picture (ImageOps.h).
     using ChromaMap = std::shared_ptr<ChromaPlanes const>;

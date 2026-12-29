@@ -4,6 +4,7 @@
 #include <dxgi1_6.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
@@ -41,12 +42,21 @@ namespace srup_app
         return GlobalMemoryStatusEx(&status) ? status.ullAvailPhys : 0;
     }
 
+    namespace
+    {
+        std::atomic<uint64_t> g_beingFreed{0};
+    }
+
+    BeingFreed::BeingFreed(uint64_t bytes) : m_bytes(bytes) { g_beingFreed += bytes; }
+    BeingFreed::~BeingFreed() { g_beingFreed -= m_bytes; }
+
     HostMemory ReadHostMemory()
     {
         MEMORYSTATUSEX status{};
         status.dwLength = sizeof(status);
         if (!GlobalMemoryStatusEx(&status)) return {};
         HostMemory m{status.ullTotalPhys, std::min(status.ullAvailPhys, status.ullAvailPageFile)};
+        m.free = std::min(m.total, m.free + g_beingFreed.load()); // read after the system's figure: what has gone meanwhile is missing, not counted twice
         wchar_t taken[32]{}; // for tests: MB of it that count as in use by other programs
         if (GetEnvironmentVariableW(L"SRUP_HOST_TAKEN", taken, DWORD(std::size(taken))))
             m.free -= std::min<uint64_t>(m.free, uint64_t(_wcstoui64(taken, nullptr, 10)) << 20);
