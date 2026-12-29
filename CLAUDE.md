@@ -1,0 +1,57 @@
+# SR Upscale
+
+A Windows image and video upscaler: a native C++20 and CUDA engine, a WinUI 3 app, a command-line tool, a Linux worker for rented GPUs and a
+ComfyUI node. The build guide is `build-docs/README.md`; the README is for users.
+
+## Rules
+
+- **Ask before using any GPU**, local or rented, to generate, train or test. That includes every `srupscale-cli`
+  command that loads a model (all but `gpu`, `info` and `help`), and an upscale or preview in the app. Building and the unit tests use no GPU. When a local test is approved, use only the card that
+  was agreed on and hide the others with `CUDA_VISIBLE_DEVICES` set to its UUID (`nvidia-smi -L`); CUDA's numbering can change.
+- **Ask before anything that costs money:** renting on vast.ai, or publishing a worker image (the Worker workflow with `publish`).
+- `main` holds tested work only. A fix whose test is missing goes into a draft pull request of its own that names the missing test.
+- Before a merge: the unit tests pass, and GitHub's Tests, App and Engine checks are green. App and Engine run only when their paths change. For
+  a change of behaviour, compare with `main` where practical.
+- Close only programs and delete only test files that you made yourself.
+- Say plainly in reports what was not tested.
+
+## Commands
+
+| What | Command | Needs |
+| --- | --- | --- |
+| CPU unit tests | `tests\unit\run.cmd` | Visual Studio |
+| One of them, once built | `build\unit\srup_unit_cpu.exe <part of the name>` | |
+| Engine, CLI and all unit tests | `build.cmd ci`, then `ctest --test-dir build\ci --output-on-failure` | CUDA Toolkit |
+| App, without touching `RELEASE` | `src\app\build-app.cmd Debug` | Visual Studio 2026 |
+| Worker, without a GPU (Linux) | `cmake -S src/worker -B build/worker -G Ninja && ninja -C build/worker && ctest --test-dir build/worker` | libwebp submodule |
+
+- `build.cmd` without an argument, `build.cmd release`, `build.cmd package` and `src\app\build-app.cmd` without `Debug` write into `RELEASE`, the
+  user's working copy with their settings and models. Use `/update-release` for that.
+- On Linux only the worker builds; the app and the engine need Windows. From a cloud session, GitHub's checks are the test.
+- `SRUP_REMOTE_BACKEND=fake` simulates the rented GPU: nothing is rented or paid. `SRUP_REMOTE_FAKE` chooses what goes wrong (`RemoteFake.h`).
+
+## Where things are
+
+- `src/engine`: engine and CUDA kernels. `include/srup.h` is its C interface, exported by `src/dll/srupengine.def`.
+- `src/app`: the app; `MainWindow.*.cpp` are parts of one class. Texts for the user are in `Strings/en-US/Resources.resw`.
+- `src/cli`, `src/video`, `src/launcher`; `comfyui/` for the node.
+- `src/worker`: the worker; `PROTOCOL.md` describes the connection and must match both sides.
+- `tests/unit`: `test_cpu_*.cpp` and `test_api_*.cpp` are picked up by themselves. An app source under test must be listed in
+  `tests/unit/CMakeLists.txt`.
+
+## Easy to miss
+
+- The app rents the worker image named by digest in `src/app/RemotePlan.h`. A change in `src/worker` or the engine does not reach rented
+  machines until an image is published and that digest is changed.
+- The version is in `src/app/Version.h` and in `project()` in `CMakeLists.txt`; the release workflow stops when they differ.
+- A new source file of the app goes into `SRUpscale.vcxproj`.
+- A new path that ends up in the app or the CLI may belong in the `paths` of `app.yml`, `engine.yml` or `worker.yml`, or its check will not run.
+- `.gitignore` leaves out `docs/`, `work/` and everything in `tests/` but `tests/unit`. A new test elsewhere is not committed.
+- Model weights are never committed.
+- Changing a kernel source or a submodule makes the next engine build long: the kernel cache no longer has it.
+
+## Helpers
+
+- `ui-probe` skill: before and after screenshots of the app from a GitHub runner, without a GPU.
+- `/update-release`: updates `RELEASE` on the PC, with a backup.
+- `rental-reviewer` agent: use it for changes to the rented GPU, before the merge.
