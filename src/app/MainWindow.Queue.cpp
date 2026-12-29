@@ -566,13 +566,23 @@ namespace winrt::SRUpscale::implementation
         else ClearAll();
     }
 
-    void MainWindow::ClearAll(bool asked)
+    void MainWindow::ClearAll()
     {
-        // Those in progress now stay, also when they are done before the question is answered: it does not name them.
+        ClearThese(IdsToClear(), false);
+    }
+
+    // Those in progress now stay, also when they are done before a question is answered: it does not name them.
+    std::vector<uint64_t> MainWindow::IdsToClear()
+    {
         std::vector<uint64_t> ids;
         for (QueueItem const& item : m_queue.Items())
             if (m_remoteItems.count(item.id) || (item.state != ItemState::Decoding && item.state != ItemState::Running && item.state != ItemState::Saving))
                 ids.push_back(item.id); // of a rented run too, as long as its result is not here (RemoteLetsGo)
+        return ids;
+    }
+
+    void MainWindow::ClearThese(std::vector<uint64_t> ids, bool asked)
+    {
         if (std::vector<uint64_t> paid = PaidToRemove(ids); !paid.empty()) AskToRemove(std::move(ids), std::move(paid), true, asked);
         else RemoveAfterTouch(std::move(ids), {}, true, asked);
     }
@@ -611,6 +621,7 @@ namespace winrt::SRUpscale::implementation
         auto strong = get_strong();
         try
         {
+            std::vector<uint64_t> ids = IdsToClear();
             // Touch-ups that would be lost with them are in the same question.
             std::wstring const touched = Ctx().settings.Silenced(kTouchLossQuestion) ? L"" : TouchesAtRisk({});
             ContentDialog const dialog = MakeRemoteDialog(Str(L"UnsavedTitle"), {});
@@ -621,7 +632,7 @@ namespace winrt::SRUpscale::implementation
             dialog.Content(text);
             dialog.PrimaryButtonText(Str(L"UnsavedClearYes"));
             dialog.CloseButtonText(Str(L"CancelButtonText"));
-            if (co_await dialog.ShowAsync() == ContentDialogResult::Primary && !m_closing) ClearAll(true);
+            if (co_await dialog.ShowAsync() == ContentDialogResult::Primary && !m_closing) ClearThese(std::move(ids), true);
         }
         catch (...) // another dialog is open: as Cancel
         {

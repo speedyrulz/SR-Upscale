@@ -782,7 +782,7 @@ namespace winrt::SRUpscale::implementation
         void PostSaveFirst();
         void OnSaveFirst();
         std::vector<uint64_t> PaidToRemove(std::vector<uint64_t> const& ids) const;
-        // `ids`: what is to be removed; `paid`: those of them with a paid result. `asked`: as in ClearAll.
+        // `ids`: what is to be removed; `paid`: those of them with a paid result. `asked`: as in ClearThese.
         winrt::fire_and_forget AskToRemove(std::vector<uint64_t> ids, std::vector<uint64_t> paid, bool clear, bool asked);
         void RemoveAfterTouch(std::vector<uint64_t> ids, std::vector<uint64_t> paid, bool clear, bool asked);
         bool UnsavedRented(uint64_t id = 0) const; // a paid result that is only in memory (0: of any picture)
@@ -1192,7 +1192,9 @@ namespace winrt::SRUpscale::implementation
         uint64_t SelectedItemId();
         void RemoveItem(uint64_t id); // asks before a paid result or an unsaved touch-up is lost
         void RemoveNow(uint64_t id, std::vector<uint64_t> const& agreedPaid = {}); // agreedPaid: whose paid results may go
-        void ClearAll(bool asked = false); // asked: the touch-ups that are lost by it were named too
+        void ClearAll();
+        std::vector<uint64_t> IdsToClear();
+        void ClearThese(std::vector<uint64_t> ids, bool asked); // asked: the touch-ups that are lost by it were named too
         size_t UnsavedHere() const; // results made on this PC that are only in memory
         winrt::fire_and_forget AskToClear();
         bool AgreedToLoseUnsaved(); // asks at the close of the window; true: nothing is lost, or it may be
