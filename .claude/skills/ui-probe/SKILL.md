@@ -48,6 +48,8 @@ A fix to the probe itself belongs in `.claude/skills/ui-probe/files/`, so that t
 ## What it does not show
 
 - Real upscaling, picture quality, speed and GPU memory: results are a pattern.
+- Steps that call the engine in a way `standin.cpp` does not answer, such as coloring strokes and drawing over a photo (`srup_engine_*` calls
+  that came with #52). They reach the real engine with a made-up handle: add them to `standin.cpp` before a scene uses them.
 - Real video files: the clips are of the app's own test backend.
 - vast.ai, SSH and a real worker.
 - "Before" is the app of `main` with the branch's engine, so it does not show the effect of an engine change.
