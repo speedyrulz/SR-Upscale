@@ -6,6 +6,7 @@
 
 #include "AppContext.h"
 #include "FaceFinder.h"
+#include "FaceLab.h"
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -13,17 +14,35 @@ using namespace srup_app;
 
 namespace winrt::SRUpscale::implementation
 {
-    // Off and dimmed, with the reason, while a video is shown or where it cannot be done; the setting is kept.
+    // Off and dimmed, with the reason, while a video is shown or where it cannot be done; the setting is kept. All in the tooltip, first why it is off.
     void MainWindow::UpdateSmallFacesUi()
     {
         bool const was = m_loading;
         m_loading = true;
         QueueItem const* const item = m_queue.Find(m_current);
-        hstring const note = item && item->kind == ItemKind::Video ? Str(L"SmallFacesNoteVideo") : hstring(RedrawOff().first);
-        SmallFacesSwitch().IsEnabled(note.empty());
-        SmallFacesSwitch().IsOn(note.empty() && Ctx().settings.options.smallFaces);
-        if (SmallFacesNote().Text() != note) SmallFacesNote().Text(note);
-        SmallFacesNote().Visibility(note.empty() ? Visibility::Collapsed : Visibility::Visible);
+        hstring off = item && item->kind == ItemKind::Video ? Str(L"SmallFacesNoteVideo") : hstring(RedrawOff().first);
+        if (int32_t const scale = ScaleShown(); off.empty() && scale && !FacesAt(scale))
+        {
+            // A saved picture that was opened again has no job until something is to be made of it: then its record alone says that it has faces.
+            auto const w = m_work.find(m_current);
+            auto const made = m_dropped.find(m_current);
+            bool const job = w != m_work.end() && w->second.job;
+            bool const ofRecord = job ? SmallFacesOfRecord(m_current) != nullptr
+                                      : made != m_dropped.end() && made->second.applied && made->second.settings.smallFaces &&
+                                            made->second.settings.FirstScale() == scale;
+            // With True size the photo itself goes through at 4x, also when 2x is chosen.
+            UpscaleOptions const o = InEffect(m_current);
+            if (!ofRecord) off = Str(o.resize.mode == ResizeMode::TrueSize && !o.twice && FacesAt(o.scale) ? L"SmallFacesNoteTrueSize" : L"SmallFacesNoteScale");
+        }
+        SmallFacesSwitch().IsEnabled(off.empty());
+        SmallFacesSwitch().IsOn(off.empty() && Ctx().settings.options.smallFaces);
+        hstring const what = Str(L"SmallFacesTip"), tip = off.empty() ? what + L" " + Str(L"SmallFacesNoteTime") : off + L" " + what;
+        if (tip != m_smallFacesTip)
+        {
+            m_smallFacesTip = tip;
+            Controls::ToolTipService::SetToolTip(SmallFacesRow(), box_value(tip)); // the row's: a switch that is off limits shows none
+            Automation::AutomationProperties::SetHelpText(SmallFacesSwitch(), tip);
+        }
         m_loading = was;
     }
 
@@ -32,6 +51,7 @@ namespace winrt::SRUpscale::implementation
         if (m_loading) return;
         Ctx().settings.options.smallFaces = SmallFacesSwitch().IsOn();
         m_previewHeld.clear(); // it is no part of PreviewView
+        if (auto const w = m_work.find(m_current); w != m_work.end() && w->second.soft) SoftRetry(*w->second.soft);
         OnPostOptionsChanged();
         UpdateRunEstimate(); // of a photo without small faces only this line changes
     }
@@ -79,7 +99,30 @@ namespace winrt::SRUpscale::implementation
         // Not in a result of a rented GPU: they were left out of it (Version::leftOut), and its tiles, which they are drawn from, are not here.
         if (auto const w = m_work.find(id); w != m_work.end() && w->second.rented && w->second.job) return false;
         QueueItem const* const item = m_queue.Find(id);
-        return item && item->kind == ItemKind::Picture && OptionsFor(id).smallFaces && RedrawWorks();
+        return item && item->kind == ItemKind::Picture && OptionsFor(id).smallFaces && SmallFacesHere(id) && RedrawWorks();
+    }
+
+    // Whether this build rebuilds them at the scale of its job. At the others only those of a saved picture that was opened again.
+    bool MainWindow::SmallFacesHere(uint64_t id)
+    {
+        auto const it = m_work.find(id);
+        return FacesAt(it != m_work.end() && it->second.job ? FirstJob(it->second)->Grid().scale : JobScale(id)) || SmallFacesOfRecord(id);
+    }
+
+    // The faces that a saved picture was made with, when it was opened again and its photo has the same size and scale as then. Else, or for
+    // settings that the photo had before that: nullptr.
+    std::shared_ptr<SmallFaces const> MainWindow::SmallFacesOfRecord(uint64_t id)
+    {
+        auto const it = m_work.find(id);
+        auto const made = m_dropped.find(id);
+        if (it == m_work.end() || !it->second.input || !it->second.job || made == m_dropped.end() || !made->second.applied || !made->second.settings.smallFaces) return nullptr;
+        ItemWork const& w = it->second;
+        RecordSettings const& r = made->second.settings;
+        srup_grid const& g = FirstJob(w)->Grid();
+        PixelSize const input{uint32_t(g.width), uint32_t(g.height)};
+        bool const same = r.FirstScale() == g.scale && r.smallFaces->input == input && r.options.resize == w.options.resize &&
+                          (r.options.resize.mode != ResizeMode::Auto || r.options.buckets == w.options.buckets);
+        return same && !made->second.own.contains(FacesMadeWith(w)) ? r.smallFaces : nullptr;
     }
 
     // What the drawings of its small faces go by: the second search looks through these, and those made with something else can show other faces. (What the
@@ -105,29 +148,29 @@ namespace winrt::SRUpscale::implementation
         std::wstring const settings = FacesMadeWith(w);
         if (f.plan && f.scale == scale && f.settings == settings) return f.plan;
         if (f.plan) f.plan = nullptr, f.search = nullptr; // what the second search has found was in other drawings
+        f.covered.reset();
         f.settings = settings;
         // A saved picture that was opened again has the faces it was made with, whatever would be found today. Of the same part of the photo, that is.
-        if (auto const made = m_dropped.find(id); made != m_dropped.end() && made->second.applied && made->second.settings.smallFaces && !made->second.own.contains(settings))
-            if (RecordSettings const& r = made->second.settings; (r.options.twice ? 4 : r.options.scale) == scale && r.smallFaces->input == input &&
-                                                                 r.options.resize == w.options.resize && (r.options.resize.mode != ResizeMode::Auto || r.options.buckets == w.options.buckets))
-            {
-                f.search = nullptr;
-                f.scale = scale;
-                f.plan = r.smallFaces;
-                return f.plan;
-            }
+        if (auto const made = SmallFacesOfRecord(id))
+        {
+            f.search = nullptr;
+            f.scale = scale;
+            f.plan = made;
+            return f.plan;
+        }
         if (RedrawLayer const* const layer = w.redrawn.get(); layer && layer->JobId() == FirstJob(w)->Id() && layer->For().faces) // an earlier version is back
         {
             f.search = nullptr;
             f.scale = scale;
             f.plan = layer->For().faces;
+            if (f.plan->searched) f.covered = layer->Covered();
             return f.plan;
         }
         if (f.found)
         {
             f.search = nullptr;
             f.scale = scale;
-            f.plan = std::make_shared<SmallFaces const>(FacesOf(*f.found, input, scale));
+            f.plan = std::make_shared<SmallFaces const>(FacesOf(*f.found, input, scale, f.blurred));
             return f.plan;
         }
         if (!f.search && look) LookForFaces(id, f, {}, 3.0);
@@ -167,6 +210,7 @@ namespace winrt::SRUpscale::implementation
            std::shared_ptr<FaceFile> file, EngineImage photo, std::vector<RedrawnCutPtr> windows, double enlarged) -> fire_and_forget {
             co_await resume_background();
             std::vector<std::vector<FaceBox>> found;
+            std::vector<FaceBox> blurred;
             bool ok = false;
             size_t const count = windows.size();
             std::vector<size_t> drawn;
@@ -176,6 +220,7 @@ namespace winrt::SRUpscale::implementation
             {
                 FaceSearch how;
                 how.enlarged = enlarged;
+                if (!count) how.sure = kWeakFace; // for the crowds
                 how.stop = [stop] { return stop->load(); };
                 if (count && drawn.empty()) ok = true;
                 else if (auto const net = file->Net())
@@ -187,6 +232,7 @@ namespace winrt::SRUpscale::implementation
                                                  size_t(api.srup_image_width(photo.get())) * 3, 3, false));
                     for (size_t const i : drawn) photos.push_back(PhotoOf(windows[i]->picture));
                     ok = net->FindAll(photos, how, found);
+                    if (ok && windows.empty()) ok = FindBlurred(*net, photos[0], how, blurred); // at every scale: the finds stay when it changes
                 }
             }
             catch (std::bad_alloc const&)
@@ -199,7 +245,7 @@ namespace winrt::SRUpscale::implementation
                 for (size_t i = 0; ok && i < std::min(found.size(), drawn.size()); ++i) all[drawn[i]] = std::move(found[i]);
                 found = std::move(all);
             }
-            dispatcher.TryEnqueue([weak, id, stop, ok, second = count > 0, found = std::move(found)]() mutable {
+            dispatcher.TryEnqueue([weak, id, stop, ok, second = count > 0, found = std::move(found), blurred = std::move(blurred)]() mutable {
                 auto self = weak.get();
                 if (!self || self->m_closing || *stop) return;
                 auto const it = self->m_work.find(id);
@@ -214,7 +260,7 @@ namespace winrt::SRUpscale::implementation
                             for (float* const v : {&b.x0, &b.y0, &b.x1, &b.y1}) *v = float(*v / f.scale);
                     f.plan = std::make_shared<SmallFaces const>(WithMore(*f.plan, found, f.scale));
                 }
-                else if (!second && ok && found.size() == 1) f.found = std::move(found[0]);
+                else if (!second && ok && found.size() == 1) f.found = std::move(found[0]), f.blurred = std::move(blurred);
                 else f.failed = true;
                 self->SmallFacesChanged(id);
             });

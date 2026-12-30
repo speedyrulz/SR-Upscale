@@ -51,10 +51,13 @@
 #include "colorize.h"
 #endif
 
+#include "../app/FaceLab.h"
 #include "../app/Grey.h"
 #include "../app/ResultNames.h"
 #include "small_faces.h"
 #include "../app/AiUse.h"
+#include "../app/Blur.h"
+#include "../app/TrueSize.h"
 
 namespace fs = std::filesystem;
 using namespace srup;
@@ -583,14 +586,14 @@ int cmd_predict(const std::vector<std::string>& args) {
 
 // The options of `upscale` (the identity switch included; it reads fewer of them and ignores the rest).
 const std::vector<std::string> kUpscaleFlags = {"identity", "exact-input", "no-record", "metadata", "colorize-after-run",
-                                                "colorize-keep-loaded", "recursive", "overwrite", "small-faces", "red-eye"};
+                                                "colorize-keep-loaded", "recursive", "overwrite", "small-faces", "red-eye", "true-size"};
 const std::vector<std::string> kUpscaleValues = {"scale",       "creativity", "t",    "overlap",    "attention", "seed",
                                                  "transformer", "vae",        "int8", "gemm",       "out-tensor", "gpu",
                                                  "quality",     "colorize",   "colorize-strength", "colorize-tone", "colorize-local",
                                                  "colorize-local-batch", "tiling", "out-dir", "suffix", "type",
                                                  "vae-precision", "tile-pipeline", "colorize-vae", "tone", "tone-highlights", "tone-shadows",
                                                  "grey", "restore", "restore-weight", "keep-tint", "adapter-vae", "contrast", "film-grain", "upscale-adapter",
-                                                 "small-faces-test"};
+                                                 "small-faces-test", "true-size-keep", "true-size-blur", "true-size-t", "true-size-second"};
 
 // The options and commands of the earlier colour methods (old_color.h), which a build without them refuses. The options stay
 // in the lists above, so that the answer is not "unknown option".
@@ -1221,19 +1224,114 @@ UpscaleSetup upscale_setup(const Opts& o) {
 }
 
 // --small-faces: where it does not work it is refused before any work, not left out. --small-faces-test (not in the help): whole lays all of each
-// redrawn window back, flash lets the Flash model draw them.
+// redrawn window back, flash lets the Flash model draw them; soft-fails and soft-lay-fails let the soft parts fail at their first 2x tiles or as
+// they are laid on.
 void check_small_faces(const Opts& o, const UpscaleSetup& s) {
     const std::string test = o.get("small-faces-test");
-    if (!test.empty() && (!o.has("small-faces") || (test != "whole" && test != "flash")))
-        throw UsageError("--small-faces-test takes whole or flash and needs --small-faces", false);
+    if (!test.empty() && (!o.has("small-faces") || (test != "whole" && test != "flash" && test != "soft-fails" && test != "soft-lay-fails")))
+        throw UsageError("--small-faces-test takes whole, flash, soft-fails or soft-lay-fails and needs --small-faces", false);
     if (!o.has("small-faces")) return;
-    if (s.js.scale == 1) throw UsageError("--small-faces works at 2x and 4x, not at 1x", false);
+    if (s.js.scale == 1 || !srup_app::FacesAt(s.js.scale)) throw UsageError(srup_app::kFaceLab ? "--small-faces works at 2x and 4x, not at 1x" : "--small-faces works at 2x only", false);
     srup_file_info info;
     srup_file_info_init(&info);
     api_check(srup_identify_file(upath(o.need("transformer")).wstring().c_str(), &info), "transformer");
     if (info.variant != SRUP_VARIANT_4B && info.variant != SRUP_VARIANT_NONE && test != "flash")  // (what is no model at all is refused at the load)
         throw UsageError("--small-faces works with the 4B model only, as in the application, not with Flash", false);
     load_face_finder();
+}
+
+// --true-size: a soft scan is reduced to the size its detail needs and upscaled from there, by the application's rule (src/app/TrueSize.h).
+struct TrueSizeRun {
+    std::unique_ptr<srup_image, void (*)(srup_image*)> photo{nullptr, srup_image_destroy};  // as it was read
+    int W = 0, H = 0, scale = 0;  // the one asked for
+    double read_s = 0;
+    double by_hand = 0;  // the share of --true-size-keep; 0: it is measured
+    srup_app::TrueSizeMeasure measure;
+    srup_app::TrueSizePlan plan;
+};
+
+bool true_size_asked(const Opts& o) { return o.has("true-size") || o.has("true-size-keep"); }
+
+std::string short_number(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.6g", v);
+    return buf;
+}
+
+// The timesteps the model's file has.
+std::vector<float> baked_timesteps(const Opts& o) {
+    const std::wstring file = upath(o.need("transformer")).wstring();
+    int32_t n = 0;
+    srup_get_timesteps(file.c_str(), SRUP_TIMESTEPS_BAKED, nullptr, 0, &n);
+    std::vector<float> baked(static_cast<size_t>(std::max(0, n)));
+    if (!baked.empty() && srup_get_timesteps(file.c_str(), SRUP_TIMESTEPS_BAKED, baked.data(), n, &n) != SRUP_OK) baked.clear();
+    return baked;
+}
+
+// --true-size-blur, --true-size-t and --true-size-second (not in the help) are for tuning: the blur before the second pass, its timestep, and its
+// scale (0: no second pass), whatever the rule says.
+void check_true_size(const Opts& o) {
+    for (const char* k : {"true-size-blur", "true-size-t", "true-size-second"})
+        if (o.has(k) && !true_size_asked(o)) throw UsageError(std::string("--") + k + " needs --true-size or --true-size-keep", false);
+    if (!true_size_asked(o)) return;
+    if (o.has("small-faces") && !srup_app::kFaceLab) throw UsageError("--small-faces does not work with --true-size", false);  // whose first pass is at 4x
+    real_opt(o, "true-size-keep", 50, 5, 100), real_opt(o, "true-size-blur", 1, 0, 8), real_opt(o, "true-size-t", 0.1, 0.001, 1);
+    if (const long long n = int_opt(o, "true-size-second", 2, 0, 4); n == 1 || n == 3) throw UsageError("--true-size-second is 0, 2 or 4", false);
+    if (o.has("transformer")) {
+        srup_file_info info;
+        srup_file_info_init(&info);
+        api_check(srup_identify_file(upath(o.get("transformer")).wstring().c_str(), &info), "transformer");
+        if (info.variant != SRUP_VARIANT_4B && info.variant != SRUP_VARIANT_NONE) throw UsageError("--true-size works with the 4B model only, not with Flash", false);
+        // (the INT8 file has a list, and the engine would refuse another one only after the whole first pass)
+        const float t = static_cast<float>(real_opt(o, "true-size-t", 0, 0.001, 1));
+        const std::vector<float> baked = baked_timesteps(o);
+        if (o.has("true-size-t") && info.precision != SRUP_PRECISION_BF16 && !baked.empty() &&
+            std::none_of(baked.begin(), baked.end(), [t](float b) { return std::abs(b - t) < 1e-5f; })) {
+            std::string all;
+            for (float b : baked) all += (all.empty() ? "" : ", ") + short_number(b);
+            throw UsageError("--true-size-t " + o.get("true-size-t") + " is not in the model's file; it has " + all, false);
+        }
+    }
+}
+
+// The timestep, if the model's file has it, else 0: that of Creativity 0.
+float baked_or_none(const Opts& o, float t) {
+    for (float b : baked_timesteps(o))
+        if (std::abs(b - t) < 1e-5f) return b;
+    return 0;
+}
+
+// Reads `in`, measures it and says what is to be done at this scale; prints one line about it, after `name`.
+std::shared_ptr<TrueSizeRun> size_picture(const Opts& o, const std::string& in, int scale, const std::string& name) {
+    auto ts = std::make_shared<TrueSizeRun>();
+    ts->scale = scale;
+    srup_image* img = nullptr;
+    Stopwatch read;
+    api_check(srup_image_load(upath(in).c_str(), &img), "image");
+    ts->read_s = read.seconds();
+    ts->photo.reset(img);
+    ts->W = srup_image_width(img), ts->H = srup_image_height(img);
+    Stopwatch sw;
+    ts->by_hand = o.has("true-size-keep") ? real_opt(o, "true-size-keep", 100, 5, 100) / 100 : 0;
+    ts->measure = srup_app::MeasureTrueSize(srup_image_rgb8(img), ts->W, ts->H, static_cast<size_t>(ts->W) * 3);
+    const double ms = sw.seconds() * 1e3;
+    srup_app::TrueSizeTuning tuning;
+    if (o.has("true-size-blur")) tuning.blur2 = tuning.blur4 = real_opt(o, "true-size-blur", 1, 0, 8);
+    if (o.has("true-size-t")) tuning.timestep2 = tuning.timestep4 = static_cast<float>(real_opt(o, "true-size-t", 0.1, 0.001, 1));
+    if (o.has("true-size-second")) tuning.second = static_cast<int32_t>(int_opt(o, "true-size-second", 2, 0, 4));
+    ts->plan = srup_app::PlanTrueSize({static_cast<uint32_t>(ts->W), static_cast<uint32_t>(ts->H)}, scale, ts->measure, ts->by_hand, tuning);
+    const auto& p = ts->plan;
+    std::printf("true size: %s%dx%d, %d edges, holds %.1f %% of its side length (measured in %.0f ms)", name.c_str(), ts->W, ts->H, ts->measure.edges,
+                ts->measure.share * 100, ms);
+    if (p.why == srup_app::TrueSizeWhy::Unknown) std::printf("; too few edges to tell: nothing is reduced\n");
+    else if (!p.Active()) std::printf("; nothing is reduced\n");
+    else {
+        std::printf("; %s%.1f %%%s: %ux%u, x4", ts->by_hand > 0 ? "kept by hand " : "kept ", p.share * 100, p.raised ? " (the least for this scale)" : "", p.input.w, p.input.h);
+        if (p.second) std::printf(", blur %.3g, x%d at t=%.3g", p.blur, p.second, p.timestep);
+        std::printf(" -> %ux%u, saved at %ux%u\n", p.made.w, p.made.h, p.result.w, p.result.h);
+    }
+    std::fflush(stdout);
+    return ts;
 }
 
 // A picture read and its job made, before any model work.
@@ -1244,35 +1342,60 @@ struct Prepared {
     std::unique_ptr<srup_job, srup_status (*)(srup_job*)> job{nullptr, srup_job_destroy};
     std::vector<srup_app::RedEye> eyes;  // --red-eye: those that were taken out of `healed`
     int W0 = 0, H0 = 0;
+    std::shared_ptr<TrueSizeRun> sized;  // --true-size, where it does something: `img` is the photo reduced
+    const srup_image* file() const { return sized ? sized->photo.get() : img.get(); }
     bool gentle = false;  // srup_job_settings.gentle of the job
     double t_load = 0;
 };
 
 // Reads `in` (its notes to stderr, after `note_prefix`) and makes its job; a result larger than the output type holds
-// is refused here, before the tiles are computed.
+// is refused here, before the tiles are computed. `sized`: what --true-size has read and found; `js` is for its first pass then.
 Prepared prepare_picture(const std::string& in, const srup_job_settings& js, const OutputType& out_type,
-                         const std::string& note_prefix, bool red_eye) {
+                         const std::string& note_prefix, bool red_eye, std::shared_ptr<TrueSizeRun> sized = nullptr) {
     Prepared p;
     Stopwatch sw;
     srup_image* img = nullptr;
-    api_check(srup_image_load(upath(in).c_str(), &img), "image");
-    p.img.reset(img);
+    if (sized) p.img = std::move(sized->photo);
+    else {
+        api_check(srup_image_load(upath(in).c_str(), &img), "image");
+        p.img.reset(img);
+    }
+    img = p.img.get();
     for (int i = 0; i < srup_image_note_count(img); ++i)
         std::fprintf(stderr, "note: %s%s\n", note_prefix.c_str(), srup_image_note(img, i));
-    p.W0 = srup_image_width(img), p.H0 = srup_image_height(img);
-    p.t_load = sw.seconds();
-    if (red_eye) {  // before all else: the photo without them is what is edited and upscaled
+    const double load_s = sw.seconds();
+    std::unique_ptr<srup_image, void (*)(srup_image*)> fixed(nullptr, srup_image_destroy);  // --red-eye: the photo without them
+    if (red_eye) {  // before all else: the photo without them is what is reduced, edited and upscaled
+        const int w = srup_image_width(img), h = srup_image_height(img);
         p.eyes = find_red_eyes(img);
         std::printf("%sred eyes: %zu fixed\n", note_prefix.c_str(), p.eyes.size());
         if (!p.eyes.empty()) {
             const uint8_t* rgb = srup_image_rgb8(img);
-            std::vector<uint8_t> px(rgb, rgb + static_cast<size_t>(p.W0) * p.H0 * 3);
-            srup_app::FixRedEyes(px.data(), p.W0, p.H0, p.eyes);
-            srup_image* fixed = nullptr;
-            api_check(srup_image_from_pixels(p.W0, p.H0, SRUP_FORMAT_RGB8, px.data(), static_cast<size_t>(p.W0) * 3, &fixed), "the photo without red eyes");
-            p.healed.reset(fixed);
+            std::vector<uint8_t> px(rgb, rgb + static_cast<size_t>(w) * h * 3);
+            srup_app::FixRedEyes(px.data(), w, h, p.eyes);
+            srup_image* without = nullptr;
+            api_check(srup_image_from_pixels(w, h, SRUP_FORMAT_RGB8, px.data(), static_cast<size_t>(w) * 3, &without), "the photo without red eyes");
+            fixed.reset(without);
         }
     }
+    if (sized && sized->plan.Active()) {
+        const srup_app::SourceRect all{0, 0, static_cast<double>(sized->W), static_cast<double>(sized->H)};
+        const int w = static_cast<int>(sized->plan.input.w), h = static_cast<int>(sized->plan.input.h);
+        const uint8_t* photo = srup_image_rgb8(fixed ? fixed.get() : img);
+        const std::vector<uint8_t> px = srup_app::ResizeRgb8(photo, sized->W, sized->H, all, w, h);
+        const uint16_t* deep = nullptr;
+        if (!fixed) api_check(srup_image_rgb16(img, &deep), "the photo with 16 bits");  // (without red eyes there are 8, as in the application)
+        p.edited = (deep ? srup_app::ResizeRgbF(deep, sized->W, sized->H, all, w, h) : srup_app::ResizeRgbF(photo, sized->W, sized->H, all, w, h)).px;
+        cut_colors(p.edited);
+        sized->photo = std::move(p.img);
+        srup_image* reduced = nullptr;
+        api_check(srup_image_from_pixels(w, h, SRUP_FORMAT_RGB8, px.data(), static_cast<size_t>(w) * 3, &reduced), "the photo reduced");
+        p.img.reset(img = reduced);
+        p.sized = std::move(sized);
+    }
+    p.W0 = srup_image_width(img), p.H0 = srup_image_height(img);
+    p.t_load = load_s + (p.sized ? p.sized->read_s : 0);
+    if (fixed && !p.sized) p.healed = std::move(fixed);
     srup_job* job = nullptr;
     api_check(srup_job_create(p.healed ? p.healed.get() : img, &js, &job), "job");
     p.job.reset(job);
@@ -1280,6 +1403,7 @@ Prepared prepare_picture(const std::string& in, const srup_job_settings& js, con
     grid.size = sizeof grid;
     api_check(srup_job_get_grid(job, &grid), "grid");
     const int32_t most = out_type.type == SRUP_FILE_TYPE_WEBP ? 16383 : out_type.type == SRUP_FILE_TYPE_JPEG ? 65535 : INT32_MAX;
+    if (p.sized) grid.output_width = static_cast<int32_t>(p.sized->plan.result.w), grid.output_height = static_cast<int32_t>(p.sized->plan.result.h);
     if (grid.output_width > most || grid.output_height > most)
         throw UsageError("the result would be " + std::to_string(grid.output_width) + " x " +
                              std::to_string(grid.output_height) + " pixels; a " +
@@ -1439,13 +1563,83 @@ LoadedEngine load_engine(const Opts& o, const UpscaleSetup& s) {
     return le;
 }
 
+using JobOwner = std::unique_ptr<srup_job, srup_status (*)(srup_job*)>;
+
 struct UpscaleResult {
+    JobOwner second{nullptr, srup_job_destroy};  // --true-size: the job of the second pass, whose result is the picture's
+    std::string small_faces;  // for the record
+    size_t faces_rebuilt = 0;
     int W = 0, H = 0;
+    float second_t = 0;  // --true-size: the timestep of the second pass
     bool whole = false;  // the whole picture at once (Flash), not tiles
     TileTotals tt;
     double t_tiles = 0, t_blend = 0, t_save = 0, t_colorize_apply = 0, t_restore_apply = 0, t_small_faces = 0;
     srup_engine_memory mem{};
 };
+
+// --true-size: the job of the second pass, made of the first one's finished result, as 16x is in the application (src/app/TwoPasses.cpp), with values of
+// its own. Small faces are rebuilt in the first result, which the second pass is to see.
+JobOwner second_pass(const Opts& o, srup_engine* eng, const Prepared& p, int32_t tile_pipeline, std::string& small_faces, size_t& faces_rebuilt, double& faces_s) {
+    const srup_app::TrueSizePlan& plan = p.sized->plan;
+    srup_job* first = p.job.get();
+    srup_grid g{};
+    g.size = sizeof g;
+    api_check(srup_job_get_grid(first, &g), "grid");
+    const int W = g.output_width, H = g.output_height;
+    std::vector<uint8_t> rgb(static_cast<size_t>(3) * H * W);
+    srup_blend_options bo;
+    srup_blend_options_init(&bo);
+    bo.mode = SRUP_BLEND_FINAL;
+    if (p.healed || o.has("small-faces")) {
+        srup_app::FloatImage f{W, H, std::vector<float>(rgb.size())};
+        bo.format = SRUP_FORMAT_RGB_F32, bo.pixels = f.px.data(), bo.stride = static_cast<size_t>(W) * 12;
+        api_check(srup_job_blend(first, &bo, g_ctrl_c), "blend of the first pass");
+        if (o.has("small-faces")) {
+            Stopwatch sf;
+            SmallFacesJob s;
+            s.engine = eng, s.job = first, s.photo = p.img.get(), s.input = p.healed ? p.healed.get() : p.img.get();
+            s.tile_pipeline = tile_pipeline, s.whole = o.get("small-faces-test") == "whole", s.cancel = g_ctrl_c;
+            api_check(rebuild_small_faces(s, f.px, W, H, small_faces, faces_rebuilt), "small faces");
+            faces_s = sf.seconds();
+        }
+        if (plan.blur > 0) srup_app::BlurRows(f, 0, H, 0, H, plan.blur, rgb);
+        else
+            for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = to_u8(f.px[i]);
+    } else {
+        bo.format = SRUP_FORMAT_RGB8, bo.pixels = rgb.data(), bo.stride = static_cast<size_t>(W) * 3;
+        api_check(srup_job_blend(first, &bo, g_ctrl_c), "blend of the first pass");
+        if (plan.blur > 0) rgb = srup_app::BlurRgb8(rgb, W, H, plan.blur);
+    }
+    srup_image* img = nullptr;
+    api_check(srup_image_from_pixels(W, H, SRUP_FORMAT_RGB8, rgb.data(), static_cast<size_t>(W) * 3, &img), "the first result");
+    const std::unique_ptr<srup_image, void (*)(srup_image*)> owner(img, srup_image_destroy);
+    srup_job_settings js{};
+    js.size = sizeof js;
+    api_check(srup_job_get_settings(first, &js), "settings");
+    js.scale = plan.second;
+    js.creativity = 0;
+    js.upscale_adapter[0] = 0;  // a painted photo has its colors by now
+    js.timestep = o.has("true-size-t") ? plan.timestep : baked_or_none(o, plan.timestep);
+    srup_job* job = nullptr;
+    api_check(srup_job_create(img, &js, &job), "job of the second pass");
+    return {job, srup_job_destroy};
+}
+
+// The result of --true-size made smaller, in float all the way.
+void reduce_result(std::vector<float>& rgb, int& W, int& H, srup_app::PixelSize to) {
+    std::vector<uint16_t> deep(rgb.size());
+    for (size_t i = 0; i < rgb.size(); ++i) deep[i] = static_cast<uint16_t>(std::min(std::max(rgb[i], 0.0f), 1.0f) * 65535.0f + 0.5f);
+    rgb = srup_app::ResizeRgbF(deep.data(), W, H, {0, 0, static_cast<double>(W), static_cast<double>(H)}, static_cast<int32_t>(to.w), static_cast<int32_t>(to.h)).px;
+    W = static_cast<int>(to.w), H = static_cast<int>(to.h);
+}
+
+// For the record: how much of the photo was kept, who said so, and the chain, so that the result can be made again.
+std::string true_size_json(const TrueSizeRun& t, const srup_job* first, const srup_job* last) {
+    srup_job_settings a{}, b{};
+    a.size = b.size = sizeof a;
+    api_check(srup_job_get_settings(first, &a), "settings"), api_check(srup_job_get_settings(last, &b), "settings");
+    return srup_app::TrueSizeJson(t.plan, t.measure, t.scale, t.by_hand > 0, {a.timestep, a.creativity, a.tiling, a.upscale_adapter}, b.timestep);
+}
 
 // The tiles of one prepared picture; finish_picture makes the file of them. With --colorize,
 // `chroma` holds the colour predicted before the engine loaded, or `colorize_now` predicts it after the run.
@@ -1504,6 +1698,16 @@ UpscaleResult upscale_picture(const Opts& o, srup_engine* eng, bool auto_tiling,
         std::printf("colorize again, the model kept loaded, after the upscale: %.1f ms; %s\n", sk.seconds() * 1e3,
                     local_pass_text(l).c_str());
     }
+    if (p.sized && p.sized->plan.second) {
+        r.second = second_pass(o, eng, p, ro.tile_pipeline, r.small_faces, r.faces_rebuilt, r.t_small_faces);
+        sw = Stopwatch();
+        api_check(srup_engine_run(eng, r.second.get(), &ro, g_ctrl_c), "run of the second pass");
+        r.t_tiles += sw.seconds();
+        srup_job_settings js{};
+        js.size = sizeof js;
+        api_check(srup_job_get_settings(r.second.get(), &js), "settings");
+        r.second_t = js.timestep > 0 ? js.timestep : creativity_timesteps(js.scale).at(js.creativity);
+    }
     r.mem.size = sizeof r.mem;
     api_check(srup_engine_get_memory(eng, &r.mem), "memory");
     return r;
@@ -1516,39 +1720,45 @@ void finish_picture(const Opts& o, srup_engine* eng, Prepared& p, UpscaleResult&
                     const OutputType& out_type, SourceChroma& chroma, const PhotoAdapter& tone, const PhotoAdapter& restore,
                     srup_cancel* cancel) {
     srup_image* img = p.img.get();
-    srup_job* job = p.job.get();
+    srup_job* job = r.second ? r.second.get() : p.job.get();
     srup_grid g{};
     g.size = sizeof g;
     api_check(srup_job_get_grid(job, &g), "grid");
-    const int H = g.output_height, W = g.output_width;
-    r.W = W, r.H = H;
+    int H = g.output_height, W = g.output_width;
     Stopwatch sw;
     RgbImage res;
-    res.width = W;
-    res.height = H;
     res.rgb.resize(static_cast<size_t>(3) * H * W);
     srup_blend_options bo;
     srup_blend_options_init(&bo);
     bo.mode = SRUP_BLEND_FINAL;
     std::vector<float> fres;  // with --restore, --colorize or --small-faces: the result in float, then rounded to 8 bits
     const bool colors = o.has("colorize") || restore.changes();  // with 0 asked for: the plain upscale, byte for byte
-    const bool in_float = colors || o.has("small-faces");
-    std::string small_faces;  // for the record
-    size_t faces_rebuilt = 0;
+    const bool reduced = p.sized && p.sized->plan.result != srup_app::PixelSize{static_cast<uint32_t>(W), static_cast<uint32_t>(H)};
+    const bool in_float = colors || o.has("small-faces") || reduced;
     if (in_float) {
         fres.resize(static_cast<size_t>(3) * H * W);
         bo.format = SRUP_FORMAT_RGB_F32;
         bo.pixels = fres.data();
         bo.stride = static_cast<size_t>(W) * 12;
         api_check(srup_job_blend(job, &bo, cancel), "blend");
-        if (o.has("small-faces")) {  // before all that is done to the upscale
+        if (o.has("small-faces") && !r.second) {  // before all that is done to the upscale
             Stopwatch sf;
             SmallFacesJob f;
             f.engine = eng, f.job = job, f.photo = img, f.input = p.healed ? p.healed.get() : img;
-            f.tile_pipeline = tile_pipeline_opt(o), f.whole = o.get("small-faces-test") == "whole", f.cancel = cancel;
-            api_check(rebuild_small_faces(f, fres, W, H, small_faces, faces_rebuilt), "small faces");
+            f.tile_pipeline = tile_pipeline_opt(o), f.cancel = cancel;
+            const std::string test = o.get("small-faces-test");
+            f.whole = test == "whole";
+            f.soft = g.scale == 4 && test != "flash";
+            f.soft_fails = test == "soft-fails" ? SmallFacesJob::Fails::Tiles : test == "soft-lay-fails" ? SmallFacesJob::Fails::Lay : SmallFacesJob::Fails::Never;
+            srup_adapter_info with{};  // (the job has this adapter by now, so it can be read)
+            if (f.soft && !o.get("upscale-adapter").empty() && is_adapter(o.get("upscale-adapter"), with, SRUP_ADAPTER_UPSCALE)) f.adapter_scales = with.scales;
+            srup_engine_memory dm{};
+            dm.size = sizeof dm;
+            if (srup_engine_get_device_memory(eng, 0, &f.device, &dm) != SRUP_OK) f.device = 0;
+            api_check(rebuild_small_faces(f, fres, W, H, r.small_faces, r.faces_rebuilt), "small faces");
             r.t_small_faces = sf.seconds();
         }
+        if (reduced) reduce_result(fres, W, H, p.sized->plan.result), res.rgb.resize(fres.size());
         if (chroma.adapter && !chroma.painted) predict_adapter_chroma(chroma, eng, o.get("colorize"), adapter_vae_option(o), g.tiling, fres, W, H);
         if (restore.given()) {
             Stopwatch sa;
@@ -1583,7 +1793,7 @@ void finish_picture(const Opts& o, srup_engine* eng, Prepared& p, UpscaleResult&
                       "colorize apply");
             r.t_colorize_apply = sa.seconds();
         }
-        if (colors)
+        if (colors || reduced)
             for (size_t i = 0; i < fres.size(); ++i)
                 res.rgb[i] = static_cast<uint8_t>(std::min(std::max(fres[i] * 255.0f + 0.5f, 0.0f), 255.0f));
         else  // as the engine makes them, so that every pixel beside the rebuilt faces is what it is without them
@@ -1594,7 +1804,8 @@ void finish_picture(const Opts& o, srup_engine* eng, Prepared& p, UpscaleResult&
         bo.stride = static_cast<size_t>(W) * 3;
         api_check(srup_job_blend(job, &bo, cancel), "blend");
     }
-    r.t_blend = sw.seconds() - r.t_small_faces;  // (they have a line of their own)
+    r.t_blend = sw.seconds() - (r.second ? 0 : r.t_small_faces);  // (they have a line of their own)
+    r.W = res.width = W, r.H = res.height = H;
     sw = Stopwatch();
     {  // the file, with the parameter record unless --no-record
         srup_record* rec = nullptr;
@@ -1603,7 +1814,8 @@ void finish_picture(const Opts& o, srup_engine* eng, Prepared& p, UpscaleResult&
             srup_record_extra_init(&x);
             x.app_version = srup_engine_version();
             x.source_name = in.c_str();  // the engine keeps the file name only
-            x.source_sha256 = srup_image_sha256(img);
+            x.source_sha256 = srup_image_sha256(p.file());
+            if (p.sized) x.source_width = p.sized->W, x.source_height = p.sized->H;
             std::string options;  // these are not part of the upscale: the record names them as options
             const char* healed = tone.given() ? ", \"after_tone\": true" : "";
             if (chroma.painted) {
@@ -1633,7 +1845,8 @@ void finish_picture(const Opts& o, srup_engine* eng, Prepared& p, UpscaleResult&
             if (restore.given()) options = photo_adapter_json(restore, tone.given());
             if (tone.given()) options = photo_adapter_json(tone) + (options.empty() ? "" : ", ") + options;
             if (o.has("red-eye")) options = "\"red_eye\": " + srup_app::RedEyeJson(p.eyes.size()) + (options.empty() ? "" : ", ") + options;
-            if (!small_faces.empty()) options = "\"small_faces\": " + small_faces + (options.empty() ? "" : ", ") + options;
+            if (!r.small_faces.empty()) options = "\"small_faces\": " + r.small_faces + (options.empty() ? "" : ", ") + options;
+            if (p.sized) options = true_size_json(*p.sized, p.job.get(), job) + (options.empty() ? "" : ", ") + options;
             if (!options.empty()) {
                 options = "{" + options + "}";
                 x.options_json = options.c_str();
@@ -1654,14 +1867,14 @@ void finish_picture(const Opts& o, srup_engine* eng, Prepared& p, UpscaleResult&
         po.stride = static_cast<size_t>(W) * 3;
         po.record = rec;
         po.flags = SRUP_WRITE_OVERWRITE;
-        if (o.has("metadata")) po.metadata_source = img;  // the source's EXIF and XMP (and a PNG's text)
+        if (o.has("metadata")) po.metadata_source = p.file();  // the source's EXIF and XMP (and a PNG's text)
         // What AI did to it, as the application says it: in every file, also in one that is to have no record and no metadata. The photo's own word is
         // asked for even when nothing of it is copied.
         srup_app::AiParts ai;
-        ai.faces = faces_rebuilt;
+        ai.faces = r.faces_rebuilt;
         ai.drawnAnew = chroma.painted && chroma.draws();
         po.ai_use = srup_app::AiUseOf(ai);
-        po.ai_use_source = img;
+        po.ai_use_source = p.file();
         api_check(srup_image_write(&po), "write");
     }
     if (o.has("out-tensor")) {
@@ -1692,7 +1905,11 @@ void print_upscale_report(const Opts& o, const UpscaleSetup& s, const Prepared& 
     const srup_job_settings& js = s.js;
     const TileTotals& tt = r.tt;
     const float t = js.timestep > 0 ? js.timestep : (p.gentle ? gentle_timesteps(js.scale) : creativity_timesteps(js.scale)).at(js.creativity);
-    if (r.whole)
+    if (p.sized) {
+        std::string second;
+        if (const auto& plan = p.sized->plan; plan.second) second = ", then x" + std::to_string(plan.second) + " (blur " + short_number(plan.blur) + ", t=" + short_number(r.second_t) + ")";
+        std::printf("%dx%d reduced to %dx%d, x4 at t=%f%s -> %dx%d, %d tiles\n", p.sized->W, p.sized->H, p.W0, p.H0, t, second.c_str(), r.W, r.H, tt.tiles);
+    } else if (r.whole)
         std::printf("%dx%d -> %dx%d, x%d, t=%f, the whole picture at once\n", p.W0, p.H0, r.W, r.H, js.scale, t);
     else
         std::printf("%dx%d -> %dx%d, x%d, t=%f, %d tiles\n", p.W0, p.H0, r.W, r.H, js.scale, t, tt.tiles);
@@ -1984,6 +2201,7 @@ int cmd_upscale_batch(const Opts& o) {
     SetConsoleCtrlHandler(on_ctrl_c, TRUE);
     UpscaleSetup s = upscale_setup(o);
     check_small_faces(o, s);
+    check_true_size(o);
     s.gpus = o.has("gpu") ? parse_gpu_list(o.get("gpu")) : std::vector<int>{0};
     {
         std::error_code ec;
@@ -2020,7 +2238,10 @@ int cmd_upscale_batch(const Opts& o) {
             std::error_code ec;
             fs::create_directories(it.out.parent_path(), ec);
             probe_output(it.out);
-            *p = prepare_picture(in, s.js, out_type, name + ": ", o.has("red-eye"));
+            srup_job_settings js = s.js;
+            std::shared_ptr<TrueSizeRun> sized = true_size_asked(o) ? size_picture(o, in, js.scale, name + ": ") : nullptr;
+            if (sized && sized->plan.Active()) js.scale = 4;
+            *p = prepare_picture(in, js, out_type, name + ": ", o.has("red-eye"), std::move(sized));
             *r = upscale_picture(o, le.eng.get(), s.auto_tiling, *p, none, no_colorize);
         } catch (...) {
             error = std::current_exception();
@@ -2057,7 +2278,8 @@ int cmd_upscale_batch(const Opts& o) {
         });
         // a failure, which may end the batch, a large result, of which two would need too much memory, and --small-faces, whose
         // tiles need the engine: not side by side
-        const bool large = p->job && static_cast<int64_t>(p->W0) * p->H0 * s.js.scale * s.js.scale > (int64_t{100} << 20);
+        const srup_app::PixelSize made = p->sized ? p->sized->plan.made : srup_app::PixelSize{static_cast<uint32_t>(p->W0 * s.js.scale), static_cast<uint32_t>(p->H0 * s.js.scale)};
+        const bool large = p->job && static_cast<int64_t>(made.w) * made.h > (int64_t{100} << 20);
         if ((error || large || o.has("small-faces")) && !saved()) break;
     }
     saved();
@@ -2070,11 +2292,29 @@ int cmd_upscale_batch(const Opts& o) {
     return failed || stopped ? 1 : 0;
 }
 
+// true-size <picture> [...]: how much detail the pictures hold, and what upscale --true-size would do. No graphics card.
+int cmd_true_size(const std::vector<std::string>& args) {
+    const Opts o = parse_opts("true-size", args, {}, {"scale", "true-size-keep"});
+    if (o.positional.empty()) throw UsageError("true-size: give the pictures to measure");
+    const int scale = static_cast<int>(int_opt(o, "scale", 4, 1, 4));
+    if (scale == 3) throw UsageError("--scale is 1, 2 or 4", false);
+    int failed = 0;
+    for (const auto& a : o.positional) {
+        try {
+            size_picture(o, a, scale, utf8_from_wide(upath(a).filename().wstring()) + ": ");
+        } catch (const std::exception& e) {
+            ++failed;
+            std::fprintf(stderr, "%s: %s\n", a.c_str(), e.what());
+        }
+    }
+    return failed ? 1 : 0;
+}
+
 // upscale <in> <out.png|.jpg|.webp>: the whole pipeline, through the engine's C interface (as the application uses it)
 int cmd_upscale(const std::vector<std::string>& args) {
     Opts o = parse_opts("upscale", args, kUpscaleFlags, kUpscaleValues);
     if (o.has("identity")) {
-        for (const char* k : {"colorize", "tone", "restore", "upscale-adapter", "small-faces", "red-eye"})
+        for (const char* k : {"colorize", "tone", "restore", "upscale-adapter", "small-faces", "red-eye", "true-size", "true-size-keep"})
             if (o.has(k)) throw UsageError(std::string("--") + k + " does not go with --identity");
         if (o.has("out-dir")) throw UsageError("--out-dir does not go with --identity");
         return cmd_upscale_identity(args);
@@ -2103,6 +2343,10 @@ int cmd_upscale(const std::vector<std::string>& args) {
     SetConsoleCtrlHandler(on_ctrl_c, TRUE);
     UpscaleSetup s = upscale_setup(o);
     check_small_faces(o, s);
+    check_true_size(o);
+    Stopwatch sw_all;
+    std::shared_ptr<TrueSizeRun> sized = true_size_asked(o) ? size_picture(o, o.positional[0], s.js.scale, "") : nullptr;
+    if (sized && sized->plan.Active()) s.js.scale = 4;  // of the first pass
     SourceChroma chroma;
     srup_adapter_info tiles;  // --upscale-adapter
     srup_adapter_info_init(&tiles);
@@ -2113,8 +2357,7 @@ int cmd_upscale(const std::vector<std::string>& args) {
         if (tiles.scales & bit) std::memcpy(s.js.upscale_adapter, tiles.id, sizeof tiles.id);
         else std::printf("note: %s is not made for x%d; the tiles run without it\n", tiles.id, s.js.scale);
     }
-    Stopwatch sw_all;
-    Prepared p = prepare_picture(o.positional[0], s.js, out_type, "", o.has("red-eye"));
+    Prepared p = prepare_picture(o.positional[0], s.js, out_type, "", o.has("red-eye"), std::move(sized));
     // --gpu: one device as before (the single `device`), or several (a copy of the models on each)
     s.gpus = o.has("gpu") ? parse_gpu_list(o.get("gpu")) : std::vector<int>{0};
     if (!kOldColor && o.has("colorize") && !is_adapter(o.get("colorize"), chroma.info))
@@ -2128,6 +2371,8 @@ int cmd_upscale(const std::vector<std::string>& args) {
         chroma.contrast = contrast_option(o);
         chroma.film_grain = static_cast<float>(real_opt(o, "film-grain", 0.0, 0.0, 1.0));
     }
+    if (true_size_asked(o) && chroma.draws())
+        throw UsageError("--true-size does not go with a signal that draws the photo again (--colorize): they spoil each other", false);
     if (o.has("film-grain") && !(chroma.draws() && chroma.info.numbers[3] > 0))
         throw UsageError("--film-grain needs a signal that makes a photo black-and-white (--colorize)", false);
     if (o.has("upscale-adapter") && !chroma.painted)
@@ -2155,7 +2400,7 @@ int cmd_upscale(const std::vector<std::string>& args) {
     // upscaler and its working memory still on the card
     std::unique_ptr<srup_image, void (*)(srup_image*)> healed(nullptr, srup_image_destroy);  // --tone: what the colour model sees
     const std::function<void()> colorize_now = [&] {
-        chroma = predict_source_chroma(o, healed ? healed.get() : !p.eyes.empty() ? p.healed.get() : p.img.get(), s.gpus[0]);
+        chroma = predict_source_chroma(o, healed ? healed.get() : !p.eyes.empty() && p.healed ? p.healed.get() : p.img.get(), s.gpus[0]);
         std::printf("colorize: colour model %s, chroma %dx%d from the source in %.1f ms (load %.2f s); %s\n",
                     chroma.model_id.c_str(), chroma.aw, chroma.ah, chroma.predict_s * 1e3, chroma.load_s,
                     local_pass_text(chroma.last).c_str());
@@ -3132,6 +3377,7 @@ void usage() {
         "  srupscale-cli vae-encode --vae <file> --in <tensors.safetensors> [--key bicubic] --out <out.safetensors> [--dump <stages.safetensors>] [--exact-input] [--reps N] [--profile]\n"
         "                    [--vae-precision fp16|bf16] [--check-finite]\n"
         "  srupscale-cli upscale <in> <out.png|.jpg|.jpeg|.webp> --transformer <file> --vae <file> [--scale 4] [--creativity 4]\n"
+        "  srupscale-cli true-size <picture> [...] [--scale 4]      (only measures, as --true-size does)\n"
         "  srupscale-cli upscale <file or folder> [...] --out-dir <folder> --transformer <file> --vae <file> [--suffix upscaled]\n"
         "                    [--type png|jpg|webp] [--recursive] [--overwrite] [the options below, except those of --colorize,\n"
 #if SRUP_OLD_COLOR
@@ -3144,6 +3390,7 @@ void usage() {
         "                    [--identity] [--out-tensor <file.safetensors>] [--exact-input] [--no-record] [--metadata]\n"
         "                    [--quality 95] [--gemm cutlass|cutlass-sk] [--gpu <list>] [--vae-precision fp16|bf16]\n"
         "                    [--tile-pipeline on|off] [--small-faces] [--red-eye]\n"
+        "                    [--true-size | --true-size-keep <percent>]\n"
 #if SRUP_OLD_COLOR
         "                    [--colorize <colour model.safetensors> [--colorize-strength 0..2] [--colorize-tone 0..1]\n"
         "                    [--colorize-local auto|0|1] [--colorize-local-batch 0|1..9] [--colorize-after-run]\n"
@@ -3175,9 +3422,17 @@ void usage() {
         "      tile plan of versions up to 0.4.0, whose default overlap was 0.25 (name both to repeat an old result);\n"
         "      grid1024 is the reference's grid of 1024-pixel tiles.\n"
         "      --small-faces: finds faces too small to come out well and draws them again, larger, as Small face fix in\n"
-        "      the app; everything around the heads stays as it is. A rebuilt face is a guess. At 2x and 4x, with the 4B model.\n"
+        "      the app; everything around the heads stays as it is. A rebuilt face is a guess. With the 4B model,\n"
+#if SRUP_FACE_LAB
+        "      at 2x and 4x. At 4x, blurred faces and the blurred background around them stay soft.\n"
+#else
+        "      at 2x only.\n"
+#endif
         "      --red-eye: makes pupils that the flash has turned red dark again, before the upscale, as Red eye removal in\n"
         "      the app. Only in faces. Works at every scale and with every model.\n"
+        "      --true-size: for soft scans. Measures how much detail the photo really holds, reduces it to that size and\n"
+        "      upscales it from there, with a second pass where one does not reach --scale times the file; a sharp photo is\n"
+        "      upscaled as always. --true-size-keep: the share of the side length to keep, by hand. With the 4B model.\n"
         "      --out-dir: several pictures, with the models loaded once. Folders are scanned for every type Windows can\n"
         "      open (--recursive: their subfolders too, mirrored in the output folder), earlier results left out. Each\n"
         "      result is <name>_<suffix>.<type> in the output folder (made if needed); one that is already there is\n"
@@ -3325,6 +3580,7 @@ int wmain(int argc, wchar_t** argv) {
         if (cmd == "vae-decode") return cmd_vae_decode(args);
         if (cmd == "predict") return cmd_predict(args);
         if (cmd == "upscale") return cmd_upscale(args);
+        if (cmd == "true-size") return cmd_true_size(args);
         if (cmd == "tone") return cmd_tone(args);
         if (cmd == "adapter-fields") return cmd_adapter_fields(args);
 #if SRUP_OLD_COLOR

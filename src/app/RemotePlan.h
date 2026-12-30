@@ -42,6 +42,9 @@ namespace srup_app
     };
     GpuSteps GpuStepsOf(UpscaleOptions const& o, RemoteColor kind); // by the settings, whatever models are installed
     UpscaleOptions WithoutGpuSteps(UpscaleOptions o, GpuSteps steps);
+    // Ways to upscale that only this PC has, of the options in effect: nothing is rented for them. In this order.
+    enum class LocalOnly { None, Passes, Sixteen, TrueSize };
+    LocalOnly LocalOnlyOf(UpscaleOptions const& o);
     // Skin tones is made here, of the result: off without a card for it (`device` negative). True: it was on.
     bool WithoutSkin(UpscaleOptions& o, int32_t device);
 

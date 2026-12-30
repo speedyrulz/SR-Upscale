@@ -298,7 +298,7 @@ namespace srup_app
         return c;
     }
 
-    InputPlan PlanInput(PixelSize source, UpscaleOptions const& o, PictureMeasures const& measures)
+    InputPlan PlanInput(PixelSize source, UpscaleOptions const& o, PictureMeasures const& measures, TrueSizePlan const* sized)
     {
         InputPlan plan;
         if (o.resize.mode != ResizeMode::Auto)
@@ -306,9 +306,15 @@ namespace srup_app
             plan.region = SourceRegion(source, o.resize);
             plan.input = PassInput(PreResize(source, o.resize), EarlierPasses(o), o);
             plan.twice = o.twice;
+            plan.second = o.twice ? 4 : 0;
             plan.scale = o.twice ? 4 : o.scale;
             plan.modelOutput = Upscaled(plan.input, o.twice ? 16 : o.scale);
             plan.result = plan.modelOutput;
+            if (o.resize.mode == ResizeMode::TrueSize && sized)
+            {
+                plan.sized = *sized;
+                if (sized->Active()) plan.input = sized->input, plan.scale = 4, plan.second = sized->second, plan.modelOutput = sized->made, plan.result = sized->result;
+            }
             return plan;
         }
         plan.automatic = true;

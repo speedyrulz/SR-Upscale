@@ -19,8 +19,19 @@ namespace winrt::SRUpscale::implementation
 
     SettingsStep MainWindow::CurrentStep() const
     {
+        SettingsStep now = OwnStep(m_current);
+        if (Ctx().settings.advanced) return now;
+        UpscaleOptions const own = std::exchange(now.options, {});
+        TakeSimpleOptions(now.options, own);
+        return now;
+    }
+
+    SettingsStep MainWindow::OwnStep(uint64_t photo) const
+    {
         auto const& s = Ctx().settings;
-        return {s.options, s.overlap, s.tiling, s.model, s.vaePrecision, s.fastVae, s.flashAttention, s.int8Attention, s.int8Fused};
+        SettingsStep now{s.options, s.overlap, s.tiling, s.model, s.vaePrecision, s.fastVae, s.flashAttention, s.int8Attention, s.int8Fused};
+        now.options.resize.keep = KeepOf(photo);
+        return now;
     }
 
     bool MainWindow::StepsHere()
@@ -32,7 +43,7 @@ namespace winrt::SRUpscale::implementation
     // Another file is shown, or the same one again.
     void MainWindow::OpenHistory(uint64_t id)
     {
-        if (!m_steps.Show(id, StepsHere(), CurrentStep())) return;
+        if (!Steps().Show(id, StepsHere(), CurrentStep())) return;
         if (m_stepTimer) m_stepTimer.Stop();
         DropVersions();
         UpdateTouchUi();
@@ -42,7 +53,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::NoteStep()
     {
         if (m_closing) return;
-        if (m_steps.Note(CurrentStep())) StartStepTimer();
+        if (Steps().Note(CurrentStep())) StartStepTimer();
         UpdateTouchUi(); // Undo is there at once, not half a second later
     }
 
@@ -69,7 +80,7 @@ namespace winrt::SRUpscale::implementation
         SettleMoving();
         if (m_stepTimer) m_stepTimer.Stop();
         if (m_closing) return;
-        m_steps.Settle(CurrentStep());
+        Steps().Settle(CurrentStep());
         UpdateTouchUi();
     }
 
@@ -86,21 +97,21 @@ namespace winrt::SRUpscale::implementation
         if (EditsOff() || m_settingsOpen) return;
         SettleMoving();
         if (by > 0 && m_fills.Any()) return; // a click that waits is a new step already
-        if (m_fills.Any() && !m_steps.OtherSince(m_fills.LastStep(), CurrentStep())) // it, or a stroke and the like since
+        if (m_fills.Any() && !Steps().OtherSince(m_fills.LastStep(), CurrentStep())) // it, or a stroke and the like since
         {
             m_fills.TakeBack();
             if (!m_fills.Any()) RequestPreview(); // the click has stopped it
             UpdateToolPointer();
             TouchUp before = TouchWithFills();
             if (before == TouchSeen()) return UpdateTouchUi();
-            EditSteps::Step const* const last = m_steps.Look(-1, CurrentStep());
+            EditSteps::Step const* const last = Steps().Look(-1, CurrentStep());
             if (!last || last->settings || !(last->touchFrom == before)) // a fill has come before it since, or the like
             {
                 EditTouch(std::move(before));
                 return UpdateTouchUi();
             }
         }
-        EditSteps::Step const* const next = m_steps.Look(by, CurrentStep());
+        EditSteps::Step const* const next = Steps().Look(by, CurrentStep());
         if (!next || (next->settings && (m_scanPending || OtherRun()))) return UpdateTouchUi(); // a model cannot be found during a scan
         if (!next->settings && TouchHeld(m_current))
         {
@@ -114,14 +125,19 @@ namespace winrt::SRUpscale::implementation
             PausePreview(TouchChange::Stroke);
             if (!SetTouch(m_current, StateOf(by < 0 ? step.touchFrom : step.touchTo))) return;
         }
-        m_steps.Took(by, CurrentStep()); // as they could be set: a model may be gone by now
+        Steps().Took(by, CurrentStep()); // as they could be set: a model may be gone by now
         UpdateTouchUi();
     }
 
     void MainWindow::ApplyStep(SettingsStep const step)
     {
         auto& s = Ctx().settings;
-        s.options = step.options;
+        if (s.advanced)
+        {
+            s.options = step.options;
+            SetKeep(m_current, std::exchange(s.options.resize.keep, 0.0));
+        }
+        else TakeSimpleOptions(s.options, step.options);
         if (!s.showFidelity) s.options.fidelity = 0; // hidden since
         s.overlap = step.overlap;
         s.tiling = step.tiling;
@@ -160,7 +176,7 @@ namespace winrt::SRUpscale::implementation
     // false: nothing has changed, or it may not.
     bool MainWindow::EditTouch(TouchUp next, std::optional<StepName> slider, TouchChange how)
     {
-        if (EditsOff() || TouchHeld(m_current) || !StepsHere() || !FitsRecord(next.actions)) return false;
+        if (EditsOff() || !Ctx().settings.advanced || TouchHeld(m_current) || !StepsHere() || !FitsRecord(next.actions)) return false;
         TouchStatePtr const before = TouchOf(m_current);
         TouchUp const from = before ? before->touch : TouchUp{};
         if (from == next) return false;
@@ -168,10 +184,10 @@ namespace winrt::SRUpscale::implementation
         if (!SetTouch(m_current, StateOf(next))) return false;
         if (slider)
         {
-            m_steps.Moves(*slider, from, std::move(next), CurrentStep());
+            Steps().Moves(*slider, from, std::move(next), CurrentStep());
             StartStepTimer();
         }
-        else m_steps.Did(from, std::move(next), CurrentStep());
+        else Steps().Did(from, std::move(next), CurrentStep());
         UpdateTouchUi();
         return true;
     }
@@ -180,7 +196,7 @@ namespace winrt::SRUpscale::implementation
     // (keys, the wheel, the number box) a moment after the last move.
     void MainWindow::MoveTouch(TouchUp next, StepName slider)
     {
-        if (EditsOff() || TouchHeld(m_current) || !StepsHere()) return;
+        if (EditsOff() || !Ctx().settings.advanced || TouchHeld(m_current) || !StepsHere()) return;
         bool const down = LeftButtonDown();
         if (m_touchMoving && (m_touchMoving->slider != slider || m_touchMoving->item != m_current)) SettleMoving();
         else if (m_touchMoving && down && !m_touchMoving->down) SettleSteps(); // by the keys or the wheel until now: a step of its own
@@ -220,7 +236,7 @@ namespace winrt::SRUpscale::implementation
     // are one.
     void MainWindow::HoldTouch(HeldChange change, StepName slider)
     {
-        if (!Ctx().settings.touch.hold || m_gesture.Strokes() || EditsOff() || TouchHeld(m_current)) return;
+        if (!Ctx().settings.touch.hold || !Ctx().settings.advanced || m_gesture.Strokes() || EditsOff() || TouchHeld(m_current)) return;
         bool const moving = slider != StepName::None;
         if (!moving || (m_touchMoving && m_touchMoving->slider != slider)) SettleMoving();
         TouchUp const now = TouchSeen();
@@ -228,11 +244,11 @@ namespace winrt::SRUpscale::implementation
         StepName const before = std::exchange(m_heldSlider, slider);
         if (m_fills.Any())
         {
-            bool const drag = moving && ((m_touchMoving && m_touchMoving->slider == slider) || m_steps.IsMoving(slider) ||
+            bool const drag = moving && ((m_touchMoving && m_touchMoving->slider == slider) || Steps().IsMoving(slider) ||
                                          (before == slider && GetTickCount64() - m_heldMoved < 750)); // (as long as its step would be open)
             if (!drag) SettleSteps();
             if (moving) m_heldMoved = GetTickCount64();
-            m_fills.Held(std::move(change), m_steps.Last(), drag);
+            m_fills.Held(std::move(change), Steps().Last(), drag);
             next = TouchWithFills();
         }
         else if (!change.area || m_fillsFound.Complete(change, m_current, now)) next = ChangeHeld(now, change);
@@ -248,6 +264,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::TakeMoving()
     {
         if (m_touchHost) TakeTypedValue();
+        TakeTypedKeep();
         SettleMoving();
     }
 
@@ -273,6 +290,7 @@ namespace winrt::SRUpscale::implementation
         m_touchResults.erase(id);
         m_fillsFound.Forget(id);
         m_steps.Forget(id);
+        m_simpleSteps.Forget(id);
     }
 
     void MainWindow::ForgetTouches()
@@ -283,6 +301,7 @@ namespace winrt::SRUpscale::implementation
         m_touchResults.clear();
         m_fillsFound.Clear();
         m_steps.ForgetAll();
+        m_simpleSteps.ForgetAll();
     }
 
     // ---- the keys ----------------------------------------------------------------------------------------------

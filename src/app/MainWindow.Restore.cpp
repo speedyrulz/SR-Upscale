@@ -34,6 +34,9 @@ namespace winrt::SRUpscale::implementation
             int32_t const scale = r.options.twice ? 4 : std::max(1, r.options.scale), by = r.options.twice ? 16 : scale;
             srup_grid g{};
             g.size = sizeof(g);
+            if (r.trueInput.w > 0)
+                return Ctx().engine.srup_grid_compute_ex &&
+                       Ctx().engine.srup_grid_compute_ex(int32_t(r.trueInput.w), int32_t(r.trueInput.h), 4, kMinOverlap, SRUP_TILING_AREA, &g) == SRUP_OK && g.tile_count == 1;
             return Ctx().engine.srup_grid_compute_ex &&
                    Ctx().engine.srup_grid_compute_ex(r.outputWidth / by, r.outputHeight / by, scale, kMinOverlap, SRUP_TILING_AREA, &g) == SRUP_OK && g.tile_count == 1;
         }
@@ -108,7 +111,7 @@ namespace winrt::SRUpscale::implementation
             StopColoring();
             m_work.clear();
             ForgetTouches();
-            m_sizeById.clear();
+            ForgetSizes();
             m_current = 0;
         }
         auto added = m_queue.Add(std::move(plan), !replacing);
@@ -175,20 +178,107 @@ namespace winrt::SRUpscale::implementation
     }
 
     // The button beside a photo that was in the list, or came into it: its own touch-up, or the lack of one, gives way to the picture's.
-    void MainWindow::ApplyOfferedSettings(uint64_t id)
+    void MainWindow::ApplyOfferedSettings(uint64_t id, std::optional<SettingsStep> const& undoTo)
     {
         auto const found = m_dropped.find(id);
         if (found == m_dropped.end() || !m_queue.Find(id)) return;
         TouchUp const& its = found->second.settings.touch.touch;
-        auto const apply = [this, id] {
+        auto const apply = [this, id, undoTo] {
             if (!PictureRun() && m_queue.Find(id) && id != m_current) ShowItem(id); // so that it is a step of the photo
-            ApplyDroppedSettings(id);
+            ApplyDroppedSettings(id, undoTo);
         };
-        if (PictureRun() || SameTouch(TouchOf(id), its.Empty() ? nullptr : StateOf(its))) apply(); // (in a run it only says "later")
+        if (PictureRun() || !Ctx().settings.advanced || SameTouch(TouchOf(id), its.Empty() ? nullptr : StateOf(its))) apply(); // (in a run it only says "later")
         else BeforeTouchLoss({.only = id}, apply);
     }
 
-    void MainWindow::ApplyDroppedSettings(uint64_t id)
+    // The same file by fingerprint, else one of the same name and precision.
+    int32_t MainWindow::ModelOf(RecordSettings const& r) const
+    {
+        for (size_t i = 0; i < m_catalog.transformers.size(); ++i)
+            if (!r.modelFingerprint.empty() && r.modelFingerprint == m_catalog.transformers[i].info.fingerprint) return int32_t(i);
+        for (size_t i = 0; i < m_catalog.transformers.size(); ++i)
+        {
+            auto const& m = m_catalog.transformers[i];
+            if (!r.modelName.empty() && _wcsicmp(FileNameOnly(m.path).c_str(), FromUtf8(r.modelName).c_str()) == 0 &&
+                (r.modelPrecision != "bf16") == (m.info.precision != SRUP_PRECISION_BF16))
+                return int32_t(i);
+        }
+        return -1;
+    }
+
+    // With Advanced off: the model, the scale and Creativity, which are on screen, and nothing that is not.
+    void MainWindow::TakeSimpleSettings(uint64_t id)
+    {
+        DroppedResult const& d = m_dropped.find(id)->second;
+        RecordSettings const& r = d.settings;
+        auto& s = Ctx().settings;
+        SettleSteps(); // a change made just before is a step of its own
+        m_restoreUndo = CurrentStep();
+        m_restoreUndoOf = m_current;
+        SettingsStep const own = OwnStep(m_current);
+        m_restoreTouch.reset();
+        if (!r.automatic) // (else they are the mode's)
+        {
+            s.options.creativity = r.options.creativity;
+            s.options.twice = r.options.twice;
+            if (!r.options.twice) s.options.scale = r.options.scale; // 16x: what it goes back to stays
+        }
+        LoadOptionsToUi();
+        std::wstring modelNote;
+        if (int32_t const match = ModelOf(r); match >= 0 && match != ModelCombo().SelectedIndex()) ModelCombo().SelectedIndex(match); // loads it (OnModelChanged)
+        else if (match < 0 && !r.modelName.empty())
+        {
+            ModelFile const* current = SelectedModel();
+            modelNote = std::wstring(StrF(L"MsgModelNotInstalled", {RecordModelText(r), current ? DescribeModel(current->info) : std::wstring(Str(L"ModelNone"))}));
+        }
+        CheckScaleForModel();
+        UpdateScaleButtons();
+        // Shown as the result of these settings only when nothing but them has made it.
+        bool const more = NeedsAdvanced(r);
+        m_restoreOffer = more ? id : 0;
+        bool const same = !more && !UnevenTiles(r, OneTile(r)) && TilingOf(r, s.tiling, OneTile(r)) == s.tiling &&
+                          (!r.hasOverlap || std::abs(SnapToStep(r.overlap, MinOverlap(s.tiling), 0.75, 0.05) - s.overlap) < 1e-6) &&
+                          (r.vaePrecision == "fp16") == (s.vaePrecision == VaePrecision::Fp16);
+        // (Else the key stays: a new row has none, and one that was here before fits its file again with Advanced on.)
+        if (QueueItem* item = m_queue.Find(id); same && item && item->state == ItemState::Saved && SamePath(item->outputPath, d.path)) item->resultKey = JobKey(id);
+        Ctx().Save();
+        UpdateViewerGeometry();
+        UpdateSizesText();
+        SwitchVersion(m_current);
+        SyncAfter();
+        UpdateRunEstimate();
+        RequestPreview();
+        NoteStep();
+
+        QueueItem const* item = m_queue.Find(id);
+        std::wstring text = std::wstring(StrF(item && item->viewOnly ? L"MsgResultSimpleAlone" : L"MsgResultSimple", {FileNameOnly(d.path)})) + modelNote;
+        std::vector<std::pair<hstring, std::function<void()>>> actions;
+        if (more)
+        {
+            text += Str(L"MsgResultMadeAdvanced");
+            actions.push_back({Str(L"TurnOnAdvancedButton"), [this, id, own] {
+                                   if (PictureRun()) return ShowMessage(Str(L"MsgRestoreAfterRun"), InfoBarSeverity::Informational);
+                                   SetAdvanced(true);
+                                   ApplyOfferedSettings(id, own); // which asks before a touch-up of its own is lost
+                               }});
+        }
+        actions.push_back({Str(L"UndoButton"), [this] { UndoRestore(); }});
+        actions.push_back({Str(L"UseAsSourceButton"), [this, id] { UseAsSource(id); }});
+        ShowMessageActions(hstring(text), more || !modelNote.empty() ? InfoBarSeverity::Warning : InfoBarSeverity::Success, std::move(actions));
+        m_restoreShown = true;
+    }
+
+    // Advanced was turned on with a picture there that was opened without it: what it still has is offered, whichever button was pressed.
+    void MainWindow::OfferTheRest()
+    {
+        auto const found = m_dropped.find(m_restoreOffer);
+        if (found == m_dropped.end() || found->second.applied || !m_queue.Find(m_restoreOffer)) return void(m_restoreOffer = 0);
+        ShowMessageActions(StrF(L"MsgResultRest", {FileNameOnly(found->second.path)}), InfoBarSeverity::Informational,
+                           {{Str(L"ApplySettingsButton"), [this, id = m_restoreOffer] { ApplyOfferedSettings(id); }}});
+        m_restoreShown = true; // it closes when Advanced is turned off again
+    }
+
+    void MainWindow::ApplyDroppedSettings(uint64_t id, std::optional<SettingsStep> const& undoTo)
     {
         auto found = m_dropped.find(id);
         if (found == m_dropped.end() || !found->second.parsed) return;
@@ -202,9 +292,11 @@ namespace winrt::SRUpscale::implementation
             // The model list is not in yet (a result opened at start-up): the recorded model could not be matched, so
             // the restore waits for OnModelsScanned instead of reporting the model as not installed.
             m_restoreAfterScan = id;
+            m_restoreAfterScanUndo = undoTo;
             return;
         }
         m_restoreAfterScan = 0;
+        if (!Ctx().settings.advanced) return TakeSimpleSettings(id);
         found->second.applied = true;
         std::wstring const baseWas = JobKeyBase(id);
         TouchStatePtr const touchWas = TouchOf(id);
@@ -216,10 +308,12 @@ namespace winrt::SRUpscale::implementation
         auto& s = Ctx().settings;
 
         SettleSteps(); // a change made just before is a step of its own
-        m_restoreUndo = CurrentStep();
+        m_restoreUndo = undoTo ? *undoTo : CurrentStep();
+        m_restoreUndoOf = m_current;
         int64_t const seed = s.options.seed;
         UpscaleOptions const before = s.options;
         s.options = r.options;
+        SetKeep(id, std::exchange(s.options.resize.keep, 0.0));
         // A result of Auto (training buckets): the mode and its settings; the ordinary Scale, Creativity, Sharpen
         // and Resize back (not used in the mode) stay as they were, for when the mode is left.
         if (r.automatic)
@@ -234,6 +328,8 @@ namespace winrt::SRUpscale::implementation
         }
         else s.options.buckets = before.buckets; // and the other way round: such a record has no settings of the mode
         if (r.options.twice) s.options.scale = before.scale; // 16x: what it goes back to
+        // A scale at which this build rebuilds no small faces: that the picture has none says nothing of the switch.
+        if (!FacesAt(r.FirstScale()) && !r.smallFaces) s.options.smallFaces = before.smallFaces;
         // Colours by a method of an earlier version, which this one does not have: said, with nothing to download. The step is off
         // then, and the entry chosen before stays, as it does for a result without colours.
         std::wstring methodNote;
@@ -270,6 +366,8 @@ namespace winrt::SRUpscale::implementation
         if (r.hasOverlap) s.overlap = SnapToStep(r.overlap, MinOverlap(s.tiling), 0.75, 0.05);
         bool const uneven = UnevenTiles(r, OneTile(r));
         if (uneven) tilingNote += Str(L"MsgTilesUneven");
+        bool const otherChain = OtherTrueSize(r);
+        if (otherChain) tilingNote += Str(L"MsgTrueSizeOther");
 
         // The VAE's precision, which changes the pixels too: set before the model is chosen, so that a load uses it.
         VaePrecision const vaePrecision = r.vaePrecision == "fp16" ? VaePrecision::Fp16 : VaePrecision::Bf16;
@@ -288,17 +386,7 @@ namespace winrt::SRUpscale::implementation
         // A picture without rebuilt faces is made again without them. That holds for the next photos too, so it is said.
         std::wstring const facesNote = before.smallFaces && !s.options.smallFaces ? std::wstring(Str(L"MsgSmallFacesOff")) : std::wstring();
 
-        // The model: the same file by fingerprint, else one of the same name and precision.
-        int32_t match = -1;
-        for (size_t i = 0; i < m_catalog.transformers.size() && match < 0; ++i)
-            if (!r.modelFingerprint.empty() && r.modelFingerprint == m_catalog.transformers[i].info.fingerprint) match = int32_t(i);
-        for (size_t i = 0; i < m_catalog.transformers.size() && match < 0; ++i)
-        {
-            auto const& m = m_catalog.transformers[i];
-            if (!r.modelName.empty() && _wcsicmp(FileNameOnly(m.path).c_str(), FromUtf8(r.modelName).c_str()) == 0 &&
-                (r.modelPrecision != "bf16") == (m.info.precision != SRUP_PRECISION_BF16))
-                match = int32_t(i);
-        }
+        int32_t const match = ModelOf(r);
 
         std::string const toneMade = std::exchange(s.options.toneModel, {}); // for the message; the latest version here is used
 
@@ -336,7 +424,7 @@ namespace winrt::SRUpscale::implementation
             toneNote = std::wstring(Str(L"MsgToneNone"));
             if (!colorFile) colorFile = LaterTone();
         }
-        else if (Adapters::Entry const* const tone = ToneAdapter(); tone && !toneMade.empty() && toneMade != tone->info.id)
+        else if (Adapters::Entry const* const tone = ToneAdapter(s.options); tone && !toneMade.empty() && toneMade != tone->info.id)
             toneOther = std::wstring(StrF(L"MsgToneOther", {to_hstring(toneMade), to_hstring(tone->info.id)}));
 
         // The kernel choices are about the machine, not the picture: shown when they differ, not applied.
@@ -356,7 +444,7 @@ namespace winrt::SRUpscale::implementation
         // row's result: a file already queued can have another one). Not when another tone adapter or color model is used now, or
         // when its tiles were joined as they came: those made now would not go with the file's.
         if (QueueItem* item = m_queue.Find(id); item && item->state == ItemState::Saved && SamePath(item->outputPath, d.path))
-            item->resultKey = toneOther.empty() && colorOther.empty() && touchNote.empty() && sameStrokes && !uneven ? JobKey(id) : std::wstring();
+            item->resultKey = toneOther.empty() && colorOther.empty() && touchNote.empty() && sameStrokes && !uneven && !otherChain ? JobKey(id) : std::wstring();
         Ctx().Save();
         UpdateViewerGeometry();
         UpdateSizesText();
@@ -392,13 +480,20 @@ namespace winrt::SRUpscale::implementation
                                              }});
         }
         ShowMessageActions(hstring(text), touchNote.empty() && modelNote.empty() && methodNote.empty() && colorNote.empty() && toneNote.empty() && !noFidelity ? InfoBarSeverity::Success : InfoBarSeverity::Warning, std::move(actions));
+        m_restoreShown = true;
     }
 
     void MainWindow::UndoRestore()
     {
         if (!m_restoreUndo || PictureRun()) return;
         UndoRestoredTouch(); // first: a step with the settings before it as they are now
-        ApplyStep(*std::exchange(m_restoreUndo, std::nullopt));
+        SettingsStep step = *std::exchange(m_restoreUndo, std::nullopt);
+        if (m_restoreUndoOf != m_current) // Keep is the one setting that is a photo's own
+        {
+            if (Ctx().settings.advanced && m_queue.Find(m_restoreUndoOf)) SetKeep(m_restoreUndoOf, step.options.resize.keep);
+            step.options.resize.keep = KeepOf(m_current);
+        }
+        ApplyStep(step);
         MessageBar().IsOpen(false);
     }
 
@@ -430,7 +525,7 @@ namespace winrt::SRUpscale::implementation
         StopColoringOf(id);
         m_work.erase(id);
         ForgetTouch(id);
-        m_sizeById.erase(id);
+        ForgetSize(id);
         if (id == m_previewItem) StopPreview();
         // The row keeps its id but not its picture: the viewer decodes the new source instead of keeping the original.
         if (id == m_imageId)

@@ -89,6 +89,8 @@ namespace winrt::SRUpscale::implementation
         v.before = nullptr;
         v.options.twice = twice;
         v.options.passes = 1; // only a 4x of one pass is paired, and 16x keeps a number that it does not use
+        v.pass = {};
+        v.sized = {};
         v.key = key;
         v.base = base;
         v.family = v.job->Id();
@@ -115,7 +117,7 @@ namespace winrt::SRUpscale::implementation
         // The 4x upscale for the settings of a 16x one, and the other way round.
         UpscaleOptions pair = StillOptions(id);
         bool const twice = pair.twice;
-        bool paired = twice || (pair.scale == 4 && pair.resize.mode != ResizeMode::Auto);
+        bool paired = twice || (pair.scale == 4 && pair.resize.mode != ResizeMode::Auto && pair.resize.mode != ResizeMode::TrueSize);
         pair.twice = !twice;
         pair.scale = 4;
         if (UpscaleOptions const four = twice ? pair : StillOptions(id); EarlierPasses(four) > 0) paired = false; // not a 4x upscale of the photo
@@ -136,6 +138,8 @@ namespace winrt::SRUpscale::implementation
             w.input.reset();
             w.touchPicture.reset();
             w.redrawn.reset();
+            w.soft.reset();
+            w.softLook.reset();
             w.secondOf.reset();
             w.redrawMaking.reset();
             w.chroma.clear();
@@ -167,6 +171,7 @@ namespace winrt::SRUpscale::implementation
                 v.chroma.insert(other->chroma.begin(), other->chroma.end());
                 for (auto const& [k, part] : other->parts) v.parts.insert_or_assign(k, part);
                 std::erase_if(v.parts, [&](auto const& p) { return v.chroma.count(p.first) > 0; });
+                if (!v.soft && FirstJob(v) == FirstJob(*other)) v.soft = other->soft;
             }
             if (back && SameTouch(v.touch, other->touch) && (twice || (other->job->IsPlanned() && !other->before))) w.kept.erase(other); // the one taken has all of it
         }
@@ -212,7 +217,7 @@ namespace winrt::SRUpscale::implementation
                     RefreshRow(id);
                 }
             }
-            if (w.automatic) UpdateSizesText();
+            if (w.automatic || Ctx().settings.options.resize.mode == ResizeMode::TrueSize) UpdateSizesText();
         }
         // The colours being made for the version before stop where they are (Version::parts); a pass is the input's and goes on.
         StopColoring([id, job = FirstJob(w)](ColorRun const& c) { return c.item == id && !c.pass && c.job != job; });
@@ -328,22 +333,30 @@ namespace winrt::SRUpscale::implementation
         }
     }
 
-    // Host memory the picture shown can still need: the tiles it lacks (with its job, while that is being made), and its result
+    uint64_t MainWindow::SoftToCome(uint64_t id)
+    {
+        SoftStand const stand = SoftStandOf(id, false);
+        if (stand != SoftStand::Due && stand != SoftStand::Waits) return 0;
+        ItemWork const& w = m_work.at(id);
+        return SoftBytesToCome(w.soft && w.soft->job == FirstJob(w)->Id() ? w.soft.get() : nullptr, FirstJob(w)->Grid());
+    }
+
+    // Host memory the picture shown can still need: the tiles it lacks (with its job, while that is being made), its soft parts, and its result
     // composed and saved.
-    uint64_t MainWindow::HostMemoryToCome() const
+    uint64_t MainWindow::HostMemoryToCome()
     {
         srup_grid g{};
         g.size = sizeof(g);
         if (!CurrentGrid(g)) return 0;
         auto it = m_work.find(m_current);
         bool const made = it != m_work.end() && it->second.job && it->second.key == JobKey();
-        uint64_t const pixels = uint64_t(g.output_width) * uint64_t(g.output_height);
-        if (Twice(m_current)) // shown reduced, and coloured at a sixteenth of the size
+        uint64_t const pixels = uint64_t(g.output_width) * uint64_t(g.output_height), soft = made ? SoftToCome(m_current) : 0;
+        if (SecondScale(m_current)) // shown reduced, and coloured at a sixteenth of the size
         {
             double const reduction = std::min(1.0, 16384.0 / std::max(g.output_width, g.output_height));
-            return (made ? MemoryToCome(it->second) : TileBytes(g, g.tile_count) + InputBytes(g) + SavedBytes(pixels)) + uint64_t(double(pixels) * reduction * reduction * 10) + pixels / 2;
+            return soft + (made ? MemoryToCome(it->second) : TileBytes(g, g.tile_count) + InputBytes(g) + SavedBytes(pixels)) + uint64_t(double(pixels) * reduction * reduction * 10) + pixels / 2;
         }
-        return TileBytes(g, made ? it->second.job->TilesToCome() : g.tile_count) + (made ? 0 : InputBytes(g)) + pixels * kResultBytes;
+        return soft + TileBytes(g, made ? it->second.job->TilesToCome() : g.tile_count) + (made ? 0 : InputBytes(g)) + pixels * kResultBytes;
     }
 
     // How many more tiles of the picture shown the preview may make. The earlier versions have made room by then (TrimVersions).
@@ -431,6 +444,7 @@ namespace winrt::SRUpscale::implementation
                     if (chroma) free += chroma->ab.size() * sizeof(float);
                 for (auto const& [key, part] : v.parts)
                     if (part->done > 0) free += PartBytes(FirstJob(v)->Grid());
+                if (v.soft && v.soft != w.soft && std::none_of(w.kept.begin() + 1, w.kept.end(), [&](Version const& o) { return o.soft == v.soft; })) free += SoftBytes(*v.soft);
                 w.kept.erase(w.kept.begin());
             }
             if (free < wanted)

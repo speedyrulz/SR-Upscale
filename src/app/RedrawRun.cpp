@@ -130,19 +130,12 @@ namespace srup_app
         }
     }
 
-    RedrawKey KeyOf(EngineJob const& job, Redrawer::Place const& place, std::wstring const& settings, Redrawer::Signal const& signal)
+    RedrawKey KeyOf(EngineJob const& job, Redrawer::Place const& place, std::wstring const& settings)
     {
-        std::wstring made = place.found ? settings + L"|found" : settings;
-        if (StepsOf(place.method).signal)
-        {
-            std::string const id = signal.info.id;
-            made += L"|signal " + std::wstring(id.begin(), id.end()) + L"," + std::to_wstring(signal.info.recipe_version) + L"," + signal.file + L"," + signal.officialVae +
-                    (signal.grey ? L",grey" : L"");
-        }
         EngineApi const& api = job.Api();
         srup_image const* const image = job.Image().get();
         return KeyOf(api.srup_image_rgb8(image), {uint32_t(api.srup_image_width(image)), uint32_t(api.srup_image_height(image))}, place.cut, place.method, job.Grid().scale,
-                     made);
+                     place.found ? settings + L"|found" : settings);
     }
 
     struct Redrawer::Work
@@ -168,8 +161,7 @@ namespace srup_app
         RedrawKey key;
         std::shared_ptr<RedrawnCut> made;
         RedrawnCutPtr known; // from the store
-        EngineImage picture; // for the signal, or for the job
-        int32_t gentle = 0;
+        EngineImage picture; // for the job
         std::shared_ptr<EngineJob> job;
     };
 
@@ -274,18 +266,18 @@ namespace srup_app
             PixelSize const size{uint32_t(api.srup_image_width(image)), uint32_t(api.srup_image_height(image))};
             uint8_t const* const rgb = api.srup_image_rgb8(image);
             if (place.cut.w <= 0 || place.cut.h <= 0 || place.cut.x < 0 || place.cut.y < 0 || place.cut.x + place.cut.w > int32_t(size.w) ||
-                place.cut.y + place.cut.h > int32_t(size.h))
+                place.cut.y + place.cut.h > int32_t(size.h) || task->steps.passes < 1)
                 return CaptureError(api, SRUP_E_INVALID_ARGUMENT);
             if (!task->again)
             {
-                task->key = KeyOf(job, place, work->request.settings, work->request.signal);
+                task->key = KeyOf(job, place, work->request.settings);
                 if (task->known = store->Find(task->key); task->known) return {};
                 task->made = std::make_shared<RedrawnCut>();
                 if (place.found)
                     if (EngineError const error = UpscaleOutOfFocus(job, place.cut, task->soft); !error.Ok()) return error;
                 if (task->soft.value_or(false))
                 {
-                    task->made->haze = true;
+                    task->made->haze = task->made->upscaleSoft = true;
                     store->Keep(task->key, task->made);
                     task->known = task->made;
                     return {};
@@ -295,7 +287,6 @@ namespace srup_app
             std::vector<uint8_t> const pixels = CutOut(rgb, size, place.cut, steps.enlarge);
             int32_t const w = place.cut.w * steps.enlarge, h = place.cut.h * steps.enlarge;
             EngineError error;
-            task->gentle = 0;
             task->picture = EngineImageFromPixels(api, w, h, SRUP_FORMAT_RGB8, pixels.data(), size_t(w) * 3, error);
             return error;
         }, [this, work, task] {
@@ -304,26 +295,7 @@ namespace srup_app
                 task->made = nullptr;
                 return Drawn(work, task);
             }
-            if (!task->steps.signal) return Draw(work, task);
-            Signal const& signal = work->request.signal;
-            Engine::FieldsRequest request;
-            request.picture = task->picture;
-            request.adapter = signal.file;
-            request.officialVae = signal.officialVae;
-            request.info = signal.info;
-            request.grey = signal.grey;
-            request.creativity = work->settings.creativity;
-            request.sha256 = signal.sha256 ? signal.sha256 : [] { return std::string(); };
-            work->runs[task.get()] = m_engine.MakeFields(std::move(request), [this, work, task](EngineError const& e, Engine::Fields const& fields) {
-                if (work->stopped) return;
-                work->runs.erase(task.get());
-                EngineError error = e;
-                if (e.Ok() && !(fields && fields->drawn)) error.status = SRUP_E_INVALID_ARGUMENT; // not a signal that draws photos
-                if (!error.Ok()) return Failed(work, task, error);
-                task->picture = fields->drawn;
-                task->gentle = fields->gentle;
-                Draw(work, task);
-            });
+            Draw(work, task);
         });
     }
 
@@ -332,7 +304,6 @@ namespace srup_app
     {
         OnWorker(work, task, [work, task]() -> EngineError {
             srup_job_settings settings = work->settings;
-            settings.gentle = task->gentle;
             EngineApi const& api = work->request.job->Api();
             SetRedrawTiles(settings, api.srup_image_width(task->picture.get()), api.srup_image_height(task->picture.get()), api.srup_grid_compute_ex);
             EngineError error;
@@ -376,7 +347,8 @@ namespace srup_app
                     if (place.found && !task->soft)
                     {
                         if (EngineError const error = UpscaleOutOfFocus(*work->request.job, place.cut, task->soft); !error.Ok()) return error;
-                        task->made->haze = task->made->haze || task->soft.value_or(false);
+                        task->made->upscaleSoft = task->soft.value_or(false);
+                        task->made->haze = task->made->haze || task->made->upscaleSoft;
                         if (!task->soft) return {}; // still not: it is asked again when the place is
                     }
                     store->Keep(task->key, task->made);

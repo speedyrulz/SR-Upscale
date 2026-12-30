@@ -54,7 +54,8 @@ namespace winrt::SRUpscale::implementation
             m_remote.reset(); // before the engine. No machine is there by now (RequestClose), or it is noted for the next start
             ++*m_afterGeneration; // what is being composed ends with the parts in hand
             m_composer.reset();
-            m_redrawer.reset(); // it has requests on the engine
+            m_softRun.reset(); // these two have requests on the engine
+            m_redrawer.reset();
             m_engine.reset();
             m_fillWorker.reset();
             m_downloader.reset(); // stops the transfer; its .part stays for the next start
@@ -114,6 +115,8 @@ namespace winrt::SRUpscale::implementation
             Engine::Post const post = [dispatcher](std::function<void()> fn) { dispatcher.TryEnqueue(std::move(fn)); };
             m_engine = std::make_unique<Engine>(Ctx().engine, post);
             m_redrawer = std::make_unique<Redrawer>(*m_engine, post, m_redrawStore);
+            m_softCard = std::make_shared<SoftCard>();
+            m_softRun = std::make_unique<SoftRun>(*m_engine, post, m_softCard);
             // A lost graphics device unloads the model by itself, in a run, a preview or a video's frame: it is loaded no more,
             // and Upscale loads it again.
             m_engine->StateChanged = [this](Engine::State state) {
@@ -204,11 +207,13 @@ namespace winrt::SRUpscale::implementation
         }
 
         m_scanPending = false;
+        SettleHidden();
         RebuildModelCombo();
         if (ModelFile const* m = SelectedModel()) s.model = m->path;
 
         if (m_modelState == ModelState::Scanning) m_modelState = ModelState::NotLoaded;
         CheckScaleForModel();
+        if (Ctx().settings.options.resize.mode == ResizeMode::TrueSize) UpdateSizesText(); // not with every model
         UpdateColorUi(); // a colour adapter runs on the 4B model only
         UpdateModelUi();
         // Video rows name their job's model as the list does, and estimate with the chosen one.
@@ -221,10 +226,10 @@ namespace winrt::SRUpscale::implementation
         }
         RenewSelectionModel(); // its folder is looked at whenever the models folder is
         NotifyModelsListener(true); // the dialog shows the folders too, which the drop-down does not
-        m_steps.Renew(CurrentStep()); // nobody chose what the scan has set
+        RenewSteps(); // nobody chose what the scan has set
         // A dropped result that came in during the scan: its settings, and the model it names, now (before loading,
         // so that a different recorded model is not loaded first and then replaced).
-        if (uint64_t const id = std::exchange(m_restoreAfterScan, 0); id != 0) ApplyDroppedSettings(id);
+        if (uint64_t const id = std::exchange(m_restoreAfterScan, 0); id != 0) ApplyDroppedSettings(id, std::exchange(m_restoreAfterScanUndo, std::nullopt));
         if (std::exchange(m_loadAfterScan, false) && !m_running) loadAfter = true; // a run has seen to its model itself
         if (loadAfter && !m_ejected && LoadsByItself()) LoadSelectedModel();
         else LoadForFiles(); // those that came in during the scan
@@ -273,6 +278,7 @@ namespace winrt::SRUpscale::implementation
             CancelRedraws(false);
         }
         UpdateColorUi(); // a colour adapter runs on the 4B model only
+        RenewTrueSize();
         SwitchVersion(m_current); // what the model chosen now had made of the picture is there again
         // Switching is an unload and a load (UI design 10.1).
         if (!m_ejected && LoadsByItself()) LoadSelectedModel();
@@ -648,10 +654,11 @@ namespace winrt::SRUpscale::implementation
                 if (devices.empty()) devices.push_back(0);
                 srup_memory_estimate estimate;
                 // The adapter with the most to do. A second one is on the card only where there is room for it.
-                Adapters::Entry const* adapter = Ctx().settings.options.colorRestore != ColorRestoreMode::Never ? SelectedAdapter() : nullptr;
-                if (!adapter && Ctx().settings.options.colorRestore != ColorRestoreMode::Never) adapter = SelectedRestorer();
-                if (!adapter) adapter = PainterIn(Ctx().settings.options);
-                if (!adapter) adapter = ToneAdapter();
+                UpscaleOptions const now = InEffect();
+                Adapters::Entry const* adapter = now.colorRestore != ColorRestoreMode::Never ? SelectedAdapter() : nullptr;
+                if (!adapter && now.colorRestore != ColorRestoreMode::Never) adapter = SelectedRestorer();
+                if (!adapter) adapter = PainterIn(now);
+                if (!adapter) adapter = ToneAdapter(now);
                 if (EstimateMemory(Ctx().engine, m->info, ActiveVae().info, Ctx().settings.int8Fused ? SRUP_INT8_DEFAULT : SRUP_INT8_DEQUANT,
                                    JobAttention(), nullptr, estimate, adapter ? &adapter->info : nullptr))
                     for (int32_t device : devices)

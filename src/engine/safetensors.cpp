@@ -86,6 +86,9 @@ void SafeTensors::open(const std::filesystem::path& path) {
     Json header;
     try {
         header = Json::parse(std::string_view(reinterpret_cast<const char*>(base_ + 8), header_len));
+    } catch (const std::bad_alloc&) {
+        close();
+        throw;
     } catch (const std::exception& e) {
         close();
         throw std::runtime_error(utf8_from_wide(path.wstring()) + ": bad safetensors header: " + e.what());

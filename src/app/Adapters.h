@@ -73,8 +73,9 @@ namespace srup_app
         Entry const* LatestUpscale() const { return Latest(SRUP_ADAPTER_UPSCALE, true); }
         // And of those that color what the touch-up's strokes and fills ask for (StrokeWishes.h).
         Entry const* LatestStrokes() const { return Latest(SRUP_ADAPTER_STROKES, true); }
-        // And of those that draw a blurred photo anew, in its colors (RedrawsPhoto); only for the model in use.
-        Entry const* LatestRedraw() const;
+
+        // The signal that finds what a gray stroke is on (GrayStrokes.h), for all looks one: its own file, or Modern colors 4, or `look` itself.
+        Entry const* GrayHelper(Entry const& look) const;
 
         // The file's SHA-256 for the parameter record, read once (about 300 MB: not on the UI thread). Any thread.
         std::string Sha256(std::wstring const& path);
@@ -86,6 +87,9 @@ namespace srup_app
         std::mutex m_lock;
         std::map<std::wstring, std::string> m_sha256;
     };
+
+    // A signal that only finds what gray strokes are on (Adapters::GrayHelper): no look, and not in the list.
+    bool FindsGray(std::string_view id);
 
     // An entry of the Color model list: a colour signal, or a style.
     struct ColorChoice

@@ -9,6 +9,7 @@
 #include "Announce.h"
 #include "AppContext.h"
 #include "CrashLog.h"
+#include "FaceLab.h"
 #include "ImageInfo.h"
 #include "RemoteHost.h"
 #include "RemoteImport.h"
@@ -472,18 +473,19 @@ namespace winrt::SRUpscale::implementation
     // Small faces only where this PC could make them: else their switch shows off (UpdateSmallFacesUi), and nothing is left out.
     GpuSteps MainWindow::GpuStepsNow()
     {
-        GpuSteps steps = GpuStepsOf(Ctx().settings.options, static_cast<RemoteColor>(SelectedColorKind()));
-        steps.faces = steps.faces && RedrawWorks();
+        UpscaleOptions const o = InEffect();
+        GpuSteps steps = GpuStepsOf(o, static_cast<RemoteColor>(SelectedColorKind()));
+        steps.faces = steps.faces && RedrawWorks() && (o.resize.mode == ResizeMode::Auto || FacesAt(o.scale)); // (Auto finds the scale for each photo)
         return steps;
     }
 
-    // 16x is made of a finished 4x result, and several passes of one another's, on this PC only. Whether the settings ask for it; then it is said.
+    // 16x is made of a finished 4x result, several passes of one another's, and True size of a second look at the photo, on this PC only. Whether
+    // the settings ask for one of them; then it is said. True size that is chosen but off (TrueSizeOff) is no reason: a run here does without it too.
     bool MainWindow::SixteenHere()
     {
-        auto const& o = Ctx().settings.options;
-        bool const passes = EarlierPasses(o) > 0;
-        if (!passes && (!o.twice || o.resize.mode == ResizeMode::Auto)) return false;
-        ShowMessage(Str(passes ? L"RemotePassesHere" : L"Remote16xHere"), InfoBarSeverity::Informational);
+        LocalOnly const only = LocalOnlyOf(InEffect());
+        if (only == LocalOnly::None) return false;
+        ShowMessage(Str(only == LocalOnly::Passes ? L"RemotePassesHere" : only == LocalOnly::TrueSize ? L"RemoteTrueSizeHere" : L"Remote16xHere"), InfoBarSeverity::Informational);
         return true;
     }
 
@@ -508,12 +510,12 @@ namespace winrt::SRUpscale::implementation
                       static_cast<int>(RemoteColor::Missing) == static_cast<int>(ColorKind::Missing));
         auto const& s = Ctx().settings;
         auto setup = std::make_shared<RemoteSetup>();
-        setup->options = s.options;
+        setup->options = InEffect(); // with Advanced off: only the model, the scale and Creativity
         setup->options.twice = false; // of Auto, which does not use it (SixteenHere)
         setup->options.passes = 1;    // nor this
         setup->skinLeftOut = WithoutSkin(setup->options, ColorizeDevice());
         setup->steps = GpuStepsNow();
-        setup->js = JobSettingsNow();
+        setup->js = JobSettingsNow(setup->options);
         setup->choices = PictureChoices{s.overlap, setup->js.attention, setup->js.tiling, s.tilePipeline, setup->js.seed};
         setup->taef1 = s.fastVae && !m_catalog.tinyVae.path.empty();
         setup->int8Fused = s.int8Fused;
@@ -526,10 +528,10 @@ namespace winrt::SRUpscale::implementation
         }
         setup->limits = LimitsOf(s.remote);
         setup->saveAutomatically = s.saveAutomatically;
-        if (s.options.colorRestore != ColorRestoreMode::Never) setup->colorModels = m_colorModels;
+        if (setup->options.colorRestore != ColorRestoreMode::Never) setup->colorModels = m_colorModels;
         setup->colorThreads = s.threadCount;
         for (uint64_t id : ids)
-            if (QueueItem const* item = m_queue.Find(id)) setup->pictures[id] = {item->path, JobKeyBase(id), item->pasted, TouchOf(id) != nullptr};
+            if (QueueItem const* item = m_queue.Find(id)) setup->pictures[id] = {item->path, JobKeyBase(id), item->pasted, TouchWanted(id)};
         return setup;
     }
 
@@ -983,7 +985,7 @@ namespace winrt::SRUpscale::implementation
             uint64_t const id = p.picture.id;
             QueueItem const* const item = m_queue.Find(id);
             // Refused, or removed meanwhile, or touched up.
-            if (p.picture.refusal != PictureRefusal::None || !item || item->path != setup.pictures.at(id).path || TouchOf(id)) continue;
+            if (p.picture.refusal != PictureRefusal::None || !item || item->path != setup.pictures.at(id).path || TouchWanted(id)) continue;
             if (std::wstring const* const paid = PaidKey(id); paid && !AgreedToLose(replace, id, *paid)) // come since the question
             {
                 ++keep;
@@ -1062,6 +1064,7 @@ namespace winrt::SRUpscale::implementation
         for (auto const& [id, r] : m_remoteItems)
         {
             m_remoteTiles += r.plan.tiles;
+            if (auto const w = m_work.find(id); w != m_work.end()) w->second.begunSimple.reset(); // of a run here: the options go with the picture
             DropPaid(id); // an earlier result of a rented GPU: saved, or for other settings. It is made anew
             if (QueueItem* item = m_queue.Find(id))
             {
@@ -1237,7 +1240,7 @@ namespace winrt::SRUpscale::implementation
             QueueItem* const item = m_queue.Find(id);
             if (!item || item->state != ItemState::Waiting || item->path != setup.pictures.at(id).path || m_remoteItems.count(id)) continue; // removed meanwhile
             if (HeldPaid(id)) continue; // nobody was asked
-            if (Waits(p.picture.refusal) || TouchOf(id))
+            if (Waits(p.picture.refusal) || TouchWanted(id))
             {
                 ++touched;
                 continue;
@@ -1266,6 +1269,7 @@ namespace winrt::SRUpscale::implementation
             }
             ++m_remoteAll;
             m_remoteTiles += p.picture.tiles;
+            if (auto const w = m_work.find(id); w != m_work.end()) w->second.begunSimple.reset();
             item->error.clear();
             item->tileCount = static_cast<int32_t>(p.picture.tiles);
             item->tileDone = 0;
@@ -1328,7 +1332,7 @@ namespace winrt::SRUpscale::implementation
 
     bool MainWindow::SameSettings(uint64_t id, std::wstring const& key) const
     {
-        UpscaleOptions o = Ctx().settings.options;
+        UpscaleOptions o = InEffect(id);
         o.colorRestore = ColorRestoreMode::Never; // what SameButColors asks for
         return SameButColors(key, JobKey(id, o));
     }
@@ -1402,9 +1406,10 @@ namespace winrt::SRUpscale::implementation
                 return true;
             }
             GpuSteps const steps = GpuStepsNow();
-            UpscaleOptions options = WithoutGpuSteps(s.options, steps);
+            UpscaleOptions const now = InEffect(id);
+            UpscaleOptions options = WithoutGpuSteps(now, steps);
             WithoutSkin(options, ColorizeDevice());
-            m_remoteDone.push_back({id, {}, m_work[id].held, std::move(options), steps, steps.color ? ColorSetting(s.options) : std::string(), std::move(savedAs)});
+            m_remoteDone.push_back({id, {}, m_work[id].held, std::move(options), steps, steps.color ? ColorSetting(now) : std::string(), std::move(savedAs)});
             return true;
         });
         NextRemoteResult();
@@ -1555,6 +1560,7 @@ namespace winrt::SRUpscale::implementation
         w.waiters.clear();
         w.error.clear();
         w.rented = true;
+        w.begunSimple.reset(); // WithOptions says what it was made with
         w.held.reset();
         m_remoteNow->held.reset(); // before the result is composed for saving
         item->error.clear(); // of one that was kept

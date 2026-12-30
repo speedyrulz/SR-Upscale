@@ -24,10 +24,20 @@ namespace srup_app
     };
     HeadBox HeadOf(FaceBox const& face);
 
-    // Whether the model draws a head too coarsely: less than 80 pixels high on its canvas, which has `scale` pixels for one of the photo (at 2x less
-    // than 40 of the photo, at 4x less than 20).
-    constexpr double kSmallHead = 80;
-    inline bool IsSmall(HeadBox const& head, double scale) { return head.Height() * scale < kSmallHead; }
+    // Whether the model draws a head too coarsely. On its canvas, which has `scale` pixels for one of the photo, it must be so many pixels high: at 2x 80
+    // (40 of the photo; above that, drawn again it comes out no better), at 4x 140 (35 of the photo; it was 80 in 0.5.0, and in crowds most garbled faces
+    // lay between the two).
+    constexpr double SmallHead(double scale) { return scale > 3 ? 140 : 80; }
+    inline bool IsSmall(HeadBox const& head, double scale) { return head.Height() * scale < SmallHead(scale); }
+
+    // The least score of a face, and of a find that is one only among others (InCrowd). The first search gives all of the latter.
+    constexpr float kSureFace = 0.5f, kWeakFace = 0.05f;
+    // Which finds of the first search are people in a crowd, also far too blurred ones to be found alone: at least five others about as large lie within two
+    // heads' heights, with some certainty together, and three sure faces within five. Without these three, leaves, windows and flowered cloth are crowds, too.
+    // In 90 photos that had no part in the making of the rule it marked 24: groups of people in 20 of them, small spots in the other four.
+    std::vector<bool> InCrowd(std::vector<FaceBox> const& finds);
+    // What is drawn again of one of them: more than the head, so that those side by side go over into each other and nothing garbled is left between them.
+    HeadBox CrowdBox(HeadBox const& head);
 
     // Takes away what is found twice: the surer one of two boxes that have more in common than `overlap` (of what they cover together) stays. The
     // surest first. A box is held only against those near it.
@@ -48,6 +58,7 @@ namespace srup_app
     {
         int32_t side = 128; // of a window, in pixels of the photo; a smaller photo has smaller ones
         double margin = 14; // around a head, except where the photo ends; more for large heads, whose ellipse reaches farther
+        size_t close = 0;   // so many, the first ones, need no more than their ellipse: CrowdBox has some surroundings in it
     };
     struct FaceWindow
     {
@@ -63,6 +74,9 @@ namespace srup_app
     constexpr double kSoftHead = 0.84;
     inline bool CameOutSoft(double redrawn, double plain) { return redrawn < kSoftHead * plain; }
 
+    // The blur of a window (LayWindow::sigma) with heads of these heights, in pixels of the result
+    double HeadSigma(std::vector<double> heights);
+    constexpr double kColorOfSigma = 1.0 / 3; // and for the colors (LayWindow::color)
     // A redrawn window with its heads, ready for LayBack. `redrawn` and `plain` (of a plain 4x tile; nullptr: none) are at the size of the result,
     // `scale` times the photo's. Adds one window to `out`, or two where some of the heads came out soft; returns how many those were.
     // A head whose ellipse does not lie in the window (LiesIn: at 1x one may be wider than it) would be laid back cut off: it stays as it is.
