@@ -1,13 +1,13 @@
 {
- "last_node_id": 7,
- "last_link_id": 6,
+ "last_node_id": 8,
+ "last_link_id": 7,
  "nodes": [
   {
    "id": 1,
    "type": "LoadImage",
    "pos": [
     20,
-    320
+    360
    ],
    "size": [
     320,
@@ -50,7 +50,7 @@
    ],
    "size": [
     320,
-    240
+    290
    ],
    "flags": {},
    "order": 1,
@@ -76,6 +76,8 @@
     "flash2",
     "fp16",
     true,
+    true,
+    "fused",
     true
    ]
   },
@@ -84,7 +86,7 @@
    "type": "SRUpscaleRecoverTones",
    "pos": [
     20,
-    690
+    730
    ],
    "size": [
     320,
@@ -119,11 +121,11 @@
    "type": "SRUpscaleRestoreColors",
    "pos": [
     20,
-    890
+    930
    ],
    "size": [
     320,
-    120
+    220
    ],
    "flags": {},
    "order": 3,
@@ -145,7 +147,11 @@
    "widgets_values": [
     "Always",
     "Restore (fast): Faded prints (faded-prints-1)",
-    0.0
+    0.0,
+    "Auto",
+    0.5,
+    0.0,
+    70
    ]
   },
   {
@@ -153,7 +159,7 @@
    "type": "SRUpscaleResizeBefore",
    "pos": [
     20,
-    1060
+    1200
    ],
    "size": [
     320,
@@ -185,6 +191,46 @@
    ]
   },
   {
+   "id": 8,
+   "type": "SRUpscaleTouchUp",
+   "pos": [
+    20,
+    1430
+   ],
+   "size": [
+    320,
+    270
+   ],
+   "flags": {},
+   "order": 5,
+   "mode": 0,
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "touch_up",
+     "type": "SRUP_TOUCH",
+     "links": [
+      7
+     ],
+     "slot_index": 0
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "SRUpscaleTouchUp"
+   },
+   "widgets_values": [
+    false,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
    "id": 6,
    "type": "SRUpscale",
    "pos": [
@@ -193,10 +239,10 @@
    ],
    "size": [
     320,
-    300
+    520
    ],
    "flags": {},
-   "order": 5,
+   "order": 6,
    "mode": 0,
    "inputs": [
     {
@@ -223,6 +269,11 @@
      "name": "resize",
      "type": "SRUP_RESIZE",
      "link": 5
+    },
+    {
+     "name": "touch_up",
+     "type": "SRUP_TOUCH",
+     "link": 7
     }
    ],
    "outputs": [
@@ -245,7 +296,14 @@
     0.05,
     "Edge-aware (bilateral)",
     "Wavelet",
-    "Auto"
+    "Auto",
+    0.0,
+    1,
+    false,
+    false,
+    "Off",
+    false,
+    false
    ]
   },
   {
@@ -260,7 +318,7 @@
     400
    ],
    "flags": {},
-   "order": 6,
+   "order": 7,
    "mode": 0,
    "inputs": [
     {
@@ -337,6 +395,14 @@
    7,
    0,
    "IMAGE"
+  ],
+  [
+   7,
+   8,
+   0,
+   6,
+   5,
+   "SRUP_TOUCH"
   ]
  ],
  "groups": [],

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <string>
 
+#include "cuda_text.h"
 #include "platform.h"
 
 namespace srup {
@@ -371,7 +372,7 @@ void DeviceBuffer::alloc(size_t bytes) {
         cudaGetLastError();
         const std::string msg = "out of GPU memory allocating " + mib_text(bytes) + " (engine holds " +
                                 mib_text(mem_stats(device_).current) + ", " + mib_text(free_b) + " free): " +
-                                cudaGetErrorString(e);
+                                cuda_error_text(e);
         if (e == cudaErrorMemoryAllocation)
             throw DeviceOutOfMemory(msg, bytes, free_b);
         throw CudaError(e, msg);

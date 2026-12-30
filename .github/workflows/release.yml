@@ -42,7 +42,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The four submodules the build reads (cutlass, flash-attention, comfy-kitchen, libwebp) at their pinned commits.
+          # The five submodules the build reads (cutlass, flash-attention, comfy-kitchen, libwebp, libjpeg-turbo), as pinned.
           # Not recursive: flash-attention's own submodules (a second CUTLASS, composable_kernel) are never read.
           submodules: true
           fetch-depth: 1

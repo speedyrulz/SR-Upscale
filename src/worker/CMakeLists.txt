@@ -18,14 +18,15 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(SRUP_THIRD_PARTY ${SRUP_ROOT}/third_party)
 endif()
 include(${SRUP_ROOT}/cmake/libwebp.cmake)
+include(${SRUP_ROOT}/cmake/libjpeg.cmake)
 find_package(Threads REQUIRED)
 set(SRUP_WORKER_FLAGS $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -ffp-contract=off>)
 
 # The protocol without sockets, threads or CUDA: also for the application, so it stays free of Linux code.
-add_library(srup_wire STATIC wire_json.cpp wire_frame.cpp wire_parts.cpp
+add_library(srup_wire STATIC wire_json.cpp wire_frame.cpp wire_parts.cpp wire_jpeg.cpp
     ${SRUP_ROOT}/src/engine/$<IF:$<BOOL:${WIN32}>,hash.cpp,hash_linux.cpp>)
 target_include_directories(srup_wire PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${SRUP_ROOT}/src/engine)
-target_link_libraries(srup_wire PRIVATE webp $<$<BOOL:${WIN32}>:bcrypt>)
+target_link_libraries(srup_wire PRIVATE webp srup_jpeg $<$<BOOL:${WIN32}>:bcrypt>)
 target_compile_options(srup_wire PRIVATE ${SRUP_WORKER_FLAGS})
 
 add_library(srup_worker_core STATIC worker.cpp server.cpp connection.cpp encode.cpp models.cpp fake_backend.cpp)

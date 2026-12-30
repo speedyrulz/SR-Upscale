@@ -1,4 +1,4 @@
-// How pictures and results travel: the grid of parts, the result's fixed point, and the two codecs. Portable C++.
+// How pictures and results travel: the grid of parts, the result's fixed point, and the codecs. Portable C++.
 #pragma once
 
 #include <cstddef>
@@ -40,14 +40,19 @@ void from_fixed(const uint8_t* hi, const uint8_t* lo, size_t samples, int low_bi
 
 /* ---- codecs ---- */
 
-enum class Codec { Raw, Webp };
+enum class Codec { Raw, Webp, Jpeg };  // Jpeg: for results only, and the only one that loses something
 std::optional<Codec> codec_from_name(std::string_view name);
 const char* codec_name(Codec c);
 
 // Interleaved RGB without padding, as lossless WebP (libwebp's fastest setting). Nothing if that fails.
 std::optional<std::vector<uint8_t>> encode_webp(const uint8_t* rgb, int w, int h);
+// The same as JPEG (wire_jpeg.cpp): baseline, with the colours as sharp as the brightness (4:4:4). The quality is
+// libjpeg's, 1 to 100. Nothing if that fails, or for another quality.
+constexpr bool valid_quality(int64_t q) { return q >= 1 && q <= 100; }
+std::optional<std::vector<uint8_t>> encode_jpeg(const uint8_t* rgb, int w, int h, int quality);
 // One part's data into its place in a picture. False, with the place possibly half written, when the data is not
-// exactly a part of w x h pixels: another length (raw), or not a still, lossless WebP of that size.
+// exactly a part of w x h pixels: another length (raw), not a still, lossless WebP of that size, or not a JPEG of that
+// size as encode_jpeg makes them, whole and undamaged.
 bool decode_part(Codec codec, const uint8_t* data, size_t bytes, int w, int h, uint8_t* rgb, size_t stride);
 
 std::string sha256_hex(const void* data, size_t bytes);

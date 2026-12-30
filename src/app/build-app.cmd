@@ -52,6 +52,14 @@ if not exist "%APPDIR%..\..\third_party\libwebp\src\webp\encode.h" (
         exit /b 1
     )
 )
+if not exist "%APPDIR%..\..\third_party\libjpeg-turbo\src\jpeglib.h" (
+    echo Fetching libjpeg-turbo...
+    git -C "%APPDIR%..\.." submodule update --init third_party/libjpeg-turbo
+    if errorlevel 1 (
+        echo libjpeg-turbo is missing. In the repository, run: git submodule update --init third_party/libjpeg-turbo
+        exit /b 1
+    )
+)
 
 echo Restoring NuGet packages...
 "%MSBUILD%" "%APPDIR%SRUpscale.vcxproj" -t:restore -p:RestorePackagesConfig=true -p:Configuration=%CONFIG% -p:Platform=x64 -nologo -v:m

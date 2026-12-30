@@ -105,6 +105,8 @@
     <GeneratedFilesDir>$(IntDir)Generated Files\</GeneratedFilesDir>
     <XamlGeneratedOutputPath>$(GeneratedFilesDir)</XamlGeneratedOutputPath>
     <SrupWebpDir>$(MSBuildThisFileDirectory)..\..\third_party\libwebp\</SrupWebpDir>
+    <SrupJpegDir>$(MSBuildThisFileDirectory)..\..\third_party\libjpeg-turbo\src\</SrupJpegDir>
+    <SrupJpegIncludeDirs>$(MSBuildThisFileDirectory)..\worker\libjpeg;$(SrupJpegDir)</SrupJpegIncludeDirs>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -387,6 +389,10 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <AdditionalIncludeDirectories>$(SrupWebpDir)src;$(MSBuildThisFileDirectory)..\engine;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
+    <ClCompile Include="..\worker\wire_jpeg.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalIncludeDirectories>$(SrupJpegIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
     <ClCompile Include="..\engine\hash.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="..\engine\area_plan.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <!-- libwebp for the parts of pictures on their way: its encoder and decoder, which are one library upstream too. The
@@ -397,6 +403,14 @@
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
       <TreatWarningAsError>false</TreatWarningAsError>
       <AdditionalIncludeDirectories>$(SrupWebpDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <!-- libjpeg-turbo for results that a rented GPU sends as JPEG: the files of cmake\libjpeg.cmake, which says more. -->
+    <SrupJpegName Include="jcapimin;jchuff;jcicc;jcinit;jclhuff;jcmarker;jcmaster;jcomapi;jcparam;jcphuff;jctrans;jdapimin;jdatadst;jdatasrc;jdhuff;jdicc;jdinput;jdlhuff;jdmarker;jdmaster;jdphuff;jdtrans;jerror;jfdctflt;jmemmgr;jmemnobs;jpeg_nbits" />
+    <ClCompile Include="@(SrupJpegName->'$(SrupJpegDir)%(Identity).c');$(SrupJpegDir)wrapper\j*.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <TreatWarningAsError>false</TreatWarningAsError>
+      <AdditionalIncludeDirectories>$(SrupJpegIncludeDirs);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <ClCompile Include="..\engine\json.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SelectionModel.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
@@ -573,8 +587,9 @@
     <Copy SourceFiles="@(SrupFFmpegFile)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <Copy Condition="Exists('$(SrupFFmpegBinDir)..\LICENSE.txt')" SourceFiles="$(SrupFFmpegBinDir)..\LICENSE.txt" DestinationFiles="$(OutDir)licenses\FFmpeg-LICENSE.txt" SkipUnchangedFiles="true" />
   </Target>
-  <Target Name="SrupCheckWebp" BeforeTargets="PrepareForBuild">
+  <Target Name="SrupCheckLibraries" BeforeTargets="PrepareForBuild">
     <Error Condition="!Exists('$(SrupWebpDir)src\webp\encode.h')" Text="libwebp not found. Run: git submodule update --init third_party/libwebp" />
+    <Error Condition="!Exists('$(SrupJpegDir)jpeglib.h')" Text="libjpeg-turbo not found. Run: git submodule update --init third_party/libjpeg-turbo" />
   </Target>
   <Target Name="SrupReportVideoModule" BeforeTargets="ClCompile">
     <Message Importance="high" Condition="'$(SrupHaveVideoModule)' != 'true'" Text="SRUpscale: no video module in $(SrupVideoBuildDir) or no FFmpeg in $(SrupFFmpegBinDir); run build.cmd. Video items will use the test backend." />

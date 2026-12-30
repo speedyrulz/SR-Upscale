@@ -23,7 +23,7 @@ ComfyUI node. The build guide is `build-docs/README.md`; the README is for users
 | One of them, once built | `build\unit\srup_unit_cpu.exe <part of the name>` | |
 | Engine, CLI and all unit tests | `build.cmd ci`, then `ctest --test-dir build\ci --output-on-failure` | CUDA Toolkit |
 | App, without touching `RELEASE` | `src\app\build-app.cmd Debug` | Visual Studio 2026 |
-| Worker, without a GPU (Linux) | `cmake -S src/worker -B build/worker -G Ninja && ninja -C build/worker && ctest --test-dir build/worker -j 7` | `git submodule update --init --depth 1 third_party/libwebp` |
+| Worker, without a GPU (Linux) | `cmake -S src/worker -B build/worker -G Ninja && ninja -C build/worker && ctest --test-dir build/worker -j 7` | `git submodule update --init --depth 1 third_party/libwebp third_party/libjpeg-turbo` |
 | ComfyUI node, without a GPU | `python -m unittest discover -s comfyui/ComfyUI-SR-Upscale/tests` | numpy, pillow, torch; gcc and g++ |
 
 - `build.cmd` without an argument, `build.cmd release`, `build.cmd package` and `src\app\build-app.cmd` without `Debug` write into `RELEASE`, the

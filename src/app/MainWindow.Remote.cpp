@@ -576,6 +576,7 @@ namespace winrt::SRUpscale::implementation
         }
         setup->limits = LimitsOf(s.remote);
         setup->saveAutomatically = s.saveAutomatically;
+        if (s.saveAutomatically) setup->choices.jpegQuality = s.jpegQuality; // else it waits for Save as, where any format can be chosen
         if (setup->options.colorRestore != ColorRestoreMode::Never) setup->colorModels = m_colorModels;
         setup->colorThreads = s.threadCount;
         for (uint64_t id : ids)
@@ -1199,7 +1200,9 @@ namespace winrt::SRUpscale::implementation
         RunPicture made;
         made.id = plan.id;
         made.tiles = plan.tiles;
-        made.picture = PictureFor(plan, setup.choices, item.options);
+        PictureChoices choices = setup.choices;
+        if (picture.pasted) choices.jpegQuality = 0; // never saved by itself: as without saveAutomatically
+        made.picture = PictureFor(plan, choices, item.options);
         // On a thread of the session, and again if the machine lost the picture. It holds no window.
         made.picture.pixels = [request, plan, stash = item.stash]() -> RemotePixels {
             Prepared p = PreparePicture(request);

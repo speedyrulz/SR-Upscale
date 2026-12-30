@@ -188,6 +188,7 @@ namespace
         int limit = 8;
         bool loads = true, quiet = false; // quiet: takes everything and says nothing
         std::string loadError;
+        bool jpeg = true; // else it does not know that codec, and does not say which it knows, as the workers up to 0.6.0
         Json binding = Binding(), loadedBinding = Binding();
 
         // What they look at.
@@ -252,6 +253,7 @@ namespace
                 std::vector<uint8_t> hi(v.size()), lo(wire::low_bytes(v.size(), p.low));
                 wire::to_fixed(v.data(), v.size(), p.low, hi.data(), lo.data());
                 if (codec == wire::Codec::Webp) hi = *wire::encode_webp(hi.data(), r.w, r.h);
+                if (codec == wire::Codec::Jpeg) hi = *wire::encode_jpeg(hi.data(), r.w, r.h, static_cast<int>(p.header.find("quality")->as_int().value_or(0)));
                 int64_t const hiBytes = static_cast<int64_t>(hi.size());
                 hi.insert(hi.end(), lo.begin(), lo.end());
                 p.parts.emplace_back(Object({{"type", "result_part"}, {"id", id}, {"index", i}, {"codec", wire::codec_name(codec)}, {"hi_bytes", hiBytes},
@@ -346,9 +348,11 @@ namespace
             {
                 Json list = Json::array();
                 for (auto const& [name, p] : pictures) list.add(State(name, p));
-                Say(Object({{"type", "welcome"}, {"protocol", 1}, {"worker", "stand-in"}, {"api", 8}, {"boot", boot}, {"watchdog", "ok"}, {"gpu", Json()},
+                Json hello = Object({{"type", "welcome"}, {"protocol", 1}, {"worker", "stand-in"}, {"api", 8}, {"boot", boot}, {"watchdog", "ok"}, {"gpu", Json()},
                             {"limits", Object({{"pictures", limit}, {"pixels_in", 1 << 26}, {"pixels_out", 1 << 28}, {"result_bytes", 1 << 30}})},
-                            {"loaded", loaded}, {"pictures", list}}));
+                            {"loaded", loaded}, {"pictures", list}});
+                if (jpeg) hello.set("codecs", *Json::parse(R"(["raw","webp","jpeg"])"));
+                Say(hello);
             }
             else if (f.type == "ping") Say(Object({{"type", "pong"}, {"n", *h.find("n")}}));
             else if (f.type == "load")
@@ -521,6 +525,54 @@ TEST(session_batch)
     CHECK(fetched == 7 && t.ComputedMost() == 1);
     t.Stop();
     CHECK(t.worker.twice == 0 && t.worker.connections == 1);
+}
+
+// A machine that knows it makes the JPEG; of an older one the same pictures come without loss.
+TEST(session_jpeg)
+{
+    for (bool const knows : {true, false})
+    {
+        Test t(5);
+        t.worker.jpeg = knows;
+        std::map<std::string, int> codecs; // of the results
+        t.worker.onFrame = [&](std::string const& type, Json const& h) {
+            if (type != "picture") return false;
+            ++codecs[Text(h, "codec")];
+            CHECK((h.find("quality") != nullptr) == (Text(h, "codec") == "jpeg"));
+            return false;
+        };
+        Owner& o = t.Start();
+        for (Sample s : {Sample{40, 30, 1, 0, 1, true, 98}, Sample{1500, 1030, 2, 0, 2, true, 75}, Sample{40, 31, 1, 0, 3, false, 100}, Sample{40, 32, 1, 8, 4}})
+        {
+            s.gets_jpeg = knows;
+            o.add(s);
+        }
+        CHECK(o.run() && o.all_done() && o.lost == 0);
+        t.Stop();
+        CHECK(codecs == (knows ? std::map<std::string, int>{{"jpeg", 3}, {"webp", 1}} : std::map<std::string, int>{{"webp", 3}, {"raw", 1}}));
+    }
+    // damaged, it is asked for again; and one of the other kind is not taken for it
+    for (bool const webp : {false, true})
+    {
+        Test t(200);
+        int bad = 2;
+        t.worker.onSend = [&](Json& h, std::vector<uint8_t>& data) {
+            if (Text(h, "type") != "result_part" || bad-- <= 0) return;
+            if (webp) h.set("codec", "webp");
+            else data.resize(data.size() - 2), h.set("hi_bytes", static_cast<int64_t>(data.size())), h.set("sha256", wire::sha256_hex(data.data(), data.size()));
+        };
+        Owner& o = t.Start();
+        o.add({40, 30, 1, 0, 1, true, 98});
+        CHECK(o.run() && o.all_done() && t.ComputedMost() == 1);
+    }
+    // what is no quality, or asks for low bits as well
+    Test t(200);
+    std::atomic<int> fetched{0};
+    Owner& o = t.Start();
+    o.add({5, 5, 1, 0, 1, true, 101}, &fetched);
+    o.add({5, 5, 1, 0, 1, true, -1}, &fetched);
+    o.add({5, 5, 1, 8, 1, true, 95}, &fetched);
+    CHECK(o.run() && o.failed.size() == 3 && fetched == 0 && o.failed[3] == RemoteFailure::BadRequest);
 }
 
 // What the owner is told, in order.
@@ -1131,9 +1183,10 @@ TEST(session_part_never_arrives)
     Owner& o = t.Start();
     o.add({1500, 400, 1, 0, 1, false}); // 1.8 MB
     CHECK(o.run() && o.ended.end == RemoteEnd::NoProgress && o.lost > 10);
-    // Not much longer than the time without progress. Counted in connections, at most one in 10 s: when the computer of the test stands
-    // still for a while, the session rightly leaves that time out, and the clock does not.
-    CHECK(o.lost < 2 * t.options.noProgressMs / 10000);
+    // Twice the time without progress at the most: the first 1 MiB counts once, and the session may see it late, for it looks only now and
+    // then and each connection is short. Counted in connections, one in 10 s: when the computer of the test stands still for a while, the
+    // session rightly leaves that time out, and the clock does not.
+    CHECK(o.lost < 5 * t.options.noProgressMs / 20000);
 }
 
 // Nothing to do is no stall, and pings keep the connection.

@@ -75,7 +75,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true  # libwebp; not recursive (see release.yml)
+          submodules: true  # libwebp and libjpeg-turbo; not recursive (see release.yml)
           fetch-depth: 1
           persist-credentials: false
 

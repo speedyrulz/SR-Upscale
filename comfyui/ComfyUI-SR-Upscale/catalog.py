@@ -165,14 +165,25 @@ def auto_vae(app, extra_folders=()):
 class ColorEntry:
     id: str
     name: str
-    kind: str  # "restore-fast" | "colorize-fast" | "restore-adapter" | "colorize-adapter" | "tone-adapter"
+    kind: str  # one of _KIND_ORDER
     path: Path
     signal: bool = False  # an adapter that is a signal, not a LoRA (engine 11 and later)
+    grey_only: bool = False  # a paint adapter that was taught with black-and-white photos only
+    redraws: bool = False  # a paint adapter that draws the photo anew, whether its colors need it or not
+    to_grey: bool = False  # and makes it black-and-white
+    scales: int = 0  # an upscale adapter: the sum of the scales (1, 2, 4) it was made for
 
 
-_KIND_ORDER = ("restore-adapter", "restore-fast", "colorize-adapter", "colorize-fast", "tone-adapter")
+# paint-signal and paint-style color a photo before its upscale (engine 13 and later); upscale-adapter keeps those colors
+# in the upscale's tiles, and is chosen by itself.
+_KIND_ORDER = ("restore-adapter", "restore-fast", "colorize-adapter", "colorize-fast", "paint-signal", "paint-style",
+               "tone-adapter", "upscale-adapter")
 _ADAPTER_KINDS = {api.ADAPTER_COLORIZE: "colorize-adapter", api.ADAPTER_TONE: "tone-adapter",
                   api.ADAPTER_RESTORE: "restore-adapter"}
+_SIGNAL_KINDS = {api.ADAPTER_TONE: "tone-adapter", api.ADAPTER_PAINT: "paint-signal",
+                 api.ADAPTER_UPSCALE: "upscale-adapter"}
+# Shipped signals that a later one has replaced; an update leaves the old file in place (src/app/Adapters.cpp ReplacedBy).
+_REPLACED = {"signal-modern-1": "signal-modern-2", "signal-vintage-2": "signal-vintage-3"}
 
 
 def _metadata(path):
@@ -220,21 +231,37 @@ def list_colors(app):
             entries.append(ColorEntry(id_, str(meta.get("name") or id_), kind, path))
     library = _load_api(app)
     if library:
-        # res/signals (engine 11 and later): only the tone signals are of use here. Painting a photo and its upscale's
-        # tiles take steps the nodes do not have.
-        for folder, kinds in (("adapters", _ADAPTER_KINDS), ("signals", (api.ADAPTER_TONE,))):
+        # res/signals: engine 11 and later. What paints a photo needs engine 13 here.
+        signals = _SIGNAL_KINDS if library.new else {api.ADAPTER_TONE: "tone-adapter"}
+        folders = [("adapters", _ADAPTER_KINDS), ("signals", signals)]
+        if library.new:
+            folders.append(("styles", {api.ADAPTER_PAINT: "paint-style"}))
+        for folder, kinds in folders:
             for path in _safetensors(res / folder):
                 info = api.srup_adapter_info()
                 library.srup_adapter_info_init(C.byref(info))
                 # An engine without the earlier color methods refuses their adapters here: they are not listed.
-                if library.srup_adapter_identify(str(path), C.byref(info)) == api.OK and info.kind in kinds:
-                    id_ = info.id.decode("utf-8", "replace")
-                    name = info.name.decode("utf-8", "replace") or id_
-                    entries.append(ColorEntry(id_, name, _ADAPTER_KINDS[info.kind], path, info.form == api.FORM_SIGNAL))
+                if library.srup_adapter_identify(str(path), C.byref(info)) != api.OK or info.kind not in kinds:
+                    continue
+                signal = info.form == api.FORM_SIGNAL
+                if folder != "adapters" and signal != (folder == "signals"):
+                    continue
+                id_ = info.id.decode("utf-8", "replace")
+                if id_.startswith("signal-gray-"):  # for gray strokes in the app (src/app/Adapters.cpp FindsGray)
+                    continue
+                paints = info.kind == api.ADAPTER_PAINT
+                entries.append(ColorEntry(
+                    id_, info.name.decode("utf-8", "replace") or id_, kinds[info.kind], path, signal,
+                    grey_only=paints and info.pass_input == api.PASS_INPUT_GREY,
+                    redraws=paints and info.numbers[1] > 0,
+                    to_grey=paints and info.numbers[1] > 0 and info.numbers[3] > 0,
+                    scales=info.scales))
     unique = {}
     for entry in entries:
         unique.setdefault((entry.kind, entry.id), entry)  # the app lists an id once
-    return sorted(unique.values(), key=lambda e: _KIND_ORDER.index(e.kind))
+    there = {e.id for e in entries}
+    kept = [e for e in unique.values() if _REPLACED.get(e.id) not in there]
+    return sorted(kept, key=lambda e: _KIND_ORDER.index(e.kind))
 
 
 def _version(entry):
@@ -251,3 +278,24 @@ def latest_tone(entries):
     the earlier color methods lists signals only."""
     tones = [e for e in entries if e.kind == "tone-adapter"]
     return max([e for e in tones if not e.signal] or tones, key=_version, default=None)
+
+
+def latest_upscale(entries, scale):
+    """The adapter for the tiles of a painted photo, if the latest one was made for this scale."""
+    latest = max([e for e in entries if e.kind == "upscale-adapter"], key=_version, default=None)
+    return latest if latest and latest.scales & scale else None
+
+
+def face_finder(app):
+    """The network that finds faces, for red eyes and small faces; it comes with the app."""
+    path = Path(app) / "res" / "faces" / "faces-1.safetensors"
+    if not path.is_file():
+        raise api.SRUpError(f"{path} is missing. Red eye removal and the small face fix need it: update SR Upscale.")
+    return path
+
+
+def skin_finder(app):
+    path = Path(app) / "res" / "skin" / "skin-1.safetensors"
+    if not path.is_file():
+        raise api.SRUpError(f"{path} is missing. Skin tones needs it: update SR Upscale.")
+    return path

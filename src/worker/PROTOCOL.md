@@ -43,6 +43,10 @@ row are smaller. Each part is one frame.
   exactly the engine's own 8-bit result. The data is `hi` as raw or lossless WebP (`hi_bytes` long), then the `lo` values in
   the order of the raw pixels: L = 8 one byte each; L = 4 two to a byte, the first in the low half, an odd last one padded with 0.
   The reader uses `(hi + (lo + 0.5) / 2^L) / 255`, or `hi / 255` for L = 0.
+- **Result as JPEG:** with `codec` `jpeg` and L = 0, the data is `hi` as a baseline JPEG of the size of the part: 8 bits, YCbCr, 4:4:4, one
+  scan, at libjpeg's `quality`. This is the only way in which something is lost. Parts start at multiples of the 8 pixels of a JPEG block, so
+  they show no seams beyond those of any JPEG. The client takes nothing else for it: another size or kind of JPEG, one cut short, or one
+  with a warning from the decoder is a damaged part.
 
 Every part has `sha256` (lower-case hex) of its data as sent.
 
@@ -52,7 +56,7 @@ Every part has `sha256` (lower-case hex) of its data as sent.
 | --- | --- | --- |
 | `hello` | `protocol` (1), `app` (version text) | First frame. Another protocol number: `error` code `version`, then close |
 | `load` | `model`: `int8`, `flash-int8` or `bf16`; `vae`: `vae` or `taef1`; `vae_precision`: `fp16` or `bf16`; `int8_path`: `auto`, `fused` or `dequant` | Downloads if needed, then loads. The same settings again: `loaded` at once. Refused (`busy`) while pictures are queued or running with other settings |
-| `picture` | `id`, `width`, `height`, `sha256` (of the raw RGB pixels), `scale`, `creativity`, `timestep`, `overlap`, `attention`: `default`, `flash2`, `mea` or `int8`; `exact_input` (bool), `seed`, `tiling`: `area`, `fitted`, `grid1024` or `whole`; `tile_pipeline` (bool), `low_bits`, `codec` wanted for the result | Announces a picture |
+| `picture` | `id`, `width`, `height`, `sha256` (of the raw RGB pixels), `scale`, `creativity`, `timestep`, `overlap`, `attention`: `default`, `flash2`, `mea` or `int8`; `exact_input` (bool), `seed`, `tiling`: `area`, `fitted`, `grid1024` or `whole`; `tile_pipeline` (bool), `low_bits`, `codec` wanted for the result: `raw`, `webp` or `jpeg`; with `jpeg` also `quality` | Announces a picture |
 | `picture_part` | `id`, `index`, `codec`, `sha256`; data | One input part |
 | `get` | `id`, `parts` (list of indices) | Asks for result parts again |
 | `ack` | `id` | The result is safely stored: forget it. Also for an unknown id |
@@ -62,8 +66,12 @@ Every part has `sha256` (lower-case hex) of its data as sent.
 `id` is 1 to 64 characters of `A-Z a-z 0-9 _ -`. `picture` again with the same id and fields changes nothing and is answered with
 `state`; with other fields it is `error` code `id_in_use`.
 
-Ranges: `scale` 1, 2 or 4; `creativity` 0 to 8; `overlap` between 0 and 1, both excluded; `timestep` 0 to 1,000,000; `n` and `seed` are
-integers. A value outside its range or list is `error` code `invalid`; an unknown part codec is `bad_part`.
+Ranges: `scale` 1, 2 or 4; `creativity` 0 to 8; `overlap` between 0 and 1, both excluded; `timestep` 0 to 1,000,000; `quality` 1 to 100;
+`n` and `seed` are integers. A value outside its range or list, or `jpeg` with `low_bits` over 0, is `error` code `invalid`; an unknown part
+codec, and `jpeg` for an input part, is `bad_part`.
+
+`jpeg` is asked for only when `welcome.codecs` names it. A worker of 0.6.0 or before does not send that field, and would answer `invalid`;
+nothing else in the protocol differs, so its number is still 1. The client then asks for `webp` or `raw`.
 
 `tiling` is taken literally: `area` and `fitted` always mean tiles. The application's own "whole picture if the card is large
 enough" is the client's choice to make, from `welcome.gpu`, by asking for `whole`. `area` is tiles fitted by their area, which differ
@@ -78,7 +86,7 @@ An input part the worker already has is ignored. `get` before the result is ther
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |
-| `welcome` | `protocol`, `worker` (version), `api`, `boot` (random text, new each time the worker starts), `watchdog` (`ok`, `no_key`, `failing`, or null when unknown), `gpu` (`name`, `memory`, `compute`, `driver`) or null, `limits` (`pictures`, `pixels_in`, `pixels_out`, `result_bytes`), `loaded` (as below) or null, `pictures` (list of `state`) | Answers `hello`. All that a reconnecting client needs |
+| `welcome` | `protocol`, `worker` (version), `api`, `boot` (random text, new each time the worker starts), `watchdog` (`ok`, `no_key`, `failing`, or null when unknown), `gpu` (`name`, `memory`, `compute`, `driver`) or null, `limits` (`pictures`, `pixels_in`, `pixels_out`, `result_bytes`), `codecs` (list of those a result can have), `loaded` (as below) or null, `pictures` (list of `state`) | Answers `hello`. All that a reconnecting client needs |
 | `loading` | `stage`: `download`, `verify` or `load`; `file`, `done`, `total` | At most 4 a second |
 | `loaded` | The `load` settings, and `binding` | The model is ready |
 | `state` | `id`, `state`: `receiving`, `queued`, `running`, `done`, `failed`; `missing` (input part indices, while `receiving`); `tiles_done`, `tiles`; when `done`: the fields of `result`; when `failed`: `code`, `message` | On every change of state and every finished tile |
