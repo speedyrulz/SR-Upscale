@@ -321,30 +321,44 @@ TEST(plan_refuses_more_tiles_than_the_machine_holds)
 
 TEST(plan_low_bits_when_something_is_done_to_the_result)
 {
-    CHECK(LowBitsFor(UpscaleOptions{}) == 8); // Sharpen 0.20
+    CHECK(LowBitsFor(UpscaleOptions{}, OutputFormat::Png) == 8); // Sharpen 0.20
     UpscaleOptions plain;
     plain.sharpen = 0;
-    CHECK(LowBitsFor(plain) == 8); // Skin tones is on Auto
+    CHECK(LowBitsFor(plain, OutputFormat::Png) == 8); // Skin tones is on Auto
     CHECK(WithoutSkin(plain, -1));
-    CHECK(LowBitsFor(plain) == 0);
+    CHECK(LowBitsFor(plain, OutputFormat::Png) == 0);
     UpscaleOptions o = plain;
     o.tone = true; // before the upscale
-    CHECK(LowBitsFor(o) == 0);
+    CHECK(LowBitsFor(o, OutputFormat::Png) == 0);
     o = plain, o.fidelity = 0.05;
-    CHECK(LowBitsFor(o) == 8);
+    CHECK(LowBitsFor(o, OutputFormat::Png) == 8);
     o = plain, o.colorFix = ColorFix::Wavelet;
-    CHECK(LowBitsFor(o) == 8);
+    CHECK(LowBitsFor(o, OutputFormat::Png) == 8);
     o = plain, o.colorRestore = ColorRestoreMode::Auto;
-    CHECK(LowBitsFor(o) == 8);
+    CHECK(LowBitsFor(o, OutputFormat::Png) == 8);
     o = plain, o.resizeBack = true;
-    CHECK(LowBitsFor(o) == 8);
+    CHECK(LowBitsFor(o, OutputFormat::Png) == 8);
     o = plain, o.resize.mode = ResizeMode::Auto;
-    CHECK(LowBitsFor(o) == 8);
+    CHECK(LowBitsFor(o, OutputFormat::Png) == 8);
     o = plain, o.resize.mode = ResizeMode::Width;
-    CHECK(LowBitsFor(o) == 0);
+    CHECK(LowBitsFor(o, OutputFormat::Png) == 0);
     // Colours before the upscale are left out, and nothing of them is done to the result.
     o = plain, o.colorRestore = ColorRestoreMode::Auto, o.colorModel = "signal-vintage-3";
-    CHECK(LowBitsFor(WithoutGpuSteps(o, GpuStepsOf(o, RemoteColor::Painter))) == 0);
+    CHECK(LowBitsFor(WithoutGpuSteps(o, GpuStepsOf(o, RemoteColor::Painter)), OutputFormat::Png) == 0);
+}
+
+// A JPEG does not keep what they hold, and they are most of the download. A lossless file gets them.
+TEST(plan_no_low_bits_for_a_jpeg)
+{
+    UpscaleOptions o;
+    CHECK(LowBitsFor(o, OutputFormat::Jpeg) == 0 && LowBitsFor(o, OutputFormat::Webp) == 8);
+    o.fidelity = 0.5, o.colorFix = ColorFix::Wavelet, o.resizeBack = true;
+    CHECK(LowBitsFor(o, OutputFormat::Jpeg) == 0 && LowBitsFor(o, OutputFormat::Webp) == 8);
+
+    PictureChoices choices{0.1, SRUP_ATTENTION_FLASH2, SRUP_TILING_AREA, true, 0, OutputFormat::Jpeg};
+    CHECK(PictureFor(Planned(10, 10, 2, 1, 1.0), choices, o).lowBits == 0);
+    choices.format = OutputFormat::Webp;
+    CHECK(PictureFor(Planned(10, 10, 2, 1, 1.0), choices, o).lowBits == 8);
 }
 
 TEST(plan_tiles_by_their_name)
@@ -494,7 +508,7 @@ TEST(plan_texts_about_paid_results)
 
 TEST(plan_picture_takes_the_plan_and_the_choices)
 {
-    PictureChoices const choices{0.3, SRUP_ATTENTION_FLASH2, SRUP_TILING_FITTED, false, 1234};
+    PictureChoices const choices{0.3, SRUP_ATTENTION_FLASH2, SRUP_TILING_FITTED, false, 1234, OutputFormat::Png};
     UpscaleOptions o;
     o.creativity = 6;
     o.buckets.creativity = 2;
@@ -503,11 +517,11 @@ TEST(plan_picture_takes_the_plan_and_the_choices)
     CHECK(p.overlap == 0.3 && p.attention == "flash2" && p.tiling == "fitted" && !p.tilePipeline && p.seed == 1234);
     CHECK(p.lowBits == 8 && p.timestep == 0 && !p.exactInput && !p.pixels);
 
-    CHECK(PictureFor(Planned(10, 10, 2, 1, 1.0), {0.1, SRUP_ATTENTION_FLASH2, SRUP_TILING_AREA, true, 0}, o).tiling == "area");
+    CHECK(PictureFor(Planned(10, 10, 2, 1, 1.0), {0.1, SRUP_ATTENTION_FLASH2, SRUP_TILING_AREA, true, 0, OutputFormat::Png}, o).tiling == "area");
 
     o.sharpen = 0;
     o.skinTones = SkinTones::Off;
-    PictureChoices other{0.25, SRUP_ATTENTION_MEA, SRUP_TILING_GRID1024, true, 0};
+    PictureChoices other{0.25, SRUP_ATTENTION_MEA, SRUP_TILING_GRID1024, true, 0, OutputFormat::Png};
     p = PictureFor(Planned(10, 10, 2, 1, 1.0), other, o);
     CHECK(p.attention == "mea" && p.tiling == "grid1024" && p.tilePipeline && p.lowBits == 0);
     other.attention = SRUP_ATTENTION_INT8;

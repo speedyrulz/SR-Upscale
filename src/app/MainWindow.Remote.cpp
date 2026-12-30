@@ -189,6 +189,16 @@ namespace winrt::SRUpscale::implementation
         UpdateRunEstimate();
     }
 
+    // The file format of Settings > Output, here too: with a rented GPU it decides how much there is to fetch (LowBitsFor). A run
+    // that is going on fetches as it was started, and its results are saved in the format set then.
+    void MainWindow::OnFileFormatChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        int32_t const i = FileFormatCombo().SelectedIndex();
+        if (m_loading || i < 0 || i == static_cast<int32_t>(Ctx().settings.outputFormat)) return;
+        Ctx().settings.outputFormat = static_cast<OutputFormat>(i);
+        Ctx().Save();
+    }
+
     // At the start: a machine of an earlier one may still cost money. Without a key and without a rental on the disk nothing
     // here talks to vast.ai.
     void MainWindow::SetupRemote()
@@ -514,7 +524,7 @@ namespace winrt::SRUpscale::implementation
         setup->skinLeftOut = WithoutSkin(setup->options, ColorizeDevice());
         setup->steps = GpuStepsNow();
         setup->js = JobSettingsNow();
-        setup->choices = PictureChoices{s.overlap, setup->js.attention, setup->js.tiling, s.tilePipeline, setup->js.seed};
+        setup->choices = PictureChoices{s.overlap, setup->js.attention, setup->js.tiling, s.tilePipeline, setup->js.seed, s.outputFormat};
         setup->taef1 = s.fastVae && !m_catalog.tinyVae.path.empty();
         setup->int8Fused = s.int8Fused;
         setup->vaePrecision = s.vaePrecision;
@@ -867,7 +877,7 @@ namespace winrt::SRUpscale::implementation
         std::vector<PlannedPicture> pictures;
         for (PlannedItem const& p : d->plans) pictures.push_back(p.picture);
         RemoteLoad const load = LoadFor(*d->model, d->setup->taef1, d->setup->vaePrecision, d->setup->int8Fused);
-        d->search = m_remote->Search(NeedsFor(*d->model, load, pictures, LowBitsFor(WithoutGpuSteps(d->setup->options, d->setup->steps))), d->setup->limits);
+        d->search = m_remote->Search(NeedsFor(*d->model, load, pictures, LowBitsFor(WithoutGpuSteps(d->setup->options, d->setup->steps), d->setup->choices.format)), d->setup->limits);
         d->refused = d->search == 0;
         UpdateRemoteDialog();
     }

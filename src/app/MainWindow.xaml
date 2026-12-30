@@ -581,6 +581,20 @@
                             <ComboBoxItem x:Uid="UpscaleOnRented" />
                         </ComboBox>
                     </Grid>
+                    <!-- The setting of Settings > Output, which has the JPEG quality too. Pictures only. -->
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="108" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Uid="FileFormatLabel" VerticalAlignment="Center" />
+                        <ComboBox x:Name="FileFormatCombo" x:Uid="FileFormatCombo" Grid.Column="1" HorizontalAlignment="Stretch"
+                                  SelectionChanged="OnFileFormatChanged">
+                            <ComboBoxItem x:Uid="FormatPng" />
+                            <ComboBoxItem x:Uid="FormatJpeg" />
+                            <ComboBoxItem x:Uid="FormatWebp" />
+                        </ComboBox>
+                    </Grid>
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />

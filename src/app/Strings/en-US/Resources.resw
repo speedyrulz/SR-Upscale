@@ -273,7 +273,7 @@
   <data name="FormatCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>File format</value></data>
   <data name="FormatCombo.Header" xml:space="preserve"><value>File format</value></data>
   <data name="FormatJpeg.Content" xml:space="preserve"><value>JPEG</value></data>
-  <data name="FormatNoteJpeg" xml:space="preserve"><value>Smaller files, full color resolution. Opening a result restores its settings.</value></data>
+  <data name="FormatNoteJpeg" xml:space="preserve"><value>Smaller files, full color resolution, and less to download from a rented GPU. Opening a result restores its settings.</value></data>
   <data name="FormatNotePng" xml:space="preserve"><value>Lossless. Opening a result restores its settings.</value></data>
   <data name="FormatNoteWebp" xml:space="preserve"><value>Lossless, usually smaller than PNG, up to 16383 pixels a side. Opening a result restores its settings.</value></data>
   <data name="FormatPng.Content" xml:space="preserve"><value>PNG</value></data>
@@ -949,6 +949,9 @@
   <data name="UpscaleOnThisPc.Content" xml:space="preserve"><value>This PC</value></data>
   <data name="UpscaleOnRented.Content" xml:space="preserve"><value>Rented GPU</value></data>
   <data name="UpscaleOnCombo.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Rented GPU: pictures are upscaled on a GPU rented from vast.ai for as long as they take. You see the price first.</value></data>
+  <data name="FileFormatLabel.Text" xml:space="preserve"><value>File format</value></data>
+  <data name="FileFormatCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>File format of pictures</value></data>
+  <data name="FileFormatCombo.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>How pictures are saved. JPEG makes much smaller files, and there is less to download from a rented GPU. Its quality is in Settings &gt; Output.</value></data>
   <data name="RemoteStopButton" xml:space="preserve"><value>Stop and destroy</value></data>
   <data name="RemoteStopNowButton" xml:space="preserve"><value>Destroy now</value></data>
   <data name="RemoteStopTip" xml:space="preserve"><value>Ends the run. Results that are finished are still fetched, then the GPU is destroyed.</value></data>

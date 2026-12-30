@@ -91,8 +91,9 @@ namespace srup_app
 
     PictureRefusal CheckTiles(int64_t tilePixels) { return tilePixels > kTileBytes / 6 ? PictureRefusal::TooManyTiles : PictureRefusal::None; }
 
-    int LowBitsFor(UpscaleOptions const& o)
+    int LowBitsFor(UpscaleOptions const& o, OutputFormat format)
     {
+        if (format == OutputFormat::Jpeg) return 0;
         bool const after = o.fidelity > 0 || o.sharpen > 0 || o.colorFix != ColorFix::None || o.skinTones != SkinTones::Off ||
                            o.colorRestore != ColorRestoreMode::Never || o.resizeBack || o.resize.mode == ResizeMode::Auto;
         return after ? 8 : 0;
@@ -124,7 +125,7 @@ namespace srup_app
         char const* const tiling = WireTiling(c.tiling);
         picture.tiling = tiling ? tiling : ""; // refused before it comes to this; the worker would refuse it too
         picture.tilePipeline = c.tilePipeline;
-        picture.lowBits = LowBitsFor(o);
+        picture.lowBits = LowBitsFor(o, c.format);
         return picture;
     }
 
