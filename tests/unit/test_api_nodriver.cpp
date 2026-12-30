@@ -4,8 +4,15 @@
 #include <filesystem>
 #include <string>
 
+#include "cuda_text.h"
 #include "srup.h"
 #include "test.h"
+
+TEST(every_cuda_error_has_words) {
+    for (const cudaError_t e : {cudaErrorInsufficientDriver, cudaErrorNoDevice, cudaErrorInvalidDevice, cudaErrorMemoryAllocation, cudaErrorUnknown,
+                                static_cast<cudaError_t>(9998)})
+        CHECK(!srup::cuda_error_text(e).empty());
+}
 
 TEST(device_count_without_a_driver_is_an_error_with_words) {
     int32_t count = -1;

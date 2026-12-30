@@ -25,6 +25,7 @@ srup_status srup_engine_load(const srup_engine_options* o, srup_cancel* c, srup_
 }
 srup_status srup_engine_destroy(srup_engine* e) { delete e; return SRUP_OK; }
 srup_status srup_device_release(int32_t) { return SRUP_OK; }
+srup_status srup_skin_model_load(const wchar_t*, int32_t, srup_skin_model** out) { *out = nullptr; return SRUP_E_NO_DEVICE; } // it needs a card
 srup_status srup_engine_trim(srup_engine*) { return SRUP_OK; }
 srup_status srup_engine_reset_peak(srup_engine*) { return SRUP_OK; }
 srup_status srup_engine_get_file_info(const srup_engine* e, srup_file_info* t, srup_file_info* v) {
