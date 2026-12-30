@@ -590,6 +590,7 @@
                                   SelectionChanged="OnUpscaleOnChanged">
                             <ComboBoxItem x:Uid="UpscaleOnThisPc" />
                             <ComboBoxItem x:Uid="UpscaleOnRented" />
+                            <ComboBoxItem x:Uid="UpscaleOnBoth" />
                         </ComboBox>
                     </Grid>
                     <!-- The setting of Settings > Output, which has the JPEG quality too. Pictures only. -->

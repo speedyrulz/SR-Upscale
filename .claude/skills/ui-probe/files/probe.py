@@ -6,6 +6,7 @@ if os.environ.get('GITHUB_ACTIONS') != 'true': sys.exit('probe.py runs on a GitH
 
 ctypes.windll.user32.SetProcessDPIAware()
 import uiautomation as ua
+from _ctypes import COMError
 from PIL import Image, ImageDraw, ImageGrab
 
 REL, OUT = sys.argv[1], sys.argv[2]
@@ -87,6 +88,15 @@ def make_pictures():
     return out
 
 
+def calm(ask):
+    """A window that changes while it is read answers with a COM error now and then: ask again."""
+    for i in range(5):
+        try: return ask()
+        except COMError:
+            if i == 4: raise
+            time.sleep(0.3)
+
+
 # ---- the app -------------------------------------------------------------------------------------------------------
 class App:
     def __init__(self, name, ini='', files=(), env=None, wait=4):
@@ -145,7 +155,7 @@ class App:
 
     def find(self, aid, timeout=3):
         c = self.w.Control(AutomationId=aid, searchDepth=40)
-        return c if c.Exists(timeout, 0.2) else None
+        return c if calm(lambda: c.Exists(timeout, 0.2)) else None
 
     def tip(self, aid='UpscaleButton', hover=False):
         c = self.find(aid, 1)
@@ -172,7 +182,7 @@ class App:
 
     def rows(self):
         l = self.find('QueueList', 1)
-        return [c.Name for c in l.GetChildren() if c.ControlTypeName == 'ListItemControl'] if l else []
+        return calm(lambda: [c.Name for c in l.GetChildren() if c.ControlTypeName == 'ListItemControl']) if l else []
 
     def size(self, w, h): u32.MoveWindow(self.h, 0, 0, w, h, True); time.sleep(1)
 

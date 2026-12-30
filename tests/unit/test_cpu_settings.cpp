@@ -60,6 +60,11 @@ TEST(settings_remote_there_and_back)
     for (char const* key : {"upscale_on = rented_gpu\n", "remote_max_per_hour = 0.75\n", "remote_max_per_run = 12.5\n", "remote_ignored_file = "})
         CHECK(text.find(key) != std::string::npos);
     CHECK(ParseSettings(text).remote == s.remote);
+
+    s.remote.upscaleOn = UpscaleOn::Both;
+    s.Normalize();
+    CHECK(SerializeSettings(s).find("upscale_on = both\n") != std::string::npos);
+    CHECK(ParseSettings(SerializeSettings(s)).remote == s.remote && s.remote.upscaleOn == UpscaleOn::Both);
 }
 
 TEST(settings_remote_of_an_old_file_and_out_of_range)

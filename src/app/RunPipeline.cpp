@@ -18,7 +18,31 @@ namespace srup_app
         m_state.clear();
         m_runPos = m_prefetchPos = m_writing = 0;
         m_running = 0;
-        m_active = false;
+        m_active = m_open = false;
+    }
+
+    bool RunPipeline::Append(uint64_t id)
+    {
+        if (!m_active || !id) return false;
+        if (auto const known = m_state.find(id); known != m_state.end())
+        {
+            State const s = known->second;
+            if (s != State::Done && s != State::Failed && s != State::Removed) return false;
+            // Its place from before goes, or it would be there twice.
+            auto const pos = std::find(m_ids.begin(), m_ids.end(), id);
+            size_t const at = size_t(pos - m_ids.begin());
+            if (at < m_runPos) --m_runPos;
+            if (at < m_prefetchPos) --m_prefetchPos;
+            m_ids.erase(pos);
+        }
+        m_ids.push_back(id);
+        m_state[id] = State::Pending;
+        return true;
+    }
+
+    bool RunPipeline::Wants(size_t slots) const
+    {
+        return m_active && m_prefetchPos == m_ids.size() && InFlightCount() < std::max<size_t>(1, slots);
     }
 
     size_t RunPipeline::InFlightCount() const
@@ -73,7 +97,7 @@ namespace srup_app
             }
             break;
         }
-        if (m_runPos >= m_ids.size() && m_running == 0 && m_writing == 0)
+        if (!m_open && m_runPos >= m_ids.size() && m_running == 0 && m_writing == 0)
         {
             m_active = false;
             steps.push_back({Action::Finish, 0});

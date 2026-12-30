@@ -189,7 +189,7 @@ namespace srup_app
         earlierVersions = std::clamp(earlierVersions, 0, 20);
         threadCount = std::clamp(threadCount, 1, 64);
         gpus = NormalizeGpuList(gpus);
-        if (remote.upscaleOn != UpscaleOn::ThisPc && remote.upscaleOn != UpscaleOn::RentedGpu) remote.upscaleOn = UpscaleOn::ThisPc;
+        if (remote.upscaleOn != UpscaleOn::RentedGpu && remote.upscaleOn != UpscaleOn::Both) remote.upscaleOn = UpscaleOn::ThisPc;
         remote.maxPerHour = std::isfinite(remote.maxPerHour) ? std::clamp(remote.maxPerHour, 0.05, 10.0) : RemoteSettings{}.maxPerHour;
         remote.maxPerRun = std::isfinite(remote.maxPerRun) ? std::clamp(remote.maxPerRun, 0.10, 100.0) : RemoteSettings{}.maxPerRun;
         silenced = QuestionNames(silenced);
@@ -402,7 +402,7 @@ namespace srup_app
         kd("tile_overlap", s.overlap);
         kv("tiling", TilingName(s.tiling));
         kv("gpus", JoinGpuList(s.gpus));
-        kv("upscale_on", s.remote.upscaleOn == UpscaleOn::RentedGpu ? "rented_gpu" : "this_pc");
+        kv("upscale_on", UpscaleOnName(s.remote.upscaleOn));
         kd("remote_max_per_hour", s.remote.maxPerHour);
         kd("remote_max_per_run", s.remote.maxPerRun);
         kw("remote_ignored_file", s.remote.ignoredFile);
@@ -423,6 +423,7 @@ namespace srup_app
 
     char const* TilingName(Tiling t) { return kTiling[std::clamp(static_cast<int>(t), 0, 3)]; }
     bool ParseTiling(std::string_view name, Tiling& t) { return ParseEnum(name, t, kTiling); }
+    char const* UpscaleOnName(UpscaleOn on) { return on == UpscaleOn::RentedGpu ? "rented_gpu" : on == UpscaleOn::Both ? "both" : "this_pc"; }
 
     Settings ParseSettings(std::string_view text)
     {
@@ -540,7 +541,8 @@ namespace srup_app
             else if (key == "overlap" && ParseDouble(v, d)) earlierOverlap = d;
             else if (key == "tiling") ParseTiling(v, s.tiling);
             else if (key == "gpus") s.gpus = SplitGpuList(v);
-            else if (key == "upscale_on") s.remote.upscaleOn = v == "rented_gpu" ? UpscaleOn::RentedGpu : UpscaleOn::ThisPc;
+            else if (key == "upscale_on")
+                s.remote.upscaleOn = v == UpscaleOnName(UpscaleOn::RentedGpu) ? UpscaleOn::RentedGpu : v == UpscaleOnName(UpscaleOn::Both) ? UpscaleOn::Both : UpscaleOn::ThisPc;
             else if (key == "remote_max_per_hour" && ParseDouble(v, d)) s.remote.maxPerHour = d;
             else if (key == "remote_max_per_run" && ParseDouble(v, d)) s.remote.maxPerRun = d;
             else if (key == "remote_ignored_file") s.remote.ignoredFile = FromUtf8(v);

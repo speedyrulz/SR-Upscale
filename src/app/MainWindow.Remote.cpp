@@ -48,7 +48,7 @@ namespace winrt::SRUpscale::implementation
         hstring announced; // to screen readers
 
         ContentDialog dialog{nullptr};
-        TextBlock status{nullptr}, leftOut{nullptr}, touched{nullptr}, modelNote{nullptr}, estimate{nullptr}, limit{nullptr}, other{nullptr}, ignoredNote{nullptr};
+        TextBlock status{nullptr}, leftOut{nullptr}, touched{nullptr}, modelNote{nullptr}, estimate{nullptr}, share{nullptr}, limit{nullptr}, other{nullptr}, ignoredNote{nullptr};
         ComboBox modelList{nullptr}, machineList{nullptr};
         HyperlinkButton again{nullptr}, billing{nullptr};
 
@@ -179,9 +179,12 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::OnUpscaleOnChanged(IInspectable const&, SelectionChangedEventArgs const&)
     {
         if (m_loading) return;
-        bool const here = UpscaleOnCombo().SelectedIndex() != 1;
-        Ctx().settings.remote.upscaleOn = here ? UpscaleOn::ThisPc : UpscaleOn::RentedGpu;
+        int32_t const chosen = UpscaleOnCombo().SelectedIndex();
+        UpscaleOn const on = chosen == 1 ? UpscaleOn::RentedGpu : chosen == 2 ? UpscaleOn::Both : UpscaleOn::ThisPc;
+        bool const here = on != UpscaleOn::RentedGpu; // alone, or with a rented one
+        Ctx().settings.remote.upscaleOn = on;
         Ctx().Save();
+        SizeStatusLine();
         // Back on this PC: the model that was not needed (LoadsByItself) loads now, or when the scan of the models is through. The
         // other way round nothing is unloaded, nor stopped on its way to the card: that is what Eject is for.
         if (m_scanPending) m_loadAfterScan = here;
@@ -326,6 +329,7 @@ namespace winrt::SRUpscale::implementation
         if (m_closing || !m_remote) return;
         RunEvent e;
         while (!m_closing && m_remote && m_remote->Next(e)) OnRemoteEvent(std::move(e));
+        SplitPump();
         UpdateRemoteUi();
         RemoteCloseChanged();
     }
@@ -338,6 +342,7 @@ namespace winrt::SRUpscale::implementation
             it->second.stage = stage;
             it->second.done = e.done;
             it->second.total = e.total;
+            if (m_split) SplitProgress(e.picture, it->second);
             if (QueueItem* item = m_queue.Find(e.picture))
             {
                 item->state = ItemState::Running;
@@ -400,6 +405,7 @@ namespace winrt::SRUpscale::implementation
             }
             RemoteItem& r = it->second;
             r.stage = RemoteItem::Stage::Importing;
+            if (m_split) SplitProgress(e.picture, r);
             RemoteDone done;
             done.id = e.picture;
             done.ticket = e.ticket;
@@ -442,6 +448,13 @@ namespace winrt::SRUpscale::implementation
         {
             auto const it = m_remoteItems.find(e.picture);
             if (it == m_remoteItems.end()) break;
+            if (SplitRetakes(e.picture) && !m_remoteStopping && SplitRetries(e.problem.kind))
+            {
+                m_split->failedThere.insert(e.picture);
+                ForgetRemoteItem(e.picture, true);
+                SplitAppend(e.picture); // this PC may do better, or says why not
+                break;
+            }
             if (QueueItem* item = m_queue.Find(e.picture))
             {
                 item->state = ItemState::Failed;
@@ -455,6 +468,18 @@ namespace winrt::SRUpscale::implementation
             break;
         }
         case RunEvent::Kind::NotDone:
+            if (m_split && e.problem.kind == RunError::Cancelled)
+                if (auto const gone = m_split->letGo.find(e.picture); gone != m_split->letGo.end()) // this PC took it. By now the rented GPU may have it again
+                {
+                    if (--gone->second == 0) m_split->letGo.erase(gone);
+                    break;
+                }
+            if (SplitRetakes(e.picture) && m_remoteItems.count(e.picture))
+            {
+                ForgetRemoteItem(e.picture, true);
+                SplitAppend(e.picture); // the run goes on here
+                break;
+            }
             if (!m_remoteItems.erase(e.picture)) break;
             if (QueueItem* item = m_queue.Find(e.picture))
             {
@@ -511,6 +536,13 @@ namespace winrt::SRUpscale::implementation
         return true;
     }
 
+    std::wstring MainWindow::ModelText() const
+    {
+        auto const& s = Ctx().settings;
+        bool const taef1 = s.fastVae && !m_catalog.tinyVae.path.empty();
+        return s.model + L"|" + (taef1 ? L"taef1" : L"vae") + L"|" + std::to_wstring(static_cast<int>(s.vaePrecision)) + (s.int8Fused ? L"|f" : L"|d");
+    }
+
     // Everything the pictures of a click, or of an add, are made with, read at once: the pane stays usable during the run.
     std::shared_ptr<MainWindow::RemoteSetup const> MainWindow::ReadRemoteSetup(std::vector<uint64_t> const& ids)
     {
@@ -525,6 +557,7 @@ namespace winrt::SRUpscale::implementation
         auto setup = std::make_shared<RemoteSetup>();
         setup->options = InEffect(); // with Advanced off: only the model, the scale and Creativity
         setup->simple = !s.advanced;
+        setup->split = s.remote.upscaleOn == UpscaleOn::Both;
         setup->options.twice = false; // of Auto, which does not use it (SixteenHere)
         setup->options.passes = 1;    // nor this
         setup->skinLeftOut = WithoutSkin(setup->options, ColorizeDevice());
@@ -535,7 +568,7 @@ namespace winrt::SRUpscale::implementation
         setup->taef1 = s.fastVae && !m_catalog.tinyVae.path.empty();
         setup->int8Fused = s.int8Fused;
         setup->vaePrecision = s.vaePrecision;
-        setup->model = s.model + L"|" + (setup->taef1 ? L"taef1" : L"vae") + L"|" + std::to_wstring(static_cast<int>(s.vaePrecision)) + (s.int8Fused ? L"|f" : L"|d");
+        setup->model = ModelText();
         if (ModelFile const* const model = SelectedModel())
         {
             setup->anyModel = true;
@@ -701,6 +734,17 @@ namespace winrt::SRUpscale::implementation
             if (SixteenHere()) co_return;
             std::shared_ptr<RemoteSetup const> const setup = ReadRemoteSetup(ids);
             if (TilesHere(*setup)) co_return;
+            // The pictures of a shared run are to look the same wherever they were made: nothing is left out, and no other model is offered.
+            if (GpuSteps const steps = setup->steps.Asked(); steps && setup->split)
+            {
+                ShowMessage(StrF(L"SplitStepsHere", {GpuStepsText(steps)}), InfoBarSeverity::Informational);
+                co_return;
+            }
+            if (setup->split && !setup->remoteModel)
+            {
+                ShowMessage(Str(L"SplitModelHere"), InfoBarSeverity::Informational);
+                co_return;
+            }
             VastKeyState const key = RemoteKey();
             if (key == VastKeyState::Failed)
             {
@@ -769,7 +813,7 @@ namespace winrt::SRUpscale::implementation
                 co_return;
             }
             if (answer == ContentDialogResult::Primary && asked->Offer() && asked->model) BeginRemoteRun(*asked, *setup, notice, replace);
-            else if (asked->NoneLeft()) RefusePictures(asked->plans, *setup);
+            else if (asked->NoneLeft() && !setup->split) RefusePictures(asked->plans, *setup);
         }
         catch (...) // nothing is rented: once a run has begun, BeginRemoteRun does not throw
         {
@@ -818,6 +862,8 @@ namespace winrt::SRUpscale::implementation
         add(d->machineList);
         d->estimate = Text({}, false);
         add(d->estimate);
+        d->share = Text({}, true);
+        add(d->share);
         d->modelNote = Text(setup->remoteModel ? hstring() : Str(setup->anyModel ? L"RemoteAskModelOther" : L"RemoteAskModelNone"), true);
         add(d->modelNote);
         d->modelList = ComboBox();
@@ -918,13 +964,14 @@ namespace winrt::SRUpscale::implementation
     {
         auto const d = m_remoteDialog;
         if (!d) return;
-        size_t const refused = d->Refused(), touched = d->Waiting();
+        bool const split = d->setup->split;
+        size_t const refused = d->Refused(), touched = split ? 0 : d->Waiting(); // in a shared run they are this PC's, as all that cannot be sent
         bool const none = d->NoneLeft(), allTouched = none && touched == refused;
         hstring const touchedText = touched ? StrF(L"RemoteAskTouched", {std::to_wstring(touched)}) : hstring();
         VastOffer const* const offer = d->Offer();
         std::wstring status, detail;
         if (!d->planned) status = StrF(L"RemoteAskReading", {std::to_wstring(d->read), std::to_wstring(d->count)});
-        else if (none) status = allTouched ? touchedText : Str(L"RemoteAskNoneLeft");
+        else if (none) status = split ? Str(L"SplitAskNoneLeft") : allTouched ? touchedText : Str(L"RemoteAskNoneLeft");
         else if (d->search) status = Str(L"RemoteAskSearching");
         else if (d->refused) status = Str(L"RemoteStillDestroying");
         else if (d->problem)
@@ -941,8 +988,8 @@ namespace winrt::SRUpscale::implementation
         Show(d->again, d->planned && !none && !d->search && !offer);
         Show(d->machineList, offer != nullptr);
         Show(d->modelNote, !d->setup->remoteModel);
-        Show(d->modelList, d->chooseModel && !none);
-        d->leftOut.Text(StrF(L"RemoteAskLeftOut", {std::to_wstring(refused - touched)}));
+        Show(d->modelList, d->chooseModel && !none && !split);
+        d->leftOut.Text(StrF(split ? L"SplitAskHere" : L"RemoteAskLeftOut", {std::to_wstring(refused - touched)}));
         Show(d->leftOut, d->planned && refused > touched && !none);
         d->touched.Text(touchedText);
         Show(d->touched, d->planned && touched > 0 && !allTouched);
@@ -954,10 +1001,21 @@ namespace winrt::SRUpscale::implementation
             size_t const count = d->plans.size() - refused;
             std::wstring const time = Duration(offer->estimate.seconds), cost = Money(offer->estimate.cost);
             d->estimate.Text(count == 1 ? StrF(L"RemoteAskEstimateOne", {time, cost}) : StrF(L"RemoteAskEstimate", {std::to_wstring(count), time, cost}));
+            if (split)
+            {
+                double alone = 0; // the time of this PC for all of them
+                for (PlannedItem const& p : d->plans)
+                {
+                    double const one = p.picture.tiles > 0 ? SecondsPerTile(p.picture.scale) * static_cast<double>(p.picture.tiles) * p.picture.tileArea : 0;
+                    alone = one > 0 && alone >= 0 ? alone + one : -1;
+                }
+                d->share.Text(alone > 0 ? StrF(L"SplitAskShareTime", {Duration(alone)}) : Str(L"SplitAskShare"));
+            }
             d->limit.Text(StrF(L"RemoteAskLimit", {Money(agreed.total), Duration(kRunMinutes * 60)}));
             d->other.Text(StrF(L"RemoteAskOther", {Money(agreed.perHour), Money(agreed.estimate)}));
         }
         Show(d->estimate, offer != nullptr);
+        Show(d->share, split && offer);
         Show(d->limit, offer != nullptr);
         Show(d->other, stand);
         d->ignoredNote.Text(StrF(L"RemoteAskIgnored", {std::to_wstring(d->ignored)}));
@@ -1019,8 +1077,10 @@ namespace winrt::SRUpscale::implementation
         std::wstring said = notice;
         AddTo(said, kept, L" ");
         if (setup.skinLeftOut) AddTo(said, std::wstring(Str(L"RemoteSkinHere")), L" ");
-        if (setup.steps.faces) AddTo(said, std::wstring(Str(L"RemoteFacesHere")), L" ");
+        if (setup.steps.faces) AddTo(said, std::wstring(Str(setup.split ? L"SplitFacesHere" : L"RemoteFacesHere")), L" ");
         std::wstring model = setup.model;
+        std::vector<uint64_t> here;
+        std::unique_ptr<Split> split = setup.split ? MakeSplit(setup, asked.plans, asked.offers[asked.chosen].estimate, replace, here) : nullptr;
         StartRemoteTimer(true); // it sees to the run's events too. Without a run it stops at its next tick
         RunStart started = RunStart::Closing;
         try
@@ -1091,7 +1151,19 @@ namespace winrt::SRUpscale::implementation
                 item->tileDone = 0;
             }
         }
-        Try([&] { RefusePictures(asked.plans, setup); });
+        m_split = std::move(split);
+        if (m_split)
+        {
+            try
+            {
+                BeginSplit(std::move(here));
+            }
+            catch (...) // then the rented GPU does it all
+            {
+                Try([&] { FinishRun(false, true); });
+            }
+        }
+        else Try([&] { RefusePictures(asked.plans, setup); });
         Try([&] { RefreshQueueRows(); });
         Try([&] { UpdateQueueSummary(); });
         Try([&] { UpdateModelUi(); });
@@ -1228,7 +1300,7 @@ namespace winrt::SRUpscale::implementation
         if (setup->steps.faces && !m_remoteFacesTold)
         {
             m_remoteFacesTold = true;
-            ShowMessage(Str(L"RemoteFacesHere"), InfoBarSeverity::Informational);
+            ShowMessage(Str(setup->split ? L"SplitFacesHere" : L"RemoteFacesHere"), InfoBarSeverity::Informational);
         }
         m_remoteBatches.push_back({std::move(setup), std::move(ids)});
         PlanNextBatch();
@@ -1260,6 +1332,16 @@ namespace winrt::SRUpscale::implementation
             QueueItem* const item = m_queue.Find(id);
             if (!item || item->state != ItemState::Waiting || item->path != setup.pictures.at(id).path || m_remoteItems.count(id)) continue; // removed meanwhile
             if (HeldPaid(id)) continue; // nobody was asked
+            if (SplitHere())
+            {
+                if (m_split->here.count(id)) continue;
+                m_split->pictures[id] = {setup.shared_from_this(), p.picture, ++m_split->lastOrder};
+                if (p.picture.refusal != PictureRefusal::None || TouchWanted(id))
+                {
+                    SplitAppend(id);
+                    continue;
+                }
+            }
             if (Waits(p.picture.refusal) || TouchWanted(id))
             {
                 ++touched;
@@ -1270,35 +1352,45 @@ namespace winrt::SRUpscale::implementation
                 refused.push_back(p);
                 continue;
             }
-            bool taken = false;
-            try
-            {
-                RemoteItem& r = m_remoteItems[id]; // there before the run has the picture: without it the result would be lost
-                taken = m_remoteRunning && m_remote->Add(MakeRunPicture(p.picture, setup, r)) == RunAdd::Taken;
-            }
-            catch (...)
-            {
-                m_remoteItems.erase(id);
-                throw;
-            }
-            if (!taken)
-            {
-                m_remoteItems.erase(id);
-                late = true; // it stays Waiting
-                continue;
-            }
-            ++m_remoteAll;
-            m_remoteTiles += p.picture.tiles;
-            if (auto const w = m_work.find(id); w != m_work.end()) w->second.begunSimple.reset();
-            item->error.clear();
-            item->tileCount = static_cast<int32_t>(p.picture.tiles);
-            item->tileDone = 0;
-            RefreshRow(id);
+            if (!AddToRemote(p.picture, setup) && !SplitAppend(id)) late = true; // it stays Waiting
         }
         RefusePictures(refused, setup);
+        SplitPump();
         if (late) ShowMessage(Str(L"RemoteLate"), InfoBarSeverity::Informational);
         else if (touched) ShowMessage(StrF(L"RemoteAskTouched", {std::to_wstring(touched)}), InfoBarSeverity::Informational);
         UpdateRemoteUi();
+    }
+
+    bool MainWindow::AddToRemote(PlannedPicture const& plan, RemoteSetup const& setup)
+    {
+        uint64_t const id = plan.id;
+        bool taken = false;
+        try
+        {
+            RemoteItem& r = m_remoteItems[id]; // there before the run has the picture: without it the result would be lost
+            taken = m_remoteRunning && m_remote->Add(MakeRunPicture(plan, setup, r)) == RunAdd::Taken;
+        }
+        catch (...)
+        {
+            m_remoteItems.erase(id);
+            throw;
+        }
+        if (!taken)
+        {
+            m_remoteItems.erase(id);
+            return false;
+        }
+        ++m_remoteAll;
+        m_remoteTiles += plan.tiles;
+        if (auto const w = m_work.find(id); w != m_work.end()) w->second.begunSimple.reset();
+        if (QueueItem* const item = m_queue.Find(id))
+        {
+            item->error.clear();
+            item->tileCount = static_cast<int32_t>(plan.tiles);
+            item->tileDone = 0;
+        }
+        RefreshRow(id);
+        return true;
     }
 
     // ---- results -----------------------------------------------------------------------------------------------
@@ -2002,6 +2094,7 @@ namespace winrt::SRUpscale::implementation
                            return added && added->state == ItemState::Waiting;
                        });
         m_remoteRunning = m_remoteEnded = m_remoteStopping = false;
+        m_pipeline.HoldOpen(false); // of a shared run: no more pictures come to this PC, whatever goes wrong below
         if (m_remotePlanStop) m_remotePlanStop->store(true);
         m_remotePlanStop = nullptr;
         m_remoteBatches.clear();
@@ -2014,8 +2107,11 @@ namespace winrt::SRUpscale::implementation
         RunError const why = m_remoteEndProblem.kind;
 
         EndMachines const machines = EndMachinesOf(state, why);
+        // A shared run: this PC took all that was left. Nothing went wrong, and nothing waits.
+        bool const taken = m_split && why == RunError::Cancelled;
         std::wstring reason; // with the machine, when it lies with that
-        if (why != RunError::None) reason = Str(ErrorTextId(why));
+        if (taken) reason = m_remoteGood ? std::wstring() : std::wstring(Str(L"SplitNotNeeded"));
+        else if (why != RunError::None) reason = Str(ErrorTextId(why));
         if (machines.last) AddTo(reason, std::wstring(StrF(L"RemoteEndMachine", {Wide(state.offer.gpuName), std::to_wstring(state.offer.machine)})), L" ");
         std::wstring const first = machines.first ? FirstGpuText(L"RemoteEndFirst", state) : std::wstring();
         // Said only when it is so: a picture given back is still in the list, and a click would not be refused for a machine left.
@@ -2038,6 +2134,7 @@ namespace winrt::SRUpscale::implementation
             std::wstring const good = std::to_wstring(m_remoteGood), time = Duration(state.seconds), cost = Money(state.cost);
             std::wstring done(m_remoteGood == m_remoteAll ? (m_remoteAll == 1 ? StrF(L"RemoteEndDoneOne", {time, cost}) : StrF(L"RemoteEndDone", {good, time, cost}))
                                                           : StrF(L"RemoteEndSome", {good, std::to_wstring(m_remoteAll), time, cost}));
+            if (m_split) done = StrF(L"SplitEndThere", {good, time, cost}); // the others are this PC's by now
             if (m_remoteSkipped)
             {
                 if (!done.empty() && done.back() == L'.') done.pop_back();
@@ -2051,6 +2148,14 @@ namespace winrt::SRUpscale::implementation
         if (held) say(std::wstring(StrF(L"RemoteEndHeld", {std::to_wstring(held)})));
         say(waiting);
         say(first);
+        bool const goesOn = SplitHere(); // this PC has pictures left, or is about to say how it was: then with this (FinishRun)
+        if (goesOn) m_split->there = text;
+        else if (m_split)
+        {
+            m_split->there = text;
+            text = SplitEndText(*m_split);
+            m_split.reset();
+        }
 
         Ctx().Save();
         RefreshQueueRows();
@@ -2058,7 +2163,7 @@ namespace winrt::SRUpscale::implementation
         UpdateModelUi();
         UpdateUpscaleUi();
         UpdateRemoteUi(); // gives the status line, the progress bar and the taskbar back
-        if (!m_remoteClose.Closing())
+        if (!m_remoteClose.Closing() && !goesOn)
         {
             RunStatusText().Text(text);
             Announce(RunStatusText(), hstring(text));
@@ -2074,19 +2179,21 @@ namespace winrt::SRUpscale::implementation
         RunProblem details;
         if (m_remoteNotWritten) message = Str(L"RemoteEndNotWritten");
         else if (failed) message = reason, details = m_remoteEndProblem;
+        if (goesOn && failed && SplitBusyHere()) AddTo(message, std::wstring(Str(L"SplitGoesOnHere")), L" ");
         if (!message.empty() && !waiting.empty()) AddTo(message, waiting, L" ");
         else if (late) AddTo(message, std::wstring(Str(L"RemoteLate")), L" ");
         AddTo(message, first, L" ");
         if (machines.first && !state.firstFault.text.empty()) details.text += (details.text.empty() ? "" : "\n") + state.firstFault.text;
         if (!message.empty())
             ShowProblem(message, m_remoteNotWritten ? InfoBarSeverity::Error : failed ? InfoBarSeverity::Warning : InfoBarSeverity::Informational, details);
-        if (GetForegroundWindow() != m_hwnd)
+        if (GetForegroundWindow() != m_hwnd && !goesOn)
         {
             FLASHWINFO flash{sizeof(flash), m_hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0};
             FlashWindowEx(&flash);
         }
         if (why == RunError::OpenRental) LookForLeftovers();
-        RequestPreview();
+        if (goesOn) SplitPump();
+        else RequestPreview();
     }
 
     // ---- what is shown -----------------------------------------------------------------------------------------
@@ -2141,16 +2248,73 @@ namespace winrt::SRUpscale::implementation
         }
     }
 
+    // Tiles of the run that are made, whether their pictures are here yet or not.
+    int64_t MainWindow::RemoteTilesMade() const
+    {
+        int64_t done = m_remoteTilesDone;
+        for (auto const& entry : m_remoteItems)
+        {
+            RemoteItem const& r = entry.second;
+            if (r.stage == RemoteItem::Stage::Downloading || r.stage == RemoteItem::Stage::Importing) done += r.plan.tiles;
+            else if (r.stage == RemoteItem::Stage::Running) done += std::min(r.done, r.plan.tiles);
+        }
+        return done;
+    }
+
+    std::wstring MainWindow::RemoteLineText(RunState const& state, std::wstring& tip) const
+    {
+        std::wstring const gpu = Wide(state.offer.gpuName);
+        std::wstring line;
+        switch (LineOf(state))
+        {
+        case RemoteLine::Preparing: line = Str(L"RemoteLinePreparing"); break;
+        case RemoteLine::Renting: line = StrF(L"RemoteLineRenting", {gpu}); break;
+        case RemoteLine::Starting: line = StrF(L"RemoteLineStarting", {gpu}); break;
+        case RemoteLine::Connecting: line = StrF(L"RemoteLineConnecting", {gpu}); break;
+        case RemoteLine::Downloading:
+        {
+            double const loaded = state.total > 0 ? std::clamp(100.0 * static_cast<double>(state.done) / static_cast<double>(state.total), 0.0, 100.0) : 0.0;
+            line = StrF(L"RemoteLineDownloading", {gpu, std::to_wstring(static_cast<int>(loaded))});
+            break;
+        }
+        case RemoteLine::Loading: line = StrF(L"RemoteLineLoading", {gpu}); break;
+        case RemoteLine::Working: line = StrF(L"RemoteLineWorking", {gpu, std::to_wstring(m_remoteGood), std::to_wstring(m_remoteAll)}); break;
+        case RemoteLine::Fetching: line = Str(L"RemoteLineFetching"); break;
+        case RemoteLine::Destroying: line = Str(L"RemoteLineDestroying"); break;
+        }
+        RemoteTrouble const trouble = TroubleOf(state);
+        if (trouble == RemoteTrouble::NotYet) line = StrF(L"RemoteLineNotYet", {gpu});
+        else if (trouble == RemoteTrouble::Lost) line = Str(L"RemoteLineLost");
+        // The run is over and its machine too: only the last results are still saved.
+        if (!state.running && state.phase != RunPhase::Destroying) line = Str(L"QueueStateSaving");
+        tip = Wide(state.detail);
+        if (state.running && state.firstFault)
+        {
+            AddTo(tip, FirstGpuText(L"RemoteFirstGpu", state), L"\n");
+            AddTo(tip, Wide(state.firstFault.text), L"\n");
+        }
+        // These lines are long, and the status line may cut them.
+        if (!tip.empty() && (trouble != RemoteTrouble::None || (state.running && state.firstFault))) tip = line + L"\n" + tip;
+        return line;
+    }
+
+    std::wstring MainWindow::RemoteCostText(RunState const& state) const
+    {
+        std::wstring text = RemoteBackend() == RemoteMode::Test ? std::wstring(Str(L"RemoteTestMark")) : std::wstring();
+        if (m_remoteRunning && state.machines > 0) AddTo(text, std::wstring(StrF(L"RemoteLineCost", {Duration(state.seconds), Money(state.cost), Money(state.limit)})), L" ");
+        return text;
+    }
+
     // The status line, the progress bar and the taskbar button: of the run, and while the window waits to close.
     void MainWindow::UpdateRemoteStatus(RunState const& state)
     {
         bool const closing = m_remoteClose.Closing();
+        if (SplitHere() && !closing) return UpdateSplitStatus();
         if (!m_remoteRunning && (!closing || m_running || m_videoRunning))
         {
             ClearRemoteStatus();
             return;
         }
-        std::wstring const gpu = Wide(state.offer.gpuName);
         std::wstring line, tip;
         double part = -1;
         if (closing)
@@ -2161,48 +2325,10 @@ namespace winrt::SRUpscale::implementation
         }
         else
         {
-            int64_t done = m_remoteTilesDone;
-            for (auto const& entry : m_remoteItems)
-            {
-                RemoteItem const& r = entry.second;
-                if (r.stage == RemoteItem::Stage::Downloading || r.stage == RemoteItem::Stage::Importing) done += r.plan.tiles;
-                else if (r.stage == RemoteItem::Stage::Running) done += std::min(r.done, r.plan.tiles);
-            }
-            part = ProgressOf(state, done, m_remoteTiles);
-            switch (LineOf(state))
-            {
-            case RemoteLine::Preparing: line = Str(L"RemoteLinePreparing"); break;
-            case RemoteLine::Renting: line = StrF(L"RemoteLineRenting", {gpu}); break;
-            case RemoteLine::Starting: line = StrF(L"RemoteLineStarting", {gpu}); break;
-            case RemoteLine::Connecting: line = StrF(L"RemoteLineConnecting", {gpu}); break;
-            case RemoteLine::Downloading:
-            {
-                double const loaded = state.total > 0 ? std::clamp(100.0 * static_cast<double>(state.done) / static_cast<double>(state.total), 0.0, 100.0) : 0.0;
-                line = StrF(L"RemoteLineDownloading", {gpu, std::to_wstring(static_cast<int>(loaded))});
-                break;
-            }
-            case RemoteLine::Loading: line = StrF(L"RemoteLineLoading", {gpu}); break;
-            case RemoteLine::Working: line = StrF(L"RemoteLineWorking", {gpu, std::to_wstring(m_remoteGood), std::to_wstring(m_remoteAll)}); break;
-            case RemoteLine::Fetching: line = Str(L"RemoteLineFetching"); break;
-            case RemoteLine::Destroying: line = Str(L"RemoteLineDestroying"); break;
-            }
-            RemoteTrouble const trouble = TroubleOf(state);
-            if (trouble == RemoteTrouble::NotYet) line = StrF(L"RemoteLineNotYet", {gpu});
-            else if (trouble == RemoteTrouble::Lost) line = Str(L"RemoteLineLost");
-            // The run is over and its machine too: only the last results are still saved.
-            if (!state.running && state.phase != RunPhase::Destroying) line = Str(L"QueueStateSaving");
-            tip = Wide(state.detail);
-            if (state.running && state.firstFault)
-            {
-                AddTo(tip, FirstGpuText(L"RemoteFirstGpu", state), L"\n");
-                AddTo(tip, Wide(state.firstFault.text), L"\n");
-            }
-            // These lines are long, and the status line may cut them.
-            if (!tip.empty() && (trouble != RemoteTrouble::None || (state.running && state.firstFault))) tip = line + L"\n" + tip;
+            part = ProgressOf(state, RemoteTilesMade(), m_remoteTiles);
+            line = RemoteLineText(state, tip);
         }
-        std::wstring second = RemoteBackend() == RemoteMode::Test ? std::wstring(Str(L"RemoteTestMark")) : std::wstring();
-        if (m_remoteRunning && state.machines > 0)
-            second += (second.empty() ? L"" : L" ") + std::wstring(StrF(L"RemoteLineCost", {Duration(state.seconds), Money(state.cost), Money(state.limit)}));
+        std::wstring const second = RemoteCostText(state);
         SetRemoteStatus(second.empty() ? line : line + L"\n" + second, tip);
         RunProgress().IsIndeterminate(part < 0);
         if (part >= 0) RunProgress().Value(part);
@@ -2570,6 +2696,7 @@ namespace winrt::SRUpscale::implementation
             if (m_remotePlanStop) m_remotePlanStop->store(true);
             m_remoteBatches.clear();
             m_remote->Stop(true);
+            if (m_split) CancelRun(); // this PC does not go on with what the rented GPU gives back
             UpdateUpscaleUi();
         }
         else next = unsaved ? m_remoteClose.LoseUnsaved() : m_remoteClose.GiveUp(RemoteCloseFacts());

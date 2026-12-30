@@ -39,8 +39,10 @@ namespace srup_app
     // The arithmetic of the VAE (srup_vae_precision; the same numbers): FP16, the engine's default, or BF16, which gives
     // the results made before the FP16 VAE byte for byte. Chosen at load: a change loads the model again.
     enum class VaePrecision { Fp16 = 0, Bf16 = 1 };
-    // "Upscale on" in the options pane: where pictures are upscaled. Videos are always upscaled here.
-    enum class UpscaleOn { ThisPc = 0, RentedGpu = 1 };
+    // "Upscale on" in the options pane, in its order: where pictures are upscaled. Both: they share the pictures of a run (SplitRun.h). Videos are
+    // always upscaled here.
+    enum class UpscaleOn { ThisPc = 0, RentedGpu = 1, Both = 2 };
+    char const* UpscaleOnName(UpscaleOn on); // in the settings file
 
     struct WindowPlacement
     {

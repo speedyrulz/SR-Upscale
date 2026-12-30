@@ -25,6 +25,14 @@ namespace srup_app
         void Start(std::vector<uint64_t> ids);
         void Clear();
 
+        // A run that is shared with a rented GPU (SplitRun.h) begins with the pictures only this PC can do and gets others as it goes. While
+        // it is held open it does not finish. Append: at the end; one that has failed or was removed before is run again, one under way is
+        // left alone (false).
+        void HoldOpen(bool open) { m_open = open; }
+        bool Append(uint64_t id);
+        // Whether it has room for another file and none left that it could take.
+        bool Wants(size_t slots) const;
+
         // What to do now: decode the next files while there is room, give the next decoded file to the GPU when it is
         // free (in queue order: a file decoded early waits for the ones before it), and Finish once, when every file
         // has been run and written. `slots` may change between calls; below 1 counts as 1.
@@ -51,5 +59,6 @@ namespace srup_app
         size_t m_writing = 0;
         uint64_t m_running = 0;
         bool m_active = false;
+        bool m_open = false;
     };
 }
