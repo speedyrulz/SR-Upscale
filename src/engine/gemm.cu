@@ -130,13 +130,13 @@ Gemm::Gemm(size_t workspace_bytes) {
     if (workspace_bytes) workspace_.alloc(workspace_bytes);
 }
 
-void Gemm::run(const GemmDesc& d, cudaStream_t stream) {
+void Gemm::run(const GemmDesc& d, cudaStream_t stream, void* workspace, size_t workspace_bytes) {
     if (d.M == 0 || d.N == 0) return;
     SRUP_REQUIRE(d.beta == 0.0f, "gemm: beta must be 0");
     SRUP_REQUIRE(!(d.bias && d.out != OutType::BF16), "gemm: bias epilogue only with BF16 output");
     SRUP_REQUIRE(!(d.bias && d.batch > 1), "gemm: no bias in a batched GEMM");
-    void* ws = workspace_.get();
-    const size_t wsb = workspace_.bytes();
+    void* ws = workspace ? workspace : workspace_.get();
+    const size_t wsb = workspace ? workspace_bytes : workspace_.bytes();
     if (d.in == InType::F32) {
         SRUP_REQUIRE(!d.trans_b && d.out == OutType::F32 && !d.bias, "gemm: float32 inputs need [K,N] B, F32 output");
         SimtF32::run(d, ws, wsb, stream);

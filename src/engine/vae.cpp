@@ -243,7 +243,7 @@ void Vae::open(const std::filesystem::path& file, VaePrecision p) {
         tiny_->load(st);
         weight_bytes_ = tiny_->weight_bytes();
     } else {
-        gemm_ = std::make_unique<Gemm>();
+        gemm_ = std::make_unique<Gemm>(0);
         load(st);
     }
     st.close();
@@ -666,6 +666,7 @@ const bf16* Vae::attention_core(const AttnW& a, const bf16* t, int L, int chunk,
         SRUP_CUDA(cudaMemsetAsync(qkv + static_cast<size_t>(L) * 3 * C, 0, static_cast<size_t>(L8 - L) * 3 * C * 2, stream));
     const InType in = f16_ ? InType::F16 : InType::BF16;
     float* scores = alloc<float>(static_cast<size_t>(std::min(chunk, L)) * L);
+    char* work = alloc<char>(Gemm::kWorkspace);  // the PV product's; the peak is elsewhere, but for small tiles
     const float scale = 1.0f / std::sqrt(static_cast<float>(C));
     for (int r0 = 0; r0 < L; r0 += chunk) {
         const int rows = std::min(chunk, L - r0);
@@ -694,8 +695,9 @@ const bf16* Vae::attention_core(const AttnW& a, const bf16* t, int L, int chunk,
         o.in = in;
         if (f16_) o.alpha = 1.0f / kSoftmaxScaleF16;  // the FP16 probabilities are scaled by 2^14
         pm("attn_pv", "attn", stream, 2.0 * rows * L * C);
-        if (live()) gemm_->run(o, stream);
+        if (live()) gemm_->run(o, stream, work, Gemm::kWorkspace);
     }
+    afree(work);
     afree(scores);
     afree(qkv);
     check16(out, static_cast<size_t>(L) * C, stream);

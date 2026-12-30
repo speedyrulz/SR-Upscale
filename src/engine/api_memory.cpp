@@ -16,7 +16,7 @@ constexpr int kMaxTile = kMaxTileOut;
 constexpr int kPatch = 64;      // 2 x 2 x 16
 constexpr int kHeadDim = 128;
 // measured (engine allocations, RTX 5090, both VAE files): VAE weights with the 4x4 upsample kernels and float32
-// copies, 295.9 MiB loaded minus the two GEMM workspaces
+// copies, 295.9 MiB loaded minus the two GEMM workspaces of that time
 constexpr uint64_t kVaeDevice = 168 * kMiB;
 // measured: the VAE's planned encode at 1024 px, the largest lease of the shared arena
 constexpr uint64_t kVaeArena = 1056 * kMiB;
@@ -26,8 +26,11 @@ constexpr uint64_t kTaeDevice = 6 * kMiB;
 constexpr uint64_t kTaeArena = 400 * kMiB;
 // measured: GroupNorm partial sums and coefficients
 constexpr uint64_t kGnScratch = 8 * kMiB;
-// the stream-K kernels' workspace, allocated at load: the VAE's; the transformer's only with the stream-K test kernels
+// the stream-K kernels' workspace: the transformer's, allocated at load, only with the stream-K test kernels; the VAE's
+// attention has it in the shared arena, where it counts for small tiles alone (planned: 64.5 MiB for a tile of 64 x 64
+// px, 66.0 for 128 x 128; from 256 x 256 on the plan's peak is elsewhere and the same as without it)
 constexpr uint64_t kGemmWorkspace = 64 * kMiB;
+constexpr uint64_t kVaeArenaMin = kGemmWorkspace + 2 * kMiB;
 // measured (RTX 5090, driver 621): process VRAM by DXGI minus the engine's own peak, over a load and a run: the CUDA
 // context, kernel images and cuBLASLt. 585.6-589.9 MiB for BF16 weights (both INT8 paths' dequant included);
 // 797.5-799.2 MiB with the fused INT8 kernels (146 MiB more at load, 62 MiB more at the first run: comfy-kitchen's
@@ -87,15 +90,22 @@ uint64_t transformer_device_bytes(const TransformerInfo& t, bool fused) {
     return b + all + (linear_backend() == LinearBackend::CutlassStreamK ? kGemmWorkspace : 0);
 }
 
-uint64_t vae_device_bytes(bool tiny) { return tiny ? kTaeDevice : kVaeDevice + kGemmWorkspace; }
+uint64_t vae_device_bytes(bool tiny) { return tiny ? kTaeDevice : kVaeDevice; }
 
 namespace {
-// the transformer's lease of the arena, laid out as in Transformer::predict, for the 4B model (Flash's, with its
-// float32 residual, is about 15% larger, and both stay well below the VAE's at every tile size)
+// the VAE's lease of the arena: its activations grow with the tile's area (TAEF1's too: TinyVae::scratch_bytes)
+uint64_t vae_lease_bytes(bool tiny, int w, int h) {
+    const uint64_t b = align256((tiny ? kTaeArena : kVaeArena) * static_cast<uint64_t>(w) * h / (1024ull * 1024));
+    return tiny ? b : std::max(b, kVaeArenaMin);
+}
+
+// the transformer's lease of the arena, laid out as in Transformer::predict, for the 4B model (Flash's has a float32
+// residual beside it, and both stay well below the VAE's at every tile size)
 uint64_t transformer_lease_bytes(bool fused, srup_attention attention, int tile_w, int tile_h, bool adapter) {
     const uint64_t L = static_cast<uint64_t>(tile_w / 16) * (tile_h / 16), D = 2560, F = 10240, heads = 20;
-    uint64_t tr = align256(L * kPatch * 2) * 2 + align256(L * D * 2) * 3 + align256(3 * L * D * 2) +
-                  align256(L * F * 2);
+    // the feed-forward's values share the attention's memory
+    uint64_t tr = align256(L * kPatch * 2) * 2 + align256(L * D * 2) * 2 +
+                  std::max(align256(3 * L * D * 2) + align256(L * D * 2), align256(L * F * 2));
     if (fused) tr += align256(L * std::max(D, F)) + align256(L * 4);
     switch (attention) {
         case SRUP_ATTENTION_INT8: tr += align256(int8_attention_scratch_bytes(static_cast<int>(L), heads)); break;
@@ -111,14 +121,11 @@ uint64_t transformer_lease_bytes(bool fused, srup_attention attention, int tile_
 
 uint64_t scratch_device_bytes(bool fused, srup_attention attention, bool tiny, int tile_w, int tile_h, bool pipeline, bool lora) {
     const uint64_t tr = transformer_lease_bytes(fused, attention, tile_w, tile_h, lora);
-    // the VAE's activations grow with the tile's area (TAEF1's too: TinyVae::scratch_bytes)
-    const uint64_t base = tiny ? kTaeArena : kVaeArena;
-    const uint64_t vae = tile_w == kTileOut && tile_h == kTileOut
-                             ? base
-                             : align256(base * static_cast<uint64_t>(tile_w) * tile_h / (1024ull * 1024));
+    const uint64_t vae = vae_lease_bytes(tiny, tile_w, tile_h);
     // One stage at a time: one arena for both, by the larger lease. The tile pipeline runs them side by side, each in
-    // an arena of its own; there the transformer's counts as Flash's (up to 15% larger than the 4B's above).
-    const uint64_t arena = pipeline ? vae + tr * 115 / 100 : std::max(vae, tr);
+    // an arena of its own; there the transformer's counts as Flash's, with its float32 residual.
+    const uint64_t residual = align256(static_cast<uint64_t>(tile_w / 16) * (tile_h / 16) * 2560 * 4);
+    const uint64_t arena = pipeline ? vae + tr + residual : std::max(vae, tr);
     // per tile, allocated for the largest tile: bicubic input (float32 RGB), mode (BF16), scaled latent,
     // prediction, corrected latent (float32), decoded tile (BF16 RGB); two tiles' with the pipeline
     return arena + tile_buffer_bytes() * (pipeline ? 2 : 1) + (tiny ? 0 : kGnScratch);
@@ -135,7 +142,7 @@ uint64_t shape_device_bytes(const Grid& g) {
 uint64_t adapter_scratch_bytes(bool fused, int w, int h, bool pipeline) {
     const uint64_t P = static_cast<uint64_t>(w) * h;
     const uint64_t tr = transformer_lease_bytes(fused, SRUP_ATTENTION_DEFAULT, w, h, true);
-    const uint64_t vae = align256(kVaeArena * P / (1024ull * 1024));
+    const uint64_t vae = vae_lease_bytes(false, w, h);
     // the run's own buffers (the picture in and out in float32, four latents), then what an upscale's tiles hold
     return (pipeline ? vae + tr : std::max(vae, tr)) + 2 * 3 * P * 4 + 16 * (P / 64) * (2 + 4 + 4 + 4) + kGnScratch +
            tile_buffer_bytes() * (pipeline ? 2 : 1);

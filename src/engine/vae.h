@@ -205,7 +205,7 @@ private:
     cudaStream_t side_[2] = {nullptr, nullptr};  // banded convolutions
     cudaEvent_t fork_ev_[3] = {nullptr, nullptr, nullptr};
     GroupNormScratch gn_;
-    std::unique_ptr<Gemm> gemm_;  // the Flux VAE's attention (not allocated for TAEF1)
+    std::unique_ptr<Gemm> gemm_;  // the Flux VAE's attention (not made for TAEF1); its workspace is in the arena
     std::unique_ptr<TinyVae> tiny_;  // a TAEF1 file: encode and decode run there
     SafeTensorsWriter* dbg_ = nullptr;
 
