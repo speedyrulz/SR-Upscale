@@ -1143,6 +1143,7 @@ namespace winrt::SRUpscale::implementation
         if (ids.size() > 1 || ids.front() != m_current) DropVersions(); // the memory is the run's
         MessageBar().IsOpen(false);
         if (!treeNotice.empty()) ShowMessage(hstring(treeNotice), InfoBarSeverity::Informational);
+        m_split.reset(); // nothing of an earlier run
         BeginHere(std::move(ids));
     }
 
@@ -1363,6 +1364,7 @@ namespace winrt::SRUpscale::implementation
     {
         if (!m_running || m_closing) return;
         // With several passes a file has the card while it is prepared: none is prepared beside another.
+        size_t const slots = EarlierPasses(InEffect()) > 0 ? 1 : size_t(std::max(1, Ctx().settings.filesInParallel));
         do
             for (auto const& step : m_pipeline.Pump(slots))
             {

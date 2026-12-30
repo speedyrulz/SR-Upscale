@@ -102,27 +102,33 @@ namespace winrt::SRUpscale::implementation
             double const seconds = SplitSecondsHere(id);
             now.hereBusy = seconds > 0 && now.hereBusy >= 0 ? now.hereBusy + seconds : -1;
         }
-        std::vector<std::pair<uint64_t, SplitPicture>> ordered;
+        std::vector<std::pair<uint64_t, SplitPicture>> ordered; // by their place there
         double work = 0;
         for (auto const& [id, r] : m_remoteItems)
         {
             if (r.stage == RemoteItem::Stage::Downloading || r.stage == RemoteItem::Stage::Importing) continue; // made
             ++now.thereHas;
             work += WorkOf(r.plan) - (r.stage == RemoteItem::Stage::Running ? double(std::min(r.done, r.plan.tiles)) * r.plan.tileArea : 0);
-            auto const picture = m_split->pictures.find(id);
-            if (r.stage != RemoteItem::Stage::Waiting || picture == m_split->pictures.end()) continue;
-            // Another model is chosen by now: that one is this PC's from here on, and the pictures left stay with the model they were meant for.
-            if (picture->second.setup->model != ModelText()) continue;
-            ordered.push_back({picture->second.order, {id, SplitSecondsHere(id)}});
+            if (r.stage == RemoteItem::Stage::Waiting && SplitRetakes(id)) ordered.push_back({m_split->pictures.at(id).order, {id, SplitSecondsHere(id)}});
         }
         now.thereLeft = m_split->pace.Left(work, m_split->Seconds());
         std::sort(ordered.begin(), ordered.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
         std::vector<SplitPicture> waiting;
         for (auto const& entry : ordered) waiting.push_back(entry.second);
         uint64_t const id = SplitTake(waiting, now);
-        if (!id || !RemoteLetsGo(id)) return false; // the latter: its result is here already
-        ++m_split->letGo[id];
-        return SplitAppend(id);
+        if (!id) return false;
+        size_t& letGo = ++m_split->letGo[id]; // before it is let go: then nothing may be thrown
+        if (RemoteLetsGo(id)) return SplitAppend(id);
+        if (--letGo == 0) m_split->letGo.erase(id); // its result is here already
+        return false;
+    }
+
+    // Not when another model has been chosen since the click: that is what this PC would use, and the results would look different.
+    bool MainWindow::SplitRetakes(uint64_t id) const
+    {
+        if (!SplitHere()) return false;
+        auto const picture = m_split->pictures.find(id);
+        return picture != m_split->pictures.end() && picture->second.setup->model == ModelText();
     }
 
     // This PC makes it, after what it has. False: its part of the run is over.
@@ -145,7 +151,7 @@ namespace winrt::SRUpscale::implementation
         if (!m_split || !m_remoteRunning || m_remoteStopping || m_remoteEnded || m_remoteClose.Closing() || !m_remote || m_remoteItems.contains(id)) return false;
         auto const picture = m_split->pictures.find(id);
         QueueItem const* const item = m_queue.Find(id);
-        if (picture == m_split->pictures.end() || !item || picture->second.plan.refusal != PictureRefusal::None) return false;
+        if (picture == m_split->pictures.end() || !item || picture->second.plan.refusal != PictureRefusal::None || m_split->failedThere.contains(id)) return false;
         return item->path == picture->second.setup->pictures.at(id).path && !TouchWanted(id) && !HeldPaid(id) && m_remote->State().taking;
     }
 

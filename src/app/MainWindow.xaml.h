@@ -922,6 +922,7 @@ namespace winrt::SRUpscale::implementation
             uint64_t lastOrder = 0;
             std::set<uint64_t> here;          // those that this PC has, or has done
             std::map<uint64_t, size_t> letGo; // taken from the rented GPU, and its word on that has not come yet
+            std::set<uint64_t> failedThere;   // this PC has them, and they do not go back: that would be paid for twice
             srup_app::SplitPace pace;
             std::chrono::steady_clock::time_point begun = std::chrono::steady_clock::now();
             bool loaded = false;                   // the model is, here
@@ -937,6 +938,7 @@ namespace winrt::SRUpscale::implementation
         // Of a picture that this PC is to make, or makes; `done`: also when it has. nullptr: the settings are the user's, as they are now.
         RemoteSetup const* SplitSetup(uint64_t id, bool done = false) const;
         bool SplitTakes(size_t slots);
+        bool SplitRetakes(uint64_t id) const; // whether this PC upscales what the rented GPU gives back
         bool SplitAppend(uint64_t id);
         bool SplitCanGoBack(uint64_t id);
         void SplitGoesBack();

@@ -436,8 +436,9 @@ namespace winrt::SRUpscale::implementation
         {
             auto const it = m_remoteItems.find(e.picture);
             if (it == m_remoteItems.end()) break;
-            if (SplitHere() && !m_remoteStopping && SplitRetries(e.problem.kind))
+            if (SplitRetakes(e.picture) && !m_remoteStopping && SplitRetries(e.problem.kind))
             {
+                m_split->failedThere.insert(e.picture);
                 ForgetRemoteItem(e.picture, true);
                 SplitAppend(e.picture); // this PC may do better, or says why not
                 break;
@@ -461,7 +462,7 @@ namespace winrt::SRUpscale::implementation
                     if (--gone->second == 0) m_split->letGo.erase(gone);
                     break;
                 }
-            if (SplitHere() && m_remoteItems.count(e.picture))
+            if (SplitRetakes(e.picture) && m_remoteItems.count(e.picture))
             {
                 ForgetRemoteItem(e.picture, true);
                 SplitAppend(e.picture); // the run goes on here
@@ -2071,6 +2072,7 @@ namespace winrt::SRUpscale::implementation
                            return added && added->state == ItemState::Waiting;
                        });
         m_remoteRunning = m_remoteEnded = m_remoteStopping = false;
+        m_pipeline.HoldOpen(false); // of a shared run: no more pictures come to this PC, whatever goes wrong below
         if (m_remotePlanStop) m_remotePlanStop->store(true);
         m_remotePlanStop = nullptr;
         m_remoteBatches.clear();
@@ -2168,9 +2170,8 @@ namespace winrt::SRUpscale::implementation
             FlashWindowEx(&flash);
         }
         if (why == RunError::OpenRental) LookForLeftovers();
-        if (!goesOn) return RequestPreview();
-        m_pipeline.HoldOpen(false); // no more pictures come from there
-        SplitPump();
+        if (goesOn) SplitPump();
+        else RequestPreview();
     }
 
     // ---- what is shown -----------------------------------------------------------------------------------------
