@@ -590,6 +590,7 @@
                                   SelectionChanged="OnUpscaleOnChanged">
                             <ComboBoxItem x:Uid="UpscaleOnThisPc" />
                             <ComboBoxItem x:Uid="UpscaleOnRented" />
+                            <ComboBoxItem x:Uid="UpscaleOnBoth" />
                         </ComboBox>
                     </Grid>
                     <Grid ColumnSpacing="8">

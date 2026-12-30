@@ -103,6 +103,8 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/RunRecord.cpp
     ${SRUP_ROOT}/src/app/SshLink.cpp
     ${SRUP_ROOT}/src/app/RemotePlan.cpp
+    ${SRUP_ROOT}/src/app/RunPipeline.cpp
+    ${SRUP_ROOT}/src/app/SplitRun.cpp
     ${SRUP_ROOT}/src/app/RemoteImport.cpp
     ${SRUP_ROOT}/src/app/RemoteFake.cpp)
 set_source_files_properties(${SRUP_ROOT}/src/app/FaceLanes8.cpp PROPERTIES COMPILE_OPTIONS /arch:AVX2) # called only where the processor has it

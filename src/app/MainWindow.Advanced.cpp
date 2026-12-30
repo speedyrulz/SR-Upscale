@@ -16,6 +16,7 @@ namespace winrt::SRUpscale::implementation
     bool MainWindow::Simple(uint64_t id) const
     {
         if (WithOptions::Active()) return false;
+        if (RemoteSetup const* const shared = SplitSetup(id)) return shared->simple;
         bool const now = !Ctx().settings.advanced;
         auto const work = m_work.find(id);
         if (work == m_work.end() || work->second.begunSimple.value_or(now) == now) return now;
@@ -23,7 +24,11 @@ namespace winrt::SRUpscale::implementation
         return item && (item->state == ItemState::Running || item->state == ItemState::Saving) ? !now : now;
     }
 
-    UpscaleOptions MainWindow::InEffect(uint64_t id) const { return WithTrueSize(id, Simple(id) ? SimpleOptions(Ctx().settings.options) : Ctx().settings.options); }
+    UpscaleOptions MainWindow::InEffect(uint64_t id) const
+    {
+        if (RemoteSetup const* const shared = SplitSetup(id)) return shared->options; // as on the rented GPU
+        return WithTrueSize(id, Simple(id) ? SimpleOptions(Ctx().settings.options) : Ctx().settings.options);
+    }
 
     UpscaleOptions MainWindow::InEffect() const { return WithTrueSize(0, Ctx().settings.advanced ? Ctx().settings.options : SimpleOptions(Ctx().settings.options)); }
 

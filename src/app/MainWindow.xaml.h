@@ -25,8 +25,10 @@
 #include "OldColor.h"
 #include "RemotePlan.h"
 #include "RemoteRun.h"
+#include "SplitRun.h"
 #include "PaneLayout.h"
 #include "PhotoEdits.h"
+#include "Progress.h"
 #include "Restore.h"
 #include "RunPipeline.h"
 #include "Queue.h"
@@ -727,11 +729,12 @@ namespace winrt::SRUpscale::implementation
         bool SixteenHere();
         struct RemoteSetup;
         bool TilesHere(RemoteSetup const& setup);
-        struct RemoteSetup // the settings of a click or of an add, all read at once
+        struct RemoteSetup : std::enable_shared_from_this<RemoteSetup> // the settings of a click or of an add, all read at once
         {
             srup_app::UpscaleOptions options; // as the user has them, but for `skinLeftOut`
             srup_app::GpuSteps steps;         // of them: what they need this PC's card for
             bool simple = false;              // Advanced was off: they are what was left of them
+            bool split = false;               // this PC takes a share (MainWindow.Split.cpp)
             bool skinLeftOut = false;         // Skin tones was on, and is off in `options`: the results come here, and no card is here for it
             srup_job_settings js{};
             srup_app::PictureChoices choices{};
@@ -836,6 +839,7 @@ namespace winrt::SRUpscale::implementation
         void OnRemoteTick();
         void OnRemoteEvents();
         void OnRemoteEvent(srup_app::RunEvent&& e);
+        std::wstring ModelText() const; // RemoteSetup::model, as the settings are now
         std::shared_ptr<RemoteSetup const> ReadRemoteSetup(std::vector<uint64_t> const& ids);
         static PlannedItem PlanRemotePicture(RemoteSetup const& setup, uint64_t id, std::wstring const& path); // any thread; blocking
         // Plans the pictures of `ids` in the background. Both functions are called on the UI thread, unless `stop` is set, the
@@ -854,6 +858,7 @@ namespace winrt::SRUpscale::implementation
         void JoinRemote(std::vector<uint64_t> const& added);
         void PlanNextBatch();
         void OnBatchPlanned(RemoteSetup const& setup, std::vector<PlannedItem> const& plans);
+        bool AddToRemote(srup_app::PlannedPicture const& plan, RemoteSetup const& setup); // false: the run is ending, and nothing has changed
         bool RemoteLetsGo(uint64_t id); // for Remove and Clear: false when the row has to stay
         void ForgetRemoteItem(uint64_t id, bool cancelled); // cancelled: it was never of the run
         void NextRemoteResult();
@@ -896,9 +901,53 @@ namespace winrt::SRUpscale::implementation
         void FinishRemoteRun();
         void UpdateRemoteUi();
         void UpdateRemoteStatus(srup_app::RunState const& state);
+        std::wstring RemoteLineText(srup_app::RunState const& state, std::wstring& tip) const; // what the rented GPU does; `tip`: its details
+        std::wstring RemoteCostText(srup_app::RunState const& state) const;                    // the second line
+        int64_t RemoteTilesMade() const;
         void SetRemoteStatus(std::wstring const& text, std::wstring const& tip);
         void ClearRemoteStatus();
         void UpdateRentBar(srup_app::RunState const& state);
+
+        // A run that this PC and a rented GPU share (MainWindow.Split.cpp; which picture goes where: SplitRun.h). It is a run here and one there
+        // at the same time: this PC takes pictures from the other's, and gets those back that were not done there.
+        struct Split
+        {
+            struct Picture
+            {
+                std::shared_ptr<RemoteSetup const> setup; // it is made with these here too, whatever is chosen meanwhile
+                srup_app::PlannedPicture plan;
+                uint64_t order = 0; // the rented GPU's
+            };
+            std::map<uint64_t, Picture> pictures; // all of the run
+            uint64_t lastOrder = 0;
+            std::set<uint64_t> here;          // those that this PC has, or has done
+            std::map<uint64_t, size_t> letGo; // taken from the rented GPU, and its word on that has not come yet
+            srup_app::SplitPace pace;
+            std::chrono::steady_clock::time_point begun = std::chrono::steady_clock::now();
+            bool loaded = false;                   // the model is, here
+            size_t good = 0, all = 0, skipped = 0; // how this PC's part has ended
+            std::wstring there;                    // and the rented GPU's
+            double Seconds() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count(); }
+        };
+        // `here`: those that only this PC can make, for BeginSplit. `estimate`: of the offer that was agreed to.
+        std::unique_ptr<Split> MakeSplit(RemoteSetup const& setup, std::vector<PlannedItem> const& plans, srup_app::VastEstimate const& estimate,
+                                         srup_app::PaidKeys const& replace, std::vector<uint64_t>& here);
+        void BeginSplit(std::vector<uint64_t> here);
+        bool SplitHere() const { return m_split && m_running; } // this PC still has a part in it
+        // Of a picture that this PC is to make, or makes; `done`: also when it has. nullptr: the settings are the user's, as they are now.
+        RemoteSetup const* SplitSetup(uint64_t id, bool done = false) const;
+        bool SplitTakes(size_t slots);
+        bool SplitAppend(uint64_t id);
+        bool SplitCanGoBack(uint64_t id);
+        void SplitGoesBack();
+        void SplitPump();
+        void SplitProgress(uint64_t id, RemoteItem const& r);
+        double SplitSecondsHere(uint64_t id) const;
+        bool SplitBusyHere() const;
+        void CountSplitHere();
+        static std::wstring SplitEndText(Split const& split);
+        void UpdateSplitStatus();
+        void SizeStatusLine();
         winrt::fire_and_forget AskToForget(int64_t id, std::string label); // `id` 0: not known
         void PaceRemoteTimer(srup_app::RunState const& state);
         void StartRemoteTimer(bool often);
@@ -1205,6 +1254,7 @@ namespace winrt::SRUpscale::implementation
         void DropStaleJobs(bool keepDone = false); // keepDone: finished upscales of other files that are in no file yet stay
         void StartRun() { StartRun(RunAnswer()); }
         void StartRun(RunAnswer const& answer);
+        void BeginHere(std::vector<uint64_t> ids);
         void RunItemsWait(bool paid);
         // Copy of the folder tree: refuses a run that would write inside a source tree (false, message shown), marks
         // the files whose result is already there as done and those with a taken result name as not upscaled, and
@@ -1233,6 +1283,8 @@ namespace winrt::SRUpscale::implementation
         int32_t JobScale(uint64_t id) const;  // the scale of the file's job, else the one set
         double SecondsPerWrite() const;       // this session's average time to write a result, 0 before the first
         void UpdateRunProgress();
+        std::vector<srup_app::ProgressFile> RunFiles();
+        std::wstring RunLine(srup_app::ProgressCount const& p, size_t nameLength, bool withTime); // empty: nothing to say now
         bool UpdatePreviewProgress(); // true while a preview is under way
         void ShowProgress(int64_t done, int64_t total, bool counted = true); // the bar and the taskbar button
         void ClearProgress();
@@ -1948,6 +2000,8 @@ namespace winrt::SRUpscale::implementation
         std::unordered_set<uint64_t> m_measureTried; // by MeasureRun
         uint64_t m_current = 0;                   // the item shown in the viewer
         bool m_running = false;                   // a run is in progress (milestone 5); drops then append
+
+        std::unique_ptr<Split> m_split; // from the start of a shared run until both have ended
 
         // A run on a rented GPU (MainWindow.Remote.cpp).
         std::shared_ptr<srup_app::RemoteRun> m_remote; // shared only with the thread that waits for its Shutdown

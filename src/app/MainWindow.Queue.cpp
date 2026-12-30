@@ -295,7 +295,7 @@ namespace winrt::SRUpscale::implementation
             case RemoteItem::Stage::Waiting: return Str(L"QueueStateWaiting");
             case RemoteItem::Stage::Uploading: return StrF(L"RemoteRowUploading", {percent});
             case RemoteItem::Stage::Queued: return Str(L"RemoteRowQueued");
-            case RemoteItem::Stage::Running: return StrF(L"QueueStateTile", {std::to_wstring(r.done), std::to_wstring(r.total)});
+            case RemoteItem::Stage::Running: return StrF(m_split ? L"SplitRowTile" : L"QueueStateTile", {std::to_wstring(r.done), std::to_wstring(r.total)});
             case RemoteItem::Stage::Downloading: return StrF(L"RemoteRowDownloading", {percent});
             case RemoteItem::Stage::Importing: return Str(L"QueueStateSaving");
             }

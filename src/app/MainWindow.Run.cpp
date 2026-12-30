@@ -1010,7 +1010,9 @@ namespace winrt::SRUpscale::implementation
         {
             // The first click makes "Destroy now" of the button: a double click is not two answers.
             if (m_remoteStopping && std::chrono::steady_clock::now() - m_remoteStopAt < std::chrono::seconds(1)) return;
-            return StopRemoteRun();
+            StopRemoteRun();
+            if (m_split) CancelRun(); // a shared run: this PC's part too
+            return;
         }
         if (m_running) CancelRun();
         else if (m_videoRunning) StopVideo(); // what is in hand is written; Continue goes on from there
@@ -1053,7 +1055,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::StartRun(RunAnswer const& answer)
     {
         if (OtherRun() || m_remoteAsking) return;
-        bool const rent = Ctx().settings.remote.upscaleOn == UpscaleOn::RentedGpu;
+        bool const rent = Ctx().settings.remote.upscaleOn != UpscaleOn::ThisPc, both = Ctx().settings.remote.upscaleOn == UpscaleOn::Both;
         EndEdits(); // before anything asks which photos are to run
         // Videos run after the pictures (MainWindow.Video.cpp); with no picture waiting, at once.
         auto const waits = [this](QueueItem const& item) { return WaitsForRun(item, TouchToRun(item)); };
@@ -1076,7 +1078,7 @@ namespace winrt::SRUpscale::implementation
         };
         // A result from a rented GPU that is only in memory needs no model to be saved: then asked for what is left (SaveKept).
         bool const kept = HeldPaid();
-        if (!rent && !kept && modelMissing()) return;
+        if ((!rent || both) && !kept && modelMissing()) return;
         std::vector<uint64_t> ids;
         for (auto const& item : m_queue.Items())
             if (waits(item)) ids.push_back(item.id);
@@ -1127,12 +1129,12 @@ namespace winrt::SRUpscale::implementation
             if (AnyVideoToRun()) StartVideoRun(0, true);
             return;
         }
+        if (kept && (!rent || both) && modelMissing()) return;
         if (rent)
         {
             StartRemoteRun(std::move(ids), std::move(treeNotice), answer.replace);
             return;
         }
-        if (kept && modelMissing()) return;
 
         m_engine->Chooser()->Forget(); // one pass is tried again: the memory may be free by now
         StopPreview();
@@ -1141,10 +1143,17 @@ namespace winrt::SRUpscale::implementation
         if (ids.size() > 1 || ids.front() != m_current) DropVersions(); // the memory is the run's
         MessageBar().IsOpen(false);
         if (!treeNotice.empty()) ShowMessage(hstring(treeNotice), InfoBarSeverity::Informational);
+        BeginHere(std::move(ids));
+    }
+
+    // The run on this PC: of all pictures, or of the first of its share (m_split), to which others come as it goes on.
+    void MainWindow::BeginHere(std::vector<uint64_t> ids)
+    {
         m_running = true;
         ++m_runGeneration;
         m_runIds = std::move(ids);
         m_pipeline.Start(m_runIds);
+        m_pipeline.HoldOpen(m_split != nullptr);
         m_runWrites.clear();
         m_runItem = 0;
         m_runSkipped = 0;
@@ -1156,6 +1165,7 @@ namespace winrt::SRUpscale::implementation
         m_runStart = std::chrono::steady_clock::now();
         // A paid result goes only when the model is there: until then the run can fail or be cancelled with nothing made.
         bool const loaded = m_modelState == ModelState::Loaded && SamePath(m_loadedModel, Ctx().settings.model);
+        if (m_split) m_split->loaded = loaded;
         RunItemsWait(false);
         if (loaded) RunItemsWait(true);
         SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED); // the PC stays awake during a run (UI design 9)
@@ -1173,11 +1183,12 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         // Ejected or not loaded yet: Upscale loads the model first (UI design 3.2).
-        RunStatusText().Text(Str(L"RunStatusLoading"));
+        if (!m_split) RunStatusText().Text(Str(L"RunStatusLoading"));
         LoadSelectedModel([this, generation](bool ok) {
             if (!m_running || generation != m_runGeneration) return;
             if (ok)
             {
+                if (m_split) m_split->loaded = true;
                 RunItemsWait(true);
                 PumpRun();
             }
@@ -1352,28 +1363,29 @@ namespace winrt::SRUpscale::implementation
     {
         if (!m_running || m_closing) return;
         // With several passes a file has the card while it is prepared: none is prepared beside another.
-        size_t const slots = EarlierPasses(InEffect()) > 0 ? 1 : size_t(std::max(1, Ctx().settings.filesInParallel));
-        for (auto const& step : m_pipeline.Pump(slots))
-        {
-            if (!m_running) return;
-            switch (step.action)
+        do
+            for (auto const& step : m_pipeline.Pump(slots))
             {
-            case RunPipeline::Action::Prepare: PrepareAhead(step.id); break;
-            case RunPipeline::Action::Run:
-            {
-                auto it = m_work.find(step.id);
-                if (!m_queue.Find(step.id) || it == m_work.end() || !it->second.job || it->second.key != JobKey(step.id))
+                if (!m_running) return;
+                switch (step.action)
                 {
-                    // The settings changed since it was decoded: its job again, from the kept image.
-                    m_pipeline.Reprepare(step.id);
-                    PrepareAhead(step.id);
+                case RunPipeline::Action::Prepare: PrepareAhead(step.id); break;
+                case RunPipeline::Action::Run:
+                {
+                    auto it = m_work.find(step.id);
+                    if (!m_queue.Find(step.id) || it == m_work.end() || !it->second.job || it->second.key != JobKey(step.id))
+                    {
+                        // The settings changed since it was decoded: its job again, from the kept image.
+                        m_pipeline.Reprepare(step.id);
+                        PrepareAhead(step.id);
+                    }
+                    else RunItem(step.id);
+                    break;
                 }
-                else RunItem(step.id);
-                break;
+                case RunPipeline::Action::Finish: FinishRun(false); return;
+                }
             }
-            case RunPipeline::Action::Finish: FinishRun(false); return;
-            }
-        }
+        while (SplitTakes(slots)); // there is room for one of the rented GPU's
         UpdateRunProgress();
     }
 
@@ -1477,7 +1489,7 @@ namespace winrt::SRUpscale::implementation
         if (id != m_current) DropVersions(); // a file added since the run began
         QueueItem* item = m_queue.Find(id);
         ItemWork& w = m_work[id];
-        if (item->state != ItemState::Running) w.begunSimple = !Ctx().settings.advanced;
+        if (item->state != ItemState::Running) w.begunSimple = SplitSetup(id) ? SplitSetup(id)->simple : !Ctx().settings.advanced;
         item->state = ItemState::Running;
         item->tileCount = TileCount(w);
         item->tileDone = TilesHeld(w);
@@ -1944,7 +1956,9 @@ namespace winrt::SRUpscale::implementation
     {
         QueueItem* const item = &failed;
         uint64_t const id = item->id;
-        item->state = ItemState::Failed;
+        bool const ends = e.noModel || e.status == SRUP_E_DEVICE_LOST || e.status == SRUP_E_DEVICE_OUT_OF_MEMORY || e.status == SRUP_E_HOST_OUT_OF_MEMORY;
+        bool const back = ends && SplitCanGoBack(id); // the rented GPU makes it, with all that this PC had (FinishRun)
+        item->state = back ? ItemState::Waiting : ItemState::Failed;
         if (e.status == SRUP_E_DEVICE_OUT_OF_MEMORY)
         {
             item->error = Str(L"ErrorNoGraphicsMemory");
@@ -1958,9 +1972,10 @@ namespace winrt::SRUpscale::implementation
             ShowMessage(Str(L"MsgHostMemory"), InfoBarSeverity::Error);
         }
         else item->error = e.noModel ? std::wstring(Str(L"ErrorNoModel")) : std::wstring(to_hstring(e.message));
-        AppendReport(id, "failed", item->error);
+        if (back) item->error.clear();
+        else AppendReport(id, "failed", item->error);
         RefreshRow(id);
-        if (e.noModel || e.status == SRUP_E_DEVICE_LOST || e.status == SRUP_E_DEVICE_OUT_OF_MEMORY || e.status == SRUP_E_HOST_OUT_OF_MEMORY)
+        if (ends)
         {
             if (e.status == SRUP_E_DEVICE_LOST)
             {
@@ -2013,17 +2028,31 @@ namespace winrt::SRUpscale::implementation
             if (item && (item->state == ItemState::Decoding || item->state == ItemState::Decoded))
                 item->state = passes && cancelled ? ItemState::Cancelled : ItemState::Waiting;
         }
+        if (m_split)
+        {
+            SplitGoesBack();
+            CountSplitHere();
+        }
         m_runNote.clear();
-        SetThreadExecutionState(ES_CONTINUOUS);
+        if (!m_remoteAwake) SetThreadExecutionState(ES_CONTINUOUS); // else UpdateRemoteUi sees to that
         Ctx().Save(); // the measured seconds per tile
         RefreshQueueRows();
         UpdateQueueSummary();
         UpdateModelUi();
         ShowAsNow(m_current);
         m_runSizesPending = false;
-        ClearProgress();
         if (cancelled) m_previewHeld = PreviewView(); // nor does a preview go on with it
-        if (cancelled) RunStatusText().Text(Str(L"RunStatusCancelled"));
+        if (m_split && m_remoteRunning) // the rented GPU goes on, or is being destroyed: its end is the run's (FinishRemoteRun)
+        {
+            m_runIds.clear();
+            UpdateUpscaleUi();
+            UpdateRemoteUi();
+            return;
+        }
+        ClearProgress();
+        std::unique_ptr<Split> const split = std::move(m_split); // whose other part has ended before
+        if (split) SetRemoteStatus({}, {});                      // the tooltip is the text again
+        if (cancelled) RunStatusText().Text(split ? hstring(SplitEndText(*split)) : Str(L"RunStatusCancelled"));
         else
         {
             // Counted from the files themselves: written or being written, or upscaled and kept for Save as. A run
@@ -2040,8 +2069,9 @@ namespace winrt::SRUpscale::implementation
                              : upscaled < total ? StrF(L"RunStatusDoneFailed", {std::to_wstring(upscaled), std::to_wstring(total)})
                                                 : StrF(L"RunStatusDone", {std::to_wstring(total)});
             if (m_runSkipped) status = StrF(L"RunStatusSkipped", {std::wstring(status), std::to_wstring(m_runSkipped)});
+            if (split) status = SplitEndText(*split);
             RunStatusText().Text(status);
-            if (stopped || upscaled < total)
+            if (stopped || upscaled < total || split)
             {
                 m_runNote = status;
                 m_runNoteKey = std::to_wstring(m_current) + L"|" + JobKey();
@@ -2148,7 +2178,8 @@ namespace winrt::SRUpscale::implementation
         // As it was begun: its state is another by now, so that Simple would say how the next one will be.
         auto const work = m_work.find(id);
         bool const begun = !WithOptions::Active() && std::string_view(status) != "skipped" && work != m_work.end() && work->second.begunSimple;
-        UpscaleOptions const o = begun ? *work->second.begunSimple ? SimpleOptions(s.options) : s.options : InEffect();
+        RemoteSetup const* const shared = SplitSetup(id, true);
+        UpscaleOptions const o = shared ? shared->options : begun ? *work->second.begunSimple ? SimpleOptions(s.options) : s.options : InEffect();
         if (o.resize.mode != ResizeMode::Auto || s.outputLocation != OutputLocation::TreeCopy || !s.saveAutomatically) return;
         QueueItem const* item = m_queue.Find(id);
         if (!item || item->pasted || item->viewOnly) return;
@@ -2282,6 +2313,17 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::UpdateRunProgress()
     {
         if (!m_running) return;
+        if (m_split) return UpdateSplitStatus();
+        ProgressCount const p = CountProgress(RunFiles(), m_runSizesPending);
+        // One tile, or the whole picture in one pass: nothing to count until it is there.
+        QueueItem const* running = m_queue.Find(m_runItem);
+        bool const counted = p.known && !(m_runIds.size() == 1 && running && running->state == ItemState::Running && running->tileCount == 1 && running->tileDone == 0);
+        ShowProgress(p.done, p.total, counted);
+        if (std::wstring const line = RunLine(p, kStatusName, true); !line.empty()) RunStatusText().Text(line);
+    }
+
+    std::vector<ProgressFile> MainWindow::RunFiles()
+    {
         bool const autoSave = Ctx().settings.saveAutomatically;
         std::vector<ProgressFile> files;
         files.reserve(m_runIds.size());
@@ -2330,11 +2372,13 @@ namespace winrt::SRUpscale::implementation
             }
             files.push_back(f);
         }
-        ProgressCount const p = CountProgress(files, m_runSizesPending);
-        // One tile, or the whole picture in one pass: nothing to count until it is there.
-        QueueItem const* running = m_queue.Find(m_runItem);
-        bool const counted = p.known && !(m_runIds.size() == 1 && running && running->state == ItemState::Running && running->tileCount == 1 && running->tileDone == 0);
-        ShowProgress(p.done, p.total, counted);
+        return files;
+    }
+
+    // The status line of a run here: the file under way and how far it is. `nameLength`: what is left of a long name.
+    std::wstring MainWindow::RunLine(ProgressCount const& p, size_t nameLength, bool withTime)
+    {
+        QueueItem const* const running = m_queue.Find(m_runItem);
         if (!running || running->state != ItemState::Running)
         {
             // Or a file whose passes before the last one are under way.
@@ -2344,26 +2388,23 @@ namespace winrt::SRUpscale::implementation
                 QueueItem const* const item = m_queue.Find(id);
                 if (w == m_work.end() || !w->second.earlier || w->second.earlier->pass == 0 || !item || item->state != ItemState::Decoding) continue;
                 double const spt = SecondsPerTile(JobScale(id));
-                std::wstring const name = ShortenMiddle(FileNameOf(item->path), kStatusName), pass = std::to_wstring(w->second.earlier->pass),
+                std::wstring const name = ShortenMiddle(FileNameOf(item->path), nameLength), pass = std::to_wstring(w->second.earlier->pass),
                                    passes = std::to_wstring(w->second.earlier->passes);
-                RunStatusText().Text(spt > 0 && p.tilesLeft > 0 ? StrF(L"RunStatusPassLeft", {name, pass, passes, Duration(SecondsLeft(p, spt, SecondsPerWrite()))})
-                                                                : StrF(L"RunStatusPass", {name, pass, passes}));
-                return;
+                return std::wstring(withTime && spt > 0 && p.tilesLeft > 0 ? StrF(L"RunStatusPassLeft", {name, pass, passes, Duration(SecondsLeft(p, spt, SecondsPerWrite()))})
+                                                                           : StrF(L"RunStatusPass", {name, pass, passes}));
             }
-            if (!m_runWrites.empty())
-                if (QueueItem const* saving = m_queue.Find(*m_runWrites.begin()))
-                    RunStatusText().Text(StrF(L"RunStatusSaving", {ShortenMiddle(FileNameOf(saving->path), kStatusName)}));
-            return;
+            QueueItem const* const saving = m_runWrites.empty() ? nullptr : m_queue.Find(*m_runWrites.begin());
+            return saving ? std::wstring(StrF(L"RunStatusSaving", {ShortenMiddle(FileNameOf(saving->path), nameLength)})) : std::wstring();
         }
         double const spt = SecondsPerJobTile(m_runItem);
-        std::wstring const name = ShortenMiddle(FileNameOf(running->path), kStatusName);
-        std::wstring const left = spt > 0 && p.tilesLeft > 0 ? Duration(SecondsLeft(p, spt, SecondsPerWrite())) : std::wstring();
+        std::wstring const name = ShortenMiddle(FileNameOf(running->path), nameLength);
+        std::wstring const left = withTime && spt > 0 && p.tilesLeft > 0 ? Duration(SecondsLeft(p, spt, SecondsPerWrite())) : std::wstring();
         ColorRun const* coloring = ColoringOf(m_runItem);
         if (!coloring && (running->tileDone == 0 || running->tileDone == running->tileCount)) coloring = PassOf(m_runItem); // else its tiles are under way
         std::wstring const redrawing = !coloring && (m_redrawRun || running->tileDone == running->tileCount) ? RedrawText(m_runItem, name) : std::wstring();
-        RunStatusText().Text(coloring             ? ColoringText(*coloring, name, left)
-                             : redrawing.empty() ? TilesText(name, running->tileDone, running->tileCount, left)
-                                                  : hstring(redrawing));
+        return coloring            ? std::wstring(ColoringText(*coloring, name, left))
+               : redrawing.empty() ? std::wstring(TilesText(name, running->tileDone, running->tileCount, left))
+                                   : redrawing;
     }
 
     // The preview's progress, where a run's is and as a run has it: the tiles in view, and of 16x the first pass before them. Not of
@@ -2485,7 +2526,7 @@ namespace winrt::SRUpscale::implementation
                               : m_videoRunning                         ? Str(L"VideoStopButtonText")
                                                                        : Str(L"UpscaleButtonText/Text");
         UpscaleButtonText().Text(label);
-        hstring const tip = Str(m_remoteRunning                        ? (m_remoteStopping ? L"RemoteStopNowTip" : L"RemoteStopTip")
+        hstring const tip = Str(m_remoteRunning                        ? (m_remoteStopping ? L"RemoteStopNowTip" : m_split ? L"SplitStopTip" : L"RemoteStopTip")
                                 : m_running || (waited && !OtherRun()) ? L"CancelTip"
                                 : m_videoRunning                       ? L"VideoStopTip"
                                                                        : L"UpscaleTip");
@@ -3067,6 +3108,7 @@ namespace winrt::SRUpscale::implementation
         UpdateUpscaleUi();
         if (ofRun && m_writesFailed >= 2)
         {
+            if (m_split && m_remoteRunning && !m_remoteStopping) StopRemoteRun(); // its results would go to the same disk
             CancelRun();
             ShowMessage(StrF(L"MsgRunNotWritten", {std::wstring(to_hstring(e.message))}), InfoBarSeverity::Error);
         }

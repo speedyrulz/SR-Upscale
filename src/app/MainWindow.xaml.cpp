@@ -266,7 +266,8 @@ namespace winrt::SRUpscale::implementation
         ResizeBackSwitch().IsOn(o.resizeBack);
         RedEyeSwitch().IsOn(o.redEye);
         SaveAutoSwitch().IsOn(s.saveAutomatically);
-        UpscaleOnCombo().SelectedIndex(s.remote.upscaleOn == UpscaleOn::RentedGpu ? 1 : 0);
+        UpscaleOnCombo().SelectedIndex(static_cast<int32_t>(s.remote.upscaleOn));
+        SizeStatusLine();
         m_loading = false;
         UpdateScaleButtons();
         SyncValueControls();

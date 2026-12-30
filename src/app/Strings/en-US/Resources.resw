@@ -987,7 +987,27 @@
   <data name="UpscaleOnCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Upscale on</value></data>
   <data name="UpscaleOnThisPc.Content" xml:space="preserve"><value>This PC</value></data>
   <data name="UpscaleOnRented.Content" xml:space="preserve"><value>Rented GPU</value></data>
-  <data name="UpscaleOnCombo.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Rented GPU: pictures are upscaled on a GPU rented from vast.ai for as long as they take. You see the price first.</value></data>
+  <data name="UpscaleOnBoth.Content" xml:space="preserve"><value>This PC and a rented GPU</value></data>
+  <data name="UpscaleOnCombo.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Rented GPU: pictures are upscaled on a GPU rented from vast.ai for as long as they take. You see the price first. This PC and a rented GPU: the two share the pictures of a run.</value></data>
+  <data name="SplitStepsHere" xml:space="preserve"><value>Only possible on this PC: {0}. The pictures of a shared run would not look the same. Switch it off, or set Upscale on to This PC.</value></data>
+  <data name="SplitModelHere" xml:space="preserve"><value>The model selected on this PC cannot be used on a rented GPU, so the two cannot share the pictures. Choose another model, or set Upscale on to This PC.</value></data>
+  <data name="SplitFacesHere" xml:space="preserve"><value>Small face fix works only on this PC, so the results of the rented GPU are made without it. Switch it off if all pictures are to look the same.</value></data>
+  <data name="SplitAskShare" xml:space="preserve"><value>That is for the rented GPU alone. This PC upscales some of them, so it should be less.</value></data>
+  <data name="SplitAskShareTime" xml:space="preserve"><value>That is for the rented GPU alone. This PC upscales some of them, so it should be less. This PC alone would take about {0}.</value></data>
+  <data name="SplitAskHere" xml:space="preserve"><value>Pictures that only this PC can upscale: {0}. It does these first.</value></data>
+  <data name="SplitAskNoneLeft" xml:space="preserve"><value>None of the pictures can be upscaled on a rented GPU. Set Upscale on to This PC.</value></data>
+  <data name="SplitStopTip" xml:space="preserve"><value>Ends the run, on this PC too. Results that are finished on the rented GPU are still fetched, then it is destroyed.</value></data>
+  <data name="SplitLineHere" xml:space="preserve"><value>This PC: {0}</value></data>
+  <data name="SplitLoading" xml:space="preserve"><value>loading the model</value></data>
+  <data name="SplitNext" xml:space="preserve"><value>reading the next picture</value></data>
+  <data name="SplitIdle" xml:space="preserve"><value>done, the rented GPU has the rest</value></data>
+  <data name="SplitRowTile" xml:space="preserve"><value>Rented GPU: tile {0} of {1}</value></data>
+  <data name="SplitGoesOnHere" xml:space="preserve"><value>This PC goes on with the rest.</value></data>
+  <data name="SplitGoesOnThere" xml:space="preserve"><value>This PC does not go on. The rented GPU upscales the rest.</value></data>
+  <data name="SplitNotNeeded" xml:space="preserve"><value>This PC has taken all pictures before the rented GPU was ready.</value></data>
+  <data name="SplitEndHere" xml:space="preserve"><value>On this PC: {0} upscaled</value></data>
+  <data name="SplitEndHereSome" xml:space="preserve"><value>On this PC: {0} of {1} upscaled</value></data>
+  <data name="SplitEndThere" xml:space="preserve"><value>On the rented GPU: {0} upscaled in {1} for about {2}.</value></data>
   <data name="RemoteStopButton" xml:space="preserve"><value>Stop and destroy</value></data>
   <data name="RemoteStopNowButton" xml:space="preserve"><value>Destroy now</value></data>
   <data name="RemoteStopTip" xml:space="preserve"><value>Ends the run. Results that are finished are still fetched, then the GPU is destroyed.</value></data>
