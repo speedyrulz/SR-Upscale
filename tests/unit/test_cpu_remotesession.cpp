@@ -1183,7 +1183,9 @@ TEST(session_part_never_arrives)
     Owner& o = t.Start();
     o.add({1500, 400, 1, 0, 1, false}); // 1.8 MB
     CHECK(o.run() && o.ended.end == RemoteEnd::NoProgress && o.lost > 10);
-    CHECK(t.clock.NowMs() < 2 * t.options.noProgressMs);
+    // Not much longer than the time without progress. Counted in connections, at most one in 10 s: when the computer of the test stands
+    // still for a while, the session rightly leaves that time out, and the clock does not.
+    CHECK(o.lost < 2 * t.options.noProgressMs / 10000);
 }
 
 // Nothing to do is no stall, and pings keep the connection.
