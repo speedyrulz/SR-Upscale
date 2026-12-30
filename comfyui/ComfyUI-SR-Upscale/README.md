@@ -4,10 +4,11 @@ These nodes put the options of the SR Upscale app into a ComfyUI workflow. They 
 installed, with your downloaded models and adapters.
 
 Status: the original author ran them in ComfyUI 0.50.0 on an RTX 5090, with engine API version 12 and the INT8 4B
-model: a plain 2x upscale and Recover Tones gave the same pixels as the command line. This fork's engine has not been
-tried in ComfyUI: the nodes are tested with stand-ins for it, and what they compute themselves is compared with the app's
-own code. That goes for all of version 0.2.0: Colors and Styles, Skin tones, Small face fix, Red eye removal, 16x, passes,
-Touch-up, one pass with Flash. Not tried yet either: two GPUs, Flash, TAEF1, the earlier engines, long videos.
+model: a plain 2x upscale and Recover Tones gave the same pixels as the command line. This fork's nodes
+(version 0.2.0) ran in ComfyUI 0.50.0 on Windows with SR Upscale 0.6.0 and one card. Compared with the command line and
+the app, they gave the same pixels for the tile choices, Flash, Recover Tones, the color signals, Skin tones, Red eye
+removal, Small face fix and Touch-up. Not tried on a card yet: Small face fix with the rules of 0.5.1, styles, several
+pictures at once, videos, two GPUs, TAEF1 and the earlier engines.
 
 ## Requirements
 
