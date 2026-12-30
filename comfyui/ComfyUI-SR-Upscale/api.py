@@ -13,17 +13,21 @@ import threading
 # A new version goes here once the structs below have its fields; until then the nodes refuse it.
 API_VERSIONS = 7, 8, 9, 11, 12, 13, 14, 1011, 1013, 1014
 AREA_VERSION = 11  # from here on tiles fitted by area are the default, with _OVERLAP_AREA (engine.py)
+NEW_VERSION = 13  # from here on there are the functions of _NEW_FUNCTIONS
 
 OK, CANCELLED, E_DEVICE_OUT_OF_MEMORY, E_DEVICE_LOST = 0, 1, 14, 16
 FILE_TRANSFORMER, FILE_VAE = 1, 2
 VAE_TAEF1 = 3
 VARIANT_4B = 1
-ADAPTER_COLORIZE, ADAPTER_TONE, ADAPTER_RESTORE = 0, 1, 2
+ADAPTER_COLORIZE, ADAPTER_TONE, ADAPTER_RESTORE, ADAPTER_PAINT, ADAPTER_UPSCALE = 0, 1, 2, 4, 5
+PASS_INPUT_GREY, PASS_INPUT_OWN = 1, 2  # srup_adapter_info.pass_input; 0: either
 FORM_SIGNAL = 1  # srup_adapter_info.form; 0 is a LoRA
 FORMAT_RGB8, FORMAT_RGB_F32 = 1, 3
 ATTENTION = {"flash2": 1, "mea": 2, "int8": 3}
 VAE_PRECISION = {"fp16": 0, "bf16": 1}
-TILING_FITTED, TILING_AREA = 0, 3
+INT8_PATH = {"fused": 0, "dequantized": 2}  # 0 is the default: fused
+TILING_FITTED, TILING_GRID1024, TILING_WHOLE, TILING_AREA = 0, 1, 2, 3
+SKIN_LEVEL = {"off": 0, "auto": 1, "low": 2, "medium": 3, "high": 4}
 BLEND_FINAL = 0
 LAYER_MODEL, LAYER_BICUBIC = 0, 1
 
@@ -111,6 +115,24 @@ srup_tone_apply_options = _struct(
 srup_restore_apply_options = _struct(
     "srup_restore_apply_options", ("size", u32), ("weight", f32), ("keep_tint", f32), ("x", i32), ("y", i32),
     ("full_width", i32), ("full_height", i32))
+# The rest is of interface 13 (NEW_VERSION).
+srup_color_hold = _struct(
+    "srup_color_hold", ("size", u32), ("ab", FP), ("width", i32), ("height", i32), ("sigma", f32), ("gain", f32))
+srup_grain_options = _struct(
+    "srup_grain_options", ("size", u32), ("amount", f32), ("x", i32), ("y", i32), ("full_width", i32),
+    ("full_height", i32))
+srup_paint_tones_options = _struct(
+    "srup_paint_tones_options", ("size", u32), ("contrast", f32), ("painted", i32), ("x", i32), ("y", i32),
+    ("full_width", i32), ("full_height", i32))
+srup_touch_tones = _struct(
+    "srup_touch_tones", ("size", u32), ("auto_levels", i32), ("brightness", f32), ("contrast", f32),
+    ("highlights", f32), ("shadows", f32), ("x", i32), ("y", i32), ("full_width", i32), ("full_height", i32))
+srup_touch_colors = _struct(
+    "srup_touch_colors", ("size", u32), ("warmth", f32), ("tint", f32), ("color", FP), ("light", FP), ("stride", i32),
+    ("layer_stride", i32), ("saturation", f32), ("vibrance", f32))
+srup_skin_correction = _struct(
+    "srup_skin_correction", ("size", u32), ("level", i32), ("state", i32), ("pixels", i32), ("lightness", f32),
+    ("hue", f32), ("chroma", f32), ("factor", f32))
 
 STRUCTS = [v for k, v in list(globals().items()) if k.startswith("srup_")]
 
@@ -177,6 +199,43 @@ _FUNCTIONS = {
     "srup_restore_apply": (i32, [FP, i32, i32, P(srup_restore_curve), P(srup_restore_apply_options), FP, i32, i32]),
 }
 
+# Only bound for engines that have them (NEW_VERSION).
+_INFO, _CURVE = P(srup_adapter_info), P(srup_restore_curve)
+_NEW_FUNCTIONS = {
+    "srup_color_hold_init": (None, [P(srup_color_hold)]),
+    "srup_job_hold_colors": (i32, [ptr, P(srup_color_hold)]),
+    "srup_engine_choose_tiling": (i32, [ptr, i32, i32, i32, i32, P(i32)]),
+    "srup_engine_whole_fits_now": (i32, [ptr, i32, i32, i32, P(i32)]),
+    "srup_engine_set_upscale_adapter": (i32, [ptr, wchar_p, ptr]),
+    "srup_paint_apply": (i32, [_INFO, FP, i32, i32, _CURVE, FP, i32, i32]),
+    "srup_engine_draw_toned_photo": (i32, [ptr, _INFO, FP, FP, i32, i32, i32, P(i32), STEP_FN, ptr, ptr]),
+    "srup_make_grain": (i32, [FP, i32, i32, FP, i32, i32, P(C.c_int8)]),
+    "srup_grain_options_init": (None, [P(srup_grain_options)]),
+    "srup_grain_apply": (i32, [P(C.c_int8), i32, i32, P(srup_grain_options), FP, i32, i32]),
+    "srup_paint_tones_options_init": (None, [P(srup_paint_tones_options)]),
+    "srup_paint_tones": (i32, [_INFO, FP, i32, i32, _CURVE, P(srup_paint_tones_options), FP, i32, i32]),
+    "srup_contrast_apply": (i32, [_CURVE, f32, f32, FP, i32, i32]),
+    "srup_lab_from_rgb": (i32, [FP, FP, size_t]),
+    "srup_touch_measure_create": (i32, [FP, i32, i32, _OUT]),
+    "srup_touch_measure_destroy": (i32, [ptr]),
+    "srup_touch_tones_init": (None, [P(srup_touch_tones)]),
+    "srup_touch_tones_apply": (i32, [ptr, P(srup_touch_tones), FP, i32, i32]),
+    "srup_touch_colors_init": (None, [P(srup_touch_colors)]),
+    "srup_touch_colors_apply": (i32, [P(srup_touch_colors), FP, i32, i32]),
+    "srup_skin_model_load": (i32, [wchar_p, i32, _OUT]),
+    "srup_skin_model_destroy": (None, [ptr]),
+    "srup_skin_find": (i32, [ptr, FP, i32, i32, _OUT]),
+    "srup_skin_map_destroy": (None, [ptr]),
+    "srup_skin_correction_init": (None, [P(srup_skin_correction)]),
+    "srup_skin_measure": (i32, [ptr, FP, i32, i32, i32, P(srup_skin_correction)]),
+    "srup_skin_apply": (i32, [ptr, P(srup_skin_correction), FP, i32, i32, i32, i32, i32, i32]),
+}
+
+
+def interface_of(version):
+    """The original author's interface that an API version has: 13 of 1013. This fork's 9 has the structs of 8."""
+    return version - 1000 if version >= 1000 else 8 if version == 9 else version
+
 
 class Api:
     def __init__(self, dll, path):
@@ -187,7 +246,9 @@ class Api:
         if version not in API_VERSIONS:
             raise SRUpError(f"{path} has engine API version {version}; these nodes need version "
                             f"{' or '.join(map(str, API_VERSIONS))}. Update SR Upscale or the nodes.")
-        for name, (restype, argtypes) in _FUNCTIONS.items():
+        self.new = interface_of(version) >= NEW_VERSION
+        functions = {**_FUNCTIONS, **_NEW_FUNCTIONS} if self.new else _FUNCTIONS
+        for name, (restype, argtypes) in functions.items():
             function = getattr(dll, name)
             function.restype, function.argtypes = restype, argtypes
             setattr(self, name, function)
@@ -198,6 +259,11 @@ class Api:
         self.old_color = self.srup_adapter_progress_create(C.byref(progress)) == OK
         if self.old_color:
             self.srup_adapter_progress_destroy(progress)
+
+    def need_new(self, what):
+        if not self.new:
+            raise SRUpError(f"{what} needs a newer SR Upscale: an engine of API version {NEW_VERSION} or later "
+                            "(this fork's 0.6.0, the original author's 0.5.0).")
 
     def check(self, status, what):
         """Call directly after the engine call, on its thread: the message is per thread and short-lived."""

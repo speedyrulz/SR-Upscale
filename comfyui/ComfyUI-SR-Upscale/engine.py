@@ -13,11 +13,16 @@ from pathlib import Path
 
 import numpy as np
 
-from . import api, catalog, ops
-from .api import Cancelled, SRUpError, FP
+from . import api, catalog, faces, ops, steps
+from .api import Cancelled, SRUpError
+from .steps import Painted, Touch, fp as _fp
 
-_OVERLAP = 0.25  # fitted tiles
-_OVERLAP_AREA = 0.10  # tiles fitted by area (engine 11 and later)
+_OVERLAP = 0.25  # fitted tiles and the 1024 grid
+_OVERLAP_AREA = 0.10  # tiles fitted by area (engine 11 and later), and the least they take
+_TILINGS = {"area": api.TILING_AREA, "fitted": api.TILING_FITTED, "grid1024": api.TILING_GRID1024}
+PASSES_MAX = 5  # src/app/Settings.h: kMaxPasses
+_SECOND_TIMESTEP = 0.134  # src/app/TwoPasses.h: of the second pass of 16x, whatever Creativity says
+_PAINT_KINDS = "paint-signal", "paint-style"
 _BW_RESIDUE_MAX = 2.0  # src/app/Grey.h: at or below, black-and-white
 _BW_BAND_MAX = 2.75  # and for a signal by the first measure too: else a faded colour photo
 _COLORIZE_ALL, _COLORIZE_NONE = 2.0, 2.6  # src/app/Colorize.h
@@ -34,6 +39,8 @@ class ModelConfig:
     attention: str  # "flash2" | "mea" | "int8"
     vae_precision: str  # "fp16" | "bf16"
     keep_loaded: bool
+    int8_path: str = "fused"  # "fused" | "dequantized": how an INT8 model is calculated
+    tile_pipeline: bool = True  # the stages of two tiles at the same time
 
 
 @dataclass(frozen=True)
@@ -48,6 +55,11 @@ class Colors:
     mode: str  # "auto" | "always" | "never"
     entry: "catalog.ColorEntry"
     keep_tone: float
+    # Of a signal or a style:
+    treat_as: str = "auto"  # "auto" | "bw" | "color"
+    contrast: float = 0.5
+    grain: float = 0.0  # of one that makes black-and-white photos
+    strength: float = 0.7  # Recolor strength
 
 
 @dataclass(frozen=True)
@@ -56,6 +68,42 @@ class Post:
     sharpen: float
     sharpen_method: str
     color_fix: str  # "none" | "wavelet" | "adain"
+
+
+@dataclass(frozen=True)
+class Extras:
+    """What the engine's own upscale does not need."""
+    touch: Touch | None = None
+    skin: str = "off"  # a key of api.SKIN_LEVEL
+    small_faces: bool = False
+    twice: bool = False  # 16x: 4x, and that result 4x again
+    passes: int = 1
+    passes_resize: bool = False  # each result goes back to the first pass's input size before it is upscaled again
+    overlap: float = 0.0  # 0: the tiling's own
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """The settings of one job."""
+    scale: int
+    creativity: int
+    timestep: float | None
+    overlap: float
+    tiling: int
+    may_be_whole: bool = False  # with Flash: the whole picture in one pass where the card has the memory
+    gentle: int = 0  # the engine's word for a photo that was drawn anew
+
+
+class _Progress:
+    """Counts the steps done. How many there are may turn out only later."""
+
+    def __init__(self, step):
+        self.done, self.total, self._step = 0, 0, step
+
+    def tick(self, done=None):
+        self.done = self.done + 1 if done is None else done
+        if self._step:
+            self._step(self.done, self.total)
 
 
 def _hidden_cards_hint():
@@ -96,10 +144,6 @@ def parse_devices(library, text):
     if len(chosen) > 8:
         raise SRUpError("At most 8 GPUs can be used.")
     return chosen
-
-
-def _fp(array):
-    return array.ctypes.data_as(FP)
 
 
 _closing = threading.Event()  # ComfyUI is ending: cancels what runs
@@ -167,7 +211,14 @@ def _owned(destroy):
 
 
 def _to_8bit(rgb):
+    """A photo that was worked on, for the engine: rounded."""
     return np.clip(rgb * np.float32(255) + np.float32(0.5), 0, 255).astype(np.uint8)
+
+
+def _cut_to_8bit(rgb):
+    """A result, for the next step: the fractions are cut off, as the app does it (ToByte in ImageOps.h). Rounded, the
+    next pass would draw other fine texture than in the app."""
+    return np.clip(rgb * np.float32(255), 0, 255).astype(np.uint8)
 
 
 @contextmanager
@@ -215,6 +266,47 @@ def _colorize_weight(mode, residue):
     return min(max((_COLORIZE_NONE - residue) / (_COLORIZE_NONE - _COLORIZE_ALL), 0.0), 1.0)
 
 
+def _wants_paint(colors, measure, faded):
+    """src/app/ColorRestore.cpp PaintWeight. faded: says what the small model thinks of a photo that has colors."""
+    if colors.mode == "always" or colors.entry.redraws:  # one that draws photos anew does so with all of them
+        return True
+    if colors.entry.grey_only:
+        return _colorize_weight(colors.mode, measure.residue) >= 0.5
+    return measure.black_and_white or faded() >= 0.5
+
+
+def _painter_sees_grey(treat_as, entry, pass_input, measure):
+    """src/app/TreatAs.h TreatPhoto."""
+    if pass_input == api.PASS_INPUT_GREY or treat_as == "bw":
+        return True
+    if treat_as == "color":
+        return measure.neutral
+    if entry.to_grey:
+        return not measure.colourless
+    return measure.colourless and pass_input != api.PASS_INPUT_OWN
+
+
+def face_net(app):
+    path = catalog.face_finder(app)
+    try:
+        return faces.load(str(path))
+    except (OSError, ValueError, KeyError) as e:
+        raise SRUpError(f"{path} cannot be read: {e}") from e
+
+
+def _check_memory(width, height):
+    """Several passes grow fast. What cannot end well is told before the work, not after it."""
+    try:
+        import psutil
+        there = psutil.virtual_memory().total
+    except (ImportError, OSError):
+        return
+    needed = width * height * 12 * 3  # the result, the picture it is made in, and what is laid over it: each in floats
+    if needed > there:
+        raise SRUpError(f"The result would be {width} x {height} pixels and need about {needed / 2 ** 30:.0f} GB of memory; "
+                        f"this PC has {there / 2 ** 30:.0f} GB. Use a smaller picture, a smaller scale or fewer passes.")
+
+
 _worker = threading.local()
 
 
@@ -253,13 +345,17 @@ class Session:
         self._config = None
         self._variant = None
         self._colorizer = None  # (path, handle) of the small colorizer: kept, or a video would load it per frame
+        self._skin = None  # and the network that finds skin
+        self._tiles_adapter = None  # the adapter that the engine holds for tiles
+        self._never_whole = math.inf  # results of so many pixels did not fit on the card in one pass
 
     # ---- loading
 
     def needs_load(self, config):
         with self._lock:
             return self._engine is None or replace(self._config, keep_loaded=config.keep_loaded,
-                                                   attention=config.attention) != config
+                                                   attention=config.attention,
+                                                   tile_pipeline=config.tile_pipeline) != config
 
     @_on_own_thread
     def ensure(self, config, progress=None, interrupted=None):
@@ -278,6 +374,7 @@ class Session:
             o.devices = devices
             o.device_count = len(config.devices)
             o.vae_precision = api.VAE_PRECISION[config.vae_precision]
+            o.int8 = api.INT8_PATH[config.int8_path]
             with _Cancel(library, interrupted) as cancel:
                 if progress:
                     o.progress = api.PROGRESS_FN(cancel.guard(lambda _, fraction: progress(fraction)))
@@ -300,9 +397,12 @@ class Session:
     def eject(self):
         with self._lock:
             self._drop_colorizer()
+            if self._skin is not None:
+                self._api.srup_skin_model_destroy(self._skin)
             if self._engine is not None:
                 self._api.srup_engine_destroy(self._engine)
-            self._engine = self._config = self._variant = None
+            self._engine = self._config = self._variant = self._skin = self._tiles_adapter = None
+            self._never_whole = math.inf
 
     def _drop_colorizer(self):
         if self._colorizer is not None:
@@ -312,6 +412,11 @@ class Session:
     def _require_engine(self):
         if self._engine is None:
             raise SRUpError("No model is loaded.")
+
+    def begin(self):
+        """A new batch: whether a picture fits on the card in one pass is tried again."""
+        with self._lock:
+            self._never_whole = math.inf
 
     def timesteps(self):
         with self._lock:
@@ -331,8 +436,9 @@ class Session:
     # ---- upscaling
 
     @_on_own_thread
-    def upscale(self, rgb8, scale, creativity, timestep, post, tones, colors, step=None, interrupted=None, tiling=None):
-        """tiling: "area", "fitted", or None for the engine's default."""
+    def upscale(self, rgb8, scale, creativity, timestep, post, tones, colors, step=None, interrupted=None, tiling=None,
+                extras=None):
+        """tiling: "area", "fitted", "grid1024", or None for the engine's default."""
         rgb8 = np.ascontiguousarray(rgb8, dtype=np.uint8)
         if rgb8.ndim != 3 or rgb8.shape[2] != 3:
             raise SRUpError("The picture must be height x width x 3.")
@@ -343,135 +449,281 @@ class Session:
                 if self._colorizer and (colors is None or str(colors.entry.path) != self._colorizer[0]):
                     self._drop_colorizer()
                 try:
-                    return self._upscale(cancel, rgb8, scale, creativity, timestep, post, tones, colors, step, tiling)
+                    return self._upscale(cancel, rgb8, scale, creativity, timestep, post, tones, colors,
+                                         _Progress(step), tiling, extras or Extras())
                 except SRUpError as e:
                     if e.status == api.E_DEVICE_LOST:
                         # The engine refuses all further work. A new one can too: such an error stays in the process.
                         self.eject()
                     raise
 
-    def _upscale(self, cancel, rgb8, scale, creativity, timestep, post, tones, colors, step, tiling):
+    def _upscale(self, cancel, rgb8, scale, creativity, timestep, post, tones, colors, progress, tiling, extras):
         library = self._api
-        area = library.area_tiles if tiling is None else tiling == "area"
-        if area and not library.area_tiles:
-            raise SRUpError("Area tiling needs engine API version 11 (SR Upscale 0.4.1) "
-                            "or later: set tiling to Auto or Fitted.")
-        overlap, tiling = (_OVERLAP_AREA, api.TILING_AREA) if area else (_OVERLAP, api.TILING_FITTED)
-        h, w = rgb8.shape[:2]
+        self._check(scale, colors, extras)
+        plan = self._plan(scale, creativity, timestep, tiling, extras.overlap)
+        grids = self._grids(rgb8, plan, extras)
+        progress.total = sum(grid.tile_count for grid in grids)
+
+        # The passes before the last one: their result takes the picture's place.
+        first = rgb8.shape[1], rgb8.shape[0]
+        for grid in grids[:extras.passes - 1]:
+            wavelet = post.color_fix == "wavelet"
+            out, bicubic = self._run(cancel, rgb8, plan, grid, progress, bicubic=wavelet)
+            # Color fix belongs to each pass, or what the model shifts would add up; all else comes once, at the end.
+            rgb8 = _cut_to_8bit(self._fix_colors(post, out, bicubic, rgb8))
+            if extras.passes_resize:
+                rgb8 = ops.resize_to(rgb8, *first)
+            cancel.check()
+        grid = grids[extras.passes - 1]
+
         toned = tones is not None and (tones.highlights > 0 or tones.shadows > 0)
-        weight, transform, residue = 0.0, None, None
-        kind = None
-        if colors is not None and colors.mode != "never":
-            kind = colors.entry.kind
-            # Judged on the photo before its tones are recovered, as the app does.
-            if kind == "restore-fast":
-                with _image(library, rgb8) as image:
-                    transform = _color_transform(library, colors.entry.path, image)
-                weight = _color_weight(colors.mode, transform)
-            elif kind == "restore-adapter":
-                weight = 1.0 if colors.mode == "always" else self._restore_auto_weight(rgb8)
-            elif kind in ("colorize-fast", "colorize-adapter"):
-                residue = ops.bw_residue(rgb8)
-                weight = _colorize_weight(colors.mode, residue)
-                if colors.keep_tone >= 1:
-                    weight = 0.0  # nothing of the new colours would remain
-            else:
-                raise SRUpError(f"'{colors.entry.name}' is not a colour model.")
-        if weight <= 0:
-            kind = None
-        if (toned or (kind or "").endswith("adapter")) and self._variant != api.VARIANT_4B:
+        touch = extras.touch if extras.touch and (extras.touch.tones or extras.touch.colors) else Touch()
+        # Judged on the photo before anything is done to it, as the app does.
+        measure = ops.bw_measure(rgb8) if toned or colors is not None else None
+        kind, weight, transform = self._judge(rgb8, colors, measure)
+        if (toned or (kind and not kind.endswith("fast"))) and self._variant != api.VARIANT_4B:
             what = "Recover tones" if toned else colors.entry.name
             raise SRUpError(f"{what} needs the 4B model, not Flash.")
-
-        grid = api.srup_grid()
-        grid.size = C.sizeof(grid)
-        library.check(library.srup_grid_compute_ex(w, h, scale, overlap, tiling, C.byref(grid)), "plan the tiles")
-        total = grid.tile_count + toned + (kind == "restore-adapter")
+        progress.total += toned + (kind == "restore-adapter" or kind in _PAINT_KINDS)
         if kind == "colorize-adapter":
             adapter = _adapter_info(library, colors.entry.path)
             count = C.c_int32()
-            library.check(library.srup_adapter_step_count(C.byref(adapter), grid.output_width, grid.output_height,
-                                                          api.TILING_FITTED, C.byref(count)), "plan the colours")
-            total += count.value
-        done = [0]
+            library.check(library.srup_adapter_step_count(C.byref(adapter), grids[-1].output_width,
+                                                          grids[-1].output_height, api.TILING_FITTED, C.byref(count)),
+                          "plan the colours")
+            progress.total += count.value
 
-        def tick(n=None):
-            done[0] = done[0] + 1 if n is None else n
-            if step:
-                step(done[0], total)
-
-        # 1 tones: the upscaler gets the healed photo, so that it draws the detail
-        # The colour models get it healed in full, whatever the sliders say (Engine.cpp HealInFull).
-        photo, full = rgb8, None
+        # 1 tones, touch-up and paint: the upscaler gets the edited photo, so that it draws the detail
+        photo, healed, restored, chroma, paint, held = rgb8, None, None, None, None, None
         if toned:
-            left, band = ops.bw_measure(rgb8)
             signal = _adapter_info(library, tones.adapter).form == api.FORM_SIGNAL
-            grey = left <= _BW_RESIDUE_MAX and not (signal and band > _BW_BAND_MAX)
-            photo, full = self._heal(cancel, rgb8, tones, grey, bool(kind))
-            tick()
+            grey = measure.black_and_white and not (signal and measure.band > _BW_BAND_MAX)
+            healed = self._heal(cancel, rgb8, tones, grey)
+            progress.tick()
+        with _owned(library.srup_touch_measure_destroy if touch.tones else None) as light:
+            if touch.tones:
+                steps.measure_light(library, rgb8, light)
 
-        restored, chroma = None, None
-        if kind == "restore-adapter":
-            if full is None:
-                full = rgb8.astype(np.float32) / 255
-            _, size, fields, curve = self._adapter_pass(cancel, colors.entry.path, full, False)
-            restored = fields, size, curve
-            tick()
-        elif kind == "colorize-fast":
-            chroma = self._predict_chroma(cancel, colors.entry.path, rgb8 if full is None else _to_8bit(full))
+            def seen():
+                """What an adapter for the colors looks at: the photo healed in full, whatever the sliders of the tones
+                say (Engine.cpp HealInFull), and with the touch-up's. The models take 0..1, and the steps do not cut."""
+                full = healed(1.0, 1.0) if healed else rgb8.astype(np.float32) / 255
+                if touch.tones:
+                    steps.touch_tones(library, light, touch, full)
+                return np.clip(full, 0, 1)
+
+            if kind == "restore-adapter":
+                _, size, fields, curve = self._adapter_pass(cancel, colors.entry.path, seen(), False)
+                restored = fields, size, curve
+                progress.tick()
+            elif kind == "colorize-fast":
+                chroma = self._predict_chroma(cancel, colors.entry.path,
+                                              _to_8bit(healed(1.0, 1.0)) if healed else rgb8)
+            elif kind in _PAINT_KINDS:
+                paint = self._painter(cancel, colors, measure, seen())
+                progress.tick()
+
+            if healed or touch.tones or touch.colors or paint:
+                edited = healed(tones.highlights, tones.shadows) if healed else rgb8.astype(np.float32) / 255
+                # How blurred a print is, is measured without the touch-up: strong sliders could change the answer.
+                plain = edited.copy() if touch.tones and paint and paint.redraws else None
+                if touch.tones:
+                    steps.touch_tones(library, light, touch, edited)
+                if paint:
+                    paint.lay(library, edited)
+                    if paint.redraws:
+                        if plain is not None:
+                            paint.lay(library, plain)
+                        edited = self._draw(cancel, colors.entry, paint, plain, edited, creativity, progress)
+                held = steps.touch_colors(library, touch, edited, paint, paint.strength if paint else 1.0)
+                if held is not None:
+                    paint.strength = 1.0  # it is in the photo already
+                photo = _to_8bit(edited)
+                del edited, plain
+        changed = photo is not rgb8
+        if paint:
+            plan = replace(plan, gentle=paint.gentle)
 
         # 2 upscale
-        with _image(library, photo) as image, _owned(library.srup_job_destroy) as job:
-            js = api.srup_job_settings()
-            library.srup_job_settings_init(C.byref(js))
-            js.scale, js.creativity, js.timestep = scale, creativity, timestep or 0
-            js.overlap, js.tiling = overlap, tiling
-            js.attention = api.ATTENTION[self._config.attention]
-            library.check(library.srup_job_create(image, C.byref(js), C.byref(job)), "prepare the upscale")
-            ro = api.srup_run_options()
-            library.srup_run_options_init(C.byref(ro))
-            ro.on_tile = api.TILE_FN(cancel.guard(lambda *_: tick()))
-            cancel.check()
-            cancel.check(library.srup_engine_run(self._engine, job, C.byref(ro), cancel.token), "upscale")
-            out = self._blend(cancel, job, grid, api.LAYER_MODEL)
-            bicubic = None
-            if post.fidelity > 0 or post.color_fix == "wavelet":
-                bicubic = self._blend(cancel, job, grid, api.LAYER_BICUBIC)
+        need_bicubic = post.fidelity > 0 or post.color_fix == "wavelet"
+        out, bicubic = self._run(cancel, photo, plan, grid, progress, need_bicubic, paint, held)
+        measured = None
+        if extras.small_faces:
+            if post.color_fix == "adain":
+                measured = out.copy()  # Color fix goes by the picture without the redrawn faces
+            self._small_faces(cancel, rgb8, photo, out, plan, progress)
+        if extras.twice:
+            between = ops.blur_between(out if changed else _cut_to_8bit(out).astype(np.float32) / 255)
+            measured = out = None  # they are large
+            out, _ = self._run(cancel, between, self._second(plan), grids[-1], progress)
+            del between
+            if bicubic is not None:
+                bicubic = ops.enlarge_bicubic(bicubic)
+        cancel.check()
 
         # The colour adapter looks at the upscale as it is, before Color fix, Fidelity and Sharpen (Engine.cpp).
         if kind == "colorize-adapter":
-            base = done[0]
-            chroma = self._colorize(cancel, colors.entry.path, out, lambda n: tick(base + n))
+            base = progress.done
+            chroma = self._colorize(cancel, colors.entry.path, out, lambda n: progress.tick(base + n))
 
         # 3 colour fix and fidelity
-        if post.color_fix == "wavelet":
-            out = ops.color_fix_wavelet(out, bicubic)
-        elif post.color_fix == "adain":
-            out = ops.color_fix_adain(out, photo)
+        out = self._fix_colors(post, out, bicubic, photo, paint is not None, extras.twice, measured)
         if post.fidelity > 0:
             out = ops.fidelity(out, bicubic, post.fidelity)
+        del bicubic, measured
         cancel.check()
 
         # 4 colours
-        if kind:
-            out = np.require(out, np.float32, ["C", "W"])  # changed in place by the engine
-            keep = min(max(colors.keep_tone, 0.0), 1.0)
+        def restore(rgb, in_full=False):
+            """Restore Colors on a picture of any size. in_full: with all that it can do, but not its contrast."""
+            keep = 0.0 if in_full else min(max(colors.keep_tone, 0.0), 1.0)
             if kind == "restore-fast":
                 o = api.srup_color_apply_options()
                 library.srup_color_apply_options_init(C.byref(o))
                 o.weight, o.keep_tint = weight, keep
-                library.check(library.srup_color_apply(C.byref(transform), C.byref(o), _fp(out),
-                                                       out.shape[0] * out.shape[1]), "restore the colours")
+                library.check(library.srup_color_apply(C.byref(transform), C.byref(o), _fp(rgb),
+                                                       rgb.shape[0] * rgb.shape[1]), "restore the colours")
             elif kind == "restore-adapter":
-                self._apply_restore(restored, weight, keep, out)
+                self._apply_restore(restored, weight, keep, rgb)
+            elif paint:
+                if not in_full:
+                    paint.finish(library, rgb)
             else:
-                out = self._apply_chroma(chroma, weight * (1 - keep), out)
+                rgb = self._apply_chroma(chroma, weight * (1 - keep), rgb)
+            return rgb
 
-        # 5 sharpen
+        small = ops.reduced_copy(out) if extras.skin != "off" else None  # with the redrawn faces, which the app leaves out
+        if kind:
+            out = restore(np.require(out, np.float32, ["C", "W"]))  # changed in place by the engine
+        if small is not None and not (paint and paint.strength <= 0):
+            out = np.require(out, np.float32, ["C", "W"])
+            self._calm_skin(cancel, extras.skin, small, restore if kind else lambda rgb, _=False: rgb, out)
+
+        # 5 sharpen, and the photo's own grain
         if post.sharpen > 0:
             out = ops.sharpen(out, post.sharpen_method, post.sharpen)
+        if paint and paint.grain is not None:
+            out = np.require(out, np.float32, ["C", "W"])
+            paint.lay_grain(library, out)
         cancel.check()
         return np.clip(out, 0, 1).astype(np.float32, copy=False)
+
+    # ---- the plan
+
+    def _check(self, scale, colors, extras):
+        """What cannot work is told before the work."""
+        library = self._api
+        if not 1 <= extras.passes <= PASSES_MAX:
+            raise SRUpError(f"There can be 1 to {PASSES_MAX} passes.")
+        if extras.twice and scale != 4:
+            raise SRUpError("16x is two passes of 4x.")
+        if extras.twice and extras.passes > 1:
+            raise SRUpError("16x is two passes already: set passes to 1.")
+        if extras.touch and (extras.touch.tones or extras.touch.colors):
+            library.need_new("Touch-up")
+        if extras.skin != "off":
+            library.need_new("Skin tones")
+        if colors is not None and colors.mode != "never" and colors.entry.kind in _PAINT_KINDS:
+            library.need_new(colors.entry.name)
+        if extras.small_faces:
+            library.need_new("Small face fix")
+            if scale != 2:
+                raise SRUpError("Small face fix works at 2x only.")
+            if self._variant != api.VARIANT_4B:
+                raise SRUpError("Small face fix needs the 4B model, not Flash.")
+            face_net(self._config.app)
+
+    def _plan(self, scale, creativity, timestep, tiling, overlap):
+        library = self._api
+        if tiling is None:
+            code = api.TILING_AREA if library.area_tiles else api.TILING_FITTED
+        else:
+            code = _TILINGS[tiling]
+        if code == api.TILING_AREA:
+            if not library.area_tiles:
+                raise SRUpError("Area tiling needs engine API version 11 (SR Upscale 0.4.1) "
+                                "or later: set tiling to Auto or Fitted.")
+            overlap = max(overlap, _OVERLAP_AREA)
+        return _Plan(scale, creativity, timestep, overlap or _OVERLAP, code,
+                     tiling is None and library.new and self._variant != api.VARIANT_4B)
+
+    def _second(self, plan):
+        """Of the second pass of 16x (TwoPasses.cpp MakeSecondPass)."""
+        baked = [t for t in self.timesteps()["baked"] if abs(t - _SECOND_TIMESTEP) < 1e-5]
+        return replace(plan, scale=4, creativity=0, timestep=baked[0] if baked else None)
+
+    def _grid(self, width, height, plan):
+        """How a picture is cut into tiles."""
+        library, tiling = self._api, plan.tiling
+        if plan.may_be_whole and width * height * plan.scale ** 2 < self._never_whole:
+            chosen, fits = C.c_int32(tiling), C.c_int32(1)
+            library.check(library.srup_engine_choose_tiling(self._engine, width, height, plan.scale, tiling,
+                                                            C.byref(chosen)), "plan the tiles")
+            if chosen.value == api.TILING_WHOLE:
+                library.check(library.srup_engine_whole_fits_now(self._engine, width, height, plan.scale, C.byref(fits)),
+                              "plan the tiles")
+            if fits.value:
+                tiling = chosen.value
+        grid = api.srup_grid()
+        grid.size = C.sizeof(grid)
+        library.check(library.srup_grid_compute_ex(width, height, plan.scale, plan.overlap, tiling, C.byref(grid)),
+                      "plan the tiles")
+        grid.tiling = tiling
+        return grid
+
+    def _grids(self, rgb8, plan, extras):
+        """One for each pass."""
+        height, width = rgb8.shape[:2]
+        if extras.passes == 1 and not extras.twice:
+            return [self._grid(width, height, plan)]
+        passes = 2 if extras.twice else extras.passes
+        grow = 1 if extras.passes_resize and not extras.twice else plan.scale
+        by = grow ** (passes - 1)
+        _check_memory(width * by * plan.scale, height * by * plan.scale)
+        return [self._grid(width * grow ** i, height * grow ** i, plan) for i in range(passes)]
+
+    # ---- the steps of an upscale
+
+    def _run(self, cancel, rgb8, plan, grid, progress, bicubic=False, paint=None, held=None):
+        """All tiles of a picture, put together; and, if wanted, the picture enlarged without the model."""
+        library = self._api
+        height, width = rgb8.shape[:2]
+        with _image(library, rgb8) as image:
+            while True:
+                with _owned(library.srup_job_destroy) as job:
+                    js = api.srup_job_settings()
+                    library.srup_job_settings_init(C.byref(js))
+                    js.scale, js.creativity, js.timestep = plan.scale, plan.creativity, plan.timestep or 0
+                    js.overlap, js.tiling = plan.overlap, grid.tiling
+                    js.attention = api.ATTENTION[self._config.attention]
+                    if plan.gentle:
+                        js.gentle = plan.gentle
+                    tiles = None
+                    if paint:
+                        tiles = catalog.latest_upscale(catalog.list_colors(Path(self._config.app)), plan.scale)
+                    if tiles:
+                        self._hold_tiles_adapter(cancel, tiles.path)
+                        js.upscale_adapter = tiles.id.encode()
+                    library.check(library.srup_job_create(image, C.byref(js), C.byref(job)), "prepare the upscale")
+                    if paint:
+                        self._hold_colors(job, paint, held, tiles)
+                    ro = api.srup_run_options()
+                    library.srup_run_options_init(C.byref(ro))
+                    ro.on_tile = api.TILE_FN(cancel.guard(lambda *_: progress.tick()))
+                    if not self._config.tile_pipeline:
+                        ro.tile_pipeline = 0
+                    cancel.check()
+                    status = library.srup_engine_run(self._engine, job, C.byref(ro), cancel.token)
+                    if status == api.E_DEVICE_OUT_OF_MEMORY and grid.tiling == api.TILING_WHOLE:
+                        # It did not fit on the card after all: in tiles, and all others as large as this one too.
+                        self._never_whole = width * height * plan.scale ** 2
+                        progress.total -= grid.tile_count
+                        grid = self._grid(width, height, plan)
+                        progress.total += grid.tile_count
+                        continue
+                    cancel.check(status, "upscale")
+                    return (self._blend(cancel, job, grid, api.LAYER_MODEL),
+                            self._blend(cancel, job, grid, api.LAYER_BICUBIC) if bicubic else None)
 
     def _blend(self, cancel, job, grid, layer):
         out = np.empty((grid.output_height, grid.output_width, 3), np.float32)
@@ -481,6 +733,157 @@ class Session:
         o.pixels, o.stride = out.ctypes.data, grid.output_width * 12
         cancel.check(self._api.srup_job_blend(job, C.byref(o), cancel.token), "put the tiles together")
         return out
+
+    @staticmethod
+    def _fix_colors(post, out, bicubic, photo, painted=False, wide=False, measured=None):
+        """photo: what the tiles were made of, in 8 bits."""
+        if post.color_fix == "wavelet":
+            # A painted photo has other colors than the original: the lightness alone is brought back.
+            return (ops.color_fix_wavelet_wide if wide else ops.color_fix_wavelet)(out, bicubic, painted)
+        if post.color_fix == "adain":
+            return ops.color_fix_adain(out, photo, measured)
+        return out
+
+    def _small_faces(self, cancel, source, photo, out, plan, progress):
+        """Small faces are drawn again, enlarged first, and laid on `out` (src/cli/small_faces.cpp). source: the photo
+        before anything was done to it, in which the faces are looked for."""
+        height, width = photo.shape[:2]
+        scale, net = plan.scale, face_net(self._config.app)
+        small = faces.SmallFaces(net.find(source, 3.0, faces.WEAK_FACE, check=cancel.check), width, height, scale)
+        if not small.windows:
+            return
+        # As the upscale, but at 4x, in tiles, and without the signal that keeps painted colors: the heads are laid back
+        # with the broad tones.
+        again = replace(plan, scale=4, timestep=None, tiling=api.TILING_AREA, may_be_whole=False, gentle=0,
+                        overlap=max(plan.overlap, _OVERLAP_AREA))
+        grids = [self._grid(w.w * 2, w.h * 2, again) for w in small.windows]
+        progress.total += sum(grid.tile_count for grid in grids)
+        drawn, found = [], []
+        for window, grid in zip(small.windows, grids):
+            x, y, w, h = window.x, window.y, window.w, window.h
+            picture, haze = None, True
+            if faces.out_of_focus(out[y * scale:(y + h) * scale, x * scale:(x + w) * scale], scale):
+                progress.total -= grid.tile_count
+            else:
+                large, _ = self._run(cancel, faces.cut_out(photo, window), again, grid, progress)
+                haze = faces.is_haze(large)
+                if not haze or small.of_crowd(window):  # beside faces that stay garbled a soft one looks right
+                    picture = faces.reduced(large, 8 // scale)
+            drawn.append(picture)
+            # The faces beside those, which show only now that they are drawn; on 3x of the photo again
+            again_found = [] if haze else net.find(picture, 3.0 / scale, faces.SURE_FACE, check=cancel.check)
+            found.append([f._replace(x0=f.x0 / scale, y0=f.y0 / scale, x1=f.x1 / scale, y1=f.y1 / scale)
+                          for f in again_found])
+        small.add(found)
+        small.settle([picture is not None for picture in drawn])
+        faces.lay_back(out, small, drawn)
+
+    def _calm_skin(self, cancel, level, small, restore, out):
+        """Skin tones (SkinTones.cpp) on the finished colors. small: a reduced copy of the picture before Restore Colors."""
+        library = self._api
+        cancel.check()
+        in_full = restore(small.copy(), True)
+        if ops.bw_measure(_to_8bit(in_full)).black_and_white:
+            return  # there is no color of skin to correct
+        if self._skin is None:
+            model = C.c_void_p()
+            library.check(library.srup_skin_model_load(str(catalog.skin_finder(self._config.app)), self._config.devices[0],
+                                                       C.byref(model)), "load the network that finds skin")
+            self._skin = model
+        h, w = small.shape[:2]
+        with _owned(library.srup_skin_map_destroy) as where:
+            library.check(library.srup_skin_find(self._skin, _fp(in_full), w, h, C.byref(where)), "find the skin")
+            correction = api.srup_skin_correction()
+            library.srup_skin_correction_init(C.byref(correction))
+            library.check(library.srup_skin_measure(where, _fp(restore(small)), w, h, api.SKIN_LEVEL[level],
+                                                    C.byref(correction)), "measure the skin")
+            library.check(library.srup_skin_apply(where, C.byref(correction), _fp(out), out.shape[1], out.shape[0],
+                                                  0, 0, 0, 0), "correct the skin")
+
+    # ---- a photo painted before its upscale
+
+    def _judge(self, rgb8, colors, measure):
+        """Whether the picture's colors are restored: the kind of model (None: they are not), its weight, and what the
+        small model for faded prints has said."""
+        if colors is None or colors.mode == "never":
+            return None, 0.0, None
+        kind, weight, transform = colors.entry.kind, 0.0, None
+        if kind == "restore-fast":
+            with _image(self._api, rgb8) as image:
+                transform = _color_transform(self._api, colors.entry.path, image)
+            weight = _color_weight(colors.mode, transform)
+        elif kind == "restore-adapter":
+            weight = 1.0 if colors.mode == "always" else self._faded(rgb8)
+            if weight is None:
+                weight = 0.0 if measure.black_and_white else 1.0
+        elif kind in ("colorize-fast", "colorize-adapter"):
+            weight = _colorize_weight(colors.mode, measure.residue)
+            if colors.keep_tone >= 1:
+                weight = 0.0  # nothing of the new colours would remain
+        elif kind in _PAINT_KINDS:
+            weight = float(_wants_paint(colors, measure, lambda: self._faded(rgb8) or 0.0))
+        else:
+            raise SRUpError(f"'{colors.entry.name}' is not a colour model.")
+        return (kind if weight > 0 else None), weight, transform
+
+    def _painter(self, cancel, colors, measure, seen):
+        """The one look of a signal or a style at the photo."""
+        entry = colors.entry
+        grey = _painter_sees_grey(colors.treat_as, entry, _adapter_info(self._api, entry.path).pass_input, measure)
+        info, size, planes, curve = self._adapter_pass(cancel, entry.path, seen, grey)
+        if entry.redraws:
+            strength = 0.0 if entry.to_grey else colors.strength
+        else:  # colors made from a black-and-white copy are all there are
+            strength = 1.0 if grey else colors.strength
+        return Painted(info, size, planes, curve, grey, entry.redraws, entry.to_grey, colors.contrast, strength,
+                       grain_amount=colors.grain if entry.to_grey else 0.0)
+
+    def _draw(self, cancel, entry, paint, plain, rgb, creativity, progress):
+        """The painted photo drawn anew, in its own size and in 8 bits' steps. plain: the same without the touch-up."""
+        library = self._api
+        np.clip(rgb, 0, 1, out=rgb)
+        if plain is None:
+            plain = rgb
+        else:
+            np.clip(plain, 0, 1, out=plain)
+        self._hold_tiles_adapter(cancel, entry.path)
+        before = rgb.copy() if paint.grain_amount > 0 else None
+        base, planned, gentle = progress.done, 0, C.c_int32()
+
+        def on_step(_, done, total):
+            nonlocal planned
+            progress.total += total - planned
+            planned = total
+            progress.tick(base + done)
+
+        callback = api.STEP_FN(cancel.guard(on_step))
+        cancel.check(library.srup_engine_draw_toned_photo(
+            self._engine, C.byref(paint.info), _fp(plain), _fp(rgb), rgb.shape[1], rgb.shape[0], creativity,
+            C.byref(gentle), callback, None, cancel.token), "draw the photo")
+        paint.gentle = gentle.value
+        if before is not None:
+            paint.keep_grain(library, before, rgb)
+        return _to_8bit(rgb).astype(np.float32) / 255
+
+    def _hold_tiles_adapter(self, cancel, path):
+        """The engine holds one adapter for the tiles, beside the one that looks at whole photos."""
+        if self._tiles_adapter != str(path):
+            self._tiles_adapter = None
+            cancel.check(self._api.srup_engine_set_upscale_adapter(self._engine, str(path), cancel.token),
+                         "load the adapter")
+            self._tiles_adapter = str(path)
+
+    def _hold_colors(self, job, paint, held, tiles):
+        """The upscale keeps the colors it was given: `held`, or the signal's own."""
+        library, hold = self._api, api.srup_color_hold()
+        library.srup_color_hold_init(C.byref(hold))
+        planes = paint.planes if held is None else held
+        hold.ab = _fp(planes)
+        hold.width, hold.height = paint.size
+        if tiles:
+            numbers = _adapter_info(library, tiles.path).numbers
+            hold.sigma, hold.gain = numbers[0], numbers[1]
+        library.check(library.srup_job_hold_colors(job, C.byref(hold)), "hold the colors")
 
     # ---- adapters and small models
 
@@ -505,7 +908,7 @@ class Session:
                                                        C.byref(planes)), "size the fields")
         fields = np.empty(planes.value * fh.value * fw.value, np.float32)
         curve = None
-        if info.kind == api.ADAPTER_RESTORE:
+        if info.kind != api.ADAPTER_TONE:
             curve = api.srup_restore_curve()
             library.srup_restore_curve_init(C.byref(curve))
         library.check(library.srup_adapter_make_fields(C.byref(info), _fp(seen), _fp(made), sw, sh, _fp(fields),
@@ -513,8 +916,8 @@ class Session:
                       "make the fields")
         return info, (fw.value, fh.value), fields, curve
 
-    def _heal(self, cancel, rgb8, tones, grey, want_full):
-        """The photo with the sliders' strengths in 8 bits and, if wanted, healed in full as floats."""
+    def _heal(self, cancel, rgb8, tones, grey):
+        """The tone adapter's pass. Returns a function: the photo, as floats, with the tones recovered as far as asked."""
         library = self._api
         rgb = rgb8.astype(np.float32) / 255
         h, w = rgb.shape[:2]
@@ -528,19 +931,15 @@ class Session:
             library.check(library.srup_tone_measure_tint(C.byref(info), _fp(rgb), w, h, C.byref(tint)), "read the tint")
             o.tint = C.pointer(tint)
 
-        def apply(highlights, shadows):
-            healed = rgb.copy()
+        def healed(highlights, shadows):
+            out = rgb.copy()
             o.highlights, o.shadows = highlights, shadows
-            library.check(library.srup_tone_apply(_fp(fields), fw, fh, C.byref(o), _fp(healed), w, h),
-                          "recover the tones")
-            return healed
+            library.check(library.srup_tone_apply(_fp(fields), fw, fh, C.byref(o), _fp(out), w, h), "recover the tones")
+            return out
+        return healed
 
-        # Engine 13 no longer cuts what its steps give, and the models take 0..1 (Engine.cpp: Cut).
-        full = np.clip(apply(1.0, 1.0), 0, 1) if want_full else None
-        return _to_8bit(apply(tones.highlights, tones.shadows)), full
-
-    def _restore_auto_weight(self, rgb8):
-        """Auto for a restoration adapter goes by the first small colour model, else by black-and-white or not."""
+    def _faded(self, rgb8):
+        """How much the first small colour model would correct the picture in Auto, 0..1; None: there is no such model."""
         library = self._api
         for entry in catalog.list_colors(Path(self._config.app)):
             if entry.kind != "restore-fast":
@@ -550,7 +949,7 @@ class Session:
                     return _color_weight("auto", _color_transform(library, entry.path, image))
                 except SRUpError:
                     continue  # the app does not list a model it cannot load
-        return 0.0 if ops.bw_residue(rgb8) <= _BW_RESIDUE_MAX else 1.0
+        return None
 
     def _apply_restore(self, restored, weight, keep, out):
         library = self._api
