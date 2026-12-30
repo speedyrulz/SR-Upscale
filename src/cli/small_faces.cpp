@@ -65,7 +65,15 @@ void load_face_finder() {
     const std::filesystem::path file = beside_the_program(L"res\\faces\\faces-1.safetensors");
     std::string error;
     g_net = srup_app::FaceNet::Load(file.wstring(), error);
-    if (!g_net) throw std::runtime_error("--small-faces: " + error + " (res\\faces\\faces-1.safetensors beside the program)");
+    if (!g_net) throw std::runtime_error("the network that finds faces: " + error + " (res\\faces\\faces-1.safetensors beside the program)");
+}
+
+std::vector<srup_app::RedEye> find_red_eyes(const srup_image* photo) {
+    load_face_finder();
+    std::vector<srup_app::RedEye> eyes;
+    if (!srup_app::FindRedEyes(*g_net, srup_image_rgb8(photo), srup_image_width(photo), srup_image_height(photo), eyes))
+        throw std::runtime_error("--red-eye: the photo could not be looked through");
+    return eyes;
 }
 
 srup_status rebuild_small_faces(const SmallFacesJob& in, std::vector<float>& rgb, int W, int H, std::string& json, size_t& rebuilt) {

@@ -583,7 +583,7 @@ int cmd_predict(const std::vector<std::string>& args) {
 
 // The options of `upscale` (the identity switch included; it reads fewer of them and ignores the rest).
 const std::vector<std::string> kUpscaleFlags = {"identity", "exact-input", "no-record", "metadata", "colorize-after-run",
-                                                "colorize-keep-loaded", "recursive", "overwrite", "small-faces"};
+                                                "colorize-keep-loaded", "recursive", "overwrite", "small-faces", "red-eye"};
 const std::vector<std::string> kUpscaleValues = {"scale",       "creativity", "t",    "overlap",    "attention", "seed",
                                                  "transformer", "vae",        "int8", "gemm",       "out-tensor", "gpu",
                                                  "quality",     "colorize",   "colorize-strength", "colorize-tone", "colorize-local",
@@ -1239,9 +1239,10 @@ void check_small_faces(const Opts& o, const UpscaleSetup& s) {
 // A picture read and its job made, before any model work.
 struct Prepared {
     std::unique_ptr<srup_image, void (*)(srup_image*)> img{nullptr, srup_image_destroy};
-    std::unique_ptr<srup_image, void (*)(srup_image*)> healed{nullptr, srup_image_destroy};  // --tone: what is upscaled instead
+    std::unique_ptr<srup_image, void (*)(srup_image*)> healed{nullptr, srup_image_destroy};  // --red-eye, --tone: what is upscaled instead
     std::vector<float> edited;  // the same before it was cut and rounded, for the next step on the photo; empty: nothing has changed it
     std::unique_ptr<srup_job, srup_status (*)(srup_job*)> job{nullptr, srup_job_destroy};
+    std::vector<srup_app::RedEye> eyes;  // --red-eye: those that were taken out of `healed`
     int W0 = 0, H0 = 0;
     bool gentle = false;  // srup_job_settings.gentle of the job
     double t_load = 0;
@@ -1250,7 +1251,7 @@ struct Prepared {
 // Reads `in` (its notes to stderr, after `note_prefix`) and makes its job; a result larger than the output type holds
 // is refused here, before the tiles are computed.
 Prepared prepare_picture(const std::string& in, const srup_job_settings& js, const OutputType& out_type,
-                         const std::string& note_prefix) {
+                         const std::string& note_prefix, bool red_eye) {
     Prepared p;
     Stopwatch sw;
     srup_image* img = nullptr;
@@ -1260,8 +1261,20 @@ Prepared prepare_picture(const std::string& in, const srup_job_settings& js, con
         std::fprintf(stderr, "note: %s%s\n", note_prefix.c_str(), srup_image_note(img, i));
     p.W0 = srup_image_width(img), p.H0 = srup_image_height(img);
     p.t_load = sw.seconds();
+    if (red_eye) {  // before all else: the photo without them is what is edited and upscaled
+        p.eyes = find_red_eyes(img);
+        std::printf("%sred eyes: %zu fixed\n", note_prefix.c_str(), p.eyes.size());
+        if (!p.eyes.empty()) {
+            const uint8_t* rgb = srup_image_rgb8(img);
+            std::vector<uint8_t> px(rgb, rgb + static_cast<size_t>(p.W0) * p.H0 * 3);
+            srup_app::FixRedEyes(px.data(), p.W0, p.H0, p.eyes);
+            srup_image* fixed = nullptr;
+            api_check(srup_image_from_pixels(p.W0, p.H0, SRUP_FORMAT_RGB8, px.data(), static_cast<size_t>(p.W0) * 3, &fixed), "the photo without red eyes");
+            p.healed.reset(fixed);
+        }
+    }
     srup_job* job = nullptr;
-    api_check(srup_job_create(img, &js, &job), "job");
+    api_check(srup_job_create(p.healed ? p.healed.get() : img, &js, &job), "job");
     p.job.reset(job);
     srup_grid grid{};
     grid.size = sizeof grid;
@@ -1289,9 +1302,13 @@ std::vector<float> edited_photo(Prepared& p) {
     if (!p.edited.empty()) return std::move(p.edited);
     const uint16_t* deep = nullptr;
     api_check(srup_image_rgb16(p.img.get(), &deep), "the photo with 16 bits");
-    if (!deep) return float_rgb(p.img.get());
-    std::vector<float> rgb(static_cast<size_t>(p.W0) * p.H0 * 3);
-    for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = deep[i] / 65535.0f;
+    std::vector<float> rgb;
+    if (!deep) rgb = float_rgb(p.img.get());
+    else {
+        rgb.resize(static_cast<size_t>(p.W0) * p.H0 * 3);
+        for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = deep[i] / 65535.0f;
+    }
+    srup_app::FixRedEyes(rgb.data(), p.W0, p.H0, p.eyes);
     return rgb;
 }
 
@@ -1615,6 +1632,7 @@ void finish_picture(const Opts& o, srup_engine* eng, Prepared& p, UpscaleResult&
             }
             if (restore.given()) options = photo_adapter_json(restore, tone.given());
             if (tone.given()) options = photo_adapter_json(tone) + (options.empty() ? "" : ", ") + options;
+            if (o.has("red-eye")) options = "\"red_eye\": " + srup_app::RedEyeJson(p.eyes.size()) + (options.empty() ? "" : ", ") + options;
             if (!small_faces.empty()) options = "\"small_faces\": " + small_faces + (options.empty() ? "" : ", ") + options;
             if (!options.empty()) {
                 options = "{" + options + "}";
@@ -2002,7 +2020,7 @@ int cmd_upscale_batch(const Opts& o) {
             std::error_code ec;
             fs::create_directories(it.out.parent_path(), ec);
             probe_output(it.out);
-            *p = prepare_picture(in, s.js, out_type, name + ": ");
+            *p = prepare_picture(in, s.js, out_type, name + ": ", o.has("red-eye"));
             *r = upscale_picture(o, le.eng.get(), s.auto_tiling, *p, none, no_colorize);
         } catch (...) {
             error = std::current_exception();
@@ -2056,7 +2074,7 @@ int cmd_upscale_batch(const Opts& o) {
 int cmd_upscale(const std::vector<std::string>& args) {
     Opts o = parse_opts("upscale", args, kUpscaleFlags, kUpscaleValues);
     if (o.has("identity")) {
-        for (const char* k : {"colorize", "tone", "restore", "upscale-adapter", "small-faces"})
+        for (const char* k : {"colorize", "tone", "restore", "upscale-adapter", "small-faces", "red-eye"})
             if (o.has(k)) throw UsageError(std::string("--") + k + " does not go with --identity");
         if (o.has("out-dir")) throw UsageError("--out-dir does not go with --identity");
         return cmd_upscale_identity(args);
@@ -2096,7 +2114,7 @@ int cmd_upscale(const std::vector<std::string>& args) {
         else std::printf("note: %s is not made for x%d; the tiles run without it\n", tiles.id, s.js.scale);
     }
     Stopwatch sw_all;
-    Prepared p = prepare_picture(o.positional[0], s.js, out_type, "");
+    Prepared p = prepare_picture(o.positional[0], s.js, out_type, "", o.has("red-eye"));
     // --gpu: one device as before (the single `device`), or several (a copy of the models on each)
     s.gpus = o.has("gpu") ? parse_gpu_list(o.get("gpu")) : std::vector<int>{0};
     if (!kOldColor && o.has("colorize") && !is_adapter(o.get("colorize"), chroma.info))
@@ -2137,7 +2155,7 @@ int cmd_upscale(const std::vector<std::string>& args) {
     // upscaler and its working memory still on the card
     std::unique_ptr<srup_image, void (*)(srup_image*)> healed(nullptr, srup_image_destroy);  // --tone: what the colour model sees
     const std::function<void()> colorize_now = [&] {
-        chroma = predict_source_chroma(o, healed ? healed.get() : p.img.get(), s.gpus[0]);
+        chroma = predict_source_chroma(o, healed ? healed.get() : !p.eyes.empty() ? p.healed.get() : p.img.get(), s.gpus[0]);
         std::printf("colorize: colour model %s, chroma %dx%d from the source in %.1f ms (load %.2f s); %s\n",
                     chroma.model_id.c_str(), chroma.aw, chroma.ah, chroma.predict_s * 1e3, chroma.load_s,
                     local_pass_text(chroma.last).c_str());
@@ -2152,7 +2170,7 @@ int cmd_upscale(const std::vector<std::string>& args) {
         std::printf("upscale adapter: %s (%s), load %.3f s\n", tiles.name, tiles.id, sw.seconds());
     }
     if (tone.given() || restore.given() || chroma.guided() || chroma.painted) {
-        std::vector<float> f = float_rgb(p.img.get());
+        std::vector<float> f = float_rgb(p.healed ? p.healed.get() : p.img.get());
         if (tone.given()) {  // what comes after it is made of the photo with its tones recovered in full
             run_photo_adapter(tone, le.eng.get(), adapter_vae_option(o), f, p.W0, p.H0);
             heal_prepared(p, tone, edited_photo(p));
@@ -3125,7 +3143,7 @@ void usage() {
         "                    [--attention flash2|mea|int8|naive] [--int8 fused|dequant]\n"
         "                    [--identity] [--out-tensor <file.safetensors>] [--exact-input] [--no-record] [--metadata]\n"
         "                    [--quality 95] [--gemm cutlass|cutlass-sk] [--gpu <list>] [--vae-precision fp16|bf16]\n"
-        "                    [--tile-pipeline on|off] [--small-faces]\n"
+        "                    [--tile-pipeline on|off] [--small-faces] [--red-eye]\n"
 #if SRUP_OLD_COLOR
         "                    [--colorize <colour model.safetensors> [--colorize-strength 0..2] [--colorize-tone 0..1]\n"
         "                    [--colorize-local auto|0|1] [--colorize-local-batch 0|1..9] [--colorize-after-run]\n"
@@ -3158,6 +3176,8 @@ void usage() {
         "      grid1024 is the reference's grid of 1024-pixel tiles.\n"
         "      --small-faces: finds faces too small to come out well and draws them again, larger, as Small face fix in\n"
         "      the app; everything around the heads stays as it is. A rebuilt face is a guess. At 2x and 4x, with the 4B model.\n"
+        "      --red-eye: makes pupils that the flash has turned red dark again, before the upscale, as Red eye removal in\n"
+        "      the app. Only in faces. Works at every scale and with every model.\n"
         "      --out-dir: several pictures, with the models loaded once. Folders are scanned for every type Windows can\n"
         "      open (--recursive: their subfolders too, mirrored in the output folder), earlier results left out. Each\n"
         "      result is <name>_<suffix>.<type> in the output folder (made if needed); one that is already there is\n"

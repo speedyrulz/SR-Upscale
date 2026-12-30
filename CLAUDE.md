@@ -10,7 +10,7 @@ ComfyUI node. The build guide is `build-docs/README.md`; the README is for users
   was agreed on and hide the others with `CUDA_VISIBLE_DEVICES` set to its UUID (`nvidia-smi -L`); CUDA's numbering can change.
 - **Ask before anything that costs money:** renting on vast.ai, or publishing a worker image (the Worker workflow with `publish`).
 - `main` holds tested work only. A fix whose test is missing goes into a draft pull request of its own that names the missing test.
-- Before a merge: the unit tests pass, and GitHub's Tests, App and Engine checks are green. App and Engine run only when their paths change. For
+- Before a merge: the unit tests pass, and GitHub's Tests, App, Engine and Worker checks are green. All but Tests run only when their paths change. For
   a change of behaviour, compare with `main` where practical.
 - Close only programs and delete only test files that you made yourself.
 - Say plainly in reports what was not tested.
@@ -23,11 +23,13 @@ ComfyUI node. The build guide is `build-docs/README.md`; the README is for users
 | One of them, once built | `build\unit\srup_unit_cpu.exe <part of the name>` | |
 | Engine, CLI and all unit tests | `build.cmd ci`, then `ctest --test-dir build\ci --output-on-failure` | CUDA Toolkit |
 | App, without touching `RELEASE` | `src\app\build-app.cmd Debug` | Visual Studio 2026 |
-| Worker, without a GPU (Linux) | `cmake -S src/worker -B build/worker -G Ninja && ninja -C build/worker && ctest --test-dir build/worker` | libwebp submodule |
+| Worker, without a GPU (Linux) | `cmake -S src/worker -B build/worker -G Ninja && ninja -C build/worker && ctest --test-dir build/worker -j 7` | `git submodule update --init --depth 1 third_party/libwebp` |
+| ComfyUI node, without a GPU | `python -m unittest discover -s comfyui/ComfyUI-SR-Upscale/tests` | numpy, pillow, torch; gcc and g++ |
 
 - `build.cmd` without an argument, `build.cmd release`, `build.cmd package` and `src\app\build-app.cmd` without `Debug` write into `RELEASE`, the
   user's working copy with their settings and models. Use `/update-release` for that.
-- On Linux only the worker builds; the app and the engine need Windows. From a cloud session, GitHub's checks are the test.
+- The app, the CLI and the engine DLL need Windows. On Linux the worker builds, with a fake engine, or with the real one if the CUDA Toolkit
+  is there (preset `linux`). From a cloud session, GitHub's checks are the test for the rest.
 - `SRUP_REMOTE_BACKEND=fake` simulates the rented GPU: nothing is rented or paid. `SRUP_REMOTE_FAKE` chooses what goes wrong (`RemoteFake.h`).
 
 ## Where things are
@@ -47,7 +49,10 @@ ComfyUI node. The build guide is `build-docs/README.md`; the README is for users
 - A new source file of the app goes into `SRUpscale.vcxproj`.
 - A new path that ends up in the app or the CLI may belong in the `paths` of `app.yml`, `engine.yml` or `worker.yml`, or its check will not run.
 - `.gitignore` leaves out `docs/`, `work/` and everything in `tests/` but `tests/unit`. A new test elsewhere is not committed.
-- Model weights are never committed.
+- Downloaded model weights are never committed. Only the small built-in ones in `assets/` are; a new folder there needs an exception in
+  `.gitignore`.
+- The ComfyUI node has its own copy of the structs in `include/srup.h`, and no GitHub check tests it. After a change to that header, run the
+  node's tests.
 - Changing a kernel source or a submodule makes the next engine build long: the kernel cache no longer has it.
 
 ## Helpers

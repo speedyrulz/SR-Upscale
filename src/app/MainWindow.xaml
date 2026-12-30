@@ -298,6 +298,15 @@
                                 <TextBlock x:Name="SmallFacesNote" Visibility="Collapsed" Style="{StaticResource CaptionTextBlockStyle}"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,0,0,0" />
 
+                                <Grid x:Name="RedEyeRow" x:Uid="RedEyeRow" ColumnSpacing="8" Background="Transparent">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="RedEyeLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ToggleSwitch x:Name="RedEyeSwitch" x:Uid="RedEyeSwitch" Grid.Column="1" MinWidth="0" Toggled="OnRedEyeToggled" />
+                                </Grid>
+
                                 <!-- Recover tones (Adapters.h) and Restore colors (ColorRestore.h): applied after Fidelity and before Sharpen, in this order. -->
                                 <Grid x:Name="ToneRow" ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>

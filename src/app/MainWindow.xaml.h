@@ -174,6 +174,7 @@ namespace winrt::SRUpscale::implementation
         void OnSeedChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnDiceClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnComboChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
+        void OnRedEyeToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnSmallFacesToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnToneToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnToneDownloadClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -442,6 +443,7 @@ namespace winrt::SRUpscale::implementation
             // The colour choice (ColorSetting) that was left out of such a result, else empty. As long as it is the choice of the
             // settings, OptionsFor says Never for this picture: the viewer shows what the file has.
             std::string colorLeftOut;
+            int32_t redEyes = -1;       // Prepared::redEyes
             srup_app::GpuSteps leftOut; // the steps that were left out of it: `options` are without them
             bool healFailed = false;            // the job could not be made of its input with the edits (HealJob): the same
             // Skin tones: what is known of the skin in the job's picture, and the step on screen (MainWindow.Skin.cpp).
@@ -497,7 +499,8 @@ namespace winrt::SRUpscale::implementation
             std::string unpaintedKey;     // and of one that is colored from black and white, its whole coloring without them (Engine::Unpainted):
             srup_app::EngineImage unpaintedOf; // for this input
             std::shared_ptr<srup_app::Engine::Unpainted> unpainted;
-            srup_app::EngineImage source; // the file as the engine read it (hash, metadata)
+            srup_app::EngineImage source; // the photo: `file`, or its pixels without red eyes
+            srup_app::EngineImage file;   // as the engine read it (hash, metadata)
             std::shared_ptr<std::vector<uint8_t> const> alpha; // and, in Auto, its transparency, when it has any (PhotoSource)
             std::shared_ptr<Healing> healing;
             std::shared_ptr<Healing> second; // 16x: the second pass's job being made, of the first's result
@@ -559,6 +562,8 @@ namespace winrt::SRUpscale::implementation
             int32_t earlierTiles = 0;   // Version::earlierTiles
             bool earlierFailed = false; // `error` is of the passes before the last one
             bool stopped = false;       // they were stopped: nobody waits for this any more
+            srup_app::EngineImage file; // the one that was read; `source` is the same one, or a copy without red eyes
+            int32_t redEyes = -1;       // how many were fixed; -1: not looked for, -2: could not be
         };
         struct StillRequest;
         // All that PreparePicture needs: it reads no settings.
@@ -566,7 +571,7 @@ namespace winrt::SRUpscale::implementation
         {
             bool withJob = true; // false: only what a job would be made of, the colours included
             std::wstring path;
-            srup_app::EngineImage source; // null: read from `path`
+            srup_app::EngineImage source; // as it was read; null: read from `path`
             srup_job_settings js{};
             srup_app::UpscaleOptions options;
             std::shared_ptr<srup_app::ColorModels const> colorModels; // null: no estimates
@@ -640,6 +645,7 @@ namespace winrt::SRUpscale::implementation
         std::vector<int32_t> TilesNearView(uint64_t id, srup_app::EngineJob const& job, int32_t of) const; // `of`: output pixels to one of the job's
         srup_attention JobAttention() const;
         srup_job_settings JobSettingsNow() const;
+        static std::shared_ptr<FaceFile> const& Faces(); // Small face fix and Red eye removal; any thread
         static Prepared PreparePicture(PrepareRequest request); // any thread; blocking
         void PrepareJob(uint64_t id, std::function<void(bool)> then);
         void OnJobPrepared(uint64_t id, std::wstring const& key, srup_app::UpscaleOptions const& options, Prepared const& made);
@@ -912,6 +918,7 @@ namespace winrt::SRUpscale::implementation
         srup_app::SkinStep SkinShown(uint64_t id, srup_app::PostOptions const& post);
         void UpdateSkinNote();
         // Small face fix (MainWindow.SmallFaces.cpp)
+        std::wstring RedEyeNote(ItemWork const& w) const;
         bool WantsSmallFaces(uint64_t id);
         std::shared_ptr<srup_app::SmallFaces const> SmallFacesOf(uint64_t id, bool look = true);
         bool SmallFacesWait(uint64_t id, bool look = true);
@@ -1326,7 +1333,6 @@ namespace winrt::SRUpscale::implementation
         std::shared_ptr<srup_app::ColorModels> m_colorModels; // Restore colors; set with the engine, then fixed
         std::shared_ptr<srup_app::Colorizers> m_colorizers;   // Colorize, in the same list; set with the engine
         std::shared_ptr<srup_app::SkinFinder> m_skinFinder;   // Skin tones; set with the engine
-        std::shared_ptr<FaceFile> m_faceFile;                 // Small face fix; when it is wanted first
         std::shared_ptr<srup_app::Adapters> m_adapters;       // colour adapters, in the same list; set with the engine
         struct SelectionFound
         {

@@ -131,6 +131,7 @@ namespace srup_app
         row(StepName::FilmGrain, a.filmGrain, b.filmGrain);
         row(StepName::SkinTones, a.skinTones, b.skinTones);
         row(StepName::SmallFaces, a.smallFaces, b.smallFaces);
+        row(StepName::RedEye, a.redEye, b.redEye);
         row(StepName::RecoverTones, a.tone, b.tone);
         row(StepName::ToneHighlights, a.toneHighlights, b.toneHighlights);
         row(StepName::ToneShadows, a.toneShadows, b.toneShadows);

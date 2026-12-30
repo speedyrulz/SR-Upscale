@@ -1,9 +1,9 @@
 # the manifest: paths longer than 260 characters where Windows allows them, as in the application and its launcher
 # ResultNames.cpp: the application's rules for naming results, so that a batch (--out-dir) names them alike;
 # Grey.cpp: its measure of black-and-white photos (--grey auto);
-# SmallFaces.cpp and those it is made of: --small-faces, the last two lines for the reader of JSON in Restore.cpp and the strokes in Redraw.cpp
+# SmallFaces.cpp, RedEyes.cpp and those they are made of: --small-faces and --red-eye, the last two lines for the reader of JSON in Restore.cpp and the strokes in Redraw.cpp
 set(_app_sources ResultNames Grey
-    SmallFaces FaceFinder FaceRules FaceLanes FaceLanes8 Redraw LayBack Buckets
+    SmallFaces RedEyes FaceFinder FaceRules FaceLanes FaceLanes8 Redraw LayBack Buckets
     Restore Settings Gpus TouchRecord TouchPanel
     TouchUp ImageOps Sizes)
 list(TRANSFORM _app_sources PREPEND ${CMAKE_SOURCE_DIR}/src/app/)

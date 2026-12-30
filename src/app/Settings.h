@@ -115,6 +115,7 @@ namespace srup_app
         int32_t recolorStrength = 70; // 0..100 %: the colours of a photo painted from its own ones, or drawn anew (MainWindow.Paint.cpp); Settings > Advanced
         SkinTones skinTones = SkinTones::Auto;
         bool smallFaces = true;  // Small face fix (FaceRules.h)
+        bool redEye = false;     // Red eye removal (RedEyes.h)
         bool tone = false;       // Recover tones
         std::string toneModel;   // the tone adapter a result was made with, from its record; not a setting: the latest version here is used
         double toneHighlights = 1.0, toneShadows = 1.0; // 0..1.5, step 0.05
