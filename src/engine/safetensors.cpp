@@ -176,19 +176,26 @@ const void* SafeTensors::data(const TensorInfo& t) const {
 
 std::vector<float> SafeTensors::read_f32(const std::string& name) const {
     const TensorInfo& t = info(name);
-    const uint8_t* p = static_cast<const uint8_t*>(data(t));
     std::vector<float> out(static_cast<size_t>(t.numel()));
+    read_f32(t, 0, out.size(), out.data());
+    return out;
+}
+
+void SafeTensors::read_f32(const TensorInfo& t, size_t first, size_t n, float* out) const {
+    const size_t all = static_cast<size_t>(t.numel());
+    if (first > all || n > all - first) throw std::out_of_range("read_f32: " + t.name + " has fewer values");
+    const uint8_t* p = static_cast<const uint8_t*>(data(t)) + first * dtype_size(t.dtype);
     switch (t.dtype) {
-        case DType::F32: std::memcpy(out.data(), p, out.size() * 4); break;
+        case DType::F32: std::memcpy(out, p, n * 4); break;
         case DType::BF16:
-            for (size_t i = 0; i < out.size(); ++i) {
+            for (size_t i = 0; i < n; ++i) {
                 uint16_t h;
                 std::memcpy(&h, p + 2 * i, 2);
                 out[i] = bf16_to_f32(h);
             }
             break;
         case DType::F16:
-            for (size_t i = 0; i < out.size(); ++i) {
+            for (size_t i = 0; i < n; ++i) {
                 uint16_t h;
                 std::memcpy(&h, p + 2 * i, 2);
                 uint32_t sign = (h & 0x8000u) << 16, exp = (h >> 10) & 0x1f, man = h & 0x3ff, u;
@@ -206,14 +213,13 @@ std::vector<float> SafeTensors::read_f32(const std::string& name) const {
             }
             break;
         case DType::I8:
-            for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<float>(reinterpret_cast<const int8_t*>(p)[i]);
+            for (size_t i = 0; i < n; ++i) out[i] = static_cast<float>(reinterpret_cast<const int8_t*>(p)[i]);
             break;
         case DType::U8:
-            for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<float>(p[i]);
+            for (size_t i = 0; i < n; ++i) out[i] = static_cast<float>(p[i]);
             break;
-        default: throw std::runtime_error("read_f32: unsupported dtype for " + name);
+        default: throw std::runtime_error("read_f32: unsupported dtype for " + t.name);
     }
-    return out;
 }
 
 std::vector<uint8_t> SafeTensors::read_bytes(const std::string& name) const {
