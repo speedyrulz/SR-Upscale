@@ -2,16 +2,21 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <random>
+#include <string_view>
 #include <utility>
 #include <vector>
 
+#include <jpeglib.h>
 #include <webp/encode.h>
 
 #include "hash.h"
 #include "test.h"
+#include "wire_frame.h"
 #include "wire_parts.h"
 
 using namespace srup::wire;
@@ -122,6 +127,35 @@ std::vector<uint8_t> lossy_webp(const std::vector<uint8_t>& rgb, int w, int h) {
     return v;
 }
 
+enum class Kind { Same, Grey, Halved, Progressive, Rgb };
+std::vector<uint8_t> other_jpeg(const std::vector<uint8_t>& px, int w, int h, Kind kind) {
+    jpeg_compress_struct c;
+    jpeg_error_mgr errors;
+    c.err = jpeg_std_error(&errors);
+    jpeg_create_compress(&c);
+    unsigned char* mem = nullptr;
+    unsigned long n = 0;
+    jpeg_mem_dest(&c, &mem, &n);
+    c.image_width = static_cast<JDIMENSION>(w), c.image_height = static_cast<JDIMENSION>(h);
+    c.input_components = 3, c.in_color_space = JCS_RGB;
+    jpeg_set_defaults(&c);
+    jpeg_set_quality(&c, 95, TRUE);
+    if (kind == Kind::Grey) jpeg_set_colorspace(&c, JCS_GRAYSCALE);
+    if (kind == Kind::Rgb) jpeg_set_colorspace(&c, JCS_RGB);
+    c.comp_info[0].h_samp_factor = c.comp_info[0].v_samp_factor = kind == Kind::Halved ? 2 : 1;
+    if (kind == Kind::Progressive) jpeg_simple_progression(&c);
+    jpeg_start_compress(&c, TRUE);
+    while (c.next_scanline < c.image_height) {
+        JSAMPROW row = const_cast<uint8_t*>(px.data()) + static_cast<size_t>(3 * w) * c.next_scanline;
+        jpeg_write_scanlines(&c, &row, 1);
+    }
+    jpeg_finish_compress(&c);
+    jpeg_destroy_compress(&c);
+    std::vector<uint8_t> v(mem, mem + n);
+    std::free(mem);
+    return v;
+}
+
 }  // namespace
 
 TEST(codec_round_trip) {
@@ -167,6 +201,92 @@ TEST(codec_refuses) {
         ok(Codec::Webp, bad, 16, 8);
     }
     CHECK(!codec_from_name("png") && codec_from_name("raw") == Codec::Raw && codec_from_name("webp") == Codec::Webp);
+}
+
+TEST(jpeg_round_trip) {
+    for (const auto& [w, h] : {std::pair{1, 1}, {1, 7}, {7, 1}, {64, 33}, {2048, 3}}) {
+        std::vector<uint8_t> px(static_cast<size_t>(3 * w * h));
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                uint8_t* p = &px[static_cast<size_t>(3 * (y * w + x))];
+                p[0] = static_cast<uint8_t>(40 + x / 16), p[1] = static_cast<uint8_t>(200 - y), p[2] = 90;
+            }
+        const auto jpeg = encode_jpeg(px.data(), w, h, 98);
+        CHECK(jpeg.has_value());
+        if (!jpeg) continue;
+        const size_t row = static_cast<size_t>(3 * w), stride = row + 5;
+        std::vector<uint8_t> out(stride * static_cast<size_t>(h), 0xaa);
+        CHECK(decode_part(Codec::Jpeg, jpeg->data(), jpeg->size(), w, h, out.data(), stride));
+        int worst = 0;
+        bool beside = true;
+        for (int y = 0; y < h; ++y) {
+            const uint8_t* o = out.data() + static_cast<size_t>(y) * stride;
+            for (size_t i = 0; i < row; ++i)
+                worst = std::max(worst, std::abs(o[i] - px[static_cast<size_t>(y) * row + i]));
+            beside = beside && std::all_of(o + row, o + stride, [](uint8_t b) { return b == 0xaa; });
+        }
+        CHECK(worst <= 3 && beside);
+    }
+}
+
+// Colours as sharp as the brightness: every second column another colour of the same brightness (nearly).
+TEST(jpeg_keeps_fine_colour) {
+    constexpr int kSide = 64;
+    std::vector<uint8_t> px;
+    for (int i = 0; i < kSide * kSide; ++i)
+        for (int v : i % 2 ? std::array{170, 90, 90} : std::array{90, 131, 90}) px.push_back(static_cast<uint8_t>(v));
+    const std::vector<uint8_t> jpeg = *encode_jpeg(px.data(), kSide, kSide, 98);
+    std::vector<uint8_t> out(px.size());
+    CHECK(decode_part(Codec::Jpeg, jpeg.data(), jpeg.size(), kSide, kSide, out.data(), 3 * kSide));
+    int worst = 0;
+    for (size_t i = 0; i < px.size(); ++i) worst = std::max(worst, std::abs(out[i] - px[i]));
+    CHECK(worst <= 6);
+}
+
+TEST(jpeg_quality_and_size) {
+    const std::vector<uint8_t> px = noise(256, 256, 11);
+    size_t last = 0;
+    for (int quality : {1, 50, 75, 95, 98, 100}) {
+        const auto jpeg = encode_jpeg(px.data(), 256, 256, quality);
+        CHECK(jpeg && jpeg->size() > last);
+        if (jpeg) last = jpeg->size();
+    }
+    for (int quality : {-1, 0, 101}) CHECK(!encode_jpeg(px.data(), 256, 256, quality) && !valid_quality(quality));
+    CHECK(valid_quality(1) && valid_quality(100));
+    // the worst a part can be still fits into a frame
+    const std::vector<uint8_t> whole = noise(kPartSide, kPartSide, 12);
+    const auto jpeg = encode_jpeg(whole.data(), kPartSide, kPartSide, 100);
+    CHECK(jpeg && jpeg->size() < kMaxData / 2);
+}
+
+TEST(jpeg_refuses) {
+    const std::vector<uint8_t> px = noise(16, 8, 3);
+    const std::vector<uint8_t> jpeg = *encode_jpeg(px.data(), 16, 8, 95);
+    std::vector<uint8_t> out(4096);
+    const auto ok = [&](const std::vector<uint8_t>& d, int w, int h) {
+        return decode_part(Codec::Jpeg, d.data(), d.size(), w, h, out.data(), static_cast<size_t>(3 * w));
+    };
+    CHECK(ok(jpeg, 16, 8));
+    CHECK(!ok(jpeg, 8, 16) && !ok(jpeg, 16, 7) && !ok(jpeg, 17, 8) && !ok(jpeg, 15, 8));
+    CHECK(!ok(px, 16, 8) && !ok({}, 16, 8) && !ok(*encode_webp(px.data(), 16, 8), 16, 8));
+    // cut short anywhere, or with something behind its end
+    for (size_t n = 0; n < jpeg.size(); ++n)
+        CHECK(!ok({jpeg.begin(), jpeg.begin() + static_cast<ptrdiff_t>(n)}, 16, 8));
+    std::vector<uint8_t> more = jpeg;
+    more.push_back(0);
+    CHECK(!ok(more, 16, 8));
+    // other kinds of JPEG than the worker makes
+    CHECK(ok(other_jpeg(px, 16, 8, Kind::Same), 16, 8));
+    CHECK(!ok(other_jpeg(px, 16, 8, Kind::Grey), 16, 8) && !ok(other_jpeg(px, 16, 8, Kind::Halved), 16, 8) &&
+          !ok(other_jpeg(px, 16, 8, Kind::Progressive), 16, 8) && !ok(other_jpeg(px, 16, 8, Kind::Rgb), 16, 8));
+    // damage must not crash; whether it decodes is the hash's business
+    std::mt19937 rng(5);
+    for (int i = 0; i < 20000; ++i) {
+        std::vector<uint8_t> bad = jpeg;
+        for (int k = 0; k < 3; ++k) bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
+        ok(bad, 16, 8);
+    }
+    CHECK(codec_from_name("jpeg") == Codec::Jpeg && std::string_view(codec_name(Codec::Jpeg)) == "jpeg");
 }
 
 TEST(hash_text) {

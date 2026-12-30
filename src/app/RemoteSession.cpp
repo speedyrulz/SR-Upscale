@@ -448,6 +448,7 @@ namespace srup_app
             int64_t bytesUp = 0, bytesDown = 0;
             int tilesDone = 0, tiles = 0;
             int restarts = 0, badParts = 0, badPictures = 0, badResults = 0, refused = 0, unknown = 0, renewals = 0;
+            wire::Codec codec = wire::Codec::Raw; // that its result was asked for in
             RemoteResult result; // with its pixels from Downloading on
             std::vector<bool> have;
             int lacking = 0;
@@ -1149,9 +1150,10 @@ namespace srup_app
             auto const next = std::find_if(m_pictures.begin(), m_pictures.end(), [](auto const& p) { return p.second.stage == Stage::Waiting; });
             if (next == m_pictures.end()) return;
             RemotePicture const& want = next->second.want;
-            if (want.width < 1 || want.height < 1 || (want.scale != 1 && want.scale != 2 && want.scale != 4) || !wire::valid_low_bits(want.lowBits))
+            if (want.width < 1 || want.height < 1 || (want.scale != 1 && want.scale != 2 && want.scale != 4) || !wire::valid_low_bits(want.lowBits) ||
+                (want.jpegQuality != 0 && (!wire::valid_quality(want.jpegQuality) || want.lowBits != 0)))
             {
-                Fail(next, RemoteFailure::BadRequest, {}, "the size, the scale or the low bits");
+                Fail(next, RemoteFailure::BadRequest, {}, "the size, the scale, the low bits or the quality");
                 return;
             }
             int64_t const pixels = int64_t{want.width} * want.height;
@@ -1187,7 +1189,9 @@ namespace srup_app
             j.set("scale", w.scale), j.set("creativity", w.creativity), j.set("timestep", w.timestep), j.set("overlap", w.overlap);
             j.set("attention", w.attention), j.set("exact_input", w.exactInput), j.set("seed", w.seed), j.set("tiling", w.tiling);
             j.set("tile_pipeline", w.tilePipeline), j.set("low_bits", w.lowBits);
-            j.set("codec", wire::codec_name(w.webpResult ? wire::Codec::Webp : wire::Codec::Raw));
+            p.codec = w.jpegQuality != 0 && m_knowsJpeg ? wire::Codec::Jpeg : w.webpResult ? wire::Codec::Webp : wire::Codec::Raw;
+            j.set("codec", wire::codec_name(p.codec));
+            if (p.codec == wire::Codec::Jpeg) j.set("quality", w.jpegQuality);
             Send(j);
         }
 
@@ -1257,6 +1261,10 @@ namespace srup_app
             m_rejected.reset();
             m_picturesMost = static_cast<int>(std::min<int64_t>(count, 1000));
             m_pixelsIn = m.pixelsIn, m_pixelsOut = m.pixelsOut;
+            m_knowsJpeg = false; // the workers up to 0.6.0 do not say what they know
+            if (Json const* const codecs = h.find("codecs"); codecs && codecs->as_array())
+                for (Json const& c : *codecs->as_array())
+                    if (std::string const* const name = c.as_string(); name && *name == wire::codec_name(wire::Codec::Jpeg)) m_knowsJpeg = true;
             if (!m_connectedOnce) m_progressAt = Now();
             m_connectedOnce = true;
             Push(std::move(e));
@@ -1506,7 +1514,7 @@ namespace srup_app
             size_t const i = static_cast<size_t>(index);
             if (p.have[i]) return;
             p.bytesDown += static_cast<int64_t>(f.data.size());
-            wire::Codec const wanted = p.want.webpResult ? wire::Codec::Webp : wire::Codec::Raw;
+            wire::Codec const wanted = p.codec;
             RemoteResult& r = p.result;
             bool const good = codec == wire::codec_name(wanted) && hiBytes >= 0 && wire::sha256_hex(f.data.data(), f.data.size()) == sha &&
                               DecodePart(f.data, static_cast<size_t>(hiBytes), wanted, r.lowBits, ResultGrid(p.want).rect(static_cast<int>(index)),
@@ -1645,6 +1653,7 @@ namespace srup_app
         std::string m_boot;
         int m_picturesMost = 1;
         int64_t m_pixelsIn = 0, m_pixelsOut = 0;
+        bool m_knowsJpeg = false; // results as JPEG, by its `welcome`
         int m_capacity = 1000; // lower once the worker has refused a picture
 
         bool m_loaded = false;

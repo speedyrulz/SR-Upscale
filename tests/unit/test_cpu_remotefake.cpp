@@ -68,6 +68,8 @@ namespace
         bool webp = true;
         std::string tiling = "fitted";
         double overlap = 0.25;
+        int jpeg = 0; // the quality asked for; 0: without loss
+        bool getsJpeg = true;
     };
 
     std::vector<uint8_t> Pixels(Shape const& s, uint64_t id)
@@ -85,6 +87,7 @@ namespace
         std::vector<uint8_t> const in = Pixels(s, id);
         float const color[3] = {255, 0, 160};
         size_t striped = 0;
+        std::vector<uint8_t> packed; // through a JPEG made here; the pictures of these tests are of one part
         uint16_t const* p = r.pixels.get();
         for (int y = 0; y < r.height; ++y)
             for (int x = 0; x < r.width; ++x)
@@ -98,9 +101,17 @@ namespace
                     float const v = ((stripe ? (from + color[c]) / 2 : from) * tone + 0.25f) / 255.0f;
                     uint8_t hi = 0, lo = 0;
                     wire::to_fixed(&v, 1, s.lowBits, &hi, &lo);
-                    if (*p++ != static_cast<uint16_t>(hi << 8 | (s.lowBits == 4 ? lo << 4 : lo))) return false;
+                    if (s.jpeg && s.getsJpeg) packed.push_back(hi);
+                    else if (*p++ != static_cast<uint16_t>(hi << 8 | (s.lowBits == 4 ? lo << 4 : lo))) return false;
                 }
             }
+        if (!packed.empty())
+        {
+            std::vector<uint8_t> const jpeg = *wire::encode_jpeg(packed.data(), r.width, r.height, s.jpeg);
+            if (!wire::decode_part(wire::Codec::Jpeg, jpeg.data(), jpeg.size(), r.width, r.height, packed.data(), size_t{3} * static_cast<size_t>(r.width))) return false;
+            for (uint8_t const hi : packed)
+                if (*p++ != hi << 8) return false;
+        }
         size_t const all = static_cast<size_t>(r.width) * static_cast<size_t>(r.height);
         return striped > all / 6 && striped < all / 3;
     }
@@ -236,7 +247,7 @@ namespace
             RemotePicture& r = p.picture;
             r.width = s.width, r.height = s.height, r.scale = s.scale, r.lowBits = s.lowBits, r.creativity = s.creativity;
             r.webpInput = r.webpResult = s.webp;
-            r.tiling = s.tiling, r.overlap = s.overlap;
+            r.tiling = s.tiling, r.overlap = s.overlap, r.jpegQuality = s.jpeg;
             r.pixels = [s, id] {
                 std::vector<uint8_t> const v = Pixels(s, id);
                 std::shared_ptr<uint8_t[]> out(new uint8_t[v.size()]);
@@ -371,8 +382,16 @@ TEST(fake_published)
     CHECK(RemoteFake::kPublishedApi < SRUP_API_VERSION && RemoteFake::OwnTone(0, 0) != RemoteFake::OwnTone(256, 0));
     Owner o(RemoteFake::ReadScript("published"));
     o.ownTones = true;
-    CHECK(o.Start({{200, 150, 2, 8}, {300, 40, 4, 0, 6, false, "area", 0.1}, {180, 160, 2, 4, 2, true, "grid1024"}}, o.Offers()));
-    CHECK(o.Finish() && o.ended.problem.kind == RunError::None && o.Count(Kind::Done) == 3 && o.Clean() && o.fake.Rented() == 1);
+    CHECK(o.Start({{200, 150, 2, 8}, {300, 40, 4, 0, 6, false, "area", 0.1}, {180, 160, 2, 4, 2, true, "grid1024"}, {90, 60, 2, 0, 4, true, "area", 0.1, 98, false}},
+                  o.Offers()));
+    CHECK(o.Finish() && o.ended.problem.kind == RunError::None && o.Count(Kind::Done) == 4 && o.Clean() && o.fake.Rented() == 1);
+}
+
+TEST(fake_jpeg)
+{
+    Owner o(RemoteFake::Script{});
+    CHECK(o.Start({{200, 150, 2, 0, 4, true, "area", 0.1, 98}, {90, 60, 2, 0, 4, true, "area", 0.1}}, o.Offers()));
+    CHECK(o.Finish() && o.ended.problem.kind == RunError::None && o.Count(Kind::Done) == 2 && o.Clean());
 }
 
 TEST(fake_taken)

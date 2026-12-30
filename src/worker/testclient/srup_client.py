@@ -12,7 +12,7 @@ It follows the protocol's rules for not wasting money on a rented machine, and w
 it stops with GiveUp, after fetching the results that are done. It does not destroy anything itself. Against a worker that
 is not on a rented machine there is no watchdog: give --no-watchdog-needed.
 
-Standard library only; Pillow, when installed, does WebP and reads picture files (without it: PPM input, raw codecs).
+Standard library only; Pillow, when installed, does WebP and JPEG and reads picture files (without it: PPM input, raw codecs).
 """
 import argparse
 import array
@@ -102,17 +102,17 @@ def webp_encode(rgb, width, height):
     return out.getvalue()
 
 
-def webp_decode(data, width, height):
-    """The RGB pixels of a WebP picture that must be width x height."""
+def picture_decode(codec, data, width, height):
+    """The RGB pixels of a WebP or JPEG picture that must be width x height."""
     if Image is None:
-        raise RuntimeError("WebP needs Pillow")
+        raise RuntimeError("%s needs Pillow" % codec)
     try:
-        with Image.open(io.BytesIO(data), formats=["WEBP"]) as picture:
+        with Image.open(io.BytesIO(data), formats=[codec.upper()]) as picture:
             if picture.size != (width, height):
-                raise ProtocolError("a WebP part of %dx%d where %dx%d was expected" % (picture.size + (width, height)))
+                raise ProtocolError("a %s part of %dx%d where %dx%d was expected" % ((codec,) + picture.size + (width, height)))
             return picture.convert("RGB").tobytes()
     except (OSError, SyntaxError, ValueError) as error:
-        raise ProtocolError("a damaged WebP part: %s" % error) from None
+        raise ProtocolError("a damaged %s part: %s" % (codec, error)) from None
 
 
 _LOW_NIBBLE = bytes(b & 15 for b in range(256))
@@ -721,8 +721,8 @@ class Client:
             if not 0 <= hi_bytes <= len(data) or len(data) - hi_bytes != low_length(samples, low_bits):
                 raise ProtocolError("size")
             hi = data[:hi_bytes]
-            if header["codec"] == "webp":
-                hi = webp_decode(hi, rect[2], rect[3])
+            if header["codec"] == "webp" or header["codec"] == "jpeg" == picture.settings["codec"]:
+                hi = picture_decode(header["codec"], hi, rect[2], rect[3])
             elif header["codec"] != "raw" or len(hi) != samples:
                 raise ProtocolError("codec or size")
         except ProtocolError as error:
@@ -830,7 +830,8 @@ def main(argv=None):
     p.add_argument("--tiling", choices=["area", "fitted", "grid1024", "whole"], default="fitted")
     p.add_argument("--tile-pipeline", action="store_true")
     p.add_argument("--low-bits", type=int, choices=[0, 4, 8], default=PICTURE_DEFAULTS["low_bits"])
-    p.add_argument("--codec", choices=["raw", "webp"], default=PICTURE_DEFAULTS["codec"], help="of the results")
+    p.add_argument("--codec", choices=["raw", "webp", "jpeg"], default=PICTURE_DEFAULTS["codec"], help="of the results")
+    p.add_argument("--quality", type=int, default=98, help="1 to 100, with --codec jpeg, which needs --low-bits 0")
     p.add_argument("--input-codec", choices=["raw", "webp"], default=PICTURE_DEFAULTS["codec"])
     p.add_argument("--png-bits", type=int, choices=[8, 16], help="default: 16 unless --low-bits 0")
     p.add_argument("--reconnect-seconds", type=float, default=300)
@@ -839,6 +840,10 @@ def main(argv=None):
     a = p.parse_args(argv)
 
     settings = {k: getattr(a, k) for k in PICTURE_DEFAULTS}
+    if a.codec == "jpeg":
+        settings["quality"] = a.quality
+        if a.low_bits:
+            p.error("--codec jpeg needs --low-bits 0")
     png_bits = a.png_bits or (16 if a.low_bits else 8)
     if png_bits == 16 and not a.low_bits:
         p.error("--png-bits 16 needs --low-bits 4 or 8")

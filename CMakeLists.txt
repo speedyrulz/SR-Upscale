@@ -7,7 +7,7 @@ if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS})
     set(CMAKE_CUDA_ARCHITECTURES 86 89 120)
 endif()
 
-project(SRUpscale VERSION 0.6.0 LANGUAGES CXX CUDA)
+project(SRUpscale VERSION 0.6.1 LANGUAGES C CXX CUDA)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,7 +25,7 @@ find_package(CUDAToolkit 12.8 REQUIRED)
 set(SRUP_THIRD_PARTY ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 set(CUTLASS_DIR ${SRUP_THIRD_PARTY}/cutlass)
 if(NOT EXISTS ${CUTLASS_DIR}/include/cutlass/cutlass.h)
-    message(FATAL_ERROR "CUTLASS not found. Run: git submodule update --init third_party/cutlass third_party/flash-attention third_party/comfy-kitchen third_party/libwebp")
+    message(FATAL_ERROR "CUTLASS not found. Run: git submodule update --init third_party/cutlass third_party/flash-attention third_party/comfy-kitchen third_party/libwebp third_party/libjpeg-turbo")
 endif()
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

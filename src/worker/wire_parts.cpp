@@ -7,6 +7,7 @@
 #include <webp/encode.h>
 
 #include "hash.h"
+#include "wire_jpeg.h"
 
 namespace srup::wire {
 
@@ -66,10 +67,11 @@ void from_fixed(const uint8_t* hi, const uint8_t* lo, size_t samples, int low_bi
 std::optional<Codec> codec_from_name(std::string_view name) {
     if (name == "raw") return Codec::Raw;
     if (name == "webp") return Codec::Webp;
+    if (name == "jpeg") return Codec::Jpeg;
     return std::nullopt;
 }
 
-const char* codec_name(Codec c) { return c == Codec::Raw ? "raw" : "webp"; }
+const char* codec_name(Codec c) { return c == Codec::Raw ? "raw" : c == Codec::Webp ? "webp" : "jpeg"; }
 
 std::optional<std::vector<uint8_t>> encode_webp(const uint8_t* rgb, int w, int h) {
     WebPConfig config;
@@ -98,6 +100,7 @@ bool decode_part(Codec codec, const uint8_t* data, size_t bytes, int w, int h, u
             std::memcpy(rgb + static_cast<size_t>(y) * stride, data + static_cast<size_t>(y) * row, row);
         return true;
     }
+    if (codec == Codec::Jpeg) return decode_jpeg(data, bytes, w, h, rgb, stride);
     WebPBitstreamFeatures f;
     if (WebPGetFeatures(data, bytes, &f) != VP8_STATUS_OK) return false;
     if (f.width != w || f.height != h || f.has_animation || f.format != 2) return false;  // 2: lossless

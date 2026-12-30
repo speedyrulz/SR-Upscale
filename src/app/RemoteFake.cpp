@@ -282,6 +282,7 @@ namespace srup_app
                 wire::PartGrid in, out;
                 int scale = 1, low = 0;
                 wire::Codec codec = wire::Codec::Webp;
+                int quality = 0; // with Jpeg
                 float timestep = 0;
                 int64_t tiles = 1, done = 0;
                 std::vector<uint8_t> rgb; // whole, and fixed, from `queued` on
@@ -581,6 +582,12 @@ namespace srup_app
                     if (!packed) throw std::bad_alloc();
                     data = std::move(*packed);
                 }
+                if (p.codec == wire::Codec::Jpeg)
+                {
+                    std::optional<std::vector<uint8_t>> packed = wire::encode_jpeg(data.data(), r.w, r.h, p.quality);
+                    if (!packed) throw std::bad_alloc();
+                    data = std::move(*packed);
+                }
                 int64_t const hiBytes = static_cast<int64_t>(data.size());
                 data.insert(data.end(), low.begin(), low.end());
                 return wire::frame_head(Object({{"type", "result_part"}, {"id", p.id}, {"index", index}, {"codec", wire::codec_name(p.codec)},
@@ -627,11 +634,18 @@ namespace srup_app
                 Json pictures = Json::array();
                 for (auto const& [id, p] : m_pictures) pictures.add(StateOf(*p));
                 int const api = m_plan.published ? RemoteFake::kPublishedApi : SRUP_API_VERSION;
-                Say(Object({{"type", "welcome"}, {"protocol", wire::kProtocol}, {"worker", "TEST"}, {"api", api},
+                Json hello = Object({{"type", "welcome"}, {"protocol", wire::kProtocol}, {"worker", "TEST"}, {"api", api},
                             {"boot", "TEST"}, {"watchdog", m_plan.silent ? Json() : Json(m_plan.noKey ? "no_key" : "ok")},
                             {"gpu", Object({{"name", m_plan.gpu}, {"memory", m_plan.memory}, {"compute", "TEST"}, {"driver", "TEST"}})},
                             {"limits", Object({{"pictures", 8}, {"pixels_in", kPixelsIn}, {"pixels_out", kPixelsOut}, {"result_bytes", int64_t{4} << 30}})},
-                            {"loaded", m_loaded ? m_load : Json()}, {"pictures", std::move(pictures)}}));
+                            {"loaded", m_loaded ? m_load : Json()}, {"pictures", std::move(pictures)}});
+                if (!m_plan.published)
+                {
+                    Json codecs = Json::array();
+                    for (wire::Codec known : {wire::Codec::Raw, wire::Codec::Webp, wire::Codec::Jpeg}) codecs.add(wire::codec_name(known));
+                    hello.set("codecs", std::move(codecs));
+                }
+                Say(hello);
             }
 
             void OnLoad(Json const& h)
@@ -661,17 +675,20 @@ namespace srup_app
                 std::string const attention = in.str("attention"), tiling = in.str("tiling"), sha = in.str("sha256");
                 std::optional<wire::Codec> const codec = wire::codec_from_name(in.str("codec"));
                 in.boolean("exact_input"), in.boolean("tile_pipeline"), in.integer("seed");
+                bool const jpeg = codec == wire::Codec::Jpeg;
+                int64_t const quality = jpeg ? in.integer("quality") : 0;
                 // The real one would overlook a field that it does not know, and make something else than was asked for.
                 if (m_plan.published && !KnownToPublished(h)) return Refuse("invalid", id);
                 float const preset = PresetTimestep(scale, creativity);
                 if (!in.ok() || id.empty() || width < 1 || height < 1 || preset <= 0 || !wire::valid_low_bits(low) || !(timestep >= 0) || !(overlap > 0 && overlap < 1) ||
-                    !OneOf(attention, {"default", "flash2", "mea", "int8"}) || !OneOf(tiling, {"area", "fitted", "grid1024", "whole"}) || !codec || !wire::is_sha256_hex(sha))
+                    !OneOf(attention, {"default", "flash2", "mea", "int8"}) || !OneOf(tiling, {"area", "fitted", "grid1024", "whole"}) || !codec ||
+                    (jpeg && (low != 0 || !wire::valid_quality(quality))) || !wire::is_sha256_hex(sha))
                     return Refuse("invalid", id);
                 if (width > 65536 || height > 65536 || width * height > kPixelsIn || width * height * scale * scale > kPixelsOut) return Refuse("too_large", id);
                 int64_t const tiles = TilesOf(tiling, width, height, scale, overlap);
                 if (tiles < 1) return Refuse("invalid", id);
                 auto const p = std::make_shared<Picture>();
-                p->asked = h, p->id = id, p->sha = sha, p->codec = *codec;
+                p->asked = h, p->id = id, p->sha = sha, p->codec = *codec, p->quality = static_cast<int>(quality);
                 p->attention = attention == "default" ? "flash2" : attention;
                 p->in = {static_cast<int>(width), static_cast<int>(height)};
                 p->out = {static_cast<int>(width * scale), static_cast<int>(height * scale)};
@@ -697,7 +714,8 @@ namespace srup_app
                 wire::PartRect const r = p->in.rect(static_cast<int>(index));
                 size_t const stride = size_t{3} * static_cast<size_t>(p->in.width);
                 uint8_t* const place = p->rgb.data() + static_cast<size_t>(r.y) * stride + size_t{3} * static_cast<size_t>(r.x);
-                if (!codec || wire::sha256_hex(f.data.data(), f.data.size()) != sha || !wire::decode_part(*codec, f.data.data(), f.data.size(), r.w, r.h, place, stride))
+                if (!codec || *codec == wire::Codec::Jpeg || wire::sha256_hex(f.data.data(), f.data.size()) != sha ||
+                    !wire::decode_part(*codec, f.data.data(), f.data.size(), r.w, r.h, place, stride))
                     return Refuse("bad_part", p->id, index);
                 p->have[at] = true;
                 if (std::find(p->have.begin(), p->have.end(), false) != p->have.end()) return;

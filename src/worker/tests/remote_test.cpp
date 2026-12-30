@@ -208,6 +208,7 @@ TEST(remote_batch) {
     std::vector<Sample> all = batch(100);
     all.push_back({2100, 2060, 1, 4, 200});
     all.push_back({2050, 1100, 2, 8, 201, false});
+    all.push_back({2100, 60, 2, 0, 202, true, 98});
     for (const Sample& s : all) o.add(s);
     CHECK(o.run() && o.all_done() && o.lost == 0);
     for (const Sample& s : all) CHECK(machine.backend.runs(s.sha()) == 1);

@@ -8,6 +8,7 @@
       "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "cl",
         "CMAKE_CXX_COMPILER": "cl",
         "CMAKE_CUDA_ARCHITECTURES": "86;89;120",
         "SRUP_RELEASE_DIR": "${sourceDir}/RELEASE",

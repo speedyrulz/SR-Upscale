@@ -2,7 +2,7 @@
 file(GLOB SRUP_WORKER_TEST_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test_*.cpp)
 add_executable(srup_worker_tests ${SRUP_ROOT}/tests/unit/main.cpp ${SRUP_WORKER_TEST_FILES})
 target_include_directories(srup_worker_tests PRIVATE ${SRUP_ROOT}/tests/unit)
-target_link_libraries(srup_worker_tests PRIVATE srup_worker_core webp)
+target_link_libraries(srup_worker_tests PRIVATE srup_worker_core webp srup_jpeg)
 target_compile_definitions(srup_worker_tests PRIVATE
     SRUP_DOWNLOADER_CPP="${SRUP_ROOT}/src/app/Downloader.cpp" SRUP_WORKER_PROGRAM="$<TARGET_FILE:srup-worker>")
 target_compile_options(srup_worker_tests PRIVATE ${SRUP_WORKER_FLAGS})

@@ -188,6 +188,9 @@ bool Worker::on_hello(Connection& c, const Json& h) {
     j.set("protocol", wire::kProtocol), j.set("worker", SRUP_WORKER_VERSION), j.set("api", SRUP_API_VERSION);
     j.set("boot", boot_), j.set("watchdog", std::move(watchdog));
     j.set("gpu", gpu_), j.set("limits", std::move(limits));
+    Json codecs = Json::array();
+    for (wire::Codec one : {wire::Codec::Raw, wire::Codec::Webp, wire::Codec::Jpeg}) codecs.add(wire::codec_name(one));
+    j.set("codecs", std::move(codecs));
     j.set("loaded", loaded_ ? loaded_json() : Json()), j.set("pictures", std::move(pictures));
     c.send(j);
     return true;
@@ -232,6 +235,9 @@ bool Worker::on_picture(Connection& c, const Json& h) {
     s.attention = in.str("attention"), s.tiling = in.str("tiling");
     s.exact_input = in.boolean("exact_input"), s.tile_pipeline = in.boolean("tile_pipeline");
     s.seed = in.integer("seed");
+    const std::optional<wire::Codec> known = wire::codec_from_name(codec);
+    const bool jpeg = known == wire::Codec::Jpeg;
+    const int64_t quality = jpeg ? in.integer("quality") : 0;
     if (!in.ok()) return bad_field(c, in);
     if (!valid_id(id)) {
         c.send(error_json("invalid", "bad id"));
@@ -241,12 +247,12 @@ bool Worker::on_picture(Connection& c, const Json& h) {
         c.send(error_json(code, why, id));
         return true;
     };
-    const std::optional<wire::Codec> known = wire::codec_from_name(codec);
     const bool in_range = width >= 1 && height >= 1 && (scale == 1 || scale == 2 || scale == 4) && creativity >= 0 &&
                           creativity <= 8 && s.timestep >= 0 && s.timestep <= 1e6 && s.overlap > 0 && s.overlap < 1 &&
                           one_of(s.attention, {"default", "flash2", "mea", "int8"}) &&
                           one_of(s.tiling, {"fitted", "area", "grid1024", "whole"}) && wire::valid_low_bits(low_bits) &&
-                          known && wire::is_sha256_hex(s.sha256);
+                          known && (!jpeg || (low_bits == 0 && wire::valid_quality(quality))) &&
+                          wire::is_sha256_hex(s.sha256);
     if (!in_range) return refuse("invalid", "a setting is out of range");
     // the sides first: their products then fit
     if (width > limits_.side || height > limits_.side || width * height > limits_.pixels_in ||
@@ -254,6 +260,7 @@ bool Worker::on_picture(Connection& c, const Json& h) {
         return refuse("too_large", "the picture or its result is too large");
     s.width = static_cast<int>(width), s.height = static_cast<int>(height), s.scale = static_cast<int>(scale);
     s.creativity = static_cast<int>(creativity), s.low_bits = static_cast<int>(low_bits), s.codec = *known;
+    s.quality = static_cast<int>(quality);
 
     std::lock_guard lk(m_);
     if (const auto it = pictures_.find(id); it != pictures_.end()) {
@@ -309,7 +316,7 @@ bool Worker::on_part(Connection& c, wire::Frame& f) {
     const size_t stride = static_cast<size_t>(3) * static_cast<size_t>(p->set.width);
     const std::optional<wire::Codec> known = wire::codec_from_name(codec);
     const bool good =
-        known && wire::sha256_hex(f.data.data(), f.data.size()) == sha &&
+        known && *known != wire::Codec::Jpeg && wire::sha256_hex(f.data.data(), f.data.size()) == sha &&
         wire::decode_part(
             *known, f.data.data(), f.data.size(), r.w, r.h,
             rgb.get() + static_cast<size_t>(r.y) * stride + static_cast<size_t>(3) * static_cast<size_t>(r.x), stride);
