@@ -279,7 +279,7 @@
   <data name="FormatCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>File format</value></data>
   <data name="FormatCombo.Header" xml:space="preserve"><value>File format</value></data>
   <data name="FormatJpeg.Content" xml:space="preserve"><value>JPEG</value></data>
-  <data name="FormatNoteJpeg" xml:space="preserve"><value>Smaller files, full color resolution. Opening a result restores its settings.</value></data>
+  <data name="FormatNoteJpeg" xml:space="preserve"><value>Smaller files, full color resolution, and less to download from a rented GPU. Opening a result restores its settings.</value></data>
   <data name="FormatNotePng" xml:space="preserve"><value>Lossless. Opening a result restores its settings.</value></data>
   <data name="FormatNoteWebp" xml:space="preserve"><value>Lossless, usually smaller than PNG, up to 16383 pixels a side. Opening a result restores its settings.</value></data>
   <data name="FormatPng.Content" xml:space="preserve"><value>PNG</value></data>
@@ -1008,6 +1008,9 @@
   <data name="SplitEndHere" xml:space="preserve"><value>On this PC: {0} upscaled</value></data>
   <data name="SplitEndHereSome" xml:space="preserve"><value>On this PC: {0} of {1} upscaled</value></data>
   <data name="SplitEndThere" xml:space="preserve"><value>On the rented GPU: {0} upscaled in {1} for about {2}.</value></data>
+  <data name="FileFormatLabel.Text" xml:space="preserve"><value>File format</value></data>
+  <data name="FileFormatCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>File format of pictures</value></data>
+  <data name="FileFormatCombo.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>How pictures are saved. JPEG makes much smaller files, and there is less to download from a rented GPU. Its quality is in Settings &gt; Output.</value></data>
   <data name="RemoteStopButton" xml:space="preserve"><value>Stop and destroy</value></data>
   <data name="RemoteStopNowButton" xml:space="preserve"><value>Destroy now</value></data>
   <data name="RemoteStopTip" xml:space="preserve"><value>Ends the run. Results that are finished are still fetched, then the GPU is destroyed.</value></data>

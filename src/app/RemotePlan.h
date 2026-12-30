@@ -10,6 +10,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <srup.h>
@@ -85,7 +87,9 @@ namespace srup_app
     // What the worker takes: 8192 x 8192 in and 16384 x 16384 out, as areas, and no side over 65536.
     PictureRefusal CheckSize(int width, int height, int scale);
     PictureRefusal CheckTiles(int64_t tilePixels); // of all tiles together (srup_grid): the machine holds them in memory
-    int LowBitsFor(UpscaleOptions const& o); // of the result: 8 when anything is done to it here, else 0
+    // Of the result: 8 when anything is done to it here, else 0. None for a JPEG either: it does not keep what they hold, and they are
+    // three of the about four bytes a pixel that are fetched.
+    int LowBitsFor(UpscaleOptions const& o, OutputFormat format);
 
     // The tiles by their name in PROTOCOL.md; null: a machine is not asked for them.
     char const* WireTiling(srup_tiling tiling);
@@ -99,8 +103,63 @@ namespace srup_app
         srup_tiling tiling; // of the job that takes the result
         bool tilePipeline;
         int64_t seed;
+        OutputFormat format; // of the saved result
     };
     RemotePicture PictureFor(PlannedPicture const& p, PictureChoices const& c, UpscaleOptions const& o); // without `pixels`
+
+    // ---- what a result is saved with -------------------------------------------------------------------------------
+
+    struct FileChoice
+    {
+        OutputFormat format = OutputFormat::Png;
+        int32_t jpegQuality = 95;
+        friend bool operator==(FileChoice const&, FileChoice const&) = default;
+    };
+    inline FileChoice FileChoiceOf(Settings const& s) { return {s.outputFormat, s.jpegQuality}; }
+
+    // The options of a picture upscaled on a rented GPU, and the file it was fetched for, in place of the user's, while its result
+    // is saved or reported: saving reads the settings. Everything between the two ends runs through on the UI thread: it must not
+    // wait, nor open a window.
+    // `test`: with the stand-in for vast.ai; a made-up result gets a name of its own and never lands in a tree copy.
+    class WithOptions
+    {
+    public:
+        WithOptions(Settings& settings, UpscaleOptions const& options, FileChoice const& file, bool test)
+            : m_settings(settings), m_options(options), m_suffix(test ? settings.suffix + L"_TEST" : settings.suffix), m_location(settings.outputLocation),
+              m_file(FileChoiceOf(settings)), m_advanced(settings.advanced)
+        {
+            static_assert(std::is_nothrow_swappable_v<UpscaleOptions>);
+            std::swap(settings.options, m_options); // nothing throws once the user's are touched: they would not come back
+            settings.suffix.swap(m_suffix);
+            ++s_active;
+            settings.advanced = true; // `options` are what it was made with, whole: the button has had its say (InEffect), and may be another by now
+            if (test && settings.outputLocation == OutputLocation::TreeCopy) settings.outputLocation = OutputLocation::BesideImage;
+            settings.outputFormat = file.format;
+            settings.jpegQuality = file.jpegQuality;
+        }
+        ~WithOptions()
+        {
+            m_settings.options = std::move(m_options);
+            m_settings.suffix = std::move(m_suffix);
+            m_settings.outputLocation = m_location;
+            m_settings.outputFormat = m_file.format;
+            m_settings.jpegQuality = m_file.jpegQuality;
+            m_settings.advanced = m_advanced;
+            --s_active;
+        }
+        WithOptions(WithOptions const&) = delete;
+        WithOptions& operator=(WithOptions const&) = delete;
+        static bool Active() { return s_active > 0; } // then nothing is Simple, however a run here once began the picture
+
+    private:
+        Settings& m_settings;
+        UpscaleOptions m_options;
+        std::wstring m_suffix;
+        OutputLocation m_location;
+        FileChoice m_file;
+        bool m_advanced;
+        static inline int s_active = 0; // on the UI thread alone
+    };
 
     // JobKey of a result that is not saved yet (`held`), against `key`, the settings' without a colour step in it: whether the two
     // differ in nothing but that step, which the held one has at its end ("|paint ...", "|grey", "|grey?"). A touch-up ("|touch ...") is
