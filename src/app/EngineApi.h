@@ -36,6 +36,8 @@
     X(srup_image_width)                                                                                                \
     X(srup_image_height)                                                                                               \
     X(srup_image_rgb8)                                                                                                 \
+    X(srup_image_deep)                                                                                                 \
+    X(srup_image_rgb16)                                                                                                \
     X(srup_image_sha256)                                                                                               \
     X(srup_image_note_count)                                                                                           \
     X(srup_image_note)                                                                                                 \
@@ -119,13 +121,54 @@
     X(srup_engine_set_upscale_adapter)                                                                                 \
     X(srup_color_hold_init)                                                                                            \
     X(srup_job_hold_colors)                                                                                            \
+    X(srup_hint_hold_init)                                                                                             \
+    X(srup_job_hold_hints)                                                                                             \
+    X(srup_paint_apply)                                                                                                \
+    X(srup_paint_tones_options_init)                                                                                   \
+    X(srup_paint_tones)                                                                                                \
+    X(srup_engine_draw_toned_photo)                                                                                    \
+    X(srup_engine_draw_touched_photo)                                                                                  \
+    X(srup_drawing_destroy)                                                                                            \
+    X(srup_make_grain)                                                                                                 \
+    X(srup_grain_options_init)                                                                                         \
+    X(srup_grain_apply)                                                                                                \
     X(srup_contrast_apply)                                                                                             \
+    X(srup_contrast_apply_kept)                                                                                        \
+    X(srup_lab_from_rgb)                                                                                               \
+    X(srup_job_share_tile)                                                                                             \
+    X(srup_job_take_tile)                                                                                              \
+    X(srup_job_keep_outside)                                                                                           \
+    X(srup_tile_destroy)                                                                                               \
+    X(srup_touch_measure_create)                                                                                       \
+    X(srup_touch_measure_destroy)                                                                                      \
+    X(srup_touch_position_create)                                                                                      \
+    X(srup_touch_position_destroy)                                                                                     \
+    X(srup_touch_move_options_init)                                                                                    \
+    X(srup_touch_move)                                                                                                 \
+    X(srup_touch_move_numbers)                                                                                         \
+    X(srup_touch_tones_init)                                                                                           \
+    X(srup_touch_tones_apply)                                                                                          \
+    X(srup_touch_colors_init)                                                                                          \
+    X(srup_touch_colors_apply)                                                                                         \
+    X(srup_stroke_wish_init)                                                                                           \
+    X(srup_engine_color_strokes)                                                                                       \
+    X(srup_engine_paint_strokes)                                                                                       \
+    X(srup_adapter_palette)                                                                                            \
     X(srup_skin_model_load)                                                                                            \
     X(srup_skin_model_destroy)                                                                                         \
     X(srup_skin_find)                                                                                                  \
     X(srup_skin_map_destroy)                                                                                           \
     X(srup_skin_measure)                                                                                               \
-    X(srup_skin_apply)
+    X(srup_skin_apply)                                                                                                 \
+    X(srup_selection_model_load)                                                                                       \
+    X(srup_selection_model_destroy)                                                                                    \
+    X(srup_selection_prepare)                                                                                          \
+    X(srup_selection_photo_destroy)                                                                                    \
+    X(srup_selection_init)                                                                                             \
+    X(srup_selection_click)                                                                                            \
+    X(srup_sky_model_load)                                                                                             \
+    X(srup_sky_model_destroy)                                                                                          \
+    X(srup_sky_find)
 
 namespace srup_app
 {
@@ -158,6 +201,7 @@ namespace srup_app
         uint64_t freeBytes = 0;
         bool noModel = false;     // the request needed a loaded model and none was loaded (status SRUP_E_BUSY)
         bool pass = false;        // of a tone or restoration adapter's pass (Engine::MakeFields), for the message
+        bool touchUp = false;     // of the touch-up laid on a photo, for the message too
 
         bool Ok() const { return status == SRUP_OK; }
         bool Cancelled() const { return status == SRUP_CANCELLED; }

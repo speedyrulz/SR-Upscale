@@ -79,7 +79,7 @@ namespace
     }
 
     // Bit for bit the enlarged picture with its stripes, as the import takes it.
-    bool Right(RemoteResult const& r, Shape const& s, uint64_t id)
+    bool Right(RemoteResult const& r, Shape const& s, uint64_t id, bool ownTones)
     {
         if (!r.pixels || r.width != s.width * s.scale || r.height != s.height * s.scale || r.lowBits != s.lowBits) return false;
         std::vector<uint8_t> const in = Pixels(s, id);
@@ -90,11 +90,12 @@ namespace
             for (int x = 0; x < r.width; ++x)
             {
                 bool const stripe = RemoteFake::OnStripe(x, y, r.width, r.height);
+                float const tone = ownTones ? RemoteFake::OwnTone(x, y) : 1.0f;
                 striped += stripe;
                 for (size_t c = 0; c < 3; ++c)
                 {
                     float const from = in[3 * (static_cast<size_t>(y / s.scale) * static_cast<size_t>(s.width) + static_cast<size_t>(x / s.scale)) + c];
-                    float const v = ((stripe ? (from + color[c]) / 2 : from) + 0.25f) / 255.0f;
+                    float const v = ((stripe ? (from + color[c]) / 2 : from) * tone + 0.25f) / 255.0f;
                     uint8_t hi = 0, lo = 0;
                     wire::to_fixed(&v, 1, s.lowBits, &hi, &lo);
                     if (*p++ != static_cast<uint16_t>(hi << 8 | (s.lowBits == 4 ? lo << 4 : lo))) return false;
@@ -130,6 +131,7 @@ namespace
         int wrong = 0;
         double seconds = 0;
         std::function<void(uint64_t, RunTicket)> save = [this](uint64_t, RunTicket t) { run.Saved(t); };
+        bool ownTones = false; // of the results
 
         explicit Owner(Script script = {}, int tileMs = 150, int times = kSpeed) : speed(times), clock(times), fake(script, tileMs, &clock), run(Host()) {}
 
@@ -156,7 +158,7 @@ namespace
             if (e.kind == Kind::Done || e.kind == Kind::Failed || e.kind == Kind::NotDone) last[e.picture].push_back(e.kind), problems[e.picture] = e.problem;
             if (e.kind == Kind::Done)
             {
-                if (!Right(e.result, shapes[e.picture], e.picture)) ++wrong;
+                if (!Right(e.result, shapes[e.picture], e.picture, ownTones)) ++wrong;
                 bindings.push_back(e.result.binding);
                 seconds += e.result.seconds;
                 save(e.picture, e.ticket);
@@ -354,12 +356,23 @@ TEST(fake_reads_its_script)
         {"taken", &Script::taken}, {"cut", &Script::cut}, {"nodestroy", &Script::nodestroy}, {"leftover", &Script::leftover},
         {"slow", &Script::slow}, {"failpicture", &Script::failpicture}, {"nostart", &Script::nostart}, {"nomodel", &Script::nomodel},
         {"nowatchdog", &Script::nowatchdog}, {"nocredit", &Script::nocredit}, {"unclear", &Script::unclear}, {"dead", &Script::dead},
-        {"otherkey", &Script::otherkey}, {"mutewatchdog", &Script::mutewatchdog}, {"nomemory", &Script::nomemory}};
+        {"otherkey", &Script::otherkey}, {"mutewatchdog", &Script::mutewatchdog}, {"nomemory", &Script::nomemory}, {"published", &Script::published}};
     for (auto const& [word, flag] : words)
     {
         Script const one = RemoteFake::ReadScript(word);
         for (auto const& [other, its] : words) CHECK(one.*its == (its == flag));
     }
+}
+
+// The worker of kWorkerImage has the interface before this one's: it is not refused, is asked for nothing that it does not know, and its
+// result comes as it made it, each part with its own brightness.
+TEST(fake_published)
+{
+    CHECK(RemoteFake::kPublishedApi < SRUP_API_VERSION && RemoteFake::OwnTone(0, 0) != RemoteFake::OwnTone(256, 0));
+    Owner o(RemoteFake::ReadScript("published"));
+    o.ownTones = true;
+    CHECK(o.Start({{200, 150, 2, 8}, {300, 40, 4, 0, 6, false, "area", 0.1}, {180, 160, 2, 4, 2, true, "grid1024"}}, o.Offers()));
+    CHECK(o.Finish() && o.ended.problem.kind == RunError::None && o.Count(Kind::Done) == 3 && o.Clean() && o.fake.Rented() == 1);
 }
 
 TEST(fake_taken)

@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+struct IWICBitmapFrameDecode; // (wincodec.h)
+
 namespace srup_app
 {
     // Premultiplied 8-bit BGRA, rows top to bottom.
@@ -39,6 +41,10 @@ namespace srup_app
         OutOfMemory, // too large for the memory available
         Cancelled,
     };
+
+    // How the frame of a file is to be turned, 1 to 8 as in EXIF, 1: not at all. As the engine reads it: what Windows says,
+    // or what a PNG file has in a chunk of its own, of which Windows says nothing.
+    uint16_t ReadOrientation(IWICBitmapFrameDecode* frame, std::wstring const& path);
 
     // Decodes the first frame as displayed: EXIF orientation applied, and colours converted to sRGB when the file
     // carries a colour profile. `cancelled` is polled between bands of rows.

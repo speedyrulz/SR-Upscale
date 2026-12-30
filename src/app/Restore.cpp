@@ -1,4 +1,6 @@
 #include "Restore.h"
+#include "RedEyes.h"
+#include "SmallFaces.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -14,10 +16,13 @@ namespace srup_app
 {
     namespace
     {
+        // Each value takes about a hundred bytes: a file that is nothing but short values must not take gigabytes.
+        constexpr size_t kMostValues = 1000000;
+
         struct Parser
         {
             std::string_view s;
-            size_t i = 0;
+            size_t i = 0, values = 0;
             int depth = 0;
 
             void Space()
@@ -118,7 +123,7 @@ namespace srup_app
 
             bool Value(JsonValue& v)
             {
-                if (++depth > 64) return false;
+                if (++depth > 64 || ++values > kMostValues) return false;
                 Space();
                 if (i >= s.size()) return false;
                 char const c = s[i];
@@ -278,6 +283,13 @@ namespace srup_app
             o.twice = true;
             o.creativity = int32_t(IntIn(NumberOr(first->Find("creativity"), o.creativity), INT32_MIN, INT32_MAX));
         }
+        // Several passes: "upscale" tells of the last one, and all have its settings.
+        if (JsonValue const* passes = root.Path({"options", "passes"}); passes && passes->type == JsonValue::Type::Object)
+        {
+            o.passes = int32_t(IntIn(NumberOr(passes->Find("count"), o.passes), INT32_MIN, INT32_MAX));
+            JsonValue const* const between = passes->Find("resize_between");
+            o.passesResize = between && between->type == JsonValue::Type::Bool && between->boolean;
+        }
         o.seed = IntIn(NumberOr(root.Path({"upscale", "seed"}), double(o.seed)), -1, INT64_MAX);
         if (JsonValue const* ov = root.Path({"upscale", "overlap"}); ov && ov->type == JsonValue::Type::Number)
         {
@@ -285,9 +297,14 @@ namespace srup_app
             r.overlap = ov->number;
         }
         r.tilingName = StringOr(root.Path({"upscale", "tiling"}));
+        r.evenTones = root.Path({"upscale", "even_tones"}) != nullptr;
         if (JsonValue const* first = root.Path({"options", "first_pass", "tiling"}); first && first->type == JsonValue::Type::String)
             r.tilingName = StringOr(first);
         // options.denoise (development builds only) is ignored: Denoise was dropped on 2026-12-17.
+        r.touch = ReadTouchRecord(root.Find("options"));
+        if (auto faces = ReadSmallFaces(root.Find("options"))) r.smallFaces = std::make_shared<SmallFaces const>(std::move(*faces));
+        o.smallFaces = SmallFacesOn(root.Find("options"));
+        o.redEye = RedEyeOn(root.Find("options")); // off in a record made before it
         o.fidelity = NumberOr(root.Path({"options", "fidelity"}), o.fidelity);
         o.sharpen = NumberOr(root.Path({"options", "sharpen", "amount"}), o.sharpen);
         std::string const method = StringOr(root.Path({"options", "sharpen", "method"}), "bilateral");
@@ -311,10 +328,15 @@ namespace srup_app
                     r.colorWeight = std::clamp(w->number, 0.0, 1.0);
             }
         }
+        r.colorSha256 = StringOr(root.Path({"options", "colorize", "sha256"}));
+        if (JsonValue const* cz = root.Path({"options", "colorize"}))
+            r.paintedFromGrey = o.colorRestore != ColorRestoreMode::Never && cz->Find("before_upscale") && !cz->Find("contrast") && !cz->Find("redrawn");
         // Of a guided colorizer's result: with the colours it made.
         o.contrast = std::clamp(NumberOr(root.Path({"options", "colorize", "contrast"}), UpscaleOptions{}.contrast), 0.0, 1.0);
-        // Recolor strength: of a photo painted from its own colours. The application writes a contrast for these alone; the command
-        // line writes 0 for a black-and-white photo, with the strength it always has.
+        o.filmGrain = std::clamp(NumberOr(root.Path({"options", "colorize", "film_grain"}), 0.0), 0.0, 1.0);
+        o.colorInput = ColorInputFromKey(StringOr(root.Path({"options", "colorize", "colors"})), ColorInput::Auto);
+        // Recolor strength: of a photo painted from its own colours or drawn anew. The application writes a contrast for these alone; the
+        // command line writes 0 for a black-and-white photo, with the strength it always has.
         if (JsonValue const* cz = root.Path({"options", "colorize"}); cz && cz->Find("before_upscale") && cz->Find("contrast"))
         {
             double const strength = NumberOr(cz->Find("strength"), 1.0);
@@ -405,6 +427,12 @@ namespace srup_app
         if (begins("whole")) return Tiling::Fitted;
         if (begins("fitted-area")) return (r.modelVariant == "Flash" && !oneTile) || now == Tiling::FittedTiles ? Tiling::FittedTiles : Tiling::Fitted;
         return begins("fitted") ? Tiling::Fitted896 : Tiling::Grid1024;
+    }
+
+    bool UnevenTiles(RecordSettings const& r, bool oneTile)
+    {
+        // (of 16x the second pass has many, whatever the first one had)
+        return !r.evenTones && r.modelVariant != "Flash" && r.tilingName.rfind("fitted-area", 0) == 0 && (r.options.twice || !oneTile);
     }
 
     std::string Sha256OfFile(std::wstring const& path)

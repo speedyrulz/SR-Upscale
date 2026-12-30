@@ -104,8 +104,11 @@ namespace srup_app
         o.colorRestore = ColorRestoreMode::Never;
         o.keepTint = 0;
         o.skinTones = SkinTones::Off;
+        o.smallFaces = false;
+        o.redEye = false;
         o.tone = false;
         o.twice = false;
+        o.passes = 1;
         o.resize.mode = ResizeMode::None;
         return o;
     }

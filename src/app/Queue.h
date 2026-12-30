@@ -52,6 +52,7 @@ namespace srup_app
         std::string modelHeadline;    // and how the job file names it (MainWindow::VideoModelName)
         int32_t jobCreativity = -1;   // the Creativity the job was started with (-1: no job, or not known)
         std::string jobVaePrecision;  // and the VAE's precision, "fp16" or "bf16" (empty: no job, or not known)
+        bool jobOwnTones = false;     // it was begun before the tiles got the frame's broad brightness, and so are its stills made
         // No job yet: the encoder settings cannot write `mode`'s size (VideoSizeCheck), so the video is not started;
         // the reason (UTF-16, the video module's message) is shown in the pane.
         bool sizeRefused = false;
@@ -133,8 +134,13 @@ namespace srup_app
     std::wstring OutputPathFor(QueueItem const& item, Settings const& settings,
                                std::function<bool(std::wstring const&)> const& exists, std::set<std::wstring>& reserved,
                                std::wstring const& extension = {});
+    // `path`, or with "_2", "_3", ... behind its stem the first one that is free: as above, for a result that has a fixed name otherwise.
+    std::wstring FreeResultName(std::wstring const& path, std::function<bool(std::wstring const&)> const& exists, std::set<std::wstring>& reserved);
     // The part every one of those paths begins with: the folder and "<stem>_<suffix>", without a number or an extension.
     std::wstring OutputStemFor(QueueItem const& item, Settings const& settings);
+
+    // Whether Upscale takes this picture up by itself. `again`: its last result is not of the photo as it has been touched up since.
+    bool WaitsForRun(QueueItem const& item, bool again);
 
     class Queue
     {

@@ -61,6 +61,9 @@ namespace winrt::SRUpscale::implementation
         void OnEngineChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnFastVaeToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnLoadOnDemandToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAskAgainClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnLookChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
+        void OnLookListClosed(Windows::Foundation::IInspectable const&, Windows::Foundation::IInspectable const&);
         void OnShowFidelityToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnTilePipelineToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnOverlapChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs const&);
@@ -80,6 +83,10 @@ namespace winrt::SRUpscale::implementation
 
     private:
         void LoadFromSettings();
+        void ListColors();
+        void ShowLook();
+        bool m_lookWaits = false; // chosen, not shown yet
+        std::vector<winrt::Microsoft::UI::Xaml::Media::SolidColorBrush> m_samples; // in the list of colors, one per Accent
         void ShowOverlap();
         void RefreshModels();
         void UpdateDownloadRows();
@@ -107,6 +114,7 @@ namespace winrt::SRUpscale::implementation
         // heading. The marks are kept by catalogue key, so that the list can be built again.
         std::vector<srup_app::DownloadFile const*> RowFiles(srup_app::DownloadFile const& f) const;
         std::optional<srup_app::PageGroup> m_wanted; // the group it is to open at
+        bool m_selectionAsked = false;               // opened for the selection model: the list says so when the page has none
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_openTimer{nullptr}; // while it waits to be shown
         std::wstring m_pageShown;                    // the files and their states, as listed
         std::set<int> m_pageMarks;

@@ -6,14 +6,20 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cctype>
 #include <cmath>
+#include <limits>
+#include <new>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include "common.h"
 #include "image_write.h"
 #include "metadata.h"
+#include "parallel.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -116,17 +122,19 @@ int exif_orientation(IWICBitmapFrameDecode* frame) {
     return 0;  // none that WIC exposes
 }
 
-// PIL's ImageOps.exif_transpose for orientations 2..8.
-RgbImage apply_orientation(const RgbImage& in, int o) {
-    if (o <= 1) return in;
-    const int W = in.width, H = in.height;
+// PIL's ImageOps.exif_transpose for orientations 2..8. Image: RgbImage or RgbImage16, of which the pixels and the size change.
+template <class Image>
+void apply_orientation(Image& img, int o) {
+    if (o <= 1) return;
+    const int W = img.width, H = img.height;
     const bool swap = o >= 5;
-    RgbImage out;
-    out.width = swap ? H : W;
-    out.height = swap ? W : H;
-    out.rgb.resize(in.rgb.size());
-    for (int y = 0; y < out.height; ++y)
-        for (int x = 0; x < out.width; ++x) {
+    const auto in = std::move(img.rgb);
+    img.width = swap ? H : W;
+    img.height = swap ? W : H;
+    img.rgb = {};
+    img.rgb.resize(in.size());
+    for (int y = 0; y < img.height; ++y)
+        for (int x = 0; x < img.width; ++x) {
             int sx = x, sy = y;
             switch (o) {
                 case 2: sx = W - 1 - x; sy = y; break;          // flip left-right
@@ -137,11 +145,10 @@ RgbImage apply_orientation(const RgbImage& in, int o) {
                 case 7: sx = W - 1 - y; sy = H - 1 - x; break;  // transverse
                 case 8: sx = W - 1 - y; sy = x; break;          // rotate 90 counter-clockwise
             }
-            const uint8_t* s = &in.rgb[(static_cast<size_t>(sy) * W + sx) * 3];
-            uint8_t* d = &out.rgb[(static_cast<size_t>(y) * out.width + x) * 3];
+            const auto* s = &in[(static_cast<size_t>(sy) * W + sx) * 3];
+            auto* d = &img.rgb[(static_cast<size_t>(y) * img.width + x) * 3];
             d[0] = s[0], d[1] = s[1], d[2] = s[2];
         }
-    return out;
 }
 
 const uint8_t* find_tag(const std::vector<uint8_t>& icc, uint32_t sig, uint32_t* size) {
@@ -215,24 +222,34 @@ const double S_inv[3][3] = {{3.134186364237, -1.617208958998, -0.490694064006},
                             {-0.978748504191, 1.916130096774, 0.033433399160},
                             {0.071963927802, -0.228993873453, 1.405753732896}};
 
-uint8_t srgb_encode(double v) {
+template <class T>  // uint8_t or uint16_t
+T srgb_encode(double v) {
     v = std::min(std::max(v, 0.0), 1.0);
     v = v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1.0 / 2.4) - 0.055;
-    return static_cast<uint8_t>(std::lround(std::min(std::max(v, 0.0), 1.0) * 255.0));
+    return static_cast<T>(std::lround(std::min(std::max(v, 0.0), 1.0) * static_cast<double>(std::numeric_limits<T>::max())));
 }
 
-// srgb_encode by table, 65536 steps: the same bytes. The few steps in which its result changes (255) are computed.
+// fn(first, last) for parts of the values, `last` excluded; a pixel is never divided. The large pictures of 16 bits on several threads.
+template <class T, class Fn>
+void each_part(size_t values, Fn&& fn) {
+    if (sizeof(T) == 1) return fn(size_t{0}, values);
+    constexpr size_t kPart = 3u << 16;
+    parallel_strided(static_cast<int>((values + kPart - 1) / kPart), static_cast<int>(std::clamp(std::thread::hardware_concurrency() / 2, 1u, 16u)),
+                     [&](int i) { fn(i * kPart, std::min(values, (i + 1) * kPart)); });
+}
+
+// srgb_encode<uint8_t> by table, 65536 steps: the same bytes. The few steps in which its result changes (255) are computed.
 class SrgbTable {
 public:
     SrgbTable() {
         for (int i = 0; i <= kSteps; ++i) {
-            const uint8_t a = srgb_encode(double(i) / kSteps), b = srgb_encode(double(i + 1) / kSteps);
+            const uint8_t a = srgb_encode<uint8_t>(double(i) / kSteps), b = srgb_encode<uint8_t>(double(i + 1) / kSteps);
             t_[i] = a == b ? a : kMixed;
         }
     }
     uint8_t operator()(double v) const {
         const uint16_t e = t_[static_cast<size_t>((v > 0 ? std::min(v, 1.0) : 0.0) * kSteps)];  // not a number: 0
-        return e != kMixed ? static_cast<uint8_t>(e) : srgb_encode(v);
+        return e != kMixed ? static_cast<uint8_t>(e) : srgb_encode<uint8_t>(v);
     }
 
 private:
@@ -240,11 +257,18 @@ private:
     static constexpr uint16_t kMixed = 256;
     std::vector<uint16_t> t_ = std::vector<uint16_t>(kSteps + 1);
 };
+const SrgbTable& srgb_table() {  // for 8 bits, where three pow() calls per pixel took longer than decoding the file
+    static const SrgbTable table;
+    return table;
+}
 
 // Matrix/TRC RGB profile -> sRGB, relative colorimetric, in double precision: the source curves and colorants
 // (D50 PCS) give XYZ, the inverse of the D50-adapted sRGB matrix and the sRGB curve give the output; values outside
 // [0, 1] are clipped as LittleCMS (the reference's colour engine) does. False if the profile is not matrix/TRC.
-bool icc_matrix_trc_to_srgb(RgbImage& img, const std::vector<uint8_t>& icc) {
+template <class Image>
+bool icc_matrix_trc_to_srgb(Image& img, const std::vector<uint8_t>& icc) {
+    using T_ = typename decltype(img.rgb)::value_type;
+    constexpr int kLevels = std::numeric_limits<T_>::max() + 1;
     static const uint32_t col[3] = {0x7258595Au, 0x6758595Au, 0x6258595Au};  // rXYZ gXYZ bXYZ
     static const uint32_t trc[3] = {0x72545243u, 0x67545243u, 0x62545243u};  // rTRC gTRC bTRC
     double M[3][3];
@@ -260,42 +284,53 @@ bool icc_matrix_trc_to_srgb(RgbImage& img, const std::vector<uint8_t>& icc) {
     double T[3][3];
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c) T[r][c] = S_inv[r][0] * M[0][c] + S_inv[r][1] * M[1][c] + S_inv[r][2] * M[2][c];
-    double lut[3][256];
-    for (int c = 0; c < 3; ++c)
-        for (int v = 0; v < 256; ++v) lut[c][v] = curve[c](v / 255.0);
-    static const SrgbTable encode;  // three pow() calls per pixel took longer than decoding the file
-    for (size_t i = 0; i < img.rgb.size(); i += 3) {
-        const double l[3] = {lut[0][img.rgb[i]], lut[1][img.rgb[i + 1]], lut[2][img.rgb[i + 2]]};
-        for (int r = 0; r < 3; ++r) img.rgb[i + r] = encode(T[r][0] * l[0] + T[r][1] * l[1] + T[r][2] * l[2]);
+    std::vector<double> lut[3];
+    for (int c = 0; c < 3; ++c) {
+        lut[c].resize(kLevels);
+        for (int v = 0; v < kLevels; ++v) lut[c][v] = curve[c](v / static_cast<double>(kLevels - 1));
     }
+    const SrgbTable* const encode = sizeof(T_) == 1 ? &srgb_table() : nullptr;
+    each_part<T_>(img.rgb.size(), [&](size_t from, size_t to) {
+        for (size_t i = from; i < to; i += 3) {
+            const double l[3] = {lut[0][img.rgb[i]], lut[1][img.rgb[i + 1]], lut[2][img.rgb[i + 2]]};
+            for (int r = 0; r < 3; ++r) {
+                const double v = T[r][0] * l[0] + T[r][1] * l[1] + T[r][2] * l[2];
+                if constexpr (sizeof(T_) == 1) img.rgb[i + r] = (*encode)(v);
+                else img.rgb[i + r] = srgb_encode<T_>(v);
+            }
+        }
+    });
     return true;
 }
 
 // Gray profile (kTRC) -> sRGB, relative colorimetric, as LittleCMS converts an 'L' image: Y = TRC(v), XYZ = Y times
 // the D50 PCS white, then the sRGB inverse matrix and curve. img holds the gray value in all three channels.
-bool icc_gray_to_srgb(RgbImage& img, const std::vector<uint8_t>& icc) {
+template <class Image>
+bool icc_gray_to_srgb(Image& img, const std::vector<uint8_t>& icc) {
+    using T_ = typename decltype(img.rgb)::value_type;
+    constexpr int kLevels = std::numeric_limits<T_>::max() + 1;
     uint32_t sz = 0;
     const uint8_t* t = find_tag(icc, 0x6B545243u, &sz);  // 'kTRC'
     Trc curve;
     if (!t || !read_trc(t, sz, curve)) return false;
     static const double d50[3] = {0.9642, 1.0, 0.8249};
-    uint8_t lut[256][3];
-    for (int v = 0; v < 256; ++v) {
-        const double y = curve(v / 255.0);
+    std::vector<std::array<T_, 3>> lut(kLevels);
+    for (int v = 0; v < kLevels; ++v) {
+        const double y = curve(v / static_cast<double>(kLevels - 1));
         for (int r = 0; r < 3; ++r)
-            lut[v][r] = srgb_encode(y * (S_inv[r][0] * d50[0] + S_inv[r][1] * d50[1] + S_inv[r][2] * d50[2]));
+            lut[v][r] = srgb_encode<T_>(y * (S_inv[r][0] * d50[0] + S_inv[r][1] * d50[1] + S_inv[r][2] * d50[2]));
     }
     for (size_t i = 0; i < img.rgb.size(); i += 3) {
-        const uint8_t v = img.rgb[i];
+        const T_ v = img.rgb[i];
         for (int r = 0; r < 3; ++r) img.rgb[i + r] = lut[v][r];
     }
     return true;
 }
 
-// Any profile -> sRGB through the Windows colour system (relative colorimetric). in: pixels in in_fmt with the
-// given bytes per pixel; out: 24-bit R, G, B. False if Windows refuses the profile or the transform.
-bool mscms_to_srgb(const std::vector<uint8_t>& icc, const uint8_t* in, BMFORMAT in_fmt, int in_bpp, int w, int h,
-                   std::vector<uint8_t>& out) {
+// Any profile -> sRGB through the Windows colour system (relative colorimetric): fn(transform) with the transform, true if it did
+// its work. False if Windows refuses the profile or the transform.
+template <class Fn>
+bool with_mscms(const std::vector<uint8_t>& icc, Fn&& fn) {
     PROFILE sp{PROFILE_MEMBUFFER, const_cast<uint8_t*>(icc.data()), static_cast<DWORD>(icc.size())};
     HPROFILE src = OpenColorProfileW(&sp, PROFILE_READ, FILE_SHARE_READ, OPEN_EXISTING);
     if (!src) return false;
@@ -308,15 +343,41 @@ bool mscms_to_srgb(const std::vector<uint8_t>& icc, const uint8_t* in, BMFORMAT 
         DWORD intent[1] = {INTENT_RELATIVE_COLORIMETRIC};
         HTRANSFORM xf = CreateMultiProfileTransform(prof, 2, intent, 1, BEST_MODE, INDEX_DONT_CARE);
         if (xf) {
-            out.assign(static_cast<size_t>(w) * h * 3, 0);
-            ok = TranslateBitmapBits(xf, const_cast<uint8_t*>(in), in_fmt, w, h, static_cast<DWORD>(w) * in_bpp,
-                                     out.data(), BM_BGRTRIPLETS, static_cast<DWORD>(w) * 3, nullptr, 0) != FALSE;
-            DeleteColorTransform(xf);  // BM_BGRTRIPLETS: R, G, B in memory
+            ok = fn(xf);
+            DeleteColorTransform(xf);
         }
         CloseColorProfile(dst);
     }
     CloseColorProfile(src);
     return ok;
+}
+
+// in: pixels in in_fmt with the given bytes per pixel; out: 24-bit R, G, B.
+bool mscms_to_srgb(const std::vector<uint8_t>& icc, const uint8_t* in, BMFORMAT in_fmt, int in_bpp, int w, int h,
+                   std::vector<uint8_t>& out) {
+    return with_mscms(icc, [&](HTRANSFORM xf) {
+        out.assign(static_cast<size_t>(w) * h * 3, 0);
+        return TranslateBitmapBits(xf, const_cast<uint8_t*>(in), in_fmt, w, h, static_cast<DWORD>(w) * in_bpp,
+                                   out.data(), BM_BGRTRIPLETS, static_cast<DWORD>(w) * 3, nullptr, 0) != FALSE;
+    });  // BM_BGRTRIPLETS: R, G, B in memory
+}
+
+// The same with 16 bits, in place, some rows at a time. BM_16b_RGB is B, G, R in memory, the other way round than the format above.
+bool mscms_to_srgb(const std::vector<uint8_t>& icc, RgbImage16& img) {
+    return with_mscms(icc, [&](HTRANSFORM xf) {
+        const size_t row = static_cast<size_t>(img.width) * 3;
+        const int rows = static_cast<int>(std::clamp<size_t>((size_t{8} << 20) / row, 1, static_cast<size_t>(img.height)));
+        std::vector<uint16_t> in(row * rows), out(row * rows);
+        for (int y = 0; y < img.height; y += rows) {
+            const int n = std::min(rows, img.height - y);
+            uint16_t* const px = img.rgb.data() + row * y;
+            for (size_t i = 0; i < row * n; i += 3) in[i] = px[i + 2], in[i + 1] = px[i + 1], in[i + 2] = px[i];
+            const DWORD stride = static_cast<DWORD>(row * 2);
+            if (!TranslateBitmapBits(xf, in.data(), BM_16b_RGB, img.width, n, stride, out.data(), BM_16b_RGB, stride, nullptr, 0)) return false;
+            for (size_t i = 0; i < row * n; i += 3) px[i] = out[i + 2], px[i + 1] = out[i + 1], px[i + 2] = out[i];
+        }
+        return true;
+    });
 }
 
 // RGB profile -> sRGB with the relative colorimetric intent (as the reference's LittleCMS call): matrix/TRC
@@ -326,11 +387,15 @@ bool mscms_to_srgb(const std::vector<uint8_t>& icc, const uint8_t* in, BMFORMAT 
 bool icc_rgb_to_srgb(RgbImage& img, const std::vector<uint8_t>& icc) {
     uint32_t sz = 0;
     const bool table = find_tag(icc, 0x41324231u, &sz) || find_tag(icc, 0x41324230u, &sz);  // A2B1, A2B0
-    if (!table && icc_matrix_trc_to_srgb(img, icc)) return true;
+    if (!table && icc_matrix_trc_to_srgb(img, icc)) return img.way = ColorWay::Matrix, true;
     std::vector<uint8_t> out;
-    if (!mscms_to_srgb(icc, img.rgb.data(), BM_BGRTRIPLETS, 3, img.width, img.height, out))
-        return table && icc_matrix_trc_to_srgb(img, icc);
+    if (!mscms_to_srgb(icc, img.rgb.data(), BM_BGRTRIPLETS, 3, img.width, img.height, out)) {
+        if (!table || !icc_matrix_trc_to_srgb(img, icc)) return false;
+        img.way = ColorWay::Matrix;
+        return true;
+    }
     img.rgb.swap(out);
+    img.way = ColorWay::Tables;
     return true;
 }
 
@@ -400,6 +465,55 @@ RgbImage read_rgb24(IWICBitmapSource* src) {
     return img;
 }
 
+// In parts of 1 GB at most, for Windows takes the size as a 32-bit number. Too little memory is not a fault of the file: bad_alloc.
+RgbImage16 read_rgb48(IWICBitmapSource* src) {
+    ComPtr<IWICFormatConverter> conv;
+    hr_check(factory()->CreateFormatConverter(&conv), "format converter");
+    hr_check(conv->Initialize(src, GUID_WICPixelFormat48bppRGB, WICBitmapDitherTypeNone, nullptr, 0.0,
+                              WICBitmapPaletteTypeCustom),
+             "convert to 48-bit RGB");
+    RgbImage16 img;
+    UINT w = 0, h = 0;
+    hr_check(conv->GetSize(&w, &h), "size");
+    img.width = static_cast<int>(w);
+    img.height = static_cast<int>(h);
+    const size_t row = static_cast<size_t>(w) * 3;
+    img.rgb.resize(row * h);
+    const UINT rows = static_cast<UINT>(std::max<size_t>((size_t{1} << 30) / (row * 2), 1));
+    for (UINT y = 0; y < h; y += rows) {
+        const UINT n = std::min(rows, h - y);
+        const WICRect part{0, static_cast<INT>(y), static_cast<INT>(w), static_cast<INT>(n)};
+        const HRESULT hr = conv->CopyPixels(&part, static_cast<UINT>(row * 2), static_cast<UINT>(row * 2 * n), reinterpret_cast<BYTE*>(img.rgb.data() + row * y));
+        if (hr == E_OUTOFMEMORY) throw std::bad_alloc();
+        hr_check(hr, "read pixels");
+    }
+    return img;
+}
+
+// Whether a pixel format has more than 8 bits for its first channel. One that Windows says nothing of counts as not.
+bool more_than_8_bits(const WICPixelFormatGUID& f) {
+    ComPtr<IWICComponentInfo> info;
+    ComPtr<IWICPixelFormatInfo> format;
+    if (FAILED(factory()->CreateComponentInfo(f, &info)) || FAILED(info.As(&format))) return false;
+    UINT n = 0;
+    if (FAILED(format->GetChannelMask(0, 0, nullptr, &n)) || n == 0 || n > 64) return false;
+    BYTE mask[64] = {};
+    if (FAILED(format->GetChannelMask(0, n, mask, &n))) return false;
+    int bits = 0;
+    for (UINT i = 0; i < n; ++i) bits += std::popcount(static_cast<unsigned>(mask[i]));
+    return bits > 8;
+}
+
+// The first frame of a file in memory, which has to stay there, with its orientation (1..8) and its color profile.
+struct OpenFrame {
+    ComPtr<IWICStream> bytes;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    int orientation = 1;
+    std::vector<uint8_t> icc;
+};
+OpenFrame open_frame(const uint8_t* data, size_t size, const std::string& name);
+
 }  // namespace
 
 std::vector<uint8_t> read_file_bytes(const std::filesystem::path& path, uint64_t max_bytes) {
@@ -439,15 +553,17 @@ RgbImage load_image_srgb(const std::filesystem::path& path) {
     return load_image_srgb_memory(bytes.data(), bytes.size(), utf8_from_wide(path.filename().wstring()));
 }
 
-RgbImage load_image_srgb_memory(const uint8_t* data, size_t size, const std::string& name) {
-    WicScope com;
+namespace {
+
+OpenFrame open_frame(const uint8_t* data, size_t size, const std::string& name) {
     IWICImagingFactory* f = factory();
-    ComPtr<IWICStream> mem;
+    OpenFrame o;
+    ComPtr<IWICStream>& mem = o.bytes;
     hr_check(f->CreateStream(&mem), "stream");
     SRUP_REQUIRE(size <= kMaxImageFileBytes, "image: file larger than 4 GiB");
     if (size == 0) throw ImageDecodeError(name + ": the file is empty (0 bytes)");
     hr_check(mem->InitializeFromMemory(const_cast<BYTE*>(data), static_cast<DWORD>(size)), "memory stream");
-    ComPtr<IWICBitmapDecoder> dec;
+    ComPtr<IWICBitmapDecoder>& dec = o.decoder;
     {
         const HRESULT hr = f->CreateDecoderFromStream(mem.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &dec);
         if (FAILED(hr)) {
@@ -456,16 +572,16 @@ RgbImage load_image_srgb_memory(const uint8_t* data, size_t size, const std::str
             throw ImageDecodeError(name + ": not an image Windows can decode" + buf);
         }
     }
-    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICBitmapFrameDecode>& frame = o.frame;
     hr_check(dec->GetFrame(0, &frame), "first frame");
     // WIC exposes the EXIF orientation of JPEG and TIFF files; a PNG eXIf chunk (and a WebP EXIF chunk where WIC
     // does not expose it) is read from the bytes, as PIL's exif_transpose in the reference does
-    int orientation = exif_orientation(frame.Get());
-    if (!orientation) orientation = exif_block_orientation(extract_metadata(data, size).exif);
-    if (!orientation) orientation = 1;
+    o.orientation = exif_orientation(frame.Get());
+    if (!o.orientation) o.orientation = exif_block_orientation(extract_metadata(data, size).exif);
+    if (!o.orientation) o.orientation = 1;
 
     // embedded ICC profile -> sRGB (sRGB profiles and missing profiles: plain conversion, as the reference)
-    std::vector<uint8_t> icc;
+    std::vector<uint8_t>& icc = o.icc;
     UINT count = 0;
     if (SUCCEEDED(frame->GetColorContexts(0, nullptr, &count)) && count > 0) {
         std::vector<ComPtr<IWICColorContext>> ctx(count);
@@ -487,6 +603,16 @@ RgbImage load_image_srgb_memory(const uint8_t* data, size_t size, const std::str
             }
         }
     }
+    return o;
+}
+
+}  // namespace
+
+RgbImage load_image_srgb_memory(const uint8_t* data, size_t size, const std::string& name) {
+    WicScope com;
+    const OpenFrame open = open_frame(data, size, name);
+    const ComPtr<IWICBitmapFrameDecode>& frame = open.frame;
+    const std::vector<uint8_t>& icc = open.icc;
     WICPixelFormatGUID native{};
     hr_check(frame->GetPixelFormat(&native), "pixel format");
     const bool gray = is_gray_format(native), cmyk = is_cmyk_format(native);
@@ -529,6 +655,7 @@ RgbImage load_image_srgb_memory(const uint8_t* data, size_t size, const std::str
         img.from_profile = done;
     } else {
         img = read_rgb24(frame.Get());
+        img.deep = more_than_8_bits(native);
         if (has_icc && !srgb) {
             bool ok = false;
             std::string why;
@@ -539,6 +666,7 @@ RgbImage load_image_srgb_memory(const uint8_t* data, size_t size, const std::str
                     all_gray = img.rgb[i] == img.rgb[i + 1] && img.rgb[i] == img.rgb[i + 2];
                 if (gray || all_gray) ok = icc_gray_to_srgb(img, icc), why = "no usable gray tone curve";
                 else why = "a GRAY profile does not describe colour pixels";
+                if (ok) img.way = ColorWay::Gray;
             } else if (space == kRgb) {
                 if (!gray) ok = icc_rgb_to_srgb(img, icc), why = "the Windows colour system refused it";
                 else why = "an RGB profile does not describe gray pixels";
@@ -549,11 +677,21 @@ RgbImage load_image_srgb_memory(const uint8_t* data, size_t size, const std::str
             img.from_profile = ok;
         }
     }
-    if (orientation <= 1) return img;  // most files: no copy of the whole image
-    RgbImage out = apply_orientation(img, orientation);
-    out.notes = std::move(img.notes);
-    out.from_profile = img.from_profile;
-    return out;
+    apply_orientation(img, open.orientation);
+    return img;
+}
+
+RgbImage16 load_image_srgb16_memory(const uint8_t* data, size_t size, const std::string& name, ColorWay way) {
+    WicScope com;
+    const OpenFrame open = open_frame(data, size, name);
+    RgbImage16 img = read_rgb48(open.frame.Get());
+    const bool ok = way == ColorWay::Gray     ? icc_gray_to_srgb(img, open.icc)
+                    : way == ColorWay::Matrix ? icc_matrix_trc_to_srgb(img, open.icc)
+                    : way == ColorWay::Tables ? mscms_to_srgb(open.icc, img)
+                                              : true;
+    if (!ok) throw std::runtime_error(name + ": its color profile cannot be applied with 16 bits");
+    apply_orientation(img, open.orientation);
+    return img;
 }
 
 void save_png(const std::filesystem::path& path, const RgbImage& image) {

@@ -38,13 +38,18 @@ inline void lab_from_srgb(float r, float g, float b, float& fy, float& ca, float
     cb = 200.0f * (fy - fz);
 }
 
-// fy with the chroma a*, b* -> sRGB clamped to 0..1
-inline void srgb_from_lab(float fy, float ca, float cb, float rgb[3]) {
+// fy with the chroma a*, b* -> sRGB, below 0 and above 1 where the color lies outside
+inline void srgb_from_lab_open(float fy, float ca, float cb, float rgb[3]) {
     const float X = lab_finv(fy + ca / 500.0f) * 0.95047f;
     const float Y = lab_finv(fy);
     const float Z = lab_finv(fy - cb / 200.0f) * 1.08883f;
-    for (int c = 0; c < 3; ++c)
-        rgb[c] = std::min(std::max(lin_srgb(kLab.minv[3 * c] * X + kLab.minv[3 * c + 1] * Y + kLab.minv[3 * c + 2] * Z), 0.0f), 1.0f);
+    for (int c = 0; c < 3; ++c) rgb[c] = lin_srgb(kLab.minv[3 * c] * X + kLab.minv[3 * c + 1] * Y + kLab.minv[3 * c + 2] * Z);
+}
+
+// fy with the chroma a*, b* -> sRGB clamped to 0..1
+inline void srgb_from_lab(float fy, float ca, float cb, float rgb[3]) {
+    srgb_from_lab_open(fy, ca, cb, rgb);
+    for (int c = 0; c < 3; ++c) rgb[c] = std::min(std::max(rgb[c], 0.0f), 1.0f);
 }
 
 }  // namespace srup

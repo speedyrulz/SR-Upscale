@@ -90,7 +90,21 @@ std::shared_ptr<const ColorHold::Now> ColorHold::now() {
     return now_;
 }
 
-void ColorHold::row(const Now& now, int y, int x0, int n, const uint8_t* any, float* rgb) const {
+void ColorHold::mean(const Now& now, int x, int y, int k, float& a, float& b) const {
+    // At the four pixels around the middle: between the cells' centers it is straight, and those of 16 pixels lie at the edge of 4.
+    float sum_a = 0, sum_b = 0;
+    for (const int py : {(k - 1) / 2, k / 2})
+        for (const int px : {(k - 1) / 2, k / 2}) {
+            int i0, i1, j0, j1;
+            float fy, fx;
+            hold::bilinear_at(std::min(y + py, H_ - 1), now.a.h, H_, i0, i1, fy), hold::bilinear_at(std::min(x + px, W_ - 1), now.a.w, W_, j0, j1, fx);
+            sum_a += (1 - fy) * ((1 - fx) * now.a.row(i0)[j0] + fx * now.a.row(i0)[j1]) + fy * ((1 - fx) * now.a.row(i1)[j0] + fx * now.a.row(i1)[j1]);
+            sum_b += (1 - fy) * ((1 - fx) * now.b.row(i0)[j0] + fx * now.b.row(i0)[j1]) + fy * ((1 - fx) * now.b.row(i1)[j0] + fx * now.b.row(i1)[j1]);
+        }
+    a = a * gain_ + 0.25f * sum_a, b = b * gain_ + 0.25f * sum_b;
+}
+
+void ColorHold::row(const Now& now, int y, int x0, int n, const uint8_t* any, float* rgb, const float* more) const {
     int i0, i1, j0, j1;
     float fy, fx;
     hold::bilinear_at(y, now.a.h, H_, i0, i1, fy);
@@ -102,6 +116,7 @@ void ColorHold::row(const Now& now, int y, int x0, int n, const uint8_t* any, fl
         lab_from_srgb(rgb[0], rgb[1], rgb[2], l, a, b);
         a = a * gain_ + (1 - fy) * ((1 - fx) * ua[j0] + fx * ua[j1]) + fy * ((1 - fx) * da[j0] + fx * da[j1]);
         b = b * gain_ + (1 - fy) * ((1 - fx) * ub[j0] + fx * ub[j1]) + fy * ((1 - fx) * db[j0] + fx * db[j1]);
+        if (more) a += more[2 * x], b += more[2 * x + 1];
         srgb_from_lab(l, a, b, rgb);
     }
 }

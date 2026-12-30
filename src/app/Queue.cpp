@@ -230,6 +230,36 @@ namespace srup_app
         }
     }
 
+    std::wstring FreeResultName(std::wstring const& path, std::function<bool(std::wstring const&)> const& exists, std::set<std::wstring>& reserved)
+    {
+        size_t const dot = path.find_last_of(L'.'), slash = path.find_last_of(L"\\/");
+        size_t const end = dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash) ? path.size() : dot;
+        for (int n = 1;; ++n)
+        {
+            std::wstring full = NumberedResultName(path.substr(0, end), n, path.substr(end));
+            std::wstring key = Lower(full);
+            if (reserved.count(key) || (exists && exists(full))) continue;
+            reserved.insert(std::move(key));
+            return full;
+        }
+    }
+
+    bool WaitsForRun(QueueItem const& item, bool again)
+    {
+        if (item.viewOnly || item.kind != ItemKind::Picture) return false;
+        switch (item.state)
+        {
+        case ItemState::Waiting:
+        case ItemState::Cancelled:
+        case ItemState::Failed:
+        case ItemState::Decoded:
+        case ItemState::Skipped: return true;
+        case ItemState::Saved:
+        case ItemState::Finished: return again;
+        default: return false; // it is in a run, or its result is still being written: two writes would go to the same file
+        }
+    }
+
     QueueItem* Queue::Find(uint64_t id)
     {
         // Ids are handed out in increasing order and items only leave the vector (Remove, Clear), so it stays sorted by id.

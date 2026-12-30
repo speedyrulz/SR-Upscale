@@ -130,7 +130,7 @@ namespace srup_app
         bool automatic = false;  // Auto (training buckets)
         bool skipped = false;    // Auto: too small for the minimum tier
         SourceRect region;       // the part of the source used
-        PixelSize input;         // what goes into the model
+        PixelSize input;         // what goes into the model; with several passes (EarlierPasses) into the last one
         int32_t scale = 2;
         bool twice = false;      // 16x: `scale` (4) twice
         PixelSize modelOutput;   // input times scale, or times 16
@@ -170,6 +170,14 @@ namespace srup_app
     // Mitchell-Netravali (B = C = 1/3); the passes as PillowResize.
     std::vector<uint8_t> ResampleBox8(uint8_t const* src, int32_t sw, int32_t sh, size_t stride, int32_t channels, CropBox box, int32_t dw,
                                       int32_t dh);
+    // Its filter along one side: of `n` of the `size` source pixels from `start` on, those that make each of d pixels, and their shares.
+    struct SideTaps
+    {
+        int32_t first = 0;
+        std::vector<float> weights;
+    };
+    std::vector<SideTaps> BoxTaps(int32_t size, int32_t start, int32_t n, int32_t d);
+    void ClampBox(CropBox& box, int32_t sw, int32_t sh); // to the picture, as ResampleBox8 does
 
     // Lays a picture with transparency over white, in place: interleaved RGB (straight, not premultiplied) and its
     // alpha, one byte a pixel (in this mode only).

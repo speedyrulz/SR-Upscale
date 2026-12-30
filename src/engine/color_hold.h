@@ -116,8 +116,11 @@ public:
         hold::Plane a, b;  // the blurred difference, one value for a cell
     };
     std::shared_ptr<const Now> now();
-    // One row of the result (x0 .. x0 + n, row y), interleaved RGB, in place: where `any` is set.
-    void row(const Now& now, int y, int x0, int n, const uint8_t* any, float* rgb) const;
+    // One row of the result (x0 .. x0 + n, row y), interleaved RGB, in place: where `any` is set. more: a* and b* in turn for each pixel,
+    // to be added too (hint_hold.h), or nullptr.
+    void row(const Now& now, int y, int x0, int n, const uint8_t* any, float* rgb, const float* more = nullptr) const;
+    // The same for the means a, b of k x k pixels from x, y on: what row makes of them, as long as nothing is cut to 0..1.
+    void mean(const Now& now, int x, int y, int k, float& a, float& b) const;
 
     double sigma() const { return sigma_; }
     float gain() const { return gain_; }

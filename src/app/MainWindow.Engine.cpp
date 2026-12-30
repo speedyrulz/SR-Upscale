@@ -26,15 +26,37 @@ namespace winrt::SRUpscale::implementation
         // destructor cancels what runs, unloads the model and waits (the engine's cancel latency, tens of ms).
         Closed([this](auto const&, auto const&) {
             m_closing = true;
+            if (m_forward) // before the waits below: another start would wait for its answer
+            {
+                SetWindowLongPtrW(m_forward, GWLP_USERDATA, 0);
+                DestroyWindow(m_forward);
+                m_forward = nullptr;
+            }
             StopVideosForClose(); // a video job writes what it has in hand and stays to be continued
+            if (m_writers->load() > 0) // results being written are finished, ten minutes at most, with the window out of the way
+            {
+                ShowWindow(m_hwnd, SW_HIDE);
+                for (int i = 0; i < 30000 && m_writers->load() > 0; ++i) Sleep(20);
+            }
+            for (auto const& write : m_writesPending) // TakeWritten does not come any more
+                try
+                {
+                    if (write.second) write.second();
+                }
+                catch (...)
+                {
+                }
             m_videoEngine->store(nullptr);
             SetTaskbarIdentity(false);
             if (m_running) SetThreadExecutionState(ES_CONTINUOUS);
             if (m_remoteTimer) m_remoteTimer.Stop();
             if (m_remotePlanStop) m_remotePlanStop->store(true);
             m_remote.reset(); // before the engine. No machine is there by now (RequestClose), or it is noted for the next start
+            ++*m_afterGeneration; // what is being composed ends with the parts in hand
             m_composer.reset();
+            m_redrawer.reset(); // it has requests on the engine
             m_engine.reset();
+            m_fillWorker.reset();
             m_downloader.reset(); // stops the transfer; its .part stays for the next start
             m_modelsListener = nullptr;
             RemovePastedFiles();
@@ -49,9 +71,11 @@ namespace winrt::SRUpscale::implementation
             });
 
         // A start before this one that did not close (a crash, or ended from outside): noted in the log, and said once
-        // when Windows recorded a crash for it. Reads the Windows event log: off the UI thread.
+        // when Windows recorded a crash for it. Reads the Windows event log: off the UI thread. What such a start had
+        // pasted is deleted.
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher) -> fire_and_forget {
             co_await resume_background();
+            RemoveForgottenPastes();
             if (ReviewEarlierEnds() == 0) co_return;
             dispatcher.TryEnqueue([weak] {
                 auto self = weak.get();
@@ -87,7 +111,9 @@ namespace winrt::SRUpscale::implementation
             Ctx().engine = *api;
             RefreshGpus();
             auto dispatcher = DispatcherQueue();
-            m_engine = std::make_unique<Engine>(Ctx().engine, [dispatcher](std::function<void()> fn) { dispatcher.TryEnqueue(std::move(fn)); });
+            Engine::Post const post = [dispatcher](std::function<void()> fn) { dispatcher.TryEnqueue(std::move(fn)); };
+            m_engine = std::make_unique<Engine>(Ctx().engine, post);
+            m_redrawer = std::make_unique<Redrawer>(*m_engine, post, m_redrawStore);
             // A lost graphics device unloads the model by itself, in a run, a preview or a video's frame: it is loaded no more,
             // and Upscale loads it again.
             m_engine->StateChanged = [this](Engine::State state) {
@@ -142,6 +168,8 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::RescanModels(bool loadAfter, bool quiet)
     {
         if (!m_engine) return;
+        loadAfter = m_scanLoads = loadAfter || (m_scanPending && m_scanLoads);
+        uint64_t const scan = ++m_scan;
         m_scanPending = true;
         if (!quiet && m_modelState != ModelState::Loading && m_modelState != ModelState::Loaded && m_modelState != ModelState::Ejected)
             m_modelState = ModelState::Scanning;
@@ -152,20 +180,21 @@ namespace winrt::SRUpscale::implementation
         std::wstring const folder = Ctx().ModelsFolder();
         std::wstring createError = Ctx().IsDefaultModelsFolder(folder) ? Ctx().EnsureDefaultModelsFolder() : std::wstring();
         [](weak_ref<MainWindow> weak, std::shared_ptr<IdentifyCache> cache, std::wstring folder, std::wstring vaeFolder, bool manual,
-           std::wstring createError, bool loadAfter, Microsoft::UI::Dispatching::DispatcherQueue dispatcher) -> fire_and_forget {
+           std::wstring createError, bool loadAfter, uint64_t scan, Microsoft::UI::Dispatching::DispatcherQueue dispatcher) -> fire_and_forget {
             co_await resume_background();
             auto catalog = std::make_shared<ModelCatalog>(ScanModels(Ctx().engine, *cache, folder, vaeFolder, manual));
             if (catalog->folderMissing) catalog->createError = std::move(createError);
-            dispatcher.TryEnqueue([weak, catalog, loadAfter] {
-                if (auto self = weak.get()) self->OnModelsScanned(std::move(*catalog), loadAfter);
+            dispatcher.TryEnqueue([weak, catalog, loadAfter, scan] {
+                if (auto self = weak.get(); self && scan == self->m_scan) self->OnModelsScanned(std::move(*catalog), loadAfter);
             });
-        }(get_weak(), m_identify, folder, Ctx().ResolvedPath(s.vaeFolder), s.vaeFolderManual, std::move(createError), loadAfter,
+        }(get_weak(), m_identify, folder, Ctx().ResolvedPath(s.vaeFolder), s.vaeFolderManual, std::move(createError), loadAfter, scan,
           DispatcherQueue());
     }
 
     void MainWindow::OnModelsScanned(ModelCatalog catalog, bool loadAfter)
     {
         std::wstring const keyBefore = JobKey();
+        SettleSteps();
         m_catalog = std::move(catalog);
         auto& s = Ctx().settings;
         if (!s.vaeFolderManual && !m_catalog.vaeFolder.empty() && s.vaeFolder != Ctx().StoredPath(m_catalog.vaeFolder))
@@ -190,7 +219,9 @@ namespace winrt::SRUpscale::implementation
             UpdateSizesText();
             UpdateVideoUi(); // the Videos group's line on what a started job keeps names the model too
         }
+        RenewSelectionModel(); // its folder is looked at whenever the models folder is
         NotifyModelsListener(true); // the dialog shows the folders too, which the drop-down does not
+        m_steps.Renew(CurrentStep()); // nobody chose what the scan has set
         // A dropped result that came in during the scan: its settings, and the model it names, now (before loading,
         // so that a different recorded model is not loaded first and then replaced).
         if (uint64_t const id = std::exchange(m_restoreAfterScan, 0); id != 0) ApplyDroppedSettings(id);
@@ -235,6 +266,12 @@ namespace winrt::SRUpscale::implementation
         Ctx().settings.model = m->path;
         CheckScaleForModel();
         StopColoring([](ColorRun const& c) { return !c.ofRun; }); // of upscales the old model made
+        if (!m_running) StopRedraw(0);
+        else
+        {
+            StopRedrawRun(0); // the new model must not go on with it; the run hears of that (StepRedraw)
+            CancelRedraws(false);
+        }
         UpdateColorUi(); // a colour adapter runs on the 4B model only
         SwitchVersion(m_current); // what the model chosen now had made of the picture is there again
         // Switching is an unload and a load (UI design 10.1).

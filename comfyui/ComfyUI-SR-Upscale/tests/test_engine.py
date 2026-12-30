@@ -47,10 +47,13 @@ def gcc(*args):
 class LayoutTest(unittest.TestCase):
     def test_structs_match_the_header(self):
         lines, expected = [], []
+        header = (INCLUDE / "srup.h").read_text("utf-8")
         for s in api.STRUCTS:
             lines.append(f'printf("{s.__name__} size %zu\\n", sizeof({s.__name__}));')
             expected.append(f"{s.__name__} size {C.sizeof(s)}")
             for name, *_ in s._fields_:
+                if name == "gentle" and "int32_t gentle;" not in header:  # before version 12
+                    continue
                 lines.append(f'printf("{s.__name__} {name} %zu\\n", offsetof({s.__name__}, {name}));')
                 expected.append(f"{s.__name__} {name} {getattr(s, name).offset}")
         self.assertEqual(len(api.STRUCTS), 18)
@@ -190,6 +193,12 @@ class SessionTest(unittest.TestCase):
                 self.engine_like(version)
                 area = version >= 11
                 self.assert_plain(self.run_upscale())
+                # The settings reach the engine with the size of its own struct, and the fields it added are unset.
+                layout = {9: 8, 1011: 11, 1013: 13}.get(version, version)
+                s = api.srup_job_settings
+                size = (C.sizeof(s) if layout >= 13 else s.own_tones.offset if area
+                        else (s.upscale_adapter.offset + 7) // 8 * 8)
+                self.assertEqual([self.fake.fake_job(i) for i in range(3)], [size, 0, int(layout < 13)])
                 wanted = (api.TILING_AREA, 0.10) if area else (api.TILING_FITTED, 0.25)
                 self.assertEqual(self.plan(), [wanted, wanted])
                 self.assert_plain(self.run_upscale(tiling="fitted"))
@@ -198,25 +207,26 @@ class SessionTest(unittest.TestCase):
                     self.run_upscale(tiling="area")
                     self.assertEqual(self.plan(), [(api.TILING_AREA, 0.10)] * 2)
                 else:
-                    with self.assertRaisesRegex(api.SRUpError, "needs engine API version 11 or 1011"):
+                    with self.assertRaisesRegex(api.SRUpError, "needs engine API version 11"):
                         self.run_upscale(tiling="area")
                 signals = [e.id for e in catalog.list_colors(self.app) if e.signal]
                 self.assertEqual(signals, ["signal-tones-2"] if area else [])
 
     def test_other_engine_versions_are_refused(self):
-        for version in (6, 10, 110, 112):
+        for version in (6, 10, 14, 111, 112, 1012, 1014):
             with self.subTest(version=version):
                 with self.assertRaisesRegex(api.SRUpError, f"engine API version {version}"):
                     self.engine_like(version)
-                self.assertIn(f"engine API version {version}; these nodes need", catalog.engine_error(self.app))
+                self.assertIn(f"engine API version {version}; these nodes need", catalog.engine_problem(self.app))
                 self.assertEqual(catalog.list_models(self.app), {})
+        self.fake.fake_set_version(self.header_version)
+        self.assertIsNone(catalog.engine_problem(self.app))
 
-    def test_engine_error(self):
-        self.assertIsNone(catalog.engine_error(self.app))
+    def test_engine_that_cannot_be_loaded(self):
         broken = Path(self.tmp.name) / "broken"
         (broken / "res").mkdir(parents=True)
         (broken / "res" / "srupengine.dll").write_bytes(b"MZ")
-        self.assertIn("cannot load", catalog.engine_error(broken))
+        self.assertIn("cannot load", catalog.engine_problem(broken))
 
     def test_engine_without_the_earlier_color_methods(self):
         self.engine_like(old_color=False)
@@ -378,6 +388,9 @@ class SessionTest(unittest.TestCase):
         # the colour adapter: the upscale before fidelity
         self.run_upscale(engine.Post(1.0, 0, "bilateral", "none"), colors=self.colors_of("colorize-adapter"))
         self.assertAlmostEqual(self.fake.fake_value(1), raw, 5)
+        self.rgb = np.full_like(self.rgb, 250)
+        self.run_upscale(tones=self.tones(0.5), colors=self.colors_of("restore-adapter"))
+        self.assertEqual(self.fake.fake_value(0), 1)  # cut to 0..1, which engine 13 leaves to its callers
 
     def test_order_of_the_steps(self):
         # Steps that do not commute, so another order gives another picture.

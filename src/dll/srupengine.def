@@ -25,6 +25,8 @@ EXPORTS
     srup_image_width
     srup_image_height
     srup_image_rgb8
+    srup_image_deep
+    srup_image_rgb16
     srup_image_sha256
     srup_image_note_count
     srup_image_note
@@ -41,6 +43,12 @@ EXPORTS
     srup_job_blend
     srup_color_hold_init
     srup_job_hold_colors
+    srup_hint_hold_init
+    srup_job_hold_hints
+    srup_job_share_tile
+    srup_job_take_tile
+    srup_job_keep_outside
+    srup_tile_destroy
     srup_engine_options_init
     srup_engine_load
     srup_engine_destroy
@@ -100,7 +108,34 @@ EXPORTS
     srup_tone_apply
     srup_restore_apply_options_init
     srup_restore_apply
+    srup_paint_apply
+    srup_paint_tones_options_init
+    srup_paint_tones
+    srup_engine_draw_photo
+    srup_engine_draw_toned_photo
+    srup_engine_draw_touched_photo
+    srup_drawing_destroy
+    srup_make_grain
+    srup_grain_options_init
+    srup_grain_apply
     srup_contrast_apply
+    srup_contrast_apply_kept
+    srup_lab_from_rgb
+    srup_touch_measure_create
+    srup_touch_measure_destroy
+    srup_touch_tones_init
+    srup_touch_tones_apply
+    srup_touch_colors_init
+    srup_touch_colors_apply
+    srup_touch_position_create
+    srup_touch_position_destroy
+    srup_touch_move_options_init
+    srup_touch_move
+    srup_touch_move_numbers
+    srup_stroke_wish_init
+    srup_engine_color_strokes
+    srup_engine_paint_strokes
+    srup_adapter_palette
     srup_skin_model_load
     srup_skin_model_destroy
     srup_skin_map_info_init
@@ -111,6 +146,15 @@ EXPORTS
     srup_skin_correction_init
     srup_skin_measure
     srup_skin_apply
+    srup_selection_model_load
+    srup_selection_model_destroy
+    srup_selection_prepare
+    srup_selection_photo_destroy
+    srup_selection_init
+    srup_selection_click
+    srup_sky_model_load
+    srup_sky_model_destroy
+    srup_sky_find
     srup_record_extra_init
     srup_job_record
     srup_record_json

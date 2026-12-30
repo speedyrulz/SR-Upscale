@@ -166,6 +166,7 @@ namespace srup_video
         // as StreamsToCopy gives them. Chapters and the file's metadata are copied from the same file.
         SourceInfo const* source = nullptr;
         std::vector<int32_t> copyStreams;
+        std::string note; // goes into the file's comment, after the source's own; "": that alone. The same for a resume (MKV: as long a header)
 
         double pieceSeconds = 1.0;    // one append and one flush per this much video
         double keyframeSeconds = 2.0; // largest distance between keyframes

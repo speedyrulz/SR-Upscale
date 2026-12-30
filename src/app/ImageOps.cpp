@@ -1,4 +1,6 @@
 #include "ImageOps.h"
+#include "Shares.h"
+#include "TouchUp.h"
 
 #include <emmintrin.h>
 
@@ -6,6 +8,7 @@
 #include <cmath>
 #include <exception>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <thread>
 
@@ -376,36 +379,8 @@ namespace srup_app
             return;
         }
         int32_t const per = (n + int32_t(threads) - 1) / int32_t(threads);
-        std::exception_ptr first;
-        std::mutex mutex;
-        auto const run = [&](int32_t a, int32_t b) {
-            try
-            {
-                fn(a, b);
-            }
-            catch (...) // no memory for a buffer: for the caller, once every thread has ended
-            {
-                std::lock_guard lock(mutex);
-                if (!first) first = std::current_exception();
-            }
-        };
-        std::vector<std::thread> workers;
-        workers.reserve(threads);
-        for (unsigned t = 0; t < threads; ++t)
-        {
-            int32_t const a = int32_t(t) * per, b = std::min(n, a + per);
-            if (a >= b) break;
-            try
-            {
-                workers.emplace_back([&run, a, b] { run(a, b); });
-            }
-            catch (std::exception const&) // no more threads to be had: done here, then
-            {
-                run(a, b);
-            }
-        }
-        for (auto& w : workers) w.join();
-        if (first) std::rethrow_exception(first);
+        static Shares& all = *new Shares(std::max(1u, std::thread::hardware_concurrency())); // (it stays until the program has ended)
+        all.Run(size_t((n + per - 1) / per), [&](size_t i) { fn(int32_t(i) * per, std::min(n, (int32_t(i) + 1) * per)); });
     }
 
     int32_t OperationsMargin(PostOptions const& post)
@@ -481,6 +456,7 @@ namespace srup_app
         if (post.color.Active()) ApplyColorStep(post.color, image.px.data(), image.w, image.h, place);
 
         if (post.sharpen > 0) Sharpen(image, post.sharpenMethod, float(post.sharpen));
+        ApplyGrain(post.color, image.px.data(), image.w, image.h, place);
     }
 
     void ApplyToneStep(ToneStep const& tone, float* rgb, int32_t width, int32_t height, ImagePlace const& place)
@@ -512,9 +488,44 @@ namespace srup_app
     {
         if (!rgb || width < 1 || height < 1) return;
         ApplyToneStep(color.tone, rgb, width, height, place);
+        if (color.Tones())
+        {
+            AdapterFields const& f = *color.tones;
+            srup_paint_tones_options po{};
+            po.size = sizeof(po);
+            po.contrast = float(std::clamp(color.contrast, 0.0, 1.0));
+            po.painted = color.drawn ? 1 : 0;
+            po.x = place.x;
+            po.y = place.y;
+            po.full_width = place.fullWidth;
+            po.full_height = place.fullHeight;
+            color.toned(&f.info, f.planes.data(), f.width, f.height, &f.curve, &po, rgb, width, height);
+        }
         if (color.Colors()) ApplyColors(color, rgb, width, height, place);
-        if (color.skin.Active())
-            color.skin.apply(color.skin.map.get(), &color.skin.correction, rgb, width, height, place.x, place.y, place.fullWidth, place.fullHeight);
+        if (!color.skin.Active()) return;
+        size_t const n = size_t(width) * height;
+        std::vector<float> weight(color.hints ? n : 0), before;
+        if (color.hints && color.hints->Weights(place, width, height, weight.data())) before.assign(rgb, rgb + n * 3);
+        color.skin.apply(color.skin.map.get(), &color.skin.correction, rgb, width, height, place.x, place.y, place.fullWidth, place.fullHeight);
+        if (before.empty()) return;
+        ParallelFor(height, [&](int32_t y0, int32_t y1) {
+            for (size_t i = size_t(y0) * width; i < size_t(y1) * width; ++i)
+                if (float const w = weight[i]; w > 0)
+                    for (size_t c = 3 * i; c < 3 * i + 3; ++c) rgb[c] = w >= 1 ? before[c] : rgb[c] + (before[c] - rgb[c]) * w;
+        });
+    }
+
+    void ApplyGrain(ColorStep const& color, float* rgb, int32_t width, int32_t height, ImagePlace const& place)
+    {
+        if (!color.Grain() || !rgb || width < 1 || height < 1) return;
+        srup_grain_options go{};
+        go.size = sizeof(go);
+        go.amount = float(std::clamp(color.grainAmount, 0.0, 1.0));
+        go.x = place.x;
+        go.y = place.y;
+        go.full_width = place.fullWidth;
+        go.full_height = place.fullHeight;
+        color.grained(color.grain->grain.data(), color.grain->grainWidth, color.grain->grainHeight, &go, rgb, width, height);
     }
 
     // Restore colors alone.
@@ -522,8 +533,10 @@ namespace srup_app
     {
         if (color.contrasted)
         {
+            std::vector<float> kept(color.hints && color.strength != 1 ? size_t(width) * height : 0);
+            if (!kept.empty() && !color.hints->Kept(place, width, height, kept.data())) kept.clear();
             color.contrasted(color.curve ? &color.curve->curve : nullptr, float(std::clamp(color.contrast, 0.0, 1.0)),
-                             float(std::clamp(color.strength, 0.0, 1.0)), rgb, width, height);
+                             float(std::clamp(color.strength, 0.0, 1.0)), kept.empty() ? nullptr : kept.data(), rgb, width, height);
             return;
         }
         size_t const n = size_t(width) * height;
@@ -638,10 +651,11 @@ namespace srup_app
         }
     }
 
-    std::vector<uint8_t> ResizeRgb8(uint8_t const* src, int32_t sw, int32_t sh, SourceRect region, int32_t dw, int32_t dh)
+    // row(y, values): each finished row, dw * 3 values of the source's range, from several threads. T: of 8 or 16 bits.
+    template <class T, class Row>
+    static void Resize(T const* src, int32_t sw, int32_t sh, SourceRect region, int32_t dw, int32_t dh, Row const& row)
     {
-        std::vector<uint8_t> out(size_t(dw) * dh * 3);
-        if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return out;
+        if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return;
         Taps const tx = MakeTaps(region.x, region.w, sw, dw);
         Taps const ty = MakeTaps(region.y, region.h, sh, dh);
         // The source rows the vertical pass reads.
@@ -656,7 +670,7 @@ namespace srup_app
         ParallelFor(rows, [&](int32_t a, int32_t b) {
             for (int32_t r = a; r < b; ++r)
             {
-                uint8_t const* s = src + size_t(rowLo + r) * sw * 3;
+                T const* s = src + size_t(rowLo + r) * sw * 3;
                 float* d = mid.data() + size_t(r) * dw * 3;
                 for (int32_t x = 0; x < dw; ++x)
                 {
@@ -664,7 +678,7 @@ namespace srup_app
                     float const* wt = tx.weights.data() + size_t(x) * tx.stride;
                     for (int32_t k = 0; k < tx.count[x]; ++k)
                     {
-                        uint8_t const* p = s + size_t(std::clamp(tx.first[x] + k, 0, sw - 1)) * 3;
+                        T const* p = s + size_t(std::clamp(tx.first[x] + k, 0, sw - 1)) * 3;
                         acc[0] += wt[k] * p[0];
                         acc[1] += wt[k] * p[1];
                         acc[2] += wt[k] * p[2];
@@ -686,10 +700,42 @@ namespace srup_app
                     float const* m = mid.data() + size_t(std::clamp(ty.first[y] + k, 0, sh - 1) - rowLo) * dw * 3;
                     for (size_t i = 0; i < acc.size(); ++i) acc[i] += wt[k] * m[i];
                 }
-                uint8_t* d = out.data() + size_t(y) * dw * 3;
-                for (size_t i = 0; i < acc.size(); ++i) d[i] = static_cast<uint8_t>(std::clamp(std::lround(acc[i]), 0l, 255l));
+                row(y, acc.data());
             }
         });
+    }
+
+    std::vector<uint8_t> ResizeRgb8(uint8_t const* src, int32_t sw, int32_t sh, SourceRect region, int32_t dw, int32_t dh)
+    {
+        std::vector<uint8_t> out(size_t(dw) * dh * 3);
+        Resize(src, sw, sh, region, dw, dh, [&](int32_t y, float const* values) {
+            uint8_t* d = out.data() + size_t(y) * dw * 3;
+            for (size_t i = 0; i < size_t(dw) * 3; ++i) d[i] = static_cast<uint8_t>(std::clamp(std::lround(values[i]), 0l, 255l));
+        });
         return out;
+    }
+
+    template <class T>
+    static FloatImage ResizeToFloat(T const* src, int32_t sw, int32_t sh, SourceRect region, int32_t dw, int32_t dh)
+    {
+        constexpr float white = std::numeric_limits<T>::max();
+        FloatImage out;
+        out.w = dw;
+        out.h = dh;
+        out.px.resize(size_t(dw) * dh * 3);
+        Resize(src, sw, sh, region, dw, dh, [&](int32_t y, float const* values) {
+            float* d = out.Row(y);
+            for (size_t i = 0; i < size_t(dw) * 3; ++i) d[i] = values[i] / white;
+        });
+        return out;
+    }
+
+    FloatImage ResizeRgbF(uint8_t const* src, int32_t sw, int32_t sh, SourceRect region, int32_t dw, int32_t dh)
+    {
+        return ResizeToFloat(src, sw, sh, region, dw, dh);
+    }
+    FloatImage ResizeRgbF(uint16_t const* src, int32_t sw, int32_t sh, SourceRect region, int32_t dw, int32_t dh)
+    {
+        return ResizeToFloat(src, sw, sh, region, dw, dh);
     }
 }

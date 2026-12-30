@@ -11,6 +11,8 @@ namespace srup_video
 {
     namespace
     {
+        constexpr char kEvenTones[] = ", even tones"; // in the identity: the tiles have the frame's broad brightness
+
         Status EngineError(srup_status s, char const* what)
         {
             std::string m = std::string(what) + ": " + srup_status_name(s);
@@ -38,6 +40,7 @@ namespace srup_video
         settings.tiling = identity.find(", centred area tiles") != std::string::npos ? SRUP_TILING_AREA
                           : identity.find(", grid1024 tiles") != std::string::npos   ? SRUP_TILING_GRID1024
                                                                                      : SRUP_TILING_FITTED;
+        settings.ownTones = identity.find(kEvenTones) == std::string::npos;
         settings.overlap = 0.25;
         if (size_t const at = identity.find("overlap "); at != std::string::npos)
             if (double const v = std::strtod(identity.c_str() + at + 8, nullptr); v > 0 && v < 1) settings.overlap = v;
@@ -58,6 +61,7 @@ namespace srup_video
         srup_job_settings_init(&js_);
         js_.tiling = settings_.tiling;
         js_.overlap = settings_.overlap;
+        js_.own_tones = settings_.ownTones;
         js_.creativity = settings_.creativity;
         char what[200];
         if (plan.engineScale == 2 || plan.engineScale == 4)
@@ -93,7 +97,7 @@ namespace srup_video
         std::string const vae_precision = vp == SRUP_VAE_BF16 ? "" : std::string(" (") + srup_vae_precision_name(vp) + " VAE)";
         identity = "F0 with " + model + ": transformer " + t.fingerprint + ", vae " + v.fingerprint + vae_precision +
                    "; one picture job per frame, " +
-                   what + rest + (settings_.engineNote.empty() ? "" : ", " + settings_.engineNote);
+                   what + rest + (js_.tiling == SRUP_TILING_AREA && !js_.own_tones && t.variant != SRUP_VARIANT_FLASH ? kEvenTones : "") + (settings_.engineNote.empty() ? "" : ", " + settings_.engineNote);
         describe_ = model + "; " + what;
         times_ = {};
         return Status::Success();

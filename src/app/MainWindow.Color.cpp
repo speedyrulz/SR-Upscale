@@ -7,6 +7,7 @@
 #include "TextFit.h"
 
 #include "AppContext.h"
+#include "PhotoEdits.h"
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -101,8 +102,8 @@ namespace winrt::SRUpscale::implementation
 
     bool MainWindow::Superseded(DownloadFile const& f) const
     {
-        if (f.group != PageGroup::Tones) return false;
-        Adapters::Entry const* const here = m_adapters ? m_adapters->LatestTone(true) : nullptr;
+        if (f.group != PageGroup::Tones && f.group != PageGroup::Selection) return false;
+        Adapters::Entry const* const here = f.group == PageGroup::Tones && m_adapters ? m_adapters->LatestTone(true) : nullptr;
         return (here && LaterVersion(here->info.id, f.id)) ||
                std::any_of(m_page.files.begin(), m_page.files.end(), [&](DownloadFile const* o) { return o->group == f.group && LaterVersion(o->id, f.id); });
     }
@@ -220,6 +221,7 @@ namespace winrt::SRUpscale::implementation
         if (Adapters::Entry const* const restorer = RestorePass(id, now)) passes.push_back({restorer, ColorKey(id, restorer->info.id)});
         if (Adapters::Entry const* const guided = GuidedPass(id)) passes.push_back({guided, ColorKey(id, guided->info.id)});
         if (Adapters::Entry const* const painter = PaintPass(id)) passes.push_back({painter, ColorKey(id, painter->info.id)});
+        if (Adapters::Entry const* const strokes = StrokePass(id)) passes.push_back({strokes, StrokeKey(id, strokes->info.id)});
         return passes;
     }
 
@@ -229,25 +231,45 @@ namespace winrt::SRUpscale::implementation
         return std::any_of(passes.begin(), passes.end(), [&](Pass const& p) { return !m_work[id].fields.count(p.key); });
     }
 
-    // Up to two steps; before the file is prepared, those it could get. A guided colorizer's counts with its tiles (ColorSteps).
+    // Up to three steps; before the file is prepared, those it could get. A guided colorizer's counts with its tiles (ColorSteps).
     int32_t MainWindow::PassSteps(uint64_t id)
     {
         QueueItem const* item = m_queue.Find(id);
         if (!item || item->viewOnly || item->kind != ItemKind::Picture) return 0;
         int32_t const tone = ((m_work.count(id) ? TonePass(id) : ToneAdapter()) ? 1 : 0) +
-                             ((m_work.count(id) ? PaintPass(id) : PainterIn(Ctx().settings.options)) ? 1 : 0);
+                             ((m_work.count(id) ? PaintPass(id) : PainterIn(Ctx().settings.options)) ? 1 : 0) +
+                             ((m_work.count(id) ? StrokePass(id) : StrokeSignal(TouchOf(id))) ? 1 : 0);
         if (!SelectedRestorer() || Ctx().settings.options.colorRestore == ColorRestoreMode::Never) return tone;
         auto it = m_work.find(id);
         if (it == m_work.end() || !it->second.job || RestoredWeight(OptionsFor(id), it->second, false) < 0) return tone + 1;
         return tone + (RestorePass(id) ? 1 : 0);
     }
 
-    // With Recover tones on, a colorizer or a restoration adapter is shown the photo healed: what it gives is another then.
-    std::string MainWindow::ColorKey(uint64_t id, std::string const& adapter)
+    // With Recover tones on, a colorizer or a restoration adapter is shown the photo healed: what it gives is another then. And another
+    // after the touch-up's sliders for the tones; what follows the pass it does not see.
+    std::string MainWindow::ColorKey(uint64_t id, std::string const& adapter, bool lines)
     {
-        Adapters::Entry const* const tone = TonePass(id);
-        return tone ? adapter + "@" + tone->info.id : adapter;
+        Adapters::Entry const* const tone = m_work.count(id) ? TonePass(id) : ToneAdapter(); // (without work it is shown from its saved file)
+        std::string key = tone ? adapter + "@" + tone->info.id : adapter;
+        Adapters::Entry const* const painter = m_adapters ? m_adapters->Find(adapter) : nullptr;
+        auto const it = m_work.find(id);
+        if (TouchStatePtr const touch = it != m_work.end() && it->second.job ? it->second.touch : TouchOf(id); touch && touch->key.tones)
+            key += "|touch " + ToUtf8(touch->tones);
+        if (!painter || !painter->Paints() || it == m_work.end()) return key;
+        UpscaleOptions const& o = it->second.job ? it->second.options : Ctx().settings.options;
+        if (o.colorInput != ColorInput::Auto) key += std::string("|") + ColorInputKey(o.colorInput);
+        if (lines && LinesBy(id) == painter) // with the strokes on it, it is another photo; and whether there is a network that finds the things under them
+        {
+            std::wstring const things = it->second.job ? it->second.things : SelectionModelFile();
+            key += "|lines " + std::to_string((it->second.job ? it->second.touch : TouchOf(id))->wishes);
+            if (!things.empty()) key += "|by " + ToUtf8(FileNameOf(things));
+        }
+        if (RedrawsPhoto(painter->info)) // drawn as freely as Creativity says, of the photo healed as far as the sliders say
+            key += "|" + std::to_string(PassCreativity(o)) + (tone ? "|" + std::to_string(o.toneHighlights) + "," + std::to_string(o.toneShadows) : std::string());
+        return key;
     }
+
+    int32_t MainWindow::PassCreativity(UpscaleOptions const& o) { return o.resize.mode == ResizeMode::Auto ? o.buckets.creativity : o.creativity; }
 
     // What a pass on a file gave, or will give once the passes queued by now are done; not valid when there is neither.
     Engine::PendingFields MainWindow::FieldsToCome(uint64_t id, std::string const& key)
@@ -357,7 +379,7 @@ namespace winrt::SRUpscale::implementation
 
     bool MainWindow::ColoringWaited() const
     {
-        return std::any_of(m_colorings.begin(), m_colorings.end(), [](auto const& c) { return !c->waiters.empty(); });
+        return RedrawWaited(0) || std::any_of(m_colorings.begin(), m_colorings.end(), [](auto const& c) { return !c->waiters.empty(); });
     }
 
     // Colours the finished upscale of `id` with the selected adapter; `then` (if set) runs on the UI thread at its end.
@@ -536,18 +558,20 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         ItemWork& w = it->second;
-        auto const told = std::make_shared<bool>(false);
-        // `tones`: only what the job is made of, its tones and its paint, is waited for.
-        auto const waited = [tones](Pass const& p) { return !tones || p.adapter->info.kind == SRUP_ADAPTER_TONE || p.adapter->info.kind == SRUP_ADAPTER_PAINT; };
-        auto const end = std::find_if(missing.rbegin(), missing.rend(), waited);
+        // `tones`: only what the job is made of, its tones, its paint and the colors its strokes ask for, is waited for.
+        auto const waited = [tones](Pass const& p) {
+            int32_t const kind = p.adapter->info.kind;
+            return !tones || kind == SRUP_ADAPTER_TONE || kind == SRUP_ADAPTER_PAINT || kind == SRUP_ADAPTER_STROKES;
+        };
+        // (Not the last of the list: one that was asked for before can come to its end after it.)
+        auto const left = std::make_shared<ptrdiff_t>(std::count_if(missing.begin(), missing.end(), waited));
         for (Pass const& pass : missing)
         {
             std::function<void(EngineError const&)> waiter;
-            bool const last = end != missing.rend() && &pass == &*end;
             if (then && waited(pass))
-                waiter = [then, told, last](EngineError const& e) {
-                    if (*told || (e.Ok() && !last)) return;
-                    *told = true;
+                waiter = [then, left](EngineError const& e) {
+                    if (*left == 0 || (e.Ok() && --*left > 0)) return;
+                    *left = 0;
                     then(e);
                 };
             auto const same = std::find_if(m_colorings.begin(), m_colorings.end(), [&](auto const& c) { return c->pass && c->item == id && c->key == pass.key; });
@@ -579,6 +603,50 @@ namespace winrt::SRUpscale::implementation
                                                                               : false;
             if (Adapters::Entry const* const tone = TonePass(id); tone && tone != pass.adapter) request.tone = FieldsToCome(id, tone->info.id);
             request.sha256 = [adapters = m_adapters, path = pass.adapter->path] { return adapters->Sha256(path); };
+            request.creativity = PassCreativity(w.options);
+            request.highlights = w.options.toneHighlights;
+            request.shadows = w.options.toneShadows;
+            if (EngineApi const& api = Ctx().engine; RedrawsPhoto(pass.adapter->info) && w.source && api.srup_image_deep(w.source.get()))
+                request.exact = [&api, from = SourceOf(api, w.source, w.input, w.options, w.measures, w.alpha)] { return ReadPhoto(api, from).px; };
+            if (w.touch && w.touch->key.tones) request.touch = w.touch, request.light = w.light;
+            if (pass.adapter->Paints() && LinesBy(id))
+            {
+                request.touch = w.touch ? w.touch : TouchOf(id);
+                request.light = w.light;
+                request.place = PlaceOf(Ctx().engine, SourceOf(Ctx().engine, w.source, w.input, w.options, w.measures, nullptr));
+                request.lines = true;
+                // The coloring without them: from the pass that the photo was shown with, or made with the first stroke, and kept for all.
+                std::string const before = ColorKey(id, pass.adapter->info.id, false);
+                if (!w.unpainted || w.unpaintedKey != before || w.unpaintedOf != w.input)
+                    w.unpainted = std::make_shared<Engine::Unpainted>(), w.unpaintedKey = before, w.unpaintedOf = w.input;
+                request.unpainted = w.unpainted;
+                request.before = FieldsToCome(id, before);
+                request.finder = m_objects;
+                request.things = w.job ? w.things : SelectionModelFile();
+            }
+            if (pass.adapter->info.kind == SRUP_ADAPTER_STROKES)
+            {
+                request.touch = w.touch ? w.touch : TouchOf(id);
+                request.light = w.light;
+                request.place = PlaceOf(Ctx().engine, SourceOf(Ctx().engine, w.source, w.input, w.options, w.measures, nullptr));
+                std::string const plain = ColorKey(id, pass.adapter->info.id) + "|" + std::to_string(reinterpret_cast<uintptr_t>(w.overlayInput.get()));
+                if (!w.plain || w.plainKey != plain) w.plain = std::make_shared<Engine::PlainColors>(), w.plainKey = plain;
+                request.plain = w.plain;
+            }
+            if (QueueItem const* const item = m_queue.Find(id); item && item->kind == ItemKind::Picture && w.source && w.source != w.input && !EarlierPasses(w.options))
+            {
+                EngineApi const& api = Ctx().engine;
+                SourceRect const region =
+                    PlanInput({uint32_t(api.srup_image_width(w.source.get())), uint32_t(api.srup_image_height(w.source.get()))}, w.options, w.measures).region;
+                if (region.w > api.srup_image_width(w.input.get()) && region.h > api.srup_image_height(w.input.get()))
+                    request.whole = w.source, request.region = region;
+            }
+            request.step = [this, run](int32_t done, int32_t total) {
+                if (m_closing || std::find(m_colorings.begin(), m_colorings.end(), run) == m_colorings.end()) return;
+                run->done = done;
+                run->total = total;
+                UpdateColoringUi();
+            };
             m_colorings.push_back(run);
             run->request = m_engine->MakeFields(
                 std::move(request), [this, run](EngineError const& e, Engine::Fields const& fields) { OnPassDone(run, e, fields); }, &run->fields);
@@ -600,6 +668,11 @@ namespace winrt::SRUpscale::implementation
             if (result.Ok())
             {
                 it->second.fields.insert_or_assign(run->key, fields);
+                LimitPasses(it->second, fields);
+                TouchNote("passes kept: " + std::to_string(it->second.fields.size()));
+                if (auto const& t = fields->strokesTook; !fields->strokesBy.empty())
+                    TouchNote("with strokes, ms: photo without them " + std::to_string(int(t[0])) + ", with them " + std::to_string(int(t[1])) + ", things " + std::to_string(int(t[2])) + ", mask " +
+                              std::to_string(int(t[3])) + ", drawing " + std::to_string(int(t[4])) + ", laid together " + std::to_string(int(t[5])) + (fields->thingsMissed ? "; the network could not say what they are on" : ""));
                 if (fields->info.kind == SRUP_ADAPTER_GUIDED || fields->info.kind == SRUP_ADAPTER_PAINT) // for the viewer, until its tiles are there
                 {
                     auto colors = std::make_shared<ChromaPlanes>();
@@ -622,6 +695,7 @@ namespace winrt::SRUpscale::implementation
         run->waiters.clear();
         if (waiters.empty() && !result.Ok() && !result.Cancelled()) ShowMessage(ColoringErrorText(result), InfoBarSeverity::Error);
         for (auto const& fn : waiters) fn(result);
+        if (result.Ok() && run->item == m_current) DrawLayers(); // the colors for the strokes: the job takes them from there
         if (result.Ok()) HealJob(run->item); // the tones, or the paint: now its tiles can be computed
         if (run->item == m_current)
         {
@@ -636,7 +710,7 @@ namespace winrt::SRUpscale::implementation
     {
         auto it = m_work.find(id);
         if (it == m_work.end() || !JobWaits(it->second) || InputsReady(id, it->second)) return HealJob(id, std::move(then));
-        if ((!it->second.toneId.empty() && !TonePass(id)) || (!it->second.paintId.empty() && !PaintPass(id)))
+        if ((!it->second.toneId.empty() && !TonePass(id)) || (!it->second.paintId.empty() && !PaintPass(id)) || (!it->second.strokesId.empty() && !LinesBy(id) && !StrokePass(id)))
         {
             EngineError e; // its file was removed since
             e.status = SRUP_E_NOT_FOUND;
@@ -667,6 +741,13 @@ namespace winrt::SRUpscale::implementation
             if (then) then({});
             return;
         }
+        if (w.rented) // never (it has neither tones nor paint of its own, nor a touch-up: TouchChanged), and never to be replaced: it is paid for
+        {
+            EngineError e;
+            e.status = SRUP_CANCELLED;
+            if (then) then(e);
+            return;
+        }
         if (w.healing)
         {
             if (then) w.healing->waiters.push_back(std::move(then));
@@ -675,43 +756,100 @@ namespace winrt::SRUpscale::implementation
         auto healing = std::make_shared<Healing>();
         healing->job = FirstJob(w); // of 16x the first pass; the second is made of its result
         if (then) healing->waiters.push_back(std::move(then));
-        w.healing = healing;
+        // What the file holds is another handle on it: whoever lets go of that, wherever that is, tells the worker thread to stop.
+        w.healing = std::shared_ptr<Healing>(healing.get(), [healing](Healing*) {
+            healing->dropped = true;
+            healing->layers = nullptr;
+        });
         bool const inputStands = !InputWaits(w); // the job's own picture: only its tiles are to be others
+        Engine::Fields const strokes = w.strokesId.empty() || inputStands || LinesBy(id) ? nullptr : w.fields[StrokeKey(id, w.strokesId)];
+        LayersWish layers = inputStands ? LayersWish{} : LayersFor(id, w.touch, strokes);
+        healing->layers = std::move(layers.held);
         Engine::Fields const tones = w.toneId.empty() ? nullptr : inputStands ? w.toned : w.fields[w.toneId];
         Engine::Fields const paint = w.paintId.empty() ? nullptr : inputStands ? w.painted : w.fields[ColorKey(id, w.paintId)];
         Adapters::Entry const* const tiles = healing->job->UpscaleAdapter().empty() ? nullptr : m_adapters->Find(healing->job->UpscaleAdapter());
+        // Another touch-up: the tiles it leaves as they are come from the job before, or from those kept for undo (TileStore.h).
+        std::shared_ptr<TileStore> const undo = id == m_current ? m_undoTiles : std::make_shared<TileStore>();
+        bool const keepTiling = !inputStands && (healing->job->TilesDone() > 0 || undo->Bytes() > 0);
+        // With something painted on it (AdapterFields::without), the tiles stay as they are without that wherever it is not. Those are of a job of their own: the
+        // one there is, when that was made without it, or the one that it has for this already. Not when anything else of the photo changed.
+        std::shared_ptr<EngineJob> unpainted;
+        if (paint && paint->without && !inputStands && w.painted && w.toned == tones && w.strength == w.strengthIn)
+        {
+            auto const colorsAlone = [](TouchStatePtr const& t) {
+                return !t || std::all_of(t->touch.actions.begin(), t->touch.actions.end(), [](TouchActionPtr const& a) { return a->tool != TouchTool::Dodge && a->tool != TouchTool::Burn; });
+            };
+            TouchKey const was = w.touched ? w.touched->key : TouchKey{}, is = w.touch ? w.touch->key : TouchKey{};
+            if (was.tones == is.tones && was.colors == is.colors && colorsAlone(w.touched) && colorsAlone(w.touch))
+            {
+                if (w.painted == paint->unpainted && !was.local) unpainted = healing->job;
+                else if (w.painted->unpainted == paint->unpainted) unpainted = healing->job->Before();
+            }
+        }
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, std::shared_ptr<Healing> healing,
-           EngineImage input, Engine::Fields fields, Engine::Fields paint, std::optional<srup_adapter_info> tiles, double highlights, double shadows,
-           bool grey, bool inputStands) -> fire_and_forget {
+           EngineImage source, EngineImage input, UpscaleOptions options, PictureMeasures measures, std::shared_ptr<std::vector<uint8_t> const> alpha,
+           InputEdits edits, std::shared_ptr<TouchedPicture const> touched, std::optional<srup_adapter_info> tiles, bool inputStands,
+           std::shared_ptr<TileStore> undo, bool keepTiling, std::wstring settings, std::shared_ptr<EngineJob> unpainted) -> fire_and_forget {
             co_await resume_background();
             EngineApi const& api = Ctx().engine;
+            TileStore::Taken taken;
             EngineError e;
             std::shared_ptr<EngineJob> job;
             try
             {
                 srup_job_settings js{};
                 api.srup_job_settings_init(&js);
-                EngineImage healed = inputStands ? healing->job->Image() : fields ? HealedImage(api, input, fields, highlights, shadows, e) : input;
-                if (e.Ok() && grey && !inputStands) healed = GreyImage(api, healed, e);
-                if (e.Ok() && paint && !inputStands) healed = PaintedImage(api, healed, *paint, e);
+                TouchedPicture made;
+                EngineImage const seen = inputStands ? healing->job->Image()
+                                                     : EditedInput(api, SourceOf(api, source, input, options, measures, alpha), edits, e, &made,
+                                                                   [&] { return healing->dropped.load(); });
+                if (e.Ok() && !inputStands && edits.touch && !(edits.touch->touch.tones == ToneSliders{})) // the viewer shows its tiles with other sliders, too
+                    if (auto const light = edits.light->Of(api, *input, e)) made.sliders = PositionOf(api, *light, edits.touch->touch.tones, e);
+                if (!inputStands) touched = edits.touch ? std::make_shared<TouchedPicture const>(std::move(made)) : nullptr;
                 if (e.Ok()) e = CaptureError(api, api.srup_job_get_settings(healing->job->Get(), &js));
-                if (e.Ok()) job = EngineJob::Create(api, healed, js, e, nullptr, healing->job->Chooser());
-                if (e.Ok() && paint) e = job->HoldColors(*paint, tiles ? &*tiles : nullptr);
+                js.gentle = edits.paint ? edits.paint->gentle : 0;
+                if (e.Ok()) job = EngineJob::Create(api, seen, js, e, nullptr, healing->job->Chooser(), keepTiling);
+                if (job) job->SetEdited(inputStands ? healing->job->Edited() : edits.Any());
+                if (e.Ok() && edits.paint) e = job->HoldColors(*edits.paint, tiles ? &*tiles : nullptr, touched ? touched->held.get() : nullptr);
+                if (e.Ok() && touched) e = job->HoldHints(touched->hints);
+                if (e.Ok() && edits.paint && edits.paint->without && !healing->dropped)
+                {
+                    srup_job_settings same{};
+                    api.srup_job_settings_init(&same);
+                    e = CaptureError(api, api.srup_job_get_settings(job->Get(), &same)); // the tiling, too
+                    if (unpainted && unpainted->Grid().tiling != same.tiling) unpainted = nullptr;
+                    if (e.Ok() && !unpainted)
+                    {
+                        EngineImage plain = inputStands && healing->job->Before() ? healing->job->Before()->Image() : nullptr;
+                        if (!plain)
+                        {
+                            InputEdits was = edits;
+                            was.paint = edits.paint->without;
+                            plain = EditedInput(api, SourceOf(api, source, input, options, measures, alpha), was, e, nullptr, [&] { return healing->dropped.load(); });
+                        }
+                        if (e.Ok() && plain) unpainted = EngineJob::Create(api, plain, same, e);
+                        if (unpainted && keepTiling) undo->Fill(*unpainted, healing->job.get(), settings);
+                    }
+                    if (e.Ok() && unpainted) e = job->KeepOutside(unpainted, edits.paint->around, edits.paint->width, edits.paint->height);
+                }
+                if (e.Ok() && keepTiling && !healing->dropped) taken = undo->Fill(*job, healing->job.get(), settings);
             }
             catch (std::bad_alloc const&)
             {
                 e.status = SRUP_E_HOST_OUT_OF_MEMORY;
             }
-            e.pass = !inputStands;
-            dispatcher.TryEnqueue([weak, id, healing, job, fields, paint, e] {
-                if (auto self = weak.get()) self->OnJobHealed(id, healing, job, fields, paint, e);
+            e.pass = !inputStands && (edits.tones || edits.paint);
+            e.touchUp = !inputStands && !e.pass;
+            dispatcher.TryEnqueue([weak, id, healing, job, edits, touched, taken, e] {
+                if (auto self = weak.get()) self->OnJobHealed(id, healing, job, edits, touched, taken, e);
             });
-        }(get_weak(), DispatcherQueue(), id, healing, w.input, tones, paint, tiles ? std::optional(tiles->info) : std::nullopt, w.options.toneHighlights, w.options.toneShadows, w.greyed,
-          inputStands);
+        }(get_weak(), DispatcherQueue(), id, healing, w.source, w.input, w.options, w.measures, w.alpha,
+          InputEdits{tones, w.options.toneHighlights, w.options.toneShadows, w.greyed, paint, paint ? PaintStrength(w, paint->info, w.options) : 1.0, w.touch, w.light, strokes, std::move(layers.drawn)},
+          w.touchPicture, tiles ? std::optional(tiles->info) : std::nullopt, inputStands, undo, keepTiling, w.base, unpainted);
     }
 
-    void MainWindow::OnJobHealed(uint64_t id, std::shared_ptr<Healing> const& healing, std::shared_ptr<EngineJob> const& job,
-                                 Engine::Fields const& fields, Engine::Fields const& paint, EngineError const& e)
+    void MainWindow::OnJobHealed(uint64_t id, std::shared_ptr<Healing> const& healing, std::shared_ptr<EngineJob> const& job, InputEdits const& edits,
+                                 std::shared_ptr<TouchedPicture const> const& touched, TileStore::Taken const& taken, EngineError const& e)
     {
         if (m_closing) return;
         EngineError result = e;
@@ -721,23 +859,41 @@ namespace winrt::SRUpscale::implementation
         {
             ItemWork& w = it->second;
             w.healing = nullptr;
+            w.healFailed = !result.Ok(); // then not again by itself
             if (result.Ok())
             {
+                bool const otherInput = InputWaits(w);
+                if (otherInput && id == m_current) m_undoTiles->Replace(*healing->job, taken, w.base);
+                if (id == m_current) m_touchLineJob = taken.before.empty() && taken.kept.empty() ? 0 : job->Id();
+                if (otherInput && w.first && !w.job->IsPlanned()) w.before = w.job;
+                TouchNote("the job is there: " + std::to_string(taken.before.size()) + " tiles from the one before, " + std::to_string(taken.kept.size()) + " from undo, of " +
+                          std::to_string(job->Grid().tile_count));
                 if (job->Crowded()) NoteTilesInstead("Other programs hold too much graphics memory for one pass: the picture is made in tiles.");
                 for (auto const& c : m_colorings) // a restoration's pass under way is of this job too
                     if (c->job == FirstJob(w)) c->job = job;
+                if (otherInput && !w.first && id == m_current) StepAfter(*w.job, *w.job, *job, taken.before);
                 (w.first ? w.first : w.job) = job;
-                if (EngineError none; w.first && w.job->IsPlanned())
-                    if (auto const planned = EngineJob::Planned(job, none)) w.job = planned; // its tiles go by the first pass's
+                if (EngineError none; w.first && (w.job->IsPlanned() || otherInput)) // its tiles go by the first pass's, and it is made of that one's result
+                    if (auto const planned = EngineJob::Planned(job, none, w.before.get()))
+                    {
+                        if (w.before && id == m_current) StepAfter(*w.job, *w.before, *planned, {}); // what is on screen waits for the second one
+                        w.job = planned;
+                        w.firstView = nullptr;
+                        w.second = nullptr;
+                        w.secondFailed = false;
+                    }
                 if (QueueItem* item = m_queue.Find(id))
                 {
                     item->tileCount = TileCount(w);
                     item->tileDone = TilesHeld(w);
                 }
-                w.toned = fields;
-                w.painted = paint;
+                w.toned = edits.tones;
+                w.painted = edits.paint;
+                w.touched = edits.touch;
+                w.strengthIn = w.strength;
+                w.strokesIn = w.strokesId;
+                w.touchPicture = touched;
             }
-            else w.passDeclined.insert(paint ? ColorKey(id, w.paintId) : w.toneId); // not again by itself
         }
         auto const waiters = std::move(healing->waiters);
         healing->waiters.clear();
@@ -747,6 +903,8 @@ namespace winrt::SRUpscale::implementation
         SyncAfter();
         UpdateRunEstimate();
         UpdatePreview();
+        if (!m_previewRequest && !m_previewDue) ResyncComplete(id); // no tile is to come: all from undo, or no model
+        UpdateUpscaleUi();
     }
 
     // The passes of the picture shown, by themselves: with the model loaded and nothing running, before its tiles, and not
@@ -783,7 +941,7 @@ namespace winrt::SRUpscale::implementation
             return StrF(e.pass ? L"MsgPassNoMemory" : L"MsgColoringNoMemory", {FormatBytes(e.neededBytes), FormatBytes(e.freeBytes)});
         case SRUP_E_HOST_OUT_OF_MEMORY: return Str(L"MsgHostMemory");
         case SRUP_E_DEVICE_LOST: return Str(L"MsgDeviceLost");
-        default: return StrF(e.pass ? L"MsgPassFailed" : L"MsgColoringFailed", {e.noModel ? std::wstring(Str(L"ErrorNoModel")) : std::wstring(to_hstring(e.message))});
+        default: return StrF(e.pass ? L"MsgPassFailed" : e.touchUp ? L"MsgTouchUpFailed" : L"MsgColoringFailed", {e.noModel ? std::wstring(Str(L"ErrorNoModel")) : std::wstring(to_hstring(e.message))});
         }
     }
 
@@ -807,8 +965,16 @@ namespace winrt::SRUpscale::implementation
         UpdateColoringUi();
     }
 
-    void MainWindow::StopColoring() { StopColoring([](ColorRun const&) { return true; }); }
-    void MainWindow::StopColoringOf(uint64_t id) { StopColoring([id](ColorRun const& c) { return c.item == id; }); }
+    void MainWindow::StopColoring()
+    {
+        StopColoring([](ColorRun const&) { return true; });
+        StopRedraw(0);
+    }
+    void MainWindow::StopColoringOf(uint64_t id)
+    {
+        StopColoring([id](ColorRun const& c) { return c.item == id; });
+        StopRedraw(id);
+    }
 
     // Cancel outside a run: the colour steps stop, and do not start again by themselves.
     void MainWindow::CancelColoring()
@@ -819,8 +985,11 @@ namespace winrt::SRUpscale::implementation
                 if (c->pass) it->second.passDeclined.insert(c->key);
                 else it->second.colorDeclined = c->key;
             }
+        if (RedrawWaited(0)) m_previewHeld = PreviewView(); // or the preview would go on with it
         StopColoring();
         SyncAfter(); // what the picture shown had of them goes
+        UpdateRunEstimate(); // the progress and the button, now that nobody waits any more
+        UpdateUpscaleUi();
         if (!PictureRun() && !m_videoRunning) RunStatusText().Text(Str(L"RunStatusCancelled"));
     }
 
@@ -953,7 +1122,7 @@ namespace winrt::SRUpscale::implementation
         bool const whole = changed.width >= g.output_width && changed.height >= g.output_height;
         if (whole && m_patchesDue != 0)
         {
-            m_recolorAll = true;
+            m_recolor.Again();
             return;
         }
         if (!m_afterPlain || m_patchesDue != 0) return ComposeAfter(m_current, changed);
@@ -966,29 +1135,41 @@ namespace winrt::SRUpscale::implementation
 
     // Where no tile is computed yet the "after" side shows the source as it will be: with its tones recovered or its faded
     // colours restored by an adapter, and in the colours to come, a colorizer's or an adapter's overlay. Of 16x the first pass's result,
-    // once it is there. Made on a worker thread; the one before stays until then, unless it is another picture's.
+    // once it is there. Made on a worker thread; the one before stays until then, unless it is another picture's. Strokes are not in it, but for
+    // those that the first pass's result has, and best without the touch-up's sliders: all of that is laid over it (TouchShow.h). So a slider that
+    // moves asks for nothing here.
     void MainWindow::SyncAfterSource()
     {
-        std::wstring key, place;
+        std::wstring key, place, part; // part: of which photo, whatever it is made from
         ColorStep color;
         SourceRect region;
         bool pending = false, passing = false; // something is to come; an adapter's pass is
         QueueItem const* item = m_queue.Find(m_current);
         auto it = m_work.find(m_current);
         UpscaleOptions const o = OptionsFor(m_current);
-        std::shared_ptr<ImagePyramid const> const second = it != m_work.end() && it->second.key == JobKey() ? it->second.firstView : nullptr;
+        TouchStatePtr const shown = ShownTouch(), settled = TouchOf(m_current);
+        std::shared_ptr<ImagePyramid const> const second = it != m_work.end() && it->second.key == JobKey() ? it->second.firstView : nullptr; // of 16x
         std::shared_ptr<ImagePyramid const> const source = second ? second : m_image;
-        if (m_image && HasImage(m_view) && item && item->kind == ItemKind::Picture && !item->viewOnly && it != m_work.end() &&
-            (o.colorRestore != ColorRestoreMode::Never || o.tone || second || it->second.skinStep.Active()))
+        SourceTouch touch; // the sliders of the photo's touch-up, if they are to be in it
+        bool const picture = m_image && HasImage(m_view) && item && item->kind == ItemKind::Picture && !item->viewOnly;
+        // A touch-up, or a tool that makes strokes, needs a picture here in any case: on the photo itself it may be hidden (Show original).
+        bool const drawn = picture && (shown || Draws(ActiveTool()));
+        bool bare = true;
+        Engine::Fields lines; // colors that were made with strokes on the photo: they have these in them
+        ItemWork nothing; // a photo with a touch-up shows it at once, before anything has been made of it
+        if (picture && (drawn || (it != m_work.end() && (o.colorRestore != ColorRestoreMode::Never || o.tone || second || it->second.skinStep.Active()))))
         {
-            ItemWork& w = it->second;
+            ItemWork& w = it != m_work.end() ? it->second : nothing;
             std::wstring fields;
             for (Pass const& pass : PassesFor(m_current))
             {
-                auto const made = w.fields.find(pass.key);
+                if (pass.adapter->info.kind == SRUP_ADAPTER_STROKES) continue; // laid over it, as the strokes
+                auto made = w.fields.find(pass.key);
+                if (made == w.fields.end() && pass.adapter->info.kind == SRUP_ADAPTER_PAINT) // it is to see other tones: until then the colors it gave before
+                    made = std::find_if(w.fields.begin(), w.fields.end(), [&](auto const& f) { return f.second == w.painted; });
                 if (made == w.fields.end() || (second && pass.adapter->info.kind == SRUP_ADAPTER_TONE)) continue; // the first pass has the tones
                 fields += std::to_wstring(reinterpret_cast<uintptr_t>(made->second.get())) + L",";
-                if (pass.adapter->info.kind == SRUP_ADAPTER_PAINT) AddPaint(color, w, made->second, second ? nullptr : w.overlay[pass.key], o);
+                if (pass.adapter->info.kind == SRUP_ADAPTER_PAINT) AddPaint(color, w, made->second, second ? nullptr : w.overlay[made->first], o), lines = !second && made->second->strokes ? made->second : nullptr;
                 else if (pass.adapter->info.kind == SRUP_ADAPTER_GUIDED)
                 {
                     color.grey = true; // its colours, as the overlay below, on the photo's tones alone
@@ -1007,51 +1188,93 @@ namespace winrt::SRUpscale::implementation
                 color.keepTint = color.grey ? 0 : o.keepTint;
             }
             if (w.job && w.job->TilesDone() < w.job->Grid().tile_count) color.skin = w.skinStep;
-            region = second ? SourceRect{0, 0, double(second->Width()), double(second->Height())} : PlanInput({m_image->Width(), m_image->Height()}, o).region;
-            place = std::to_wstring(m_current) + L"|" + std::to_wstring(reinterpret_cast<uintptr_t>(source.get())) + L"|" + std::to_wstring(region.x) + L"," +
-                    std::to_wstring(region.y) + L"," + std::to_wstring(region.w) + L"," + std::to_wstring(region.h);
-            passing = PassOf(m_current) != nullptr;
+            // Where the colors depend on the light, or on other colors, the sliders have to be below them: those that have settled.
+            if (!second && settled && !(settled->touch.tones == ToneSliders{}) && (color.Tones() || color.curve || color.restored || color.apply || color.skin.Active()))
+                touch.state = StateOf(TouchUp{settled->touch.tones, {}});
+            if (second && w.touchPicture) color.hints = w.touchPicture->hints; // `place` tells it from that of another touch-up
+            region = PlanInput({m_image->Width(), m_image->Height()}, o).region;
+            part = std::to_wstring(m_current) + L"|" + std::to_wstring(region.x) + L"," + std::to_wstring(region.y) + L"," + std::to_wstring(region.w) + L"," +
+                   std::to_wstring(region.h);
+            place = std::to_wstring(reinterpret_cast<uintptr_t>(source.get())) + L"|" + part;
+            if (second) region = {0, 0, double(second->Width()), double(second->Height())};
+            passing = std::any_of(m_colorings.begin(), m_colorings.end(), [&](auto const& c) { // one that this picture gets something of
+                Adapters::Entry const* const by = c->pass && c->item == m_current ? m_adapters->Find(c->adapter) : nullptr;
+                return by && by->info.kind != SRUP_ADAPTER_STROKES;
+            });
             pending = passing || (adapter && w.overlayPending);
-            if (color.Active())
+            if (touch.state)
+            {
+                touch.api = &Ctx().engine;
+                LightOf const of = ShownLight();
+                touch.light = of.light;
+                touch.input = of.input;
+                fields += (touch.input ? L"touch " : L"touch of the photo ") + touch.state->text;
+            }
+            if (color.Active() || touch.state)
                 key = place + L"|" + std::to_wstring(reinterpret_cast<uintptr_t>(color.chroma.get())) + L"|" + std::to_wstring(color.weight) + L"|" +
-                      std::to_wstring(color.keepTint) + L"|" + fields + L"|" + std::to_wstring(color.contrast) + L"," + std::to_wstring(color.strength) + L"|" +
+                      std::to_wstring(color.keepTint) + L"|" + fields + L"|" + std::to_wstring(color.contrast) + L"," + std::to_wstring(color.strength) + L"," + std::to_wstring(color.grainAmount) + L"|" +
                       std::to_wstring(color.tone.highlights) + L"|" + std::to_wstring(color.tone.shadows) + (color.skin.Active() ? L"|" + color.skin.Key() : L"");
             else if (second) key = place;
+            bare = key.empty();
+            if (bare && drawn) key = place + L"|the photo";
         }
-        if (key == m_afterSourceKey || ((passing || (key.empty() && pending)) && place == m_afterSourcePlace)) return;
+        if (key == m_afterSourceKey || ((passing || (bare && pending)) && place == m_afterSourcePlace)) return;
         m_afterSourceKey = key;
-        if (key.empty() || place != m_afterSourcePlace)
-        {
-            m_renderer->SetAfterSource(nullptr, {});
-            RequestRender();
-        }
+        if (m_afterSourceStop) *m_afterSourceStop = true;
+        m_afterSourceStop = std::make_shared<std::atomic<bool>>(false);
+        ++m_standInAsked;
+        // (Not when only its source is another, as when of 16x the first pass's result gives way to the photo.)
+        if (key.empty() || part != m_afterSourcePart) drawn && !second ? SetStandIn(m_image, region) : SetStandIn(nullptr, {});
+        TouchMade made; // what it is made with, but for the sliders of `touch`
+        if (second) made = MadeOf(it->second);
+        else made.laid = color.colorize != nullptr, made.inside = lines ? TouchPaint(lines->strokes, &lines->strokes->actions) : nullptr;
         m_afterSourcePlace = place;
-        if (key.empty()) return;
-        if (!color.Active()) // the first result as it is
+        m_afterSourcePart = part;
+        if (key.empty() || (!color.Active() && !touch.state)) // the photo or the first result as it is
         {
-            m_renderer->SetAfterSource(source, region);
-            RequestRender();
+            m_standInShown = m_standInAsked; // those under way are not wanted
+            if (!key.empty()) SetStandIn(source, region, made, second != nullptr);
             return;
         }
-        [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, std::shared_ptr<ImagePyramid const> source, SourceRect region,
-           ColorStep color, std::wstring key) -> fire_and_forget {
+        MakeStandIn({source, region, color, touch, place, made, m_standInAsked, second != nullptr, lines});
+    }
+
+    // The one before was told to stop.
+    void MainWindow::MakeStandIn(StandInWork work)
+    {
+        [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, StandInWork work, std::shared_ptr<std::atomic<bool>> stop) -> fire_and_forget {
             co_await resume_background();
             SourceRect placed;
-            std::shared_ptr<ImagePyramid> colored = ColorSource(*source, region, color, placed);
-            dispatcher.TryEnqueue([weak, colored, placed, key] {
+            work.touch.stop = [stop] { return stop->load(); };
+            std::shared_ptr<ImagePyramid> colored = *stop ? nullptr : ColorSource(*work.source, work.region, work.color, placed, work.touch);
+            if (colored && (work.touch.state || work.colored))
+                try
+                {
+                    if (work.colored && (work.made.drawn = work.colored->strokes->Drawn(work.touch.stop), *stop)) co_return;
+                    LightOf const of{work.touch.light, work.touch.input, work.source, work.region};
+                    if (work.touch.state && !(work.made.sliders = of.Position(Ctx().engine, work.touch.state->touch.tones))) colored = nullptr;
+                }
+                catch (std::bad_alloc const&)
+                {
+                    colored = nullptr;
+                }
+            if (!colored && *stop) co_return;
+            dispatcher.TryEnqueue([weak, colored, placed, work] {
                 auto self = weak.get();
-                if (!self || self->m_closing || self->m_afterSourceKey != key || !self->m_renderer) return;
-                self->m_renderer->SetAfterSource(colored, placed);
-                self->RequestRender();
+                if (!self || self->m_closing) return;
+                if (work.place != self->m_afterSourcePlace || work.number <= self->m_standInShown || !self->m_renderer) return;
+                self->m_standInShown = work.number;
+                self->SetStandIn(colored, placed, work.made, work.first);
+                TouchNote("the source side is on screen");
             });
-        }(get_weak(), DispatcherQueue(), source, region, color, key);
+        }(get_weak(), DispatcherQueue(), std::move(work), m_afterSourceStop);
     }
 
     // Runs `then` once the finished upscale of `id` has its tones and colours: at once when it needs none, else after the
     // adapters' steps (and the model's load, if it is not loaded). Not Ok: cancelled, or why there are none.
     void MainWindow::WithColors(uint64_t id, std::function<void(EngineError const&)> then)
     {
-        if (!NeedsPass(id) && !NeedsColoring(id))
+        if (!NeedsPass(id) && !NeedsColoring(id) && !RedrawLacks(id))
         {
             then({});
             return;
@@ -1062,7 +1285,8 @@ namespace winrt::SRUpscale::implementation
         };
         auto step = [this, id, again] {
             if (NeedsPass(id)) StartPasses(id, again);
-            else StartColoring(id, again);
+            else if (NeedsColoring(id)) StartColoring(id, again);
+            else WithRedraw(id, again); // the strokes of the Restore brush, and the small faces
         };
         if (m_modelState == ModelState::Loaded && SamePath(m_loadedModel, Ctx().settings.model))
         {
@@ -1070,8 +1294,18 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         if (!PictureRun()) RunStatusText().Text(Str(L"RunStatusLoading"));
-        LoadSelectedModel([this, id, then, step](bool ok) {
-            if (ok && (NeedsPass(id) || NeedsColoring(id)))
+        auto const work = m_work.find(id);
+        bool const has = work != m_work.end() && work->second.job;
+        std::weak_ptr<EngineJob> const job = has ? FirstJob(work->second) : nullptr;
+        LoadSelectedModel([this, id, then, step, has, job, base = has ? work->second.base : std::wstring()](bool ok) {
+            if (auto const w = m_work.find(id); ok && has && (w == m_work.end() || !w->second.job || FirstJob(w->second) != job.lock() || w->second.base != base))
+            {
+                EngineError gone; // the settings are others by now: nobody else would say that nothing is written
+                gone.status = SRUP_CANCELLED;
+                UpdateRunEstimate();
+                return then(gone);
+            }
+            if (ok && (NeedsPass(id) || NeedsColoring(id) || RedrawLacks(id)))
             {
                 step();
                 return;
@@ -1112,6 +1346,8 @@ namespace winrt::SRUpscale::implementation
         if (c.pass)
         {
             Adapters::Entry const* const adapter = m_adapters->Find(c.adapter);
+            if (adapter && RedrawsPhoto(adapter->info))
+                return c.done < 1 ? StrF(L"RunStatusRedrawingFirst", {name}) : StrF(L"RunStatusRedrawing", {name, std::to_wstring(c.done), std::to_wstring(c.total)});
             return StrF(!adapter                                      ? L"RunStatusColoringFirst"
                         : adapter->info.kind == SRUP_ADAPTER_TONE    ? L"RunStatusTones"
                         : adapter->info.kind == SRUP_ADAPTER_RESTORE ? L"RunStatusRestoring"

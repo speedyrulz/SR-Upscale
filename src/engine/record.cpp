@@ -10,14 +10,17 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "api_internal.h"
 #include "api_objects.h"
+#include "hash.h"
 #include "image_io.h"
 #include "image_write.h"
 #include "record_json.h"
+#include "ai_mark.h"
 #include "record_xmp.h"
 
 using Microsoft::WRL::ComPtr;
@@ -38,8 +41,11 @@ constexpr const char* kSoftwareName = "SR Upscale";
 // 1.1: "upscale.tiling" (a record without it is from the 1024 grid) and "model.variant"
 // 1.2: "vae.precision" ("fp16", "bf16"; a record without it is from the BF16 VAE)
 // 1.3: "upscale.adapter" (the tiles ran with it) and "upscale.hold_colors"; only where there is one
-constexpr int kMajor = 1, kMinor = 3;
-constexpr uint64_t kMaxRecordBytes = 1u << 20;  // a record chunk larger than this is treated as damaged
+// 1.4: "upscale.even_tones" (tile_tones.h; without it every tile kept its own broad brightness)
+constexpr int kMajor = 1, kMinor = 4;
+// A longer record is not written, and not read from a file (a touch-up can have some megabytes); nor an XMP packet, or a JPEG's extension, that is
+// longer than the second one.
+constexpr uint64_t kMaxRecordBytes = 16u << 20, kMaxXmpBytes = 32u << 20;
 
 uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0) {
     static const auto table = [] {
@@ -72,6 +78,10 @@ void append_chunk(std::vector<uint8_t>& out, const char type[4], const std::stri
     out.insert(out.end(), type, type + 4);
     out.insert(out.end(), data.begin(), data.end());
     put_be32(out, crc32(out.data() + start, out.size() - start));
+}
+
+void check_record_size(const srup_record& r) {
+    if (r.json.size() > kMaxRecordBytes) throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "the record is too large");
 }
 
 // iTXt: keyword, NUL, compression flag 0, method 0, empty language tag, NUL, empty translated keyword, NUL, text
@@ -275,7 +285,8 @@ void hr_ok(HRESULT hr, const char* what) {
     }
 }
 
-void write_png_file(const srup_png_write_options& o, const srup_record* rec) {
+void write_png_file(const srup_png_write_options& o, const srup_record* rec, const std::string& source_type = {}) {
+    if (rec) check_record_size(*rec);
     const std::filesystem::path target(o.path);
     const bool overwrite = (o.flags & SRUP_WRITE_OVERWRITE) != 0;
     if (!overwrite && GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES)
@@ -294,7 +305,8 @@ void write_png_file(const srup_png_write_options& o, const srup_record* rec) {
         IWICImagingFactory* f = wic_factory();
         // source metadata first, then the record and Software
         std::vector<uint8_t> ins;
-        if (o.metadata_source) ins = metadata_chunks(o.metadata_source->meta, o.width, o.height);
+        if (o.metadata_source || !source_type.empty())
+            ins = metadata_chunks(o.metadata_source ? o.metadata_source->meta : SourceMetadata{}, o.width, o.height, source_type);
         if (rec) {
             const std::vector<uint8_t> r = record_chunks(*rec);
             ins.insert(ins.end(), r.begin(), r.end());
@@ -372,16 +384,42 @@ void write_png_file(const srup_png_write_options& o, const srup_record* rec) {
 
 // The record in the result's XMP packet (JPEG and WebP): merged into the source's packet, or a minimal packet. A JPEG
 // keeps its packet in one APP1 segment; when the merged packet does not fit, the source's padding goes, and when it
-// still does not fit, the source's XMP gives way to a packet with the record alone: the record wins.
+// still does not fit, the record goes into segments of its own beside the source's packet (record_xmp.h), or beside a
+// minimal one when it is too long for a segment alone. A packet without the source's still has the source type.
 void add_record_xmp(ResultMetadata& meta, const srup_record& r, bool jpeg) {
     if (!xml_can_carry(r.json) || !xml_can_carry(r.software))
         throw ApiError(SRUP_E_INVALID_ARGUMENT, "the record holds a control character that XMP cannot carry");
-    std::string x = xmp_with_record(meta.xmp, r.json, r.software);
-    if (jpeg && x.size() > kJpegMaxXmpBytes) x = xmp_with_record(xmp_without_padding(meta.xmp), r.json, r.software);
-    if (jpeg && x.size() > kJpegMaxXmpBytes) x = xmp_minimal_record(r.json, r.software);
-    if (jpeg && x.size() > kJpegMaxXmpBytes)
-        throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "the record is too large for a JPEG's XMP segment");
+    const size_t most = jpeg ? kJpegMaxXmpBytes : static_cast<size_t>(kMaxXmpBytes);
+    std::string x = xmp_with_record(meta.xmp, r.json, r.software, meta.xmp_least);
+    bool fits = x.size() <= most;
+    const auto beside = [&](const std::string& source) {
+        if (meta.xmp_extension.empty()) {
+            meta.xmp_extension = xmp_extension_record(r.json);
+            meta.xmp_extension_name = md5_name(meta.xmp_extension.data(), meta.xmp_extension.size());
+        }
+        x = xmp_with_extension(source, r.software, meta.xmp_extension_name, meta.xmp_least);
+        return x.size() <= most;
+    };
+    if (!fits && !meta.xmp.empty()) {
+        const std::string tight = xmp_without_padding(meta.xmp);
+        x = xmp_with_record(tight, r.json, r.software, meta.xmp_least);
+        fits = x.size() <= most || (jpeg && (beside(meta.xmp) || beside(tight)));
+        if (!fits) {  // the record wins
+            meta.xmp_extension.clear(), meta.xmp_extension_name.clear();
+            x = xmp_with_record({}, r.json, r.software, meta.xmp_least);
+            fits = x.size() <= most;
+        }
+    }
+    if (!fits && jpeg) fits = beside({});
+    if (!fits || meta.xmp_extension.size() > kMaxXmpBytes) throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "the record is too large");
     meta.xmp = std::move(x);
+}
+
+// The same without a record: a JPEG's segment that the packet does not fit gets it without its padding, or the source type alone.
+void fit_xmp(ResultMetadata& meta) {
+    if (meta.xmp_least.empty() || meta.xmp.size() <= kJpegMaxXmpBytes) return;
+    meta.xmp = xmp_without_padding(meta.xmp);
+    if (meta.xmp.size() > kJpegMaxXmpBytes) meta.xmp = meta.xmp_least;
 }
 
 struct FileHandle {
@@ -402,6 +440,20 @@ struct FileHandle {
         d.QuadPart = n;
         return SetFilePointerEx(h, d, nullptr, FILE_CURRENT) != 0;
     }
+    bool seek(int64_t at) {
+        LARGE_INTEGER d;
+        d.QuadPart = at;
+        return SetFilePointerEx(h, d, nullptr, FILE_BEGIN) != 0;
+    }
+    uint64_t size() const {
+        LARGE_INTEGER n;
+        return GetFileSizeEx(h, &n) ? static_cast<uint64_t>(n.QuadPart) : 0;
+    }
+    uint64_t left() const {  // before anything is allocated for what a file says of itself
+        LARGE_INTEGER none{}, at;
+        const uint64_t all = size();
+        return SetFilePointerEx(h, none, &at, FILE_CURRENT) && static_cast<uint64_t>(at.QuadPart) < all ? all - static_cast<uint64_t>(at.QuadPart) : 0;
+    }
 };
 
 // What a reader found of the record, before the JSON is checked.
@@ -419,12 +471,12 @@ void png_record_text(FileHandle& f, RecordText& t) {
         const std::string type(reinterpret_cast<char*>(ch + 4), 4);
         if (type == "IDAT" || type == "IEND") break;
         const bool want = (type == "iTXt" && !t.found) || (type == "tEXt" && t.software.empty());
-        if (!want || len > kMaxRecordBytes) {  // a text chunk this large is not a record
+        if (!want || len > kMaxRecordBytes + 64) {  // a text chunk this large is not a record (64: what stands before its text)
             if (!f.skip(static_cast<int64_t>(len) + 4)) break;
             continue;
         }
-        std::vector<uint8_t> data(len + 4);
-        if (!f.read(data.data(), len + 4)) {
+        std::vector<uint8_t> data(f.left() >= len + 4ull ? len + 4ull : 0);
+        if (data.empty() || !f.read(data.data(), len + 4)) {
             if (type == "iTXt") t.damaged = true, t.why = "file ends inside a text chunk";
             break;
         }
@@ -466,8 +518,6 @@ void png_record_text(FileHandle& f, RecordText& t) {
     }
 }
 
-constexpr uint32_t kMaxXmpBytes = 16u << 20;  // a WebP XMP chunk larger than this is not read
-
 // The record in an XMP packet. `cut`: the packet ends early (the file was truncated inside it).
 void xmp_record_text(const std::string& xmp, bool cut, RecordText& t) {
     if (cut) {
@@ -485,9 +535,15 @@ void xmp_record_text(const std::string& xmp, bool cut, RecordText& t) {
     }
 }
 
-// JPEG, after SOI: segment headers up to the first SOS; the first APP1 that holds an XMP packet.
+// JPEG, after SOI: segment headers up to the first SOS; the first APP1 that holds an XMP packet, and the segments of the extension
+// that it names, when the packet has no record: ours has it there, and a program that divides the metadata anew may move it.
 void jpeg_record_text(FileHandle& f, RecordText& t) {
-    static const char kXmpNs[] = "http://ns.adobe.com/xap/1.0/";  // with its NUL: 29 bytes
+    static const char kXmpNs[] = "http://ns.adobe.com/xap/1.0/";              // with its NUL: 29 bytes
+    static const char kExtensionNs[] = "http://ns.adobe.com/xmp/extension/";  // 35
+    std::string name, extension;                                              // which one, and what is there of it
+    std::set<uint32_t> parts;
+    size_t there = 0;
+    bool ours = false, before = false;  // the first packet says that the record is there; an extension came before that packet
     for (;;) {
         uint8_t b;
         if (!f.read(&b, 1)) return;
@@ -503,10 +559,34 @@ void jpeg_record_text(FileHandle& f, RecordText& t) {
         const uint32_t len = (uint32_t(l[0]) << 8) | l[1];
         if (len < 2) return;
         uint32_t rest = len - 2;
-        if (m == 0xE1 && rest >= sizeof kXmpNs) {
+        if (m == 0xE1 && !name.empty() && rest > sizeof kExtensionNs + 40) {
+            char head[sizeof kExtensionNs + 40];
+            if (!f.read(head, sizeof head)) return;
+            rest -= sizeof head;
+            if (std::memcmp(head, kExtensionNs, sizeof kExtensionNs) == 0 && std::memcmp(head + sizeof kExtensionNs, name.data(), 32) == 0) {
+                const uint8_t* const numbers = reinterpret_cast<const uint8_t*>(head) + sizeof kExtensionNs + 32;
+                const uint32_t all = be32(numbers), at = be32(numbers + 4);
+                if (all > kMaxXmpBytes || all > f.size() || at > all || rest > all - at || (!extension.empty() && extension.size() != all)) return;
+                extension.resize(all);
+                if (!f.read(extension.data() + at, rest)) return;
+                if (parts.insert(at).second) there += rest;
+                if (there < all) continue;
+                RecordText inside;
+                if (md5_name(extension.data(), extension.size()) != name) inside.why = "the record is not as it was written";
+                else xmp_record_text(extension, false, inside);
+                if (inside.found) {
+                    if (!t.software.empty()) inside.software = t.software;
+                    t = std::move(inside);
+                } else if (ours) {
+                    t.why = inside.why.empty() ? "no record where there should be one" : inside.why;
+                }
+                return;
+            }
+        } else if (m == 0xE1 && name.empty() && rest >= sizeof kXmpNs) {
             char ns[sizeof kXmpNs];
             if (!f.read(ns, sizeof ns)) return;
             rest -= sizeof ns;
+            before = before || std::memcmp(ns, kExtensionNs, sizeof ns) == 0;
             if (std::memcmp(ns, kXmpNs, sizeof ns) == 0) {
                 std::string xmp(rest, '\0');
                 DWORD got = 0;
@@ -514,7 +594,10 @@ void jpeg_record_text(FileHandle& f, RecordText& t) {
                 const bool cut = got != rest;
                 xmp.resize(got);
                 xmp_record_text(xmp, cut, t);
-                return;
+                if (t.found || cut || (name = xmp_extension_of(xmp, &ours, &t.software)).empty()) return;
+                if (ours) t.found = true, t.damaged = true, t.why = "a part of the record is missing";  // until all of it is there
+                if (before && !f.seek(2)) return;  // once more from the start, now that the name is known
+                continue;
             }
         }
         if (!f.skip(rest)) return;
@@ -528,9 +611,9 @@ void webp_record_text(FileHandle& f, RecordText& t) {
         if (!f.read(ch, 8)) return;
         const uint32_t len = uint32_t(ch[4]) | (uint32_t(ch[5]) << 8) | (uint32_t(ch[6]) << 16) | (uint32_t(ch[7]) << 24);
         if (std::memcmp(ch, "XMP ", 4) == 0 && len <= kMaxXmpBytes) {
-            std::string xmp(len, '\0');
+            std::string xmp(static_cast<size_t>(std::min<uint64_t>(len, f.left())), '\0');
             DWORD got = 0;
-            ReadFile(f.h, xmp.data(), len, &got, nullptr);
+            ReadFile(f.h, xmp.data(), static_cast<DWORD>(xmp.size()), &got, nullptr);
             const bool cut = got != len;
             xmp.resize(got);
             xmp_record_text(xmp, cut, t);
@@ -630,7 +713,7 @@ srup_status srup_job_record(const srup_job* job, const srup_record_extra* xin, s
         j += "  \"input\": {\"width\": " + std::to_string(g.W) + ", \"height\": " + std::to_string(g.H) + "},\n";
         j += "  \"output\": {\"width\": " + std::to_string(g.outW) + ", \"height\": " + std::to_string(g.outH) + "},\n";
         j += "  \"upscale\": {\"scale\": " + std::to_string(s.scale);
-        if (s.timestep <= 0.0f) j += ", \"creativity\": " + std::to_string(s.creativity);
+        if (s.timestep <= 0.0f) j += ", \"creativity\": " + std::to_string(s.creativity) + (s.gentle ? ", \"gentle\": true" : "");
         j += ", \"timestep\": " + numf(b.timestep) + ", \"seed\": " + std::to_string(s.seed) +
              ", \"overlap\": " + num(s.overlap) + ", \"tiling\": " + q(tiling_name(g));
         if (!b.upscale_adapter.empty())
@@ -639,6 +722,7 @@ srup_status srup_job_record(const srup_job* job, const srup_record_extra* xin, s
                  q(b.upscale_adapter_sha256) + "}";
         if (const ColorHold* h = J.held())
             j += ", \"hold_colors\": {\"sigma\": " + num(h->sigma()) + ", \"gain\": " + numf(h->gain()) + "}";
+        if (J.evens_tones()) j += ", \"even_tones\": {\"sigma\": " + num(kToneSigma) + "}";
         j += "},\n";
         j += "  \"model\": {\"name\": " + q(b.transformer_name) + ", \"kind\": \"transformer\", \"generation\": \"" +
              (b.transformer.generation == SRUP_GEN_A ? "A" : "B") + "\", \"variant\": \"" +
@@ -719,9 +803,12 @@ srup_status srup_image_write(const srup_image_write_options* oin) {
         if (o.stride < static_cast<size_t>(o.width) * bytes_per_pixel)
             throw ApiError(SRUP_E_INVALID_ARGUMENT, "stride too small");
         const bool overwrite = (o.flags & SRUP_WRITE_OVERWRITE) != 0;
+        if (o.ai_use < SRUP_AI_USE_UNSAID || o.ai_use > SRUP_AI_USE_COMPOSITE) throw ApiError(SRUP_E_INVALID_ARGUMENT, "ai_use is out of range");
+        const srup_image* const photo = o.ai_use_source ? o.ai_use_source : o.metadata_source;
+        const std::string source_type = o.ai_use == SRUP_AI_USE_UNSAID ? std::string() : source_type_of(o.ai_use, !photo ? std::string() : photo->meta.xmp.empty() ? photo->meta.xmp_said : photo->meta.xmp);
         switch (o.file_type) {
             case SRUP_FILE_TYPE_PNG: {
-                // the same writer as srup_png_write, byte for byte
+                // the same writer as srup_png_write, byte for byte but for the source type
                 srup_png_write_options p;
                 srup_png_write_options_init(&p);
                 p.path = o.path;
@@ -733,7 +820,7 @@ srup_status srup_image_write(const srup_image_write_options* oin) {
                 p.record = o.record;
                 p.flags = o.flags;
                 p.metadata_source = o.metadata_source;
-                write_png_file(p, p.record);
+                write_png_file(p, p.record, source_type);
                 return SRUP_OK;
             }
             case SRUP_FILE_TYPE_JPEG:
@@ -747,10 +834,13 @@ srup_status srup_image_write(const srup_image_write_options* oin) {
                 px.width = o.width, px.height = o.height, px.format = o.format;
                 px.data = static_cast<const uint8_t*>(o.pixels);
                 px.stride = o.stride;
+                if (o.record) check_record_size(*o.record);
                 ResultMetadata meta;
                 if (o.metadata_source) meta = result_metadata(o.metadata_source->meta, o.width, o.height);
+                add_source_type(meta, source_type);
                 if (o.record) add_record_xmp(meta, *o.record, o.file_type == SRUP_FILE_TYPE_JPEG);
-                const ResultMetadata* m = o.metadata_source || o.record ? &meta : nullptr;
+                else if (o.file_type == SRUP_FILE_TYPE_JPEG) fit_xmp(meta);
+                const ResultMetadata* m = o.metadata_source || o.record || !source_type.empty() ? &meta : nullptr;
                 const std::vector<uint8_t> bytes = o.file_type == SRUP_FILE_TYPE_JPEG ? encode_jpeg(px, quality, m)
                                                                                       : encode_webp_lossless(px, m);
                 write_file_via_temp(target, overwrite, bytes);

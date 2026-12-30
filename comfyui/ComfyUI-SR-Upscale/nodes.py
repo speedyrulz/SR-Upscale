@@ -59,9 +59,9 @@ def _require_app():
     app = catalog.find_app_folder()
     if app is None:
         raise RuntimeError(NOT_FOUND)
-    error = catalog.engine_error(app)
-    if error:
-        raise RuntimeError(error)
+    problem = catalog.engine_problem(app)
+    if problem:
+        raise RuntimeError(problem)
     return app
 
 
@@ -140,7 +140,7 @@ class SRUpscaleModelLoader:
             models, vaes = [NOT_FOUND], [NOT_FOUND]
         else:
             found = _models(app)
-            models = list(found) or [catalog.engine_error(app) or NO_MODEL]
+            models = list(found) or [catalog.engine_problem(app) or NO_MODEL]
             default = _ini_model(app, found)
             if default:
                 model_opts["default"] = default
@@ -164,9 +164,12 @@ class SRUpscaleModelLoader:
         app = catalog.find_app_folder()
         if app is None:
             return NOT_FOUND
+        problem = catalog.engine_problem(app)
+        if problem:
+            return problem
         models = _models(app)
         if model is not None and model not in models:
-            return catalog.engine_error(app) or (NO_MODEL if not models else f"SR Upscale model '{model}' was not found. Pick one from the list.")
+            return NO_MODEL if not models else f"SR Upscale model '{model}' was not found. Pick one from the list."
         if vae not in (None, "auto") and vae not in _vaes(app):
             return f"SR Upscale VAE '{vae}' was not found. Pick one from the list."
         return True
@@ -225,7 +228,7 @@ class SRUpscale:
                 # Last, so that saved workflows keep their values.
                 "tiling": (list(TILINGS), {"default": "Auto",
                            "tooltip": "How the picture is cut into tiles. Auto: the app's default tiles. Area: needs engine "
-                                      "11 or 1011. Fitted: the tiles of earlier engines."}),
+                                      "11 or later. Fitted: the tiles of earlier engines."}),
             },
         }
 

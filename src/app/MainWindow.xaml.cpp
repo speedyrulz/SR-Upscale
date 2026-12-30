@@ -7,6 +7,7 @@
 #include "AppContext.h"
 #include "ImageInfo.h"
 #include "RemoteHost.h"
+#include "Looks.h"
 #include "SettingsDialog.xaml.h"
 
 #include <microsoft.ui.xaml.window.h>
@@ -63,6 +64,8 @@ namespace winrt::SRUpscale::implementation
         RestorePlacement();
         StartEngine();
         StartForwarding();
+        WatchTouchTest();
+        SetupTouchPanel();
     }
 
     void MainWindow::SetupWindow()
@@ -77,19 +80,16 @@ namespace winrt::SRUpscale::implementation
         if (auto presenter = m_appWindow.Presenter().try_as<Microsoft::UI::Windowing::OverlappedPresenter>())
         {
             // Effective pixels; the presenter scales them with the monitor's DPI.
-            presenter.PreferredMinimumWidth(900);
+            presenter.PreferredMinimumWidth(kLeastWindow);
             presenter.PreferredMinimumHeight(600);
         }
         m_closingToken = m_appWindow.Closing([this](auto const&, Microsoft::UI::Windowing::AppWindowClosingEventArgs const& args) {
+            EndEdits();
             RememberPlacement();
             Ctx().Save();
-            if (!AgreedToLoseUnsaved())
-            {
-                args.Cancel(true);
-                return;
-            }
-            RequestClose(args); // not while a rented GPU may cost money (MainWindow.Remote.cpp)
+            if (!LetClose()) args.Cancel(true);
         });
+        RootGrid().ActualThemeChanged([this](auto const&, auto const&) { ColorTitleBar(); }); // with "System", Windows changes it
         EmptyHint().Text(Str(L"EmptyHintText"));
         m_extensions = DecodableExtensions();
         m_rows = single_threaded_observable_vector<IInspectable>();
@@ -121,22 +121,21 @@ namespace winrt::SRUpscale::implementation
 
         CreativityValueBox().NumberFormatter(MakeValueFormatter(0));
         SeedRow().Visibility(EngineStochastic() ? Visibility::Visible : Visibility::Collapsed);
-        for (NumberBox const& box : {FidelityValueBox(), SharpenValueBox(), KeepTintValueBox(), ContrastValueBox(), ToneHighlightsValueBox(), ToneShadowsValueBox()})
+        for (NumberBox const& box : {FidelityValueBox(), SharpenValueBox(), KeepTintValueBox(), ContrastValueBox(), GrainValueBox(), ToneHighlightsValueBox(), ToneShadowsValueBox()})
             box.NumberFormatter(MakeValueFormatter(2));
 
-        // The divider shows the left-right resize cursor. ProtectedCursor is reachable through the element's protected
-        // interface; without it the divider still works with the ordinary arrow.
-        if (auto prot = PaneSplitter().try_as<IUIElementProtected>())
-            prot.ProtectedCursor(Microsoft::UI::Input::InputSystemCursor::Create(Microsoft::UI::Input::InputSystemCursorShape::SizeWestEast));
-        // The Thumb marks pointer presses as handled, so the divider's own handlers listen for handled events too.
-        PaneSplitter().AddHandler(UIElement::PointerPressedEvent(),
-                                  box_value(Input::PointerEventHandler{this, &MainWindow::OnSplitterPressed}), true);
-        PaneSplitter().AddHandler(UIElement::PointerMovedEvent(),
-                                  box_value(Input::PointerEventHandler{this, &MainWindow::OnSplitterMoved}), true);
-        PaneSplitter().AddHandler(UIElement::PointerReleasedEvent(),
-                                  box_value(Input::PointerEventHandler{this, &MainWindow::OnSplitterReleased}), true);
-        PaneSplitter().AddHandler(UIElement::PointerCaptureLostEvent(),
-                                  box_value(Input::PointerEventHandler{this, &MainWindow::OnSplitterCaptureLost}), true);
+        for (Primitives::Thumb const& splitter : {PaneSplitter(), TouchSplitter()})
+        {
+            // A divider shows the left-right resize cursor. ProtectedCursor is reachable through the element's protected
+            // interface; without it the divider still works with the ordinary arrow.
+            if (auto prot = splitter.try_as<IUIElementProtected>())
+                prot.ProtectedCursor(Microsoft::UI::Input::InputSystemCursor::Create(Microsoft::UI::Input::InputSystemCursorShape::SizeWestEast));
+            // The Thumb marks pointer presses as handled, so the divider's own handlers listen for handled events too.
+            splitter.AddHandler(UIElement::PointerPressedEvent(), box_value(Input::PointerEventHandler{this, &MainWindow::OnSplitterPressed}), true);
+            splitter.AddHandler(UIElement::PointerMovedEvent(), box_value(Input::PointerEventHandler{this, &MainWindow::OnSplitterMoved}), true);
+            splitter.AddHandler(UIElement::PointerReleasedEvent(), box_value(Input::PointerEventHandler{this, &MainWindow::OnSplitterReleased}), true);
+            splitter.AddHandler(UIElement::PointerCaptureLostEvent(), box_value(Input::PointerEventHandler{this, &MainWindow::OnSplitterCaptureLost}), true);
+        }
         OptionsPane().Loaded([weak = get_weak()](auto const&, auto const&) {
             if (auto self = weak.get()) self->ComputePaneMinimum();
         });
@@ -183,7 +182,8 @@ namespace winrt::SRUpscale::implementation
         w.y = wp.rcNormalPosition.top;
         w.width = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
         w.height = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
-        w.maximized = wp.showCmd == SW_SHOWMAXIMIZED || IsZoomed(m_hwnd);
+        w.maximized = wp.showCmd == SW_SHOWMAXIMIZED || IsZoomed(m_hwnd) ||
+                      (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED)); // closed from the taskbar
     }
 
     // ---- theme -------------------------------------------------------------------------------------------------
@@ -192,6 +192,7 @@ namespace winrt::SRUpscale::implementation
     {
         ElementTheme et = theme == Theme::Dark ? ElementTheme::Dark : theme == Theme::Light ? ElementTheme::Light : ElementTheme::Default;
         RootGrid().RequestedTheme(et);
+        ColorTitleBar(); // first: it may put the title bar back as it was
         using Microsoft::UI::Windowing::TitleBarTheme;
         m_appWindow.TitleBar().PreferredTheme(theme == Theme::Dark    ? TitleBarTheme::Dark
                                               : theme == Theme::Light ? TitleBarTheme::Light
@@ -199,6 +200,31 @@ namespace winrt::SRUpscale::implementation
         ThemeSystemButton().IsChecked(theme == Theme::System);
         ThemeDarkButton().IsChecked(theme == Theme::Dark);
         ThemeLightButton().IsChecked(theme == Theme::Light);
+    }
+
+    // Another look or color was chosen in Settings > Theme, over this window.
+    bool MainWindow::LookChanged()
+    {
+        if (!PutLook(Ctx().settings.look, Ctx().settings.accent, true)) return false;
+        srup_app::Refresh(RootGrid());
+        ApplyTheme(Ctx().settings.theme); // the title bar
+        return true;
+    }
+
+    void MainWindow::ColorTitleBar()
+    {
+        auto const bar = m_appWindow.TitleBar();
+        auto const color = TitleBarColor(Ctx().settings.look, RootGrid().ActualTheme() == ElementTheme::Dark);
+        if (!color) // Windows draws it as it likes. "No color" is not that: it would be black or white.
+        {
+            if (std::exchange(m_titleBarColored, false)) bar.ResetToDefault();
+            return;
+        }
+        m_titleBarColored = true;
+        bar.BackgroundColor(color);
+        bar.InactiveBackgroundColor(color);
+        bar.ButtonBackgroundColor(color);
+        bar.ButtonInactiveBackgroundColor(color);
     }
 
     void MainWindow::OnThemeClick(IInspectable const& sender, RoutedEventArgs const&)
@@ -222,7 +248,9 @@ namespace winrt::SRUpscale::implementation
         ColorFixCombo().SelectedIndex(static_cast<int32_t>(o.colorFix));
         // Restore colors: the drop-down lists Auto, Always, Never.
         ColorRestoreCombo().SelectedIndex(o.colorRestore == ColorRestoreMode::Auto ? 0 : o.colorRestore == ColorRestoreMode::Always ? 1 : 2);
+        ColorInputCombo().SelectedIndex(static_cast<int32_t>(o.colorInput));
         SkinTonesCombo().SelectedIndex(static_cast<int32_t>(o.skinTones));
+        UpdateSmallFacesUi();
         ResizeModeCombo().SelectedIndex(static_cast<int32_t>(o.resize.mode));
         ResizeWidthBox().Value(o.resize.width);
         ResizeHeightBox().Value(o.resize.height);
@@ -234,6 +262,7 @@ namespace winrt::SRUpscale::implementation
         VideoQualityCombo().SelectedIndex(static_cast<int32_t>(s.video.quality));
         ParallelBox().Value(s.filesInParallel);
         ResizeBackSwitch().IsOn(o.resizeBack);
+        RedEyeSwitch().IsOn(o.redEye);
         SaveAutoSwitch().IsOn(s.saveAutomatically);
         UpscaleOnCombo().SelectedIndex(s.remote.upscaleOn == UpscaleOn::RentedGpu ? 1 : 0);
         m_loading = false;
@@ -269,22 +298,31 @@ namespace winrt::SRUpscale::implementation
             adapters->Scan(Ctx().engine, AdapterFolder() + L"\\", Adapters::Folder::Earlier);
         }
         LoadSkinFinder();
+        m_objects = std::make_shared<ObjectFinder>(Ctx().engine);
         if (m_engine)
-            m_engine->SetReleaseGuard([colorizers, finder = m_skinFinder](std::function<void()> const& release) {
-                colorizers->ReleaseAround([&] { finder->ReleaseAround(release); });
+            m_engine->SetReleaseGuard([colorizers, finder = m_skinFinder, objects = m_objects](std::function<void(std::vector<int32_t> const&)> const& release) {
+                colorizers->ReleaseAround([&] { finder->ReleaseAround([&] { objects->ReleaseAround(release); }); });
             });
+        SyncFill();
         RenewColorChoice();
         UpdateColorUi();
     }
 
-    // A choice of an earlier version, none or one of its methods: the list's first entry instead. With it Always becomes Auto,
+    // A signal or a style that is not here any more, but another version of it is: that one.
+    // A choice of an earlier version, none or one of its methods: the first choice of a new installation instead. With it Always becomes Auto,
     // this once: a small model hardly changed a good colour photo, a signal repaints it.
     void MainWindow::RenewColorChoice()
     {
+        SettleSteps();
+        struct Renewed // nobody chose it: no step
+        {
+            MainWindow& w;
+            ~Renewed() { w.m_steps.Renew(w.CurrentStep()); }
+        } const renewed{*this};
         auto& o = Ctx().settings.options;
+        o.colorModel = InstalledVersion(m_adapters->Entries(), o.colorModel);
         if (kOldColor || IsSignalOrStyle(o.colorModel)) return;
-        auto const choices = ColorChoices(m_adapters->Entries());
-        o.colorModel = choices.empty() ? std::string() : choices.front().id;
+        o.colorModel = FirstColorChoice(ColorChoices(m_adapters->Entries()));
         if (o.colorRestore != ColorRestoreMode::Always) return;
         o.colorRestore = ColorRestoreMode::Auto;
         bool const was = std::exchange(m_loading, true);
@@ -413,6 +451,14 @@ namespace winrt::SRUpscale::implementation
         ContrastRow().Visibility(paints && !greyOnly ? Visibility::Visible : Visibility::Collapsed);
         ContrastSlider().IsEnabled(on);
         ContrastValueBox().IsEnabled(on);
+        // Film grain: what a photo drawn anew in black and white keeps of its own.
+        GrainRow().Visibility(kind == ColorKind::Painter && MakesBlackAndWhite(adapter->info) ? Visibility::Visible : Visibility::Collapsed);
+        GrainSlider().IsEnabled(on);
+        GrainValueBox().IsEnabled(on);
+        // Treat as: what a signal or a style is shown; no choice for a style that never sees a photo's colours.
+        ColorInputRow().Visibility(kind == ColorKind::Painter && !greyOnly ? Visibility::Visible : Visibility::Collapsed);
+        ColorInputCombo().IsEnabled(on);
+        UpdateTreatAs();
         // One line on the look, on what the entry is for, and why it is off; or that the colour step is off for want of the file.
         std::wstring note;
         auto const add = [&note](hstring const& text) {
@@ -472,6 +518,8 @@ namespace winrt::SRUpscale::implementation
         ToolTipService::SetToolTip(ToneRow(), box_value(tip));
         Automation::AutomationProperties::SetHelpText(ToneSwitch(), tip);
         m_loading = was;
+        UpdateSmallFacesUi(); // these two depend on the same things
+        UpdateTouchUi();
     }
 
     void MainWindow::OnToneToggled(IInspectable const&, RoutedEventArgs const&)
@@ -504,11 +552,18 @@ namespace winrt::SRUpscale::implementation
                 if (a) wanted.push_back(a->path);
         if (Adapters::Entry const* const kept = m_running && m_runItem ? AdapterFor(m_runItem) : nullptr) wanted.push_back(kept->path); // of the file under way
         if (Adapters::Entry const* const tone = ToneAdapter()) wanted.push_back(tone->path);
+        if (Adapters::Entry const* const strokes = StrokeSignal()) wanted.push_back(strokes->path); // at every stroke
+        if (TouchStatePtr const touch = TouchOf(m_current); touch && touch->key.redraw && BlurrySignal() &&
+                                                            std::any_of(touch->touch.actions.begin(), touch->touch.actions.end(), [](TouchActionPtr const& a) {
+                                                                return a->tool == TouchTool::Redraw && a->method == RedrawMethod::Blurred;
+                                                            }))
+            wanted.push_back(BlurrySignal()->path);
         if (m_engine) m_engine->KeepAdapters(std::move(wanted));
         if (auto w = m_work.find(m_current); w != m_work.end())
         {
             w->second.colorDeclined.clear();
             w->second.passDeclined.clear();
+            w->second.healFailed = false;
             w->second.overlayAsked.clear();
             w->second.overlayPending = false;
         }
@@ -529,6 +584,7 @@ namespace winrt::SRUpscale::implementation
         int32_t const creativity = automatic ? o.buckets.creativity : o.creativity;
         CreativitySlider().Value(creativity);
         CreativityValueBox().Value(creativity);
+        UpdatePassesUi();
         FidelityRow().Visibility(Ctx().settings.showFidelity ? Visibility::Visible : Visibility::Collapsed); // Settings > Advanced
         FidelitySlider().Value(o.fidelity);
         FidelityValueBox().Value(o.fidelity);
@@ -542,6 +598,8 @@ namespace winrt::SRUpscale::implementation
         KeepTintValueBox().Value(o.keepTint);
         ContrastSlider().Value(o.contrast);
         ContrastValueBox().Value(o.contrast);
+        GrainSlider().Value(o.filmGrain);
+        GrainValueBox().Value(o.filmGrain);
         ToneHighlightsSlider().Value(o.toneHighlights);
         ToneHighlightsValueBox().Value(o.toneHighlights);
         ToneShadowsSlider().Value(o.toneShadows);
@@ -566,7 +624,41 @@ namespace winrt::SRUpscale::implementation
         Scale16Button().IsChecked(!automatic && o.twice);
         Scale16Button().IsEnabled(Scale4Button().IsEnabled());
         ScaleAutoNote().Visibility(automatic ? Visibility::Visible : Visibility::Collapsed);
+        UpdatePassesUi();
         UpdatePaneSummaries();
+    }
+
+    // Passes: one in Auto (training buckets), and with 16x, which has two of its own; the choice is there again after them.
+    void MainWindow::UpdatePassesUi()
+    {
+        bool const was = std::exchange(m_loading, true);
+        auto const& o = Ctx().settings.options;
+        bool const own = o.twice || o.resize.mode == ResizeMode::Auto;
+        int32_t const passes = EarlierPasses(o) + 1;
+        PassesSlider().Value(passes);
+        PassesValueBox().Value(passes);
+        PassesSlider().IsEnabled(!own);
+        PassesValueBox().IsEnabled(!own);
+        PassesResizeSwitch().IsOn(o.passesResize);
+        PassesResizeSwitch().IsEnabled(passes > 1);
+        PassesNote().Visibility(passes > 1 ? Visibility::Visible : Visibility::Collapsed);
+        m_loading = was;
+    }
+
+    // Another size of the result, and other tiles.
+    void MainWindow::OnPassesChanged()
+    {
+        UpdatePassesUi();
+        UpdatePaneSummaries();
+        UpdateResizeUi();
+        OnJobOptionsChanged();
+    }
+
+    void MainWindow::OnPassesResizeToggled(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (m_loading) return;
+        Ctx().settings.options.passesResize = PassesResizeSwitch().IsOn();
+        OnPassesChanged();
     }
 
     void MainWindow::OnScaleClick(IInspectable const& sender, RoutedEventArgs const&)
@@ -588,18 +680,28 @@ namespace winrt::SRUpscale::implementation
         auto& o = Ctx().settings.options;
         auto slider = sender.as<Slider>();
         double v = e.NewValue();
+        if (slider == PassesSlider())
+        {
+            o.passes = std::clamp(static_cast<int32_t>(std::lround(v)), 1, kMaxPasses);
+            return OnPassesChanged();
+        }
         if (slider == CreativitySlider())
             (o.resize.mode == ResizeMode::Auto ? o.buckets.creativity : o.creativity) = std::clamp(static_cast<int32_t>(std::lround(v)), 0, 8);
         else if (slider == FidelitySlider()) o.fidelity = SnapToStep(v, 0, 1, 0.05);
         else if (slider == SharpenSlider() && o.resize.mode != ResizeMode::Auto) o.sharpen = SnapToStep(v, 0, 2, 0.05);
         else if (slider == KeepTintSlider()) o.keepTint = SnapToStep(v, 0, 1, 0.05);
         else if (slider == ContrastSlider()) o.contrast = SnapToStep(v, 0, 1, 0.05);
+        else if (slider == GrainSlider()) o.filmGrain = SnapToStep(v, 0, 1, 0.05);
         else if (slider == ToneHighlightsSlider()) o.toneHighlights = SnapToStep(v, 0, 1.5, 0.05);
         else if (slider == ToneShadowsSlider()) o.toneShadows = SnapToStep(v, 0, 1.5, 0.05);
         SyncValueControls();
         if (slider == CreativitySlider()) OnJobOptionsChanged();
         else if (slider == ToneHighlightsSlider() || slider == ToneShadowsSlider()) OnToneStrengthChanged();
-        else OnPostOptionsChanged();
+        else
+        {
+            OnPostOptionsChanged();
+            if (slider != KeepTintSlider()) AdjustMoves(slider == ContrastSlider() ? Adjusted::Contrast : slider == SharpenSlider() ? Adjusted::Sharpen : slider == GrainSlider() ? Adjusted::Grain : Adjusted::Fidelity);
+        }
     }
 
     // A value typed into the box beside a slider. The box itself clamps to its range; the value is then snapped to the
@@ -609,6 +711,16 @@ namespace winrt::SRUpscale::implementation
         if (m_loading) return;
         auto& o = Ctx().settings.options;
         double const v = e.NewValue();
+        if (box == PassesValueBox())
+        {
+            // Posted, as below.
+            DispatcherQueue().TryEnqueue([weak = get_weak()] {
+                if (auto self = weak.get()) self->UpdatePassesUi();
+            });
+            int32_t const passes = std::isfinite(v) ? std::clamp(static_cast<int32_t>(std::lround(v)), 1, kMaxPasses) : o.passes;
+            if (std::exchange(o.passes, passes) != passes) OnPassesChanged();
+            return;
+        }
         if (std::isfinite(v))
         {
             if (box == CreativityValueBox())
@@ -617,6 +729,7 @@ namespace winrt::SRUpscale::implementation
             else if (box == SharpenValueBox() && o.resize.mode != ResizeMode::Auto) o.sharpen = SnapToStep(v, 0, 2, 0.05);
             else if (box == KeepTintValueBox()) o.keepTint = SnapToStep(v, 0, 1, 0.05);
             else if (box == ContrastValueBox()) o.contrast = SnapToStep(v, 0, 1, 0.05);
+            else if (box == GrainValueBox()) o.filmGrain = SnapToStep(v, 0, 1, 0.05);
             else if (box == ToneHighlightsValueBox()) o.toneHighlights = SnapToStep(v, 0, 1.5, 0.05);
             else if (box == ToneShadowsValueBox()) o.toneShadows = SnapToStep(v, 0, 1.5, 0.05);
         }
@@ -626,10 +739,14 @@ namespace winrt::SRUpscale::implementation
         });
         if (box == CreativityValueBox()) OnJobOptionsChanged();
         else if (box == ToneHighlightsValueBox() || box == ToneShadowsValueBox()) OnToneStrengthChanged();
-        else OnPostOptionsChanged();
+        else
+        {
+            OnPostOptionsChanged();
+            if (box != KeepTintValueBox()) AdjustMoves(box == ContrastValueBox() ? Adjusted::Contrast : box == SharpenValueBox() ? Adjusted::Sharpen : box == GrainValueBox() ? Adjusted::Grain : Adjusted::Fidelity);
+        }
     }
 
-    // ---- divider between the options pane and the viewer ----------------------------------------------------------
+    // ---- the dividers beside the viewer: of the options pane and of the Touch-up panel ------------------------------
 
     // The narrowest pane at which every drop-down in it shows its longest entry in full: the pane's width minus the
     // drop-down's width is the space around it, and the drop-down needs its longest text plus its own padding and arrow.
@@ -639,7 +756,7 @@ namespace winrt::SRUpscale::implementation
     {
         double const pane = OptionsColumn().ActualWidth();
         double need = 0.0;
-        for (ComboBox const& combo : {SharpenMethodCombo(), ColorFixCombo(), ColorRestoreCombo(), ColorModelCombo()})
+        for (ComboBox const& combo : {SharpenMethodCombo(), ColorFixCombo(), ColorRestoreCombo(), ColorModelCombo(), ColorInputCombo()})
         {
             // A drop-down in a closed group has no width: its row is a standard one (16 padding each side, the 108
             // label column, 8 between), so the pane does not change width as the Stills group opens and closes.
@@ -652,7 +769,8 @@ namespace winrt::SRUpscale::implementation
                 size_t const i = index++;
                 if (combo == ColorModelCombo() && i < m_colorModelIds.size() && (m_colorModelIds[i].empty() || m_colorModelIds[i].starts_with('?'))) continue;
                 hstring text;
-                if (auto cbi = item.try_as<ComboBoxItem>()) text = unbox_value_or<hstring>(cbi.Content(), L"");
+                if (item == TreatAutoItem()) text = Str(L"TreatAutoGrey"); // the longest that it can say
+                else if (auto cbi = item.try_as<ComboBoxItem>()) text = unbox_value_or<hstring>(cbi.Content(), L"");
                 else text = unbox_value_or<hstring>(item, L"");
                 TextBlock probe;
                 probe.Text(text);
@@ -665,101 +783,110 @@ namespace winrt::SRUpscale::implementation
             double const comboNeed = widest + 12.0 + 38.0 + 2.0 + 4.0;
             need = std::max(need, pane - comboWidth + comboNeed);
         }
-        m_paneMin = std::max(300.0, std::ceil(need));
-        ApplyPaneWidth();
+        m_paneMin = std::max(kLeastPane, std::ceil(need));
+        ApplyPaneWidth(PaneOf(PaneSplitter()));
     }
 
-    double MainWindow::PaneMaximum()
+    MainWindow::SidePane MainWindow::PaneOf(IInspectable const& splitter)
     {
-        return std::max(m_paneMin, std::floor(0.30 * BodyGrid().ActualWidth()));
+        auto& s = Ctx().settings;
+        if (splitter == TouchSplitter()) return {TouchColumn(), TouchSplitter(), TouchSplitterLine(), PaneSide::Right, kLeastPane, &s.touch.paneWidth};
+        return {OptionsColumn(), PaneSplitter(), SplitterLine(), PaneSide::Left, m_paneMin, &s.optionsPaneWidth};
     }
+
+    double MainWindow::PaneMaximum(SidePane const& pane) { return MostPane(pane.least, BodyGrid().ActualWidth()); }
 
     // Applies the remembered width (0 = the default, which is the minimum), held between the minimum and 30 % of the
     // window. The remembered value itself is kept, so a window made larger again gets the wider pane back.
-    void MainWindow::ApplyPaneWidth()
+    void MainWindow::ApplyPaneWidth(SidePane const& pane)
     {
-        if (m_paneMin <= 0.0) return;
-        double const requested = Ctx().settings.optionsPaneWidth;
-        double const w = requested <= 0.0 ? m_paneMin : std::clamp(requested, m_paneMin, PaneMaximum());
-        if (std::fabs(OptionsColumn().Width().Value - w) > 0.25) OptionsColumn().Width(GridLengthHelper::FromPixels(w));
+        if (pane.least <= 0.0) return;
+        double const w = pane.side == PaneSide::Right && !TouchPanelOpen() ? 0.0 : PaneWidth(*pane.kept, pane.least, BodyGrid().ActualWidth());
+        if (std::fabs(pane.column.Width().Value - w) > 0.25) pane.column.Width(GridLengthHelper::FromPixels(w));
     }
 
-    void MainWindow::SetPaneWidth(double requested)
+    void MainWindow::SetPaneWidth(SidePane const& pane, double requested)
     {
-        double const w = std::clamp(requested, m_paneMin, PaneMaximum());
-        Ctx().settings.optionsPaneWidth = w <= m_paneMin + 0.5 ? 0.0 : w;
-        ApplyPaneWidth();
+        *pane.kept = PaneToKeep(requested, pane.least, BodyGrid().ActualWidth());
+        ApplyPaneWidth(pane);
     }
 
     void MainWindow::OnBodySizeChanged(IInspectable const&, SizeChangedEventArgs const&)
     {
-        ApplyPaneWidth();
+        for (auto const& splitter : {PaneSplitter(), TouchSplitter()}) ApplyPaneWidth(PaneOf(splitter));
+        // The buttons above just fit into the narrowest window since Touch-up is among them: the longest of their texts
+        // gives way there (its name and its tooltip have it).
+        DownloadModelsText().Visibility(!kOldColor && BodyGrid().ActualWidth() < kLeastWindow ? Visibility::Collapsed : Visibility::Visible);
     }
 
-    void MainWindow::OnSplitterPressed(IInspectable const&, Input::PointerRoutedEventArgs const& e)
+    void MainWindow::OnSplitterPressed(IInspectable const& sender, Input::PointerRoutedEventArgs const& e)
     {
         auto point = e.GetCurrentPoint(BodyGrid());
         if (!point.Properties().IsLeftButtonPressed()) return;
-        PaneSplitter().CapturePointer(e.Pointer()); // the Thumb has normally captured it already
+        SidePane const pane = PaneOf(sender);
+        pane.splitter.CapturePointer(e.Pointer()); // the Thumb has normally captured it already
         m_splitDragging = true;
         m_splitStartX = point.Position().X;
-        m_splitStartWidth = OptionsColumn().ActualWidth();
-        SplitterLine().Width(3);
-        PaneSplitter().Focus(FocusState::Pointer);
+        m_splitStartWidth = pane.column.ActualWidth();
+        pane.line.Width(3);
+        pane.splitter.Focus(FocusState::Pointer);
         e.Handled(true);
     }
 
-    void MainWindow::OnSplitterMoved(IInspectable const&, Input::PointerRoutedEventArgs const& e)
+    void MainWindow::OnSplitterMoved(IInspectable const& sender, Input::PointerRoutedEventArgs const& e)
     {
         if (!m_splitDragging) return;
         double const x = e.GetCurrentPoint(BodyGrid()).Position().X;
-        SetPaneWidth(m_splitStartWidth + (x - m_splitStartX));
+        SidePane const pane = PaneOf(sender);
+        SetPaneWidth(pane, PaneMoved(pane.side, m_splitStartWidth, x - m_splitStartX));
         e.Handled(true);
     }
 
-    void MainWindow::OnSplitterReleased(IInspectable const&, Input::PointerRoutedEventArgs const& e)
+    void MainWindow::OnSplitterReleased(IInspectable const& sender, Input::PointerRoutedEventArgs const& e)
     {
         if (!m_splitDragging) return;
-        PaneSplitter().ReleasePointerCapture(e.Pointer());
+        PaneOf(sender).splitter.ReleasePointerCapture(e.Pointer());
         m_splitDragging = false;
         e.Handled(true);
     }
 
-    void MainWindow::OnSplitterCaptureLost(IInspectable const&, Input::PointerRoutedEventArgs const&)
+    void MainWindow::OnSplitterCaptureLost(IInspectable const& sender, Input::PointerRoutedEventArgs const&)
     {
         m_splitDragging = false;
-        SplitterLine().Width(1);
+        PaneOf(sender).line.Width(1);
     }
 
-    void MainWindow::OnSplitterEntered(IInspectable const&, Input::PointerRoutedEventArgs const&)
+    void MainWindow::OnSplitterEntered(IInspectable const& sender, Input::PointerRoutedEventArgs const&)
     {
-        SplitterLine().Width(3);
+        PaneOf(sender).line.Width(3);
     }
 
-    void MainWindow::OnSplitterExited(IInspectable const&, Input::PointerRoutedEventArgs const&)
+    void MainWindow::OnSplitterExited(IInspectable const& sender, Input::PointerRoutedEventArgs const&)
     {
-        if (!m_splitDragging) SplitterLine().Width(1);
+        if (!m_splitDragging) PaneOf(sender).line.Width(1);
     }
 
     // Left and Right move the divider by 16 effective pixels, Home and End go to the narrowest and widest pane.
-    void MainWindow::OnSplitterKeyDown(IInspectable const&, Input::KeyRoutedEventArgs const& e)
+    void MainWindow::OnSplitterKeyDown(IInspectable const& sender, Input::KeyRoutedEventArgs const& e)
     {
         using Windows::System::VirtualKey;
-        double const w = OptionsColumn().ActualWidth();
+        SidePane const pane = PaneOf(sender);
+        double const w = pane.column.ActualWidth();
         switch (e.Key())
         {
-        case VirtualKey::Left: SetPaneWidth(w - 16.0); break;
-        case VirtualKey::Right: SetPaneWidth(w + 16.0); break;
-        case VirtualKey::Home: SetPaneWidth(m_paneMin); break;
-        case VirtualKey::End: SetPaneWidth(PaneMaximum()); break;
+        case VirtualKey::Left: SetPaneWidth(pane, PaneMoved(pane.side, w, -kPaneStep)); break;
+        case VirtualKey::Right: SetPaneWidth(pane, PaneMoved(pane.side, w, kPaneStep)); break;
+        case VirtualKey::Home: SetPaneWidth(pane, pane.least); break;
+        case VirtualKey::End: SetPaneWidth(pane, PaneMaximum(pane)); break;
         default: return;
         }
         e.Handled(true);
     }
 
-    void MainWindow::OnSplitterDoubleTapped(IInspectable const&, Input::DoubleTappedRoutedEventArgs const& e)
+    void MainWindow::OnSplitterDoubleTapped(IInspectable const& sender, Input::DoubleTappedRoutedEventArgs const& e)
     {
-        SetPaneWidth(m_paneMin);
+        SidePane const pane = PaneOf(sender);
+        SetPaneWidth(pane, pane.least);
         e.Handled(true);
     }
 
@@ -804,10 +931,11 @@ namespace winrt::SRUpscale::implementation
             o.skinTones = static_cast<SkinTones>(i);
             ReleaseSkinFinder();
         }
-        else if (combo == ColorRestoreCombo() || combo == ColorModelCombo())
+        else if (combo == ColorRestoreCombo() || combo == ColorModelCombo() || combo == ColorInputCombo())
         {
             std::wstring const jobs = JobKey(0); // of the pictures
-            if (combo == ColorRestoreCombo())
+            if (combo == ColorInputCombo()) o.colorInput = static_cast<ColorInput>(i);
+            else if (combo == ColorRestoreCombo())
                 o.colorRestore = i == 0 ? ColorRestoreMode::Auto : i == 1 ? ColorRestoreMode::Always : ColorRestoreMode::Never;
             else if (size_t(i) < m_colorModelIds.size() && m_colorModelIds[size_t(i)].starts_with('?')) return OnColorDownloadRow(i);
             else if (size_t(i) < m_colorModelIds.size() && !m_colorModelIds[size_t(i)].empty()) o.colorModel = m_colorModelIds[size_t(i)];
@@ -833,7 +961,8 @@ namespace winrt::SRUpscale::implementation
         else if (combo == ResizeFitCombo()) o.resize.fit = static_cast<FitMode>(i);
         else if (combo == ResizeConditionCombo()) o.resize.condition = static_cast<ResizeCondition>(i);
         UpdateResizeUi();
-        if (combo == SharpenMethodCombo() || combo == ColorFixCombo() || combo == SkinTonesCombo()) OnPostOptionsChanged(true);
+        if (combo == ColorFixCombo() && EarlierPasses(o) > 0) OnJobOptionsChanged(); // it is in the passes before the last one
+        else if (combo == SharpenMethodCombo() || combo == ColorFixCombo() || combo == SkinTonesCombo()) OnPostOptionsChanged(true);
         else OnJobOptionsChanged();
     }
 
@@ -966,6 +1095,7 @@ namespace winrt::SRUpscale::implementation
     winrt::fire_and_forget MainWindow::OpenSettings(bool downloads, bool video, std::optional<PageGroup> wanted, bool remote)
     {
         if (m_settingsOpen) co_return;
+        EndEdits();
         m_settingsOpen = true;
         auto strong = get_strong();
         hstring failure;
@@ -1000,7 +1130,7 @@ namespace winrt::SRUpscale::implementation
         }
         m_settingsOpen = false;
         if (!failure.empty()) ShowMessage(failure, InfoBarSeverity::Error);
-        Ctx().Save();
+        SaveSettingsOrSay();
         RefreshModelList();
         UpdateResizeUi(); // the summary of Auto (training buckets) names the settings of Settings > Advanced
         SyncValueControls(); // Fidelity is shown or hidden
@@ -1062,5 +1192,11 @@ namespace winrt::SRUpscale::implementation
         MessageBar().Content(nullptr);
         ToolTipService::SetToolTip(MessageBar(), nullptr); // ShowProblem gives one
         MessageBar().IsOpen(true);
+    }
+
+    // For a choice the user has just made; the settings saved in passing (at closing, say) are not worth a message.
+    void MainWindow::SaveSettingsOrSay()
+    {
+        if (!Ctx().Save()) ShowMessage(StrF(L"MsgSettingsNotSaved", {Ctx().settingsPath}), InfoBarSeverity::Warning);
     }
 }

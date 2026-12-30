@@ -30,6 +30,11 @@ void api_set_message(const std::string& msg);
 srup_status api_status_from_current_exception();
 // True for CUDA errors after which the context is unusable.
 bool is_sticky_cuda_error(cudaError_t e);
+// Before the first CUDA call of an operation: throws SRUP_E_HOST_OUT_OF_MEMORY when the system's commit is nearly used up.
+void require_system_commit();
+// Makes `device` the current one of this thread. Throws for a context that finds no memory (of the card or of the system: api_engine.cpp),
+// SRUP_E_DEVICE_LOST for a card that was lost, and SRUP_E_NO_DEVICE.
+void select_device(int device);
 
 // The C struct of an engine grid.
 struct Grid;
@@ -45,6 +50,33 @@ srup_status api_guard(F&& f) noexcept {
         return api_status_from_current_exception();
     }
 }
+
+// Marks an object busy for one call; SRUP_E_BUSY if it already is.
+class BusyFlag {
+public:
+    BusyFlag(std::atomic<bool>& f, const char* what) : f_(f) {
+        bool expected = false;
+        if (!f.compare_exchange_strong(expected, true))
+            throw ApiError(SRUP_E_BUSY, std::string(what) + " is in use by another call");
+    }
+    ~BusyFlag() { f_.store(false); }
+    BusyFlag(const BusyFlag&) = delete;
+    BusyFlag& operator=(const BusyFlag&) = delete;
+
+private:
+    std::atomic<bool>& f_;
+};
+
+class UserCount {
+public:
+    explicit UserCount(std::atomic<int>& n) : n_(n) { n_.fetch_add(1); }
+    ~UserCount() { n_.fetch_sub(1); }
+    UserCount(const UserCount&) = delete;
+    UserCount& operator=(const UserCount&) = delete;
+
+private:
+    std::atomic<int>& n_;
+};
 
 template <typename T>
 bool size_ok(const T* s) {

@@ -95,6 +95,7 @@ namespace srup_app
         // The VAE's precision, "fp16" or "bf16": the identity names it after the VAE's fingerprint ("(fp16 VAE)") when
         // it is not BF16, the only one before the FP16 VAE. Empty when the model is not known.
         std::string vaePrecision;
+        bool ownTones = false; // begun before the tiles got the frame's broad brightness (srup_job_settings.own_tones)
         bool Known() const { return !fingerprint.empty(); }
     };
     FrameFunctionModel ModelOfFrameFunction(std::string const& identity);

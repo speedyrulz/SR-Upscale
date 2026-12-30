@@ -297,6 +297,7 @@ namespace winrt::SRUpscale::implementation
         v.modelHeadline = m.headline;
         v.jobCreativity = m.creativity;
         v.jobVaePrecision = m.vaePrecision;
+        v.jobOwnTones = m.ownTones;
     }
 
     // The model as the Model list names it when its file is there, else as the job file does; empty without a model.
@@ -360,10 +361,16 @@ namespace winrt::SRUpscale::implementation
 
     // The player's frame sources for a video item: the source, and the output as far as it is written (the job's,
     // the unfinished file's, or the finished file's). reopen: the player showing it is opened again at its position.
+    // Only the video shown has them: each open file keeps a decoder, with 40 to 400 MB of pictures.
     void MainWindow::RefreshVideoSources(uint64_t id, bool reopen)
     {
         QueueItem const* item = m_queue.Find(id);
         if (!item || !m_videoBackend || !item->video.probed) return;
+        if (id != m_current)
+        {
+            m_videoSources.erase(id);
+            return;
+        }
         PlayerSources& s = m_videoSources[id];
         std::string error;
         if (!s.before) s.before = m_videoBackend->OpenSource(item->path, error);
@@ -374,7 +381,7 @@ namespace winrt::SRUpscale::implementation
             VideoJobInfo info;
             if (m_videoBackend->Inspect(item->video.jobFile, info, error) && info.framesDone > 0) s.after = m_videoBackend->OpenUnfinished(info, error);
         }
-        else if (item->state == ItemState::Saved && !item->outputPath.empty())
+        else if (item->state == ItemState::Saved && !item->outputPath.empty() && !item->video.rewriting)
         {
             auto f = m_videoFacts.find(id);
             s.after = m_videoBackend->OpenFinished(item->outputPath, f == m_videoFacts.end() ? 0 : f->second.startMicroseconds, error);
@@ -442,7 +449,9 @@ namespace winrt::SRUpscale::implementation
         if (PictureRun() || m_remoteAsking || !m_videoBackend) return;
         if (!m_videoRunning)
         {
+            EndEdits();
             m_videoRunning = true;
+            UpdateTouchUi();
             DropVersions(); // the memory is the videos'
             m_runNote.clear(); // the videos say how they went
             m_videoTried.clear();
@@ -710,6 +719,8 @@ namespace winrt::SRUpscale::implementation
                                               _wcsicmp(p.outputPath.c_str() + p.outputPath.size() - 4, L".mp4") == 0;
                 item->error.clear();
             }
+            // A clip so short that its first whole piece came with the file's end: the player had nothing to open before.
+            if (auto s = m_videoSources.find(id); s == m_videoSources.end() || !s->second.after) RefreshVideoSources(id, true);
             RefreshRow(id);
             RunStatusText().Text(StrF(L"RunStatusVideoDone", {name}));
             Announce(RunStatusText(), RunStatusText().Text());
@@ -918,6 +929,7 @@ namespace winrt::SRUpscale::implementation
         q->video.modelHeadline.clear();
         q->video.jobCreativity = -1;
         q->video.jobVaePrecision.clear();
+        q->video.jobOwnTones = false;
         q->video.jobEncodeKnown = false;
         q->video.jobEncodingNote.clear();
         q->error.clear();
@@ -1219,6 +1231,7 @@ namespace winrt::SRUpscale::implementation
         auto const& o = s.options;
         StillsSummaryText().Text(s.stillsOpen ? hstring()
                                  : o.resize.mode == ResizeMode::Auto ? Str(L"StillsSummaryAuto")
+                                 : EarlierPasses(o) > 0 ? StrF(L"StillsSummaryPasses", {std::to_wstring(o.scale), std::to_wstring(EarlierPasses(o) + 1)})
                                                                      : StrF(L"StillsSummaryScale", {std::to_wstring(o.twice ? 16 : o.scale)}));
     }
 

@@ -28,6 +28,7 @@ namespace srup_app
         steps.color = o.colorRestore != ColorRestoreMode::Never &&
                       (kind == RemoteColor::Colorizer || kind == RemoteColor::Adapter || kind == RemoteColor::Restorer ||
                        kind == RemoteColor::Painter);
+        steps.faces = o.smallFaces;
         return steps;
     }
 
@@ -35,6 +36,7 @@ namespace srup_app
     {
         if (steps.tone) o.tone = false;
         if (steps.color) o.colorRestore = ColorRestoreMode::Never;
+        if (steps.faces) o.smallFaces = false;
         return o;
     }
 
@@ -130,6 +132,7 @@ namespace srup_app
     {
         if (!held.starts_with(key)) return false;
         std::wstring_view const rest = held.substr(key.size());
+        if (rest.find(L"|touch") != std::wstring_view::npos) return false;
         return rest.empty() || rest == L"|grey" || rest == L"|grey?" || rest.starts_with(L"|paint ");
     }
 

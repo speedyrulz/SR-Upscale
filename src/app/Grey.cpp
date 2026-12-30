@@ -9,11 +9,12 @@ namespace srup_app
     {
         // Calls f(Y, Cb, Cr) for each block of the reduced picture, row by row.
         template <class F>
-        void ForEachBlock(uint8_t const* rgb, int32_t width, int32_t height, size_t stride, F&& f)
+        void ForEachBlock(uint8_t const* rgb, int32_t width, int32_t height, size_t stride, uint8_t const* leftOut, F&& f)
         {
             int32_t const k = std::max<int32_t>(1, std::min(width, height) / kBwReduceTo);
             int32_t const ow = width / k, oh = height / k; // whole blocks only
             std::vector<uint32_t> sums(static_cast<size_t>(ow) * 3);
+            std::vector<uint8_t> out(leftOut ? static_cast<size_t>(ow) : 0);
             double const inv = 1.0 / (double(k) * double(k));
             for (int32_t oy = 0; oy < oh; ++oy)
             {
@@ -32,8 +33,13 @@ namespace srup_app
                         }
                     }
                 }
+                std::fill(out.begin(), out.end(), uint8_t(0));
+                if (leftOut)
+                    for (int32_t dy = 0; dy < k; ++dy)
+                        for (int32_t x = 0; x < ow * k; ++x) out[static_cast<size_t>(x / k)] |= leftOut[static_cast<size_t>(oy * k + dy) * width + x];
                 for (int32_t ox = 0; ox < ow; ++ox)
                 {
+                    if (leftOut && out[static_cast<size_t>(ox)]) continue;
                     uint32_t const* s = &sums[static_cast<size_t>(ox) * 3];
                     double const r = s[0] * inv, g = s[1] * inv, b = s[2] * inv;
                     double const y = 0.299 * r + 0.587 * g + 0.114 * b;
@@ -45,7 +51,7 @@ namespace srup_app
         int BandOf(double y) { return std::clamp(static_cast<int>(std::floor(y / 8.0)), 0, 31); }
     }
 
-    BwMeasure MeasureBlackAndWhite(uint8_t const* rgb, int32_t width, int32_t height, size_t stride)
+    BwMeasure MeasureBlackAndWhite(uint8_t const* rgb, int32_t width, int32_t height, size_t stride, uint8_t const* leftOut)
     {
         BwMeasure m;
         if (!rgb || width < 1 || height < 1) return m;
@@ -54,7 +60,7 @@ namespace srup_app
         double bandCb[32] = {}, bandCr[32] = {};
         uint64_t bandCount[32] = {};
         double meanCb = 0.0, meanCr = 0.0;
-        ForEachBlock(rgb, width, height, stride, [&](double y, double cb, double cr) {
+        ForEachBlock(rgb, width, height, stride, leftOut, [&](double y, double cb, double cr) {
             int const band = BandOf(y);
             bandCb[band] += cb;
             bandCr[band] += cr;
@@ -76,18 +82,20 @@ namespace srup_app
         meanCr /= double(n);
         double const tint = std::hypot(meanCb, meanCr);
         double const ub = tint > 1e-6 ? meanCb / tint : 1.0, ur = tint > 1e-6 ? meanCr / tint : 0.0;
-        double sum = 0.0, across = 0.0, farSide = 0.0;
-        ForEachBlock(rgb, width, height, stride, [&](double y, double cb, double cr) {
+        double sum = 0.0, across = 0.0, farSide = 0.0, most = 0.0;
+        ForEachBlock(rgb, width, height, stride, leftOut, [&](double y, double cb, double cr) {
             int const band = BandOf(y);
             sum += std::hypot(cb - bandCb[band], cr - bandCr[band]);
             across += std::fabs(ub * cr - ur * cb);
             farSide += std::max(0.0, -(ub * cb + ur * cr));
+            most = std::max(most, cb * cb + cr * cr);
         });
         m.bandResidue = sum / double(n);
         m.toneResidue = (across + kBwFarSideWeight * farSide) / double(n);
         m.residue = std::min(m.bandResidue, m.toneResidue);
         m.blackAndWhite = m.residue <= kBwResidueMax;
         m.colourless = m.blackAndWhite && m.bandResidue <= kBwBandMax;
+        m.neutral = m.colourless && most <= kBwNeutralMax * kBwNeutralMax;
         return m;
     }
 

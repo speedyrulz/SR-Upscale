@@ -55,7 +55,9 @@ namespace winrt::SRUpscale::implementation
     }
 
     // On a worker thread: the record of a single PNG, JPEG or WebP, if it has one; the original looked for by name and hash.
+    // A file whose record there is no memory for is one without a record.
     DroppedResult ReadDroppedResult(std::wstring const& path)
+    try
     {
         DroppedResult d;
         d.path = path;
@@ -71,6 +73,12 @@ namespace winrt::SRUpscale::implementation
             api.srup_record_destroy(record);
         }
         if (d.parsed) d.original = FindOriginal(path, d.settings.sourceName, d.settings.sourceSha256);
+        return d;
+    }
+    catch (std::exception const&)
+    {
+        DroppedResult d;
+        d.path = path;
         return d;
     }
 
@@ -99,10 +107,17 @@ namespace winrt::SRUpscale::implementation
             StopPreview();
             StopColoring();
             m_work.clear();
+            ForgetTouches();
             m_sizeById.clear();
             m_current = 0;
         }
         auto added = m_queue.Add(std::move(plan), !replacing);
+        if (replacing) // as ApplyPlan: the files of the videos are closed, and one that is kept has its size again
+        {
+            ClosePlayer();
+            m_videoSources.clear();
+            ProbeVideos();
+        }
         if (added.empty())
         {
             // Already in the queue (during a run, or handed over by another start): show it, its state and its tiles
@@ -122,7 +137,7 @@ namespace winrt::SRUpscale::implementation
             }
             m_dropped[id] = std::move(d);
             ShowMessageActions(StrF(L"MsgResultQueued", {name}), InfoBarSeverity::Informational,
-                               {{Str(L"ApplySettingsButton"), [this, id] { ApplyDroppedSettings(id); }}});
+                               {{Str(L"ApplySettingsButton"), [this, id] { ApplyOfferedSettings(id); }}});
             return;
         }
         uint64_t const id = added.front();
@@ -151,12 +166,26 @@ namespace winrt::SRUpscale::implementation
         {
             // Settings do not change under a running job, nor under the files already queued: the message offers them.
             ShowMessageActions(StrF(PictureRun() ? L"MsgResultDuringRun" : L"MsgResultJoined", {name}), InfoBarSeverity::Informational,
-                               {{Str(L"ApplySettingsButton"), [this, id] { ApplyDroppedSettings(id); }}, {Str(L"UseAsSourceButton"), [this, id] { UseAsSource(id); }}});
+                               {{Str(L"ApplySettingsButton"), [this, id] { ApplyOfferedSettings(id); }}, {Str(L"UseAsSourceButton"), [this, id] { UseAsSource(id); }}});
             LoadForFiles();
             return;
         }
         ApplyDroppedSettings(id);
         LoadForFiles(); // last: the settings may have chosen another model, which is loading then
+    }
+
+    // The button beside a photo that was in the list, or came into it: its own touch-up, or the lack of one, gives way to the picture's.
+    void MainWindow::ApplyOfferedSettings(uint64_t id)
+    {
+        auto const found = m_dropped.find(id);
+        if (found == m_dropped.end() || !m_queue.Find(id)) return;
+        TouchUp const& its = found->second.settings.touch.touch;
+        auto const apply = [this, id] {
+            if (!PictureRun() && m_queue.Find(id) && id != m_current) ShowItem(id); // so that it is a step of the photo
+            ApplyDroppedSettings(id);
+        };
+        if (PictureRun() || SameTouch(TouchOf(id), its.Empty() ? nullptr : StateOf(its))) apply(); // (in a run it only says "later")
+        else BeforeTouchLoss({.only = id}, apply);
     }
 
     void MainWindow::ApplyDroppedSettings(uint64_t id)
@@ -176,10 +205,17 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         m_restoreAfterScan = 0;
+        found->second.applied = true;
+        std::wstring const baseWas = JobKeyBase(id);
+        TouchStatePtr const touchWas = TouchOf(id);
+        std::wstring facesWas;
+        if (auto const w = m_work.find(id); w != m_work.end() && w->second.job) facesWas = FacesMadeWith(w->second);
+        if (auto const w = m_work.find(id); w != m_work.end()) w->second.faces.plan = nullptr, w->second.faces.search = nullptr; // SmallFacesOf asks the record first
         DroppedResult const& d = found->second;
         RecordSettings const& r = d.settings;
         auto& s = Ctx().settings;
 
+        SettleSteps(); // a change made just before is a step of its own
         m_restoreUndo = CurrentStep();
         int64_t const seed = s.options.seed;
         UpscaleOptions const before = s.options;
@@ -193,6 +229,8 @@ namespace winrt::SRUpscale::implementation
             s.options.sharpen = before.sharpen;
             s.options.sharpenMethod = before.sharpenMethod;
             s.options.resizeBack = before.resizeBack;
+            s.options.passes = before.passes;
+            s.options.passesResize = before.passesResize;
         }
         else s.options.buckets = before.buckets; // and the other way round: such a record has no settings of the mode
         if (r.options.twice) s.options.scale = before.scale; // 16x: what it goes back to
@@ -206,6 +244,16 @@ namespace winrt::SRUpscale::implementation
             s.options.colorRestore = ColorRestoreMode::Never;
             s.options.colorModel = before.colorModel;
         }
+        // A signal or style that is neither here nor to be had, but a later version of it is here: that one, and said.
+        std::string const colorMade = s.options.colorModel;
+        if (m_adapters && (!FindDownload(colorMade) || !ReplacedBy(colorMade).empty())) s.options.colorModel = InstalledVersion(m_adapters->Entries(), colorMade);
+        std::wstring colorOther;
+        if (s.options.colorRestore != ColorRestoreMode::Never && s.options.colorModel != colorMade)
+            colorOther = std::wstring(StrF(L"MsgColorOther", {to_hstring(colorMade), to_hstring(s.options.colorModel)}));
+        // An update can put a new version of a signal in the place of the old one, under its id. (Under 2 MB; a style's 300 MB are not read here.)
+        else if (Adapters::Entry const* const now = m_adapters ? m_adapters->Find(colorMade) : nullptr;
+                 now && now->Signal() && s.options.colorRestore != ColorRestoreMode::Never && !r.colorSha256.empty() && r.colorSha256 != m_adapters->Sha256(now->path))
+            colorOther = std::wstring(StrF(L"MsgColorNewer", {to_hstring(now->info.name)}));
         // The drawn seed, never -1 (UI design 6.1); a seed that changes no pixels is not taken from the record.
         if (!EngineStochastic()) s.options.seed = seed;
         // The tile plan the picture was made with, so that the same settings make the same tiles; said when it changes the
@@ -220,6 +268,8 @@ namespace winrt::SRUpscale::implementation
             s.tiling = tiling;
         }
         if (r.hasOverlap) s.overlap = SnapToStep(r.overlap, MinOverlap(s.tiling), 0.75, 0.05);
+        bool const uneven = UnevenTiles(r, OneTile(r));
+        if (uneven) tilingNote += Str(L"MsgTilesUneven");
 
         // The VAE's precision, which changes the pixels too: set before the model is chosen, so that a load uses it.
         VaePrecision const vaePrecision = r.vaePrecision == "fp16" ? VaePrecision::Fp16 : VaePrecision::Bf16;
@@ -227,11 +277,16 @@ namespace winrt::SRUpscale::implementation
         if (vaePrecision != s.vaePrecision) vaeNote = std::wstring(StrF(L"MsgVaePrecision", {VaePrecisionLabel(r.vaePrecision)}));
         s.vaePrecision = vaePrecision;
 
-        // The same for the strength of a recoloured photo's colours; a record that says nothing of it leaves the setting alone.
+        // The same for the strength of a recoloured photo's colours; a record that says nothing of it leaves the setting alone, and so does
+        // one of a photo made black-and-white.
         std::wstring strengthNote;
-        if (r.recolorStrength < 0) s.options.recolorStrength = before.recolorStrength;
+        Adapters::Entry const* const painter = m_adapters ? m_adapters->Find(s.options.colorModel) : nullptr;
+        if (r.recolorStrength < 0 || (painter && MakesBlackAndWhite(painter->info))) s.options.recolorStrength = before.recolorStrength;
         else if (s.options.recolorStrength != before.recolorStrength)
             strengthNote = std::wstring(StrF(L"MsgRecolorStrength", {std::to_wstring(s.options.recolorStrength)}));
+
+        // A picture without rebuilt faces is made again without them. That holds for the next photos too, so it is said.
+        std::wstring const facesNote = before.smallFaces && !s.options.smallFaces ? std::wstring(Str(L"MsgSmallFacesOff")) : std::wstring();
 
         // The model: the same file by fingerprint, else one of the same name and precision.
         int32_t match = -1;
@@ -292,13 +347,22 @@ namespace winrt::SRUpscale::implementation
             (int8Model && !r.engineInt8.empty() && r.engineInt8 != (s.int8Fused ? "fused" : "dequant")))
             engineNote = std::wstring(StrF(L"MsgEngineChoices", {FromUtf8(r.engineAttention), FromUtf8(r.engineInt8.empty() ? "-" : r.engineInt8)}));
 
+        // The strokes and sliders of Touch-up. Colored by another signal, or not at all: the picture made now will be another one.
+        std::wstring const touchNote = RestoreTouch(id, d);
+        TouchStatePtr const touchNow = TouchOf(id);
+        bool const sameStrokes = !touchNow || !touchNow->wishes || StrokesAs(r);
+
         // The dropped file is the result of these settings: the viewer shows it on the "after" side (when it is the
-        // row's result: a file already queued can have another one). Not when another tone adapter is used now.
+        // row's result: a file already queued can have another one). Not when another tone adapter or color model is used now, or
+        // when its tiles were joined as they came: those made now would not go with the file's.
         if (QueueItem* item = m_queue.Find(id); item && item->state == ItemState::Saved && SamePath(item->outputPath, d.path))
-            item->resultKey = toneOther.empty() ? JobKey() : std::wstring();
+            item->resultKey = toneOther.empty() && colorOther.empty() && touchNote.empty() && sameStrokes && !uneven ? JobKey(id) : std::wstring();
         Ctx().Save();
         UpdateViewerGeometry();
         UpdateSizesText();
+        // With other settings than its own the photo keeps the small faces it had for them; with the same ones it has the record's now.
+        if (!facesWas.empty() && (JobKeyBase(id) != baseWas || !SamePhoto(TouchOf(id), touchWas))) found->second.own.insert(facesWas);
+        else found->second.own.erase(facesWas);
         SwitchVersion(m_current); // of a file already in the list: its upscale so far stays among the earlier ones
         SyncAfter();
         UpdateRunEstimate();
@@ -307,7 +371,7 @@ namespace winrt::SRUpscale::implementation
 
         QueueItem const* item = m_queue.Find(id);
         std::wstring const name = FileNameOnly(d.path);
-        std::wstring text = std::wstring(StrF(item && item->viewOnly ? L"MsgResultRestoredAlone" : L"MsgResultRestored", {name})) + tilingNote + vaeNote + strengthNote + modelNote + methodNote + colorNote + toneNote + toneOther + engineNote;
+        std::wstring text = std::wstring(StrF(item && item->viewOnly ? L"MsgResultRestoredAlone" : L"MsgResultRestored", {name})) + touchNote + tilingNote + vaeNote + strengthNote + facesNote + modelNote + methodNote + colorNote + colorOther + toneNote + toneOther + engineNote;
         std::vector<std::pair<hstring, std::function<void()>>> actions = {{Str(L"UndoButton"), [this] { UndoRestore(); }},
                                                                           {Str(L"UseAsSourceButton"), [this, id] { UseAsSource(id); }}};
         if (colorFile && !DownloadState(*colorFile))
@@ -327,18 +391,24 @@ namespace winrt::SRUpscale::implementation
                                                  MessageBar().IsOpen(false);
                                              }});
         }
-        ShowMessageActions(hstring(text), modelNote.empty() && methodNote.empty() && colorNote.empty() && toneNote.empty() && !noFidelity ? InfoBarSeverity::Success : InfoBarSeverity::Warning, std::move(actions));
+        ShowMessageActions(hstring(text), touchNote.empty() && modelNote.empty() && methodNote.empty() && colorNote.empty() && toneNote.empty() && !noFidelity ? InfoBarSeverity::Success : InfoBarSeverity::Warning, std::move(actions));
     }
 
     void MainWindow::UndoRestore()
     {
         if (!m_restoreUndo || PictureRun()) return;
+        UndoRestoredTouch(); // first: a step with the settings before it as they are now
         ApplyStep(*std::exchange(m_restoreUndo, std::nullopt));
         MessageBar().IsOpen(false);
     }
 
     // The dropped result becomes an ordinary source picture, to be upscaled again on purpose.
     void MainWindow::UseAsSource(uint64_t id)
+    {
+        BeforeTouchLoss({.only = id}, [this, id] { SourceIs(id); });
+    }
+
+    void MainWindow::SourceIs(uint64_t id)
     {
         auto found = m_dropped.find(id);
         if (found == m_dropped.end() || m_remoteItems.count(id)) return; // not while the picture is in a run on a rented GPU
@@ -359,6 +429,7 @@ namespace winrt::SRUpscale::implementation
         item->tileDone = item->tileCount = 0;
         StopColoringOf(id);
         m_work.erase(id);
+        ForgetTouch(id);
         m_sizeById.erase(id);
         if (id == m_previewItem) StopPreview();
         // The row keeps its id but not its picture: the viewer decodes the new source instead of keeping the original.
@@ -370,7 +441,6 @@ namespace winrt::SRUpscale::implementation
         MessageBar().IsOpen(false);
         m_rowById.erase(id); // a new row, with the new file's name and folder
         RefreshQueueRows();
-        m_stepsItem = 0; // another picture under the same id: undo starts anew
         NewPicture();
         ShowItem(id);
         UpdateQueueSummary();

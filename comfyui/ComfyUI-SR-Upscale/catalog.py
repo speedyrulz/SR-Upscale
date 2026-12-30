@@ -61,8 +61,9 @@ def _load_api(app):
         return None
 
 
-def engine_error(app):
-    """Why the nodes cannot use this app's engine, or None. Without its engine no model of the app can be listed."""
+def engine_problem(app):
+    """Why the app's engine cannot be used (such as a version the nodes do not know), or None. Without the engine no model
+    is recognized, so this has to be said instead of "no model found"."""
     try:
         api.load(Path(app) / "res" / "srupengine.dll")
     except (api.SRUpError, AttributeError, OSError) as e:

@@ -122,12 +122,13 @@ class NodeTests(unittest.TestCase):
         self.session = Session()
         self.ini = {"model": "models/b.safetensors"}  # relative, as the app stores its own
         self.pre_calls, self.timestep_args = [], None
-        self.old_color = True
+        self.old_color, self.problem = True, None
 
         api = module(f"{PACKAGE}.api", SRUpError=SRUpError, Cancelled=Cancelled, load=lambda path: ("api", path))
         catalog = module(
             f"{PACKAGE}.catalog",
             find_app_folder=lambda: self.app,
+            engine_problem=lambda app: self.problem,
             settings=lambda app: self.ini,
             list_models=lambda app, extra: {} if app is None else
                 {n: app / "models" / n for n in ("a.safetensors", "b.safetensors")},
@@ -135,7 +136,6 @@ class NodeTests(unittest.TestCase):
             auto_vae=lambda app, extra: app / "models" / "vae.safetensors",
             list_colors=lambda app: [] if app is None else ENTRIES,
             old_color_methods=lambda app: self.old_color,
-            engine_error=lambda app: None,
             latest_tone=lambda entries: next((e for e in entries if e.kind == "tone-adapter"), None))
         engine = module(
             f"{PACKAGE}.engine", ModelConfig=ModelConfig, Tones=Tones, Colors=Colors, Post=Post,
@@ -275,17 +275,18 @@ class NodeTests(unittest.TestCase):
             self.nodes.SRUpscaleRecoverTones().make(True, 1.0, 1.0, "latest")
 
     def test_engine_that_cannot_be_used(self):
+        # Without the engine no model is recognized: the reason is said, not "no model found".
         self.catalog.list_models = lambda app, extra: {}
         self.catalog.list_colors = lambda app: []
         loader = self.nodes.SRUpscaleModelLoader
         self.assertEqual(loader.INPUT_TYPES()["required"]["model"][0], [self.nodes.NO_MODEL])
         self.assertEqual(loader.VALIDATE_INPUTS(self.nodes.NO_MODEL, "auto"), self.nodes.NO_MODEL)
-        self.catalog.engine_error = lambda app: "engine API version 12"  # its models cannot be listed
-        self.assertEqual(loader.INPUT_TYPES()["required"]["model"][0], ["engine API version 12"])
-        self.assertEqual(loader.VALIDATE_INPUTS("a.safetensors", "auto"), "engine API version 12")
-        with self.assertRaisesRegex(RuntimeError, "engine API version 12"):
+        self.problem = "engine API version 99"  # its models cannot be listed
+        self.assertEqual(loader.INPUT_TYPES()["required"]["model"][0], [self.problem])
+        self.assertEqual(loader.VALIDATE_INPUTS("a.safetensors", "auto"), self.problem)
+        with self.assertRaisesRegex(RuntimeError, self.problem):
             self.model()
-        with self.assertRaisesRegex(RuntimeError, "engine API version 12"):
+        with self.assertRaisesRegex(RuntimeError, self.problem):
             self.nodes.SRUpscaleRecoverTones().make(True, 1.0, 1.0, "latest")
 
     def test_validate(self):

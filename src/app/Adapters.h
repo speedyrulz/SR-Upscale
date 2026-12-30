@@ -19,18 +19,25 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "EngineApi.h"
+#include "TouchPanel.h" // LookPalette
 
 namespace srup_app
 {
     // Whether adapter `a` is a later version than `b`, by the number that ends an id ("tone-10" is later than "tone-9").
     // Only for adapters of one kind and purpose; the same number: by the rest of the id, so that there is always one latest.
     bool LaterVersion(std::string_view a, std::string_view b);
+
+    // One that paints a photo and then draws it anew, in tiles, before the upscale (srup_engine_draw_photo): a blurred print, a clean
+    // black-and-white photo. It does so with any photo, whether its colours need it or not; their strength is not to be changed after that.
+    inline bool RedrawsPhoto(srup_adapter_info const& info) { return info.kind == SRUP_ADAPTER_PAINT && info.numbers[1] > 0; }
+    inline bool MakesBlackAndWhite(srup_adapter_info const& info) { return RedrawsPhoto(info) && info.numbers[3] > 0; }
 
     class Adapters
     {
@@ -39,6 +46,7 @@ namespace srup_app
         {
             std::wstring path;
             srup_adapter_info info{}; // id, name, recipe, memory: as srup_adapter_identify gives them
+            std::shared_ptr<LookPalette const> palette; // of one that paints: its colors for strokes; null: it brings none
             bool Signal() const { return info.form == SRUP_ADAPTER_SIGNAL; }
             bool Paints() const { return info.kind == SRUP_ADAPTER_PAINT; }                 // an entry of the Color model list
             bool GreyOnly() const { return info.pass_input == SRUP_PASS_INPUT_GREY; }       // taught with black-and-white photos only
@@ -63,6 +71,10 @@ namespace srup_app
         // The same of the signals for the tiles of a painted photo. A LoRA for them runs only when the settings file names it
         // (Settings::upscaleAdapter).
         Entry const* LatestUpscale() const { return Latest(SRUP_ADAPTER_UPSCALE, true); }
+        // And of those that color what the touch-up's strokes and fills ask for (StrokeWishes.h).
+        Entry const* LatestStrokes() const { return Latest(SRUP_ADAPTER_STROKES, true); }
+        // And of those that draw a blurred photo anew, in its colors (RedrawsPhoto); only for the model in use.
+        Entry const* LatestRedraw() const;
 
         // The file's SHA-256 for the parameter record, read once (about 300 MB: not on the UI thread). Any thread.
         std::string Sha256(std::wstring const& path);
@@ -84,11 +96,19 @@ namespace srup_app
         int32_t variant = 0; // the model it needs (srup_variant); 0: there is a file for each
         bool style = false;
         bool greyOnly = false;
+        bool redraws = false;     // draws the photo anew (RedrawsPhoto): never the choice of a new installation
         bool RunsOn(int32_t model) const { return !variant || variant == model; }
     };
+    // The signal that has taken the place of the shipped signal `id`; "" when none has. An update leaves the old file on the disk: it is not listed
+    // when the new one is there (Scan), and never offered as a download.
+    std::string_view ReplacedBy(std::string_view id);
     // What the list shows of the adapters here: the colour signals, one entry for each id, then the styles, one for each file. Both by
-    // name, the latest version of a look first.
+    // name, the versions of a look in their order.
     std::vector<ColorChoice> ColorChoices(std::vector<Adapters::Entry> const& entries);
+    // The choice of a new installation: the latest version of the first look that colours; "" with no entry.
+    std::string FirstColorChoice(std::vector<ColorChoice> const& choices);
+    // The signal or style `id`; when it is not here, the latest version of the same look that is ("signal-bw-1": "signal-bw-2"), else `id`.
+    std::string InstalledVersion(std::vector<Adapters::Entry> const& entries, std::string const& id);
     // " (4B)", " (2B)".
     char const* ModelMark(int32_t variant);
     // Whether look `a` (name and id) comes before `b` in such a list.

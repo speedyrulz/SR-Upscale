@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <set>
 #include <utility>
 
@@ -303,7 +304,7 @@ namespace srup_app
         if (o.resize.mode != ResizeMode::Auto)
         {
             plan.region = SourceRegion(source, o.resize);
-            plan.input = PreResize(source, o.resize);
+            plan.input = PassInput(PreResize(source, o.resize), EarlierPasses(o), o);
             plan.twice = o.twice;
             plan.scale = o.twice ? 4 : o.scale;
             plan.modelOutput = Upscaled(plan.input, o.twice ? 16 : o.scale);
@@ -423,6 +424,12 @@ namespace srup_app
             return out;
         }
 
+        // A reduction or the same size: Pillow's BOX (at the same size each output pixel takes its one source pixel).
+        std::vector<FixedTaps> Axis(int32_t size, int32_t start, int32_t n, int32_t d)
+        {
+            return d <= n ? PillowTaps(size, double(start), double(start + n), d, PillowFilter::Box) : MitchellTaps(start, n, d);
+        }
+
         uint8_t Clip8(int64_t ss)
         {
             int64_t const v = ss >> kPrecisionBits;
@@ -476,16 +483,34 @@ namespace srup_app
     std::vector<uint8_t> ResampleBox8(uint8_t const* src, int32_t sw, int32_t sh, size_t stride, int32_t channels, CropBox box, int32_t dw,
                                       int32_t dh)
     {
+        ClampBox(box, sw, sh);
+        if (dw <= 0 || dh <= 0) return {};
+        return TwoPasses(src, sh, stride, channels, Axis(sw, box.left, box.width, dw), Axis(sh, box.top, box.height, dh));
+    }
+
+    std::vector<SideTaps> BoxTaps(int32_t size, int32_t start, int32_t n, int32_t d)
+    {
+        std::vector<SideTaps> out;
+        out.reserve(size_t(std::max(d, 0)));
+        if (d <= 0) return out;
+        for (FixedTaps& t : Axis(size, start, n, d))
+        {
+            // Each was rounded by itself. In float no later rounding hides what is missing: white would come out a step darker here and there.
+            // Multiples of 2^-22 that add up to exactly 1 leave it 1 to the last bit.
+            *std::max_element(t.k.begin(), t.k.end()) += (1 << kPrecisionBits) - std::accumulate(t.k.begin(), t.k.end(), int32_t(0));
+            SideTaps& o = out.emplace_back();
+            o.first = t.first;
+            for (int32_t const k : t.k) o.weights.push_back(float(k) / float(1 << kPrecisionBits));
+        }
+        return out;
+    }
+
+    void ClampBox(CropBox& box, int32_t sw, int32_t sh)
+    {
         box.left = std::clamp(box.left, 0, std::max(0, sw - 1));
         box.top = std::clamp(box.top, 0, std::max(0, sh - 1));
         box.width = std::clamp(box.width, 1, sw - box.left);
         box.height = std::clamp(box.height, 1, sh - box.top);
-        if (dw <= 0 || dh <= 0) return {};
-        // A reduction or the same size: Pillow's BOX (at the same size each output pixel takes its one source pixel).
-        auto axis = [](int32_t size, int32_t start, int32_t n, int32_t d) {
-            return d <= n ? PillowTaps(size, double(start), double(start + n), d, PillowFilter::Box) : MitchellTaps(start, n, d);
-        };
-        return TwoPasses(src, sh, stride, channels, axis(sw, box.left, box.width, dw), axis(sh, box.top, box.height, dh));
     }
 
     void OverWhite(uint8_t* rgb, uint8_t const* alpha, size_t pixels)

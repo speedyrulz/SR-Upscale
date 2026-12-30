@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The picker for the hint color of the Touch-up panel. All of its controls show one color at once (ColorMix.h). -->
+<ContentDialog
+    x:Class="SRUpscale.ColorDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:primitives="using:Microsoft.UI.Xaml.Controls.Primitives"
+    DefaultButton="Primary"
+    PreviewKeyDown="OnDialogKeyDown"
+    PrimaryButtonClick="OnUseClick"
+    SecondaryButtonClick="OnAddClick"
+    Style="{StaticResource DefaultContentDialogStyle}">
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">680</x:Double>
+    </ContentDialog.Resources>
+
+    <StackPanel Spacing="12">
+        <Grid ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="256" />
+                <ColumnDefinition Width="44" />
+                <ColumnDefinition Width="32" />
+                <ColumnDefinition Width="180" />
+            </Grid.ColumnDefinitions>
+            <!-- Hue across, saturation down -->
+            <primitives:ColorSpectrum x:Name="ColorField" x:Uid="ColorField" Width="256" Height="256" VerticalAlignment="Top" Shape="Box"
+                                      Components="HueSaturation" />
+            <Border x:Name="ColorFill" Grid.Column="1" Height="256" VerticalAlignment="Top" CornerRadius="4" BorderThickness="1"
+                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" />
+            <!-- The brightness: the track is drawn under the slider. -->
+            <Grid Grid.Column="2" Height="256" VerticalAlignment="Top">
+                <Grid.Resources>
+                    <SolidColorBrush x:Key="SliderTrackFill" Color="Transparent" />
+                    <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="Transparent" />
+                    <SolidColorBrush x:Key="SliderTrackFillPressed" Color="Transparent" />
+                    <SolidColorBrush x:Key="SliderTrackValueFill" Color="Transparent" />
+                    <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="Transparent" />
+                    <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="Transparent" />
+                </Grid.Resources>
+                <Rectangle Width="12" RadiusX="6" RadiusY="6" HorizontalAlignment="Center" IsHitTestVisible="False" StrokeThickness="1"
+                           Stroke="{ThemeResource ControlStrokeColorDefaultBrush}">
+                    <Rectangle.Fill>
+                        <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+                            <GradientStop x:Name="ColorBarTop" Offset="0" Color="White" />
+                            <GradientStop Offset="1" Color="Black" />
+                        </LinearGradientBrush>
+                    </Rectangle.Fill>
+                </Rectangle>
+                <Slider x:Name="ColorBrightnessSlider" x:Uid="ColorBrightnessSlider" Orientation="Vertical" HorizontalAlignment="Center" Minimum="0"
+                        Maximum="100" StepFrequency="1" SmallChange="1" LargeChange="10" ValueChanged="OnBrightnessChanged" />
+            </Grid>
+            <StackPanel Grid.Column="3" Spacing="8">
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="ColorHexBox" x:Uid="ColorHexBox" MaxLength="9" IsSpellCheckEnabled="False" TextChanged="OnHexChanged" />
+                    <Button x:Name="ColorPickButton" x:Uid="ColorPickButton" Grid.Column="1" Width="40" Height="32" Padding="0" Click="OnPickClick">
+                        <PathIcon Width="18" Height="18" HorizontalAlignment="Center"
+                                  Data="F1 M10.31,7.09 L4.58,12.9 4.16,14.47 5.73,14.06 11.5,8.28 10.31,7.09 Z M13.86,4.01 L13.68,4.03 13.5,4.08 13.34,4.16 13.19,4.28 11.18,6.3 12.21,7.33 14.54,5.6 14.65,5.47 14.73,5.31 14.78,5.13 14.8,4.95 14.78,4.77 14.73,4.59 14.65,4.43 14.53,4.28 14.38,4.16 14.22,4.08 14.04,4.03 13.86,4.01 Z M13.86,2.84 L14.26,2.88 14.65,2.99 15.02,3.19 15.35,3.46 15.35,3.46 15.62,3.79 15.82,4.16 15.93,4.55 15.97,4.95 15.93,5.35 15.82,5.74 15.62,6.11 15.35,6.44 15.29,6.5 13.04,8.17 13.14,8.33 C13.23,8.54 13.18,8.79 13.01,8.96 12.84,9.14 12.59,9.18 12.38,9.09 L12.36,9.08 6.44,14.99 6.18,15.15 3.48,15.87 C3.28,15.92 3.06,15.86 2.92,15.71 2.77,15.57 2.71,15.35 2.76,15.15 L3.48,12.45 3.63,12.19 9.48,6.26 9.04,5.81 C8.81,5.59 8.81,5.21 9.04,4.99 9.26,4.76 9.64,4.76 9.86,4.99 L10.35,5.47 12.37,3.46 12.37,3.46 12.7,3.19 13.07,2.99 13.46,2.88 13.86,2.84 Z" />
+                    </Button>
+                </Grid>
+                <ComboBox x:Name="ColorModeCombo" x:Uid="ColorModeCombo" HorizontalAlignment="Stretch" SelectedIndex="0"
+                          SelectionChanged="OnModeChanged">
+                    <ComboBoxItem x:Uid="ColorModeRgb" />
+                    <ComboBoxItem x:Uid="ColorModeHsl" />
+                </ComboBox>
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="92" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <NumberBox x:Name="ColorPart1Box" Minimum="0" Maximum="255" SmallChange="1" LargeChange="10" SpinButtonPlacementMode="Hidden"
+                               ValidationMode="InvalidInputOverwritten" ValueChanged="OnPartChanged" />
+                    <TextBlock x:Name="ColorPart1Label" Grid.Column="1" VerticalAlignment="Center" />
+                </Grid>
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="92" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <NumberBox x:Name="ColorPart2Box" Minimum="0" Maximum="255" SmallChange="1" LargeChange="10" SpinButtonPlacementMode="Hidden"
+                               ValidationMode="InvalidInputOverwritten" ValueChanged="OnPartChanged" />
+                    <TextBlock x:Name="ColorPart2Label" Grid.Column="1" VerticalAlignment="Center" />
+                </Grid>
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="92" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <NumberBox x:Name="ColorPart3Box" Minimum="0" Maximum="255" SmallChange="1" LargeChange="10" SpinButtonPlacementMode="Hidden"
+                               ValidationMode="InvalidInputOverwritten" ValueChanged="OnPartChanged" />
+                    <TextBlock x:Name="ColorPart3Label" Grid.Column="1" VerticalAlignment="Center" />
+                </Grid>
+            </StackPanel>
+        </Grid>
+        <TextBlock x:Uid="ColorDialogNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+    </StackPanel>
+</ContentDialog>

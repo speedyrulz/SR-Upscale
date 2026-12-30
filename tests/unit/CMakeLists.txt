@@ -31,6 +31,7 @@ add_executable(srup_unit_cpu
     # engine sources that need no CUDA
     ${SRUP_ROOT}/src/engine/json.cpp
     ${SRUP_ROOT}/src/engine/record_json.cpp
+    ${SRUP_ROOT}/src/engine/ai_mark.cpp
     ${SRUP_ROOT}/src/engine/metadata.cpp
     ${SRUP_ROOT}/src/engine/record_xmp.cpp
     ${SRUP_ROOT}/src/engine/hash.cpp
@@ -44,6 +45,35 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/Engine.cpp
     ${SRUP_ROOT}/src/app/ImageOps.cpp
     ${SRUP_ROOT}/src/app/Compose.cpp
+    ${SRUP_ROOT}/src/app/Adapters.cpp
+    ${SRUP_ROOT}/src/app/Buckets.cpp
+    ${SRUP_ROOT}/src/app/Colorize.cpp
+    ${SRUP_ROOT}/src/app/FaceFinder.cpp
+    ${SRUP_ROOT}/src/app/FaceLanes.cpp
+    ${SRUP_ROOT}/src/app/FaceLanes8.cpp
+    ${SRUP_ROOT}/src/app/FaceRules.cpp
+    ${SRUP_ROOT}/src/app/FillBorder.cpp
+    ${SRUP_ROOT}/src/app/FillGrow.cpp
+    ${SRUP_ROOT}/src/app/FillSky.cpp
+    ${SRUP_ROOT}/src/app/Grey.cpp
+    ${SRUP_ROOT}/src/app/LayBack.cpp
+    ${SRUP_ROOT}/src/app/Measures.cpp
+    ${SRUP_ROOT}/src/app/ObjectFinder.cpp
+    ${SRUP_ROOT}/src/app/Redraw.cpp
+    ${SRUP_ROOT}/src/app/RedrawLayer.cpp
+    ${SRUP_ROOT}/src/app/RedrawRun.cpp
+    ${SRUP_ROOT}/src/app/SelectionModel.cpp
+    ${SRUP_ROOT}/src/app/SmallFaces.cpp
+    ${SRUP_ROOT}/src/app/RedEyes.cpp
+    ${SRUP_ROOT}/src/app/StrokesOnGrey.cpp
+    ${SRUP_ROOT}/src/app/StrokeWishes.cpp
+    ${SRUP_ROOT}/src/app/TouchMerge.cpp
+    ${SRUP_ROOT}/src/app/TouchPanel.cpp
+    ${SRUP_ROOT}/src/app/TouchPicture.cpp
+    ${SRUP_ROOT}/src/app/TouchRecord.cpp
+    ${SRUP_ROOT}/src/app/TouchRules.cpp
+    ${SRUP_ROOT}/src/app/TouchUp.cpp
+    ${SRUP_ROOT}/src/app/TouchView.cpp
     ${SRUP_ROOT}/src/app/ImageDecode.cpp
     ${SRUP_ROOT}/src/app/Sizes.cpp
     ${SRUP_ROOT}/src/app/EngineApi.cpp
@@ -66,6 +96,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/RemotePlan.cpp
     ${SRUP_ROOT}/src/app/RemoteImport.cpp
     ${SRUP_ROOT}/src/app/RemoteFake.cpp)
+set_source_files_properties(${SRUP_ROOT}/src/app/FaceLanes8.cpp PROPERTIES COMPILE_OPTIONS /arch:AVX2) # called only where the processor has it
 target_include_directories(srup_unit_cpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SRUP_ROOT}/include ${SRUP_ROOT}/src/engine
                                                  ${SRUP_ROOT}/src/app)
 file(TO_CMAKE_PATH "${SRUP_ROOT}/src/app/Strings/en-US/Resources.resw" SRUP_RESOURCES_RESW) # test_cpu_remoteplan.cpp

@@ -51,12 +51,22 @@
                 </Button>
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+                <!-- A disabled button shows no tooltip: its host has it (MainWindow.TouchPanel.cpp) -->
+                <Grid x:Name="TouchUpHost" Background="Transparent">
+                    <ToggleButton x:Name="TouchUpButton" x:Uid="TouchUpButton" Click="OnTouchUpClick" AccessKey="H">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE790;" FontSize="16" />
+                            <TextBlock x:Uid="TouchUpButtonText" />
+                        </StackPanel>
+                    </ToggleButton>
+                </Grid>
+                <Border x:Name="TouchUpSeparator" Width="1" Margin="6,4,6,4" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
                 <!-- Always there, so the downloads are found without knowing Settings: opens Settings at Models with the
                      download choice focused, as the model drop-down's "Download models..." does -->
                 <Button x:Name="DownloadModelsButton" x:Uid="DownloadModelsButton" Click="OnDownloadModelsClick" AccessKey="D">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE896;" FontSize="16" />
-                        <TextBlock x:Uid="DownloadModelsButtonText" />
+                        <TextBlock x:Name="DownloadModelsText" x:Uid="DownloadModelsButtonText" />
                     </StackPanel>
                 </Button>
                 <Border Width="1" Margin="6,4,6,4" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
@@ -91,131 +101,12 @@
                 <ColumnDefinition x:Name="OptionsColumn" Width="330" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="TouchColumn" Width="0" />
             </Grid.ColumnDefinitions>
 
             <!-- Options pane -->
             <Grid x:Name="OptionsPane" Grid.Column="0" Background="{ThemeResource LayerFillColorDefaultBrush}">
-                <Grid.Resources>
-                    <!-- A group's header (video plan 12.4): flat, a divider line above, the chevron, the label, a summary to the
-                         right. The Expander wires it by its name (ExpanderHeader): one tab stop, Space or Enter toggles, and
-                         Narrator hears "expanded" or "collapsed". Its AutomationId is the one of the standard template: without
-                         it the Expander lists itself as its own child and a walk of the automation tree never ends. -->
-                    <Style x:Key="PaneGroupHeaderStyle" TargetType="ToggleButton">
-                        <Setter Property="Background" Value="Transparent" />
-                        <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
-                        <Setter Property="HorizontalAlignment" Value="Stretch" />
-                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                        <Setter Property="Padding" Value="0,9,4,9" />
-                        <Setter Property="UseSystemFocusVisuals" Value="True" />
-                        <Setter Property="Template">
-                            <Setter.Value>
-                                <ControlTemplate TargetType="ToggleButton">
-                                    <Grid x:Name="Root" Background="{TemplateBinding Background}" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                                          BorderThickness="0,1,0,0" Padding="{TemplateBinding Padding}" ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <VisualStateManager.VisualStateGroups>
-                                            <VisualStateGroup x:Name="CommonStates">
-                                                <VisualState x:Name="Normal" />
-                                                <VisualState x:Name="PointerOver">
-                                                    <VisualState.Setters>
-                                                        <Setter Target="Root.Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
-                                                    </VisualState.Setters>
-                                                </VisualState>
-                                                <VisualState x:Name="Pressed">
-                                                    <VisualState.Setters>
-                                                        <Setter Target="Root.Background" Value="{ThemeResource SubtleFillColorTertiaryBrush}" />
-                                                    </VisualState.Setters>
-                                                </VisualState>
-                                                <VisualState x:Name="Disabled" />
-                                                <VisualState x:Name="Checked">
-                                                    <VisualState.Setters>
-                                                        <Setter Target="Chevron.Glyph" Value="&#xE70D;" />
-                                                    </VisualState.Setters>
-                                                </VisualState>
-                                                <VisualState x:Name="CheckedPointerOver">
-                                                    <VisualState.Setters>
-                                                        <Setter Target="Chevron.Glyph" Value="&#xE70D;" />
-                                                        <Setter Target="Root.Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
-                                                    </VisualState.Setters>
-                                                </VisualState>
-                                                <VisualState x:Name="CheckedPressed">
-                                                    <VisualState.Setters>
-                                                        <Setter Target="Chevron.Glyph" Value="&#xE70D;" />
-                                                        <Setter Target="Root.Background" Value="{ThemeResource SubtleFillColorTertiaryBrush}" />
-                                                    </VisualState.Setters>
-                                                </VisualState>
-                                                <VisualState x:Name="CheckedDisabled">
-                                                    <VisualState.Setters>
-                                                        <Setter Target="Chevron.Glyph" Value="&#xE70D;" />
-                                                    </VisualState.Setters>
-                                                </VisualState>
-                                            </VisualStateGroup>
-                                        </VisualStateManager.VisualStateGroups>
-                                        <FontIcon x:Name="Chevron" Glyph="&#xE76C;" FontSize="12" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"
-                                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        <ContentPresenter Grid.Column="1" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
-                                                          HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalAlignment="Center"
-                                                          Foreground="{TemplateBinding Foreground}" />
-                                    </Grid>
-                                </ControlTemplate>
-                            </Setter.Value>
-                        </Setter>
-                    </Style>
-                    <!-- A group: its header, then its rows flush with the pane's other rows. Not boxed: "Resize before
-                         upscaling" keeps the standard style and stays the only box. -->
-                    <Style x:Key="PaneGroupStyle" TargetType="Expander">
-                        <!-- The standard style still supplies what this one leaves unset: padding and height are set here. -->
-                        <Setter Property="Padding" Value="0" />
-                        <Setter Property="MinHeight" Value="0" />
-                        <Setter Property="IsTabStop" Value="False" />
-                        <Setter Property="HorizontalAlignment" Value="Stretch" />
-                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                        <Setter Property="Margin" Value="0,8,0,0" />
-                        <Setter Property="Template">
-                            <Setter.Value>
-                                <ControlTemplate TargetType="Expander">
-                                    <Grid>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="Auto" />
-                                        </Grid.RowDefinitions>
-                                        <VisualStateManager.VisualStateGroups>
-                                            <VisualStateGroup x:Name="ExpandStates">
-                                                <VisualState x:Name="ExpandDown">
-                                                    <VisualState.Setters>
-                                                        <Setter Target="ExpanderContent.Visibility" Value="Visible" />
-                                                    </VisualState.Setters>
-                                                </VisualState>
-                                                <VisualState x:Name="CollapseDown" />
-                                                <VisualState x:Name="ExpandUp">
-                                                    <VisualState.Setters>
-                                                        <Setter Target="ExpanderContent.Visibility" Value="Visible" />
-                                                    </VisualState.Setters>
-                                                </VisualState>
-                                                <VisualState x:Name="CollapseUp" />
-                                            </VisualStateGroup>
-                                            <VisualStateGroup x:Name="ExpandDirectionStates">
-                                                <VisualState x:Name="Down" />
-                                                <VisualState x:Name="Up" />
-                                            </VisualStateGroup>
-                                        </VisualStateManager.VisualStateGroups>
-                                        <ToggleButton x:Name="ExpanderHeader" AutomationProperties.AutomationId="ExpanderToggleButton" Style="{StaticResource PaneGroupHeaderStyle}" Content="{TemplateBinding Header}"
-                                                      IsEnabled="{TemplateBinding IsEnabled}"
-                                                      IsChecked="{Binding Path=IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" />
-                                        <Border x:Name="ExpanderContentClip" Grid.Row="1">
-                                            <Border x:Name="ExpanderContent" Visibility="Collapsed" Padding="{TemplateBinding Padding}">
-                                                <ContentPresenter Content="{TemplateBinding Content}" HorizontalContentAlignment="Stretch" />
-                                            </Border>
-                                        </Border>
-                                    </Grid>
-                                </ControlTemplate>
-                            </Setter.Value>
-                        </Setter>
-                    </Style>
-                </Grid.Resources>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
@@ -340,6 +231,31 @@
                                 <TextBlock x:Name="ScaleAutoNote" x:Uid="ScaleAutoNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                                            Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
 
+                                <Grid x:Uid="PassesRow" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="64" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="PassesLabel" VerticalAlignment="Center" />
+                                    <Slider x:Name="PassesSlider" x:Uid="PassesSlider" Grid.Column="1" Minimum="1" Maximum="5" StepFrequency="1"
+                                            SmallChange="1" LargeChange="1" TickFrequency="1" TickPlacement="Outside" SnapsTo="StepValues"
+                                            ValueChanged="OnSliderChanged" />
+                                    <NumberBox x:Name="PassesValueBox" x:Uid="PassesValueBox" Grid.Column="2" Minimum="1" Maximum="5" SmallChange="1" LargeChange="1"
+                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                               ValueChanged="OnValueBoxChanged" />
+                                </Grid>
+                                <Grid x:Uid="PassesResizeRow" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="PassesResizeLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ToggleSwitch x:Name="PassesResizeSwitch" x:Uid="PassesResizeSwitch" Grid.Column="1" MinWidth="0" Toggled="OnPassesResizeToggled" />
+                                </Grid>
+                                <TextBlock x:Name="PassesNote" x:Uid="PassesNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                           Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
                                 <Grid x:Name="SeedRow" ColumnSpacing="8" Visibility="Collapsed">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="108" />
@@ -369,6 +285,26 @@
                                     <NumberBox x:Name="FidelityValueBox" x:Uid="FidelityValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
                                                SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
                                                ValueChanged="OnValueBoxChanged" />
+                                </Grid>
+
+                                <Grid x:Name="SmallFacesRow" x:Uid="SmallFacesRow" ColumnSpacing="8" Background="Transparent">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="SmallFacesLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ToggleSwitch x:Name="SmallFacesSwitch" x:Uid="SmallFacesSwitch" Grid.Column="1" MinWidth="0" Toggled="OnSmallFacesToggled" />
+                                </Grid>
+                                <TextBlock x:Name="SmallFacesNote" Visibility="Collapsed" Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,0,0,0" />
+
+                                <Grid x:Name="RedEyeRow" x:Uid="RedEyeRow" ColumnSpacing="8" Background="Transparent">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="RedEyeLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ToggleSwitch x:Name="RedEyeSwitch" x:Uid="RedEyeSwitch" Grid.Column="1" MinWidth="0" Toggled="OnRedEyeToggled" />
                                 </Grid>
 
                                 <!-- Recover tones (Adapters.h) and Restore colors (ColorRestore.h): applied after Fidelity and before Sharpen, in this order. -->
@@ -447,6 +383,21 @@
                                                SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
                                                ValueChanged="OnValueBoxChanged" />
                                 </Grid>
+                                <Grid x:Name="ColorInputRow" x:Uid="ColorInputRow" ColumnSpacing="8" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="ColorInputLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ComboBox x:Name="ColorInputCombo" x:Uid="ColorInputCombo" Grid.Column="1" HorizontalAlignment="Stretch"
+                                              SelectionChanged="OnComboChanged">
+                                        <ComboBoxItem x:Name="TreatAutoItem" x:Uid="ColorInputAuto">
+                                            <TextBlock x:Name="TreatAutoText" TextTrimming="CharacterEllipsis" />
+                                        </ComboBoxItem>
+                                        <ComboBoxItem x:Uid="ColorInputGrey" />
+                                        <ComboBoxItem x:Uid="ColorInputAsIs" />
+                                    </ComboBox>
+                                </Grid>
                                 <Grid x:Name="ContrastRow" x:Uid="ContrastRow" ColumnSpacing="8" Visibility="Collapsed">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="108" />
@@ -457,6 +408,19 @@
                                     <Slider x:Name="ContrastSlider" x:Uid="ContrastSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
                                             SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
                                     <NumberBox x:Name="ContrastValueBox" x:Uid="ContrastValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
+                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                               ValueChanged="OnValueBoxChanged" />
+                                </Grid>
+                                <Grid x:Name="GrainRow" x:Uid="GrainRow" ColumnSpacing="8" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="64" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="GrainLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <Slider x:Name="GrainSlider" x:Uid="GrainSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
+                                            SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
+                                    <NumberBox x:Name="GrainValueBox" x:Uid="GrainValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
                                                SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
                                                ValueChanged="OnValueBoxChanged" />
                                 </Grid>
@@ -727,7 +691,9 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ViewerSizeText" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" />
+                        <!-- Cut where the room ends: the zoom and its buttons stay in view. The tooltip has all of it. -->
+                        <TextBlock x:Name="ViewerSizeText" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="NoWrap"
+                                   TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                         <StackPanel Grid.Column="1" Orientation="Horizontal">
                             <TextBlock x:Name="ZoomText" VerticalAlignment="Center" Margin="0,0,10,0" Style="{StaticResource CaptionTextBlockStyle}"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -853,6 +819,21 @@
                     </ListView>
                 </Grid>
             </Grid>
+
+            <!-- Touch-up: the divider and the panel, both there only while it is open (MainWindow.TouchPanel.cpp) -->
+            <Grid x:Name="TouchDivider" Grid.Column="3" Width="6" Visibility="Collapsed">
+                <Rectangle x:Name="TouchSplitterLine" Width="1" HorizontalAlignment="Right" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                <Thumb x:Name="TouchSplitter" x:Uid="TouchSplitter" IsTabStop="True" UseSystemFocusVisuals="True"
+                       PointerEntered="OnSplitterEntered" PointerExited="OnSplitterExited"
+                       KeyDown="OnSplitterKeyDown" DoubleTapped="OnSplitterDoubleTapped">
+                    <Thumb.Template>
+                        <ControlTemplate TargetType="Thumb">
+                            <Grid Background="Transparent" />
+                        </ControlTemplate>
+                    </Thumb.Template>
+                </Thumb>
+            </Grid>
+            <local:TouchPane x:Name="TouchPanelView" x:Uid="TouchPanelView" Grid.Column="4" Visibility="Collapsed" />
         </Grid>
     </Grid>
 </Window>

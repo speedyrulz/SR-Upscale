@@ -8,9 +8,15 @@
 #include <string>
 #include <vector>
 
+#include "CardPace.h"
+#include "TouchPanel.h"
+
 namespace srup_app
 {
     enum class Theme { System = 0, Dark = 1, Light = 2 };
+    // Settings > Theme (Looks.h). Ink: black or white panels, and what is chosen is inverted. The colors are in the order of the list there.
+    enum class Look { Standard = 0, Ink = 1 };
+    enum class Accent { Windows = 0, Red = 1, Blue = 2, Teal = 3, Gray = 4 };
     enum class ColorFix { None = 0, Wavelet = 1, AdaIN = 2 };
     enum class SharpenMethod { Bilateral = 0, Unsharp = 1, Deconvolution = 2, HighPass = 3, Wavelet = 4 };
     // Auto: "Auto (training buckets)", each picture cropped and sized for its training bucket (Buckets.h).
@@ -79,11 +85,21 @@ namespace srup_app
     char const* SkinTonesKey(SkinTones level);
     SkinTones SkinTonesFromKey(std::string_view key, SkinTones otherwise);
 
+    // "Treat as" (TreatAs.h): whether the color model gets a photo with its own colours (AsIs: "Color"). Auto: as each photo and model need it.
+    enum class ColorInput { Auto = 0, BlackAndWhite = 1, AsIs = 2 };
+    // "auto", "black_and_white", "as_is": in the settings file and in the record.
+    char const* ColorInputKey(ColorInput input);
+    ColorInput ColorInputFromKey(std::string_view key, ColorInput otherwise);
+
     // Options that change pixels and travel in the parameter record (with the engine choices).
+    constexpr int32_t kMaxPasses = 5;
+
     struct UpscaleOptions
     {
         int32_t scale = 2;       // 1, 2 or 4
         bool twice = false;      // 16x: 4x, and that result 4x again (TwoPasses.h). Not kept: `scale` holds the choice it goes back to
+        int32_t passes = 1;      // 1..kMaxPasses: a picture is upscaled so many times, each time from the result before (Sizes.h: EarlierPasses)
+        bool passesResize = false; // that result brought back to the first pass's input size before it is upscaled again
         int32_t creativity = 4;  // 0..8
         int64_t seed = 42;       // -1 = new random seed per upscale
         double fidelity = 0.0;   // 0..1, step 0.05; 0 while its slider is hidden (Settings::showFidelity)
@@ -92,10 +108,14 @@ namespace srup_app
         ColorFix colorFix = ColorFix::None;
         ColorRestoreMode colorRestore = ColorRestoreMode::Never;
         std::string colorModel;  // the id of the Color model list's entry ("signal-vintage-2"); empty = the first one found
+        ColorInput colorInput = ColorInput::Auto;
         double keepTint = 0.0;   // 0..1, step 0.05: share of the original's tint given back by the colour restoration
         double contrast = 0.5;   // 0..1, step 0.05: of a guided colorizer (Adapters.h): from the photo's own tones to those it proposes
-        int32_t recolorStrength = 70; // 0..100 %: the colours of a photo painted from its own ones (MainWindow.Paint.cpp); Settings > Advanced
+        double filmGrain = 0;    // 0..1, step 0.05: the photo's own grain on a photo drawn anew in black and white
+        int32_t recolorStrength = 70; // 0..100 %: the colours of a photo painted from its own ones, or drawn anew (MainWindow.Paint.cpp); Settings > Advanced
         SkinTones skinTones = SkinTones::Auto;
+        bool smallFaces = true;  // Small face fix (FaceRules.h)
+        bool redEye = false;     // Red eye removal (RedEyes.h)
         bool tone = false;       // Recover tones
         std::string toneModel;   // the tone adapter a result was made with, from its record; not a setting: the latest version here is used
         double toneHighlights = 1.0, toneShadows = 1.0; // 0..1.5, step 0.05
@@ -146,7 +166,10 @@ namespace srup_app
     struct Settings
     {
         // Main window
-        Theme theme = Theme::Dark; // the look of the RulZ AI Tools; Light and System are offered
+        // The look of the RulZ AI Tools: dark, Ink with red. A file without these lines, or with a value that is none of them, gets these.
+        Theme theme = Theme::Dark; // Light and System are offered
+        Look look = Look::Ink;
+        Accent accent = Accent::Red;
         std::wstring model; // the selected checkpoint's full path
         UpscaleOptions options;
         int32_t filesInParallel = 2; // 1..8
@@ -186,10 +209,17 @@ namespace srup_app
         // Settings, Advanced: the app loads the model by itself only once a file is in the list, not at its start, so that
         // it leaves a busy graphics card alone until there is something to do.
         bool loadOnDemand = true;
-        // Settings, Advanced: how many earlier versions of the picture shown stay in memory, and steps of undo there are
-        // (MainWindow.Versions.cpp). 0..20; 0 = neither. Fewer versions when the memory is short.
+        // Settings, Advanced: how many earlier versions of the picture shown stay in memory, so that undo shows them at once
+        // (MainWindow.Versions.cpp). 0..20; 0 = none: undo upscales again. Fewer when the memory is short. The steps of undo have
+        // a limit of their own (EditSteps.h).
         int32_t earlierVersions = 5;
         bool showFidelity = false;  // Settings, Advanced: the Fidelity slider. While it is hidden, options.fidelity is 0
+        // How the sliders of Touch-up get into the viewer's pictures: "sliders_drawn_by" in the file, automatic, processor or card. Not in the dialog.
+        SliderWay sliderWay = SliderWay::Automatic;
+        // The questions that are not asked any more ("Never ask again"), by name; Settings, Advanced has them all asked again.
+        std::vector<std::string> silenced;
+        bool Silenced(std::string_view question) const;
+        void Silence(std::string_view question);
         bool crashLog = false;      // SRUpscale.log beside the program (Settings, Advanced; CrashLog.h): off, no logs at all
         double overlap = 0.10;      // MinOverlap(tiling)..0.75, step 0.05; "tile_overlap" in the file (before 0.4.1 "overlap", 0.25 by default)
         Tiling tiling = Tiling::Fitted; // Settings, Advanced
@@ -212,11 +242,14 @@ namespace srup_app
         double divider = 0.5; // before | after divider, fraction of the viewer width
         bool afterOnLeft = false; // the sides swapped: "after" left of the divider, "before" right of it
         double optionsPaneWidth = 0.0; // width of the options pane in effective pixels; 0 = the default (fits its contents)
+        TouchPanel touch; // the Touch-up panel's
         std::map<std::wstring, double> secondsPerTile; // per 1024 x 1024 tile; key: model fingerprint + "|x" + scale
 
         // Clamps every value into its documented range; called after loading.
         void Normalize();
     };
+
+    inline constexpr std::string_view kTouchLossQuestion = "lose_touch_ups"; // before touch-ups that are in no saved picture are gone
 
     // Serialisation. Unknown keys and malformed lines are ignored; missing keys keep their defaults.
     std::string SerializeSettings(Settings const& s);

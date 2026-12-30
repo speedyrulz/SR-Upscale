@@ -20,15 +20,28 @@ namespace srup {
 
 inline constexpr const char* kRecordXmpNamespace = "http://ns.sr-upscale.invalid/record/1.0/";
 
-// Removes the record's properties (srup:Record, srup:Software, under any prefix bound to the namespace) from a
-// packet, and a Description left empty by that; "" when no Description is left at all (a packet that held only a
+// Removes the record's properties (srup:Record, srup:Software, under any prefix bound to the namespace, and the name of an
+// extension with the record) from a packet, and a Description left empty by that; "" when no Description is left at all (a packet that held only a
 // record). A packet without them is returned unchanged, byte for byte.
 std::string xmp_without_record(const std::string& xmp);
 
-// `source_xmp` (already without a record) with the record added; a minimal packet when `source_xmp` is empty or has
-// no closing RDF tag to put it before.
-std::string xmp_with_record(const std::string& source_xmp, const std::string& json, const std::string& software);
+// The packet without the name of an extension, which is in segments that are never copied; without one it is unchanged.
+std::string xmp_without_extension(const std::string& xmp);
+
+// `source_xmp` (already without a record) with the record added; when it is empty or has no closing RDF tag to put it before,
+// `least`, a packet that every result has, with the record; and without that a minimal packet.
+std::string xmp_with_record(const std::string& source_xmp, const std::string& json, const std::string& software, const std::string& least = {});
 std::string xmp_minimal_record(const std::string& json, const std::string& software);
+std::string xmp_packet_of(const std::string& description);  // a packet with one Description, which begins with a line break
+
+// A JPEG's segment holds 64 KB, which a record with a touch-up can pass. Then the record is alone in a second packet, which goes into as
+// many segments as it needs (the XMP standard's "extended XMP"), and the first packet has the name of the second, its MD5, in
+// xmpNote:HasExtendedXMP, beside srup:Software.
+std::string xmp_extension_record(const std::string& json);
+std::string xmp_with_extension(const std::string& source_xmp, const std::string& software, const std::string& name, const std::string& least = {});
+// The name of the extension in a first packet without a record, "" when there is none. *ours: the packet is one made so (it has srup:Software,
+// which goes into *software); else another program's extension, in which a record can still be.
+std::string xmp_extension_of(const std::string& xmp, bool* ours, std::string* software);
 
 // The packet with the white-space padding before its closing "<?xpacket end" cut to one line break (the padding is
 // room for editing in place; a JPEG segment has a size limit).

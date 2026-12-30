@@ -23,7 +23,7 @@ struct Value {
 };
 
 // Parses a whole document (RFC 8259; UTF-8 checked; depth limited to 64). Returns false with a reason on error.
-bool parse(const std::string& text, Value* out, std::string* error);
+bool parse(const std::string& text, Value* out, std::string* error);  // false too with more values than a record can have
 // True if s is well-formed UTF-8.
 bool valid_utf8(const std::string& s);
 // A JSON string literal (quotes included) for UTF-8 text.

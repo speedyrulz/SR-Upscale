@@ -1,8 +1,11 @@
 // The C interface's image and job objects, shared by the files that implement the interface.
 #pragma once
 
+#include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "image_io.h"
 #include "job.h"
@@ -23,8 +26,16 @@ struct srup_image {
     srup::RgbImage img;
     std::string sha256;
     srup::SourceMetadata meta;  // from the file's bytes (srup_image_load only)
+    std::filesystem::path path;  // the same
+    // srup_image_rgb16: read at the first call; empty when there is nothing better than `img`.
+    mutable std::once_flag rgb16_once;
+    mutable std::vector<uint16_t> rgb16;
 };
 
 struct srup_job {
-    std::unique_ptr<srup::Job> job;
+    std::shared_ptr<srup::Job> job;  // shared: another job may keep parts of this one (srup_job_keep_outside)
+};
+
+struct srup_tile {
+    srup::SharedTile tile;
 };

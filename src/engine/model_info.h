@@ -51,6 +51,9 @@ constexpr int kFlashWindow = 31;       // neighbourhood attention window (tokens
 
 // Creativity presets (0..8) per upscale factor, as in the reference pipeline.
 const std::vector<float>& creativity_timesteps(int scale);
+// The same for a blurred print that was drawn anew (srup_job_settings.gentle). The first is where skin gets the texture that it has in a
+// photo of that size, measured on portraits; the presets of the reference draw two to three times as much, over what was drawn already.
+const std::vector<float>& gentle_timesteps(int scale);
 
 ModelInfo identify(const SafeTensors& st);
 // Throws with a readable message unless the file is a usable transformer / VAE.

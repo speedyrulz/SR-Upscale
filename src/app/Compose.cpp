@@ -1,5 +1,8 @@
 #include "Compose.h"
 
+#include "Knots.h"
+#include "RedrawLayer.h"
+
 #include <windows.h>
 
 #include <algorithm>
@@ -39,6 +42,36 @@ namespace srup_app
             o.coverage = coverage;
             o.coverage_stride = coverage ? size_t(region.width) : 0;
             return job.Blend(o, cancel);
+        }
+
+        // The upscale with what has been redrawn of it, before any operation.
+        EngineError ModelInto(EngineJob const& job, PostOptions const& post, srup_rect region, srup_blend_mode mode, srup_pixel_format format, void* pixels,
+                              size_t stride, uint8_t* coverage, srup_cancel* cancel)
+        {
+            EngineError e = BlendInto(job, region, mode, SRUP_LAYER_MODEL, format, pixels, stride, coverage, cancel);
+            if (!e.Ok() || !post.redrawn) return e;
+            RedrawLayer const& redrawn = *post.redrawn;
+            if (format == SRUP_FORMAT_RGB_F32) return redrawn.LayOnto(job, region, static_cast<float*>(pixels), stride / sizeof(float), cancel);
+            // Bytes: only the pixels that it changes are worked out in float and written again; all others stay the engine's own.
+            size_t const each = format == SRUP_FORMAT_BGRA8 ? 4 : 3;
+            size_t const red = format == SRUP_FORMAT_BGRA8 ? 2 : 0;
+            for (srup_rect const& r : redrawn.In(job, region))
+            {
+                size_t const row = size_t(r.width) * 3;
+                std::vector<float> normal(row * r.height);
+                e = BlendInto(job, r, mode, SRUP_LAYER_MODEL, SRUP_FORMAT_RGB_F32, normal.data(), row * sizeof(float), nullptr, cancel);
+                if (!e.Ok()) return e;
+                std::vector<float> laid = normal;
+                if (e = redrawn.LayOnto(job, r, laid.data(), row, cancel); !e.Ok()) return e;
+                for (int32_t y = 0; y < r.height; ++y)
+                {
+                    float const *a = normal.data() + size_t(y) * row, *b = laid.data() + size_t(y) * row;
+                    uint8_t* d = static_cast<uint8_t*>(pixels) + size_t(r.y - region.y + y) * stride + size_t(r.x - region.x) * each;
+                    for (int32_t x = 0; x < r.width; ++x, a += 3, b += 3, d += each)
+                        if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2]) d[red] = ToByte(b[0]), d[1] = ToByte(b[1]), d[2 - red] = ToByte(b[2]);
+                }
+            }
+            return e;
         }
 
         // The second pass of 16x: a pixel of the original is four times as wide there as at 4x, and so must be the Wavelet color
@@ -122,8 +155,8 @@ namespace srup_app
             std::vector<uint8_t> coverage(n, 0);
             if (post.IsIdentity())
             {
-                EngineError e = BlendInto(job, region, SRUP_BLEND_PARTIAL, SRUP_LAYER_MODEL, SRUP_FORMAT_BGRA8, bgra.data(), size_t(region.width) * 4,
-                                          coverage.data(), cancel);
+                EngineError e = ModelInto(job, post, region, SRUP_BLEND_PARTIAL, SRUP_FORMAT_BGRA8, bgra.data(), size_t(region.width) * 4, coverage.data(),
+                                          cancel);
                 if (!e.Ok()) return e;
             }
             else
@@ -136,7 +169,7 @@ namespace srup_app
                 model.h = bicubic.h = area.height;
                 model.px.assign(an * 3, 0.0f);
                 std::vector<uint8_t> areaCoverage(an, 0);
-                EngineError e = BlendInto(job, area, SRUP_BLEND_PARTIAL, SRUP_LAYER_MODEL, SRUP_FORMAT_RGB_F32, model.px.data(), size_t(area.width) * 12,
+                EngineError e = ModelInto(job, post, area, SRUP_BLEND_PARTIAL, SRUP_FORMAT_RGB_F32, model.px.data(), size_t(area.width) * 12,
                                           areaCoverage.data(), cancel);
                 if (!e.Ok()) return e;
                 FillUncovered(model, areaCoverage);
@@ -187,6 +220,201 @@ namespace srup_app
         }
     }
 
+    EngineError ComposeKnots(EngineJob const& job, std::vector<PostOptions> const& given, PixelSize shown, int level, PixelRect const& at,
+                             std::vector<std::vector<uint32_t>>& out, StopAsked const& stop)
+    {
+        out.clear();
+        srup_grid const& g = job.Grid();
+        if (at.w <= 0 || at.h <= 0 || !shown.w || !shown.h) return {};
+        std::vector<PostOptions> posts;
+        int32_t margin = 0;
+        bool bicubics = false;
+        for (PostOptions const& p : given)
+        {
+            posts.push_back(PostOf(job, p));
+            margin = std::max(margin, OperationsMargin(posts.back()));
+            bicubics = bicubics || posts.back().NeedsBicubic();
+        }
+        // Where the pixels begin in the result, and the last one ends (as ComposePatch and the levels below it have them).
+        auto const edges = [&](int32_t from, int32_t count, uint32_t size, int32_t full) {
+            std::vector<int32_t> e(size_t(count) + 1);
+            for (int32_t i = 0; i <= count; ++i)
+                e[size_t(i)] = std::clamp(int32_t(std::floor(double(std::min(int64_t(from + i) << level, int64_t(size))) * full / size)), 0, full);
+            return e;
+        };
+        bool const several = level > 0 || int32_t(shown.w) < g.output_width; // the exact picture cuts each of the result's pixels before it takes their average
+        std::vector<int32_t> const xs = edges(at.x, at.w, shown.w, g.output_width), ys = edges(at.y, at.h, shown.h, g.output_height);
+        std::vector<std::vector<uint32_t>> made(posts.size(), std::vector<uint32_t>(size_t(at.w) * size_t(at.h)));
+        // In pieces: a tile of a much reduced level is a large part of the result.
+        auto const next = [](std::vector<int32_t> const& e, size_t from) {
+            constexpr int32_t kMost = 1200;
+            size_t to = from + 1;
+            while (to + 1 < e.size() && e[to + 1] - e[from] <= kMost) ++to;
+            return to;
+        };
+        for (size_t y0 = 0, y1; y0 < size_t(at.h); y0 = y1)
+        {
+            y1 = next(ys, y0);
+            for (size_t x0 = 0, x1; x0 < size_t(at.w); x0 = x1)
+            {
+                x1 = next(xs, x0);
+                if (Stopped(stop)) return {};
+                srup_rect const region{xs[x0], ys[y0], xs[x1] - xs[x0], ys[y1] - ys[y0]};
+                if (region.width <= 0 || region.height <= 0) continue;
+                srup_rect const area = Clip(Grow(region, margin), g.output_width, g.output_height);
+                size_t const n = size_t(area.width) * area.height;
+                FloatImage model, bicubic;
+                model.w = area.width, model.h = area.height;
+                model.px.assign(n * 3, 0.0f);
+                std::vector<uint8_t> coverage(n, 0);
+                // (What has been redrawn differs from one of `posts` to the other as little as the job.)
+                EngineError e = ModelInto(job, posts[0], area, SRUP_BLEND_PARTIAL, SRUP_FORMAT_RGB_F32, model.px.data(), size_t(area.width) * 12, coverage.data(), nullptr);
+                if (!e.Ok()) return e;
+                FillUncovered(model, coverage);
+                if (bicubics)
+                {
+                    if (e = OriginalInto(job, area, SRUP_BLEND_PARTIAL, bicubic, nullptr); !e.Ok()) return e;
+                    FillUncovered(bicubic, coverage);
+                }
+                for (size_t k = 0; k < posts.size(); ++k)
+                {
+                    if (Stopped(stop)) return {};
+                    FloatImage image = k + 1 < posts.size() ? model : std::move(model);
+                    ApplyOperations(posts[k], image, bicubic, nullptr, {area.x, area.y, g.output_width, g.output_height});
+                    ParallelFor(int32_t(y1 - y0), [&](int32_t from, int32_t to) {
+                        for (size_t y = y0 + size_t(from); y < y0 + size_t(to); ++y)
+                            for (size_t x = x0; x < x1; ++x)
+                            {
+                                float sum[3] = {};
+                                uint32_t count = 0, covered = 0;
+                                for (int32_t sy = ys[y]; sy < ys[y + 1]; ++sy)
+                                {
+                                    float const* s = image.Row(sy - area.y) + size_t(xs[x] - area.x) * 3;
+                                    uint8_t const* c = coverage.data() + size_t(sy - area.y) * area.width + (xs[x] - area.x);
+                                    for (int32_t sx = xs[x]; sx < xs[x + 1]; ++sx, s += 3, ++c)
+                                    {
+                                        ++count;
+                                        if (!*c) continue;
+                                        ++covered;
+                                        for (int32_t i = 0; i < 3; ++i) sum[i] += several ? std::clamp(s[i], 0.0f, 1.0f) : s[i];
+                                    }
+                                }
+                                if (!covered) continue; // nothing is seen there
+                                for (float& v : sum) v /= float(covered);
+                                made[k][y * size_t(at.w) + x] = PackKnot(sum, float(covered) / float(count));
+                            }
+                    });
+                }
+            }
+        }
+        out = std::move(made);
+        return {};
+    }
+
+    std::vector<srup_rect> Apart(std::vector<srup_rect> const& first, std::vector<srup_rect> const& then, int32_t most)
+    {
+        std::vector<int32_t> xs, ys;
+        for (auto const* const group : {&first, &then})
+            for (srup_rect const& r : *group)
+                if (r.width > 0 && r.height > 0) xs.insert(xs.end(), {r.x, r.x + r.width}), ys.insert(ys.end(), {r.y, r.y + r.height});
+        for (auto* const at : {&xs, &ys})
+        {
+            std::sort(at->begin(), at->end());
+            at->erase(std::unique(at->begin(), at->end()), at->end());
+        }
+        if (xs.empty()) return {};
+        size_t const across = xs.size() - 1, down = ys.size() - 1;
+        auto const place = [](std::vector<int32_t> const& at, int32_t v) { return size_t(std::lower_bound(at.begin(), at.end(), v) - at.begin()); };
+        std::vector<uint8_t> group(across * down, 0); // 1: in `first`, 2: only in `then`
+        auto const mark = [&](std::vector<srup_rect> const& rects, uint8_t as) {
+            for (srup_rect const& r : rects)
+            {
+                if (r.width <= 0 || r.height <= 0) continue;
+                size_t const x0 = place(xs, r.x), x1 = place(xs, r.x + r.width), y1 = place(ys, r.y + r.height);
+                for (size_t y = place(ys, r.y); y < y1; ++y) std::fill(group.begin() + ptrdiff_t(y * across + x0), group.begin() + ptrdiff_t(y * across + x1), as);
+            }
+        };
+        mark(then, 2);
+        mark(first, 1);
+        std::vector<srup_rect> parts;
+        for (uint8_t const as : {uint8_t(1), uint8_t(2)})
+        {
+            std::vector<srup_rect> whole;
+            size_t above = 0; // the first of those that end where this row begins
+            for (size_t y = 0; y < down; ++y)
+            {
+                size_t const row = whole.size();
+                std::vector<srup_rect> going; // grown by this row
+                for (size_t x = 0; x < across; ++x)
+                {
+                    if (group[y * across + x] != as) continue;
+                    size_t const x0 = x;
+                    while (x + 1 < across && group[y * across + x + 1] == as) ++x;
+                    srup_rect r{xs[x0], ys[y], xs[x + 1] - xs[x0], ys[y + 1] - ys[y]};
+                    for (size_t i = above; i < row; ++i)
+                        if (whole[i].height > 0 && whole[i].x == r.x && whole[i].width == r.width && whole[i].y + whole[i].height == r.y)
+                        {
+                            r.y = whole[i].y;
+                            r.height += whole[i].height;
+                            whole[i].height = 0;
+                        }
+                    going.push_back(r);
+                }
+                whole.insert(whole.end(), going.begin(), going.end());
+                above = row;
+            }
+            for (srup_rect const& r : whole)
+            {
+                if (r.height <= 0) continue;
+                int32_t const nx = (r.width + most - 1) / most, ny = (r.height + most - 1) / most;
+                for (int32_t j = 0; j < ny; ++j)
+                    for (int32_t i = 0; i < nx; ++i)
+                    {
+                        auto const cut = [](int32_t n, int32_t of, int32_t at) { return int32_t(int64_t(n) * at / of); };
+                        int32_t const x0 = cut(r.width, nx, i), y0 = cut(r.height, ny, j);
+                        parts.push_back({r.x + x0, r.y + y0, cut(r.width, nx, i + 1) - x0, cut(r.height, ny, j + 1) - y0});
+                    }
+            }
+        }
+        return parts;
+    }
+
+    namespace
+    {
+        // Of the tiles that are there, what lies in `area`.
+        std::vector<srup_rect> TilesThere(EngineJob const& job, srup_rect const& area)
+        {
+            std::vector<srup_rect> there;
+            srup_grid const& g = job.Grid();
+            for (int32_t i = 0; i < g.tile_count; ++i)
+            {
+                srup_tile_info info{};
+                info.size = sizeof(info);
+                if (job.Api().srup_grid_tile(&g, i, 0, &info) != SRUP_OK) continue;
+                srup_rect const& t = info.visible;
+                int32_t const x0 = std::max(t.x, area.x), y0 = std::max(t.y, area.y);
+                int32_t const x1 = std::min(t.x + t.width, area.x + area.width), y1 = std::min(t.y + t.height, area.y + area.height);
+                if (x0 < x1 && y0 < y1 && job.TileDone(i)) there.push_back({x0, y0, x1 - x0, y1 - y0});
+            }
+            return there;
+        }
+
+        // ComposeBgra, and the tiles that are in its pixels. One can come meanwhile, and then nobody knows whether it is in them: once more.
+        EngineError ComposeTiles(EngineJob const& job, srup_rect const& area, PostOptions const& post, std::vector<uint8_t>& bgra, srup_cancel* cancel,
+                                 std::vector<uint8_t>* plain, std::vector<srup_rect>& tiles)
+        {
+            tiles = TilesThere(job, area);
+            for (;;)
+            {
+                EngineError const e = ComposeBgra(job, area, post, bgra, cancel, plain);
+                if (!e.Ok()) return e;
+                std::vector<srup_rect> now = TilesThere(job, area);
+                if (now.size() == tiles.size()) return e;
+                tiles = std::move(now);
+            }
+        }
+    }
+
     EngineError ComposePatch(EngineJob const& job, srup_rect changed, PostOptions const& given, double reduction, AfterPatch& out, srup_cancel* cancel,
                              bool withPlain)
     {
@@ -202,7 +430,10 @@ namespace srup_app
             out.y = uint32_t(affected.y);
             out.w = uint32_t(affected.width);
             out.h = uint32_t(affected.height);
-            return ComposeBgra(job, affected, post, out.bgra, cancel, withPlain ? &out.plain : nullptr);
+            std::vector<srup_rect> tiles;
+            EngineError const e = ComposeTiles(job, affected, post, out.bgra, cancel, withPlain ? &out.plain : nullptr, tiles);
+            for (srup_rect const& t : tiles) out.tiles.push_back({t.x, t.y, t.width, t.height});
+            return e;
         }
 
         // Shown reduced: each displayed pixel averages the result pixels in its footprint.
@@ -217,12 +448,19 @@ namespace srup_app
         auto srcY = [&](int32_t d) { return std::clamp(int32_t(std::floor(d * fy)), 0, g.output_height); };
         srup_rect const source{srcX(dx0), srcY(dy0), srcX(dx1) - srcX(dx0), srcY(dy1) - srcY(dy0)};
         std::vector<uint8_t> full, fullPlain;
-        EngineError e = ComposeBgra(job, source, post, full, cancel, withPlain ? &fullPlain : nullptr);
+        std::vector<srup_rect> tiles;
+        EngineError e = ComposeTiles(job, source, post, full, cancel, withPlain ? &fullPlain : nullptr, tiles);
         if (!e.Ok()) return e;
         out.x = uint32_t(dx0);
         out.y = uint32_t(dy0);
         out.w = uint32_t(dx1 - dx0);
         out.h = uint32_t(dy1 - dy0);
+        for (srup_rect const& t : tiles)
+        {
+            int32_t const x0 = std::max(dx0, int32_t(std::lround(t.x / fx))), x1 = std::min(dx1, int32_t(std::lround((t.x + t.width) / fx)));
+            int32_t const y0 = std::max(dy0, int32_t(std::lround(t.y / fy))), y1 = std::min(dy1, int32_t(std::lround((t.y + t.height) / fy)));
+            if (x0 < x1 && y0 < y1) out.tiles.push_back({x0, y0, x1 - x0, y1 - y0});
+        }
         auto reduce = [&](std::vector<uint8_t> const& src, std::vector<uint8_t>& reduced) {
             reduced.assign(size_t(out.w) * out.h * 4, 0);
             for (int32_t dy = dy0; dy < dy1; ++dy)
@@ -271,7 +509,9 @@ namespace srup_app
                 d[x * 3 + 2] = s[x * 4] / 255.0f;
             }
         }
-        ApplyColorStep(color, rgb.data(), int32_t(out.w), int32_t(out.h), {int32_t(out.x), int32_t(out.y), fullWidth, fullHeight});
+        ImagePlace const place{int32_t(out.x), int32_t(out.y), fullWidth, fullHeight};
+        ApplyColorStep(color, rgb.data(), int32_t(out.w), int32_t(out.h), place);
+        ApplyGrain(color, rgb.data(), int32_t(out.w), int32_t(out.h), place);
         for (uint32_t y = 0; y < out.h; ++y)
         {
             uint8_t const* s = plain + size_t(y) * stride;
@@ -288,22 +528,114 @@ namespace srup_app
         }
     }
 
-    std::shared_ptr<ImagePyramid> ColorSource(ImagePyramid const& source, SourceRect const& region, ColorStep const& color, SourceRect& placed)
+    namespace
+    {
+        // The touch-up and the color step on the photo, whole, as EditedInput has them: Recover tones, the touch-up's tones, the colors, the
+        // touch-up's colors; then Skin tones, which leaves its hints alone. false: told to stop, or it failed.
+        bool TouchPhoto(FloatImage& photo, ColorStep const& color, SourceTouch const& touch, TouchPlace const& at)
+        {
+            EngineApi const& api = *touch.api;
+            TouchUp const& t = touch.state->touch;
+            ImagePlace const all{0, 0, photo.w, photo.h};
+            EngineError error;
+            std::shared_ptr<srup_touch_measure const> light;
+            if (t.tones.Before())
+            {
+                light = touch.input ? touch.light->Of(api, *touch.input, error) : touch.light->Of(api, photo.px.data(), photo.w, photo.h, error);
+                if (!error.Ok()) return false;
+            }
+            if (Stopped(touch.stop)) return false; // while a slider moves, one after the other is asked for
+            ApplyToneStep(color.tone, photo.px.data(), photo.w, photo.h, all);
+            if (Stopped(touch.stop)) return false;
+            if (light) error = ApplyTouchTones(api, *light, t.tones, photo.px.data(), photo.w, photo.h);
+            if (!error.Ok() || Stopped(touch.stop)) return false;
+            ColorStep colors = color, skin;
+            colors.tone = {};
+            colors.skin = {};
+            ApplyColorStep(colors, photo.px.data(), photo.w, photo.h, all);
+            skin.skin = color.skin;
+            if (t.tones.After() || t.HasLayers())
+            {
+                TouchedPicture made; // (Recolor strength is in the colors already)
+                if (!ApplyTouchColors(api, t, at, nullptr, 1, photo, made, touch.stop).Ok()) return false;
+                skin.hints = made.hints;
+            }
+            ApplyColorStep(skin, photo.px.data(), photo.w, photo.h, all);
+            return !Stopped(touch.stop);
+        }
+    }
+
+    namespace
+    {
+        // The pixels of a level that show a part of a picture; of more than `most` a reduced level's.
+        struct PartAt
+        {
+            size_t level = 0;
+            double fx = 1, fy = 1; // its pixels for one of the picture
+            uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            PartAt(ImagePyramid const& source, SourceRect const& region, double most)
+            {
+                for (double area = region.w * region.h; area > most && level + 1 < source.levels.size(); area /= 4) ++level;
+                HostImage const& s = source.levels[level];
+                fx = double(s.w) / source.Width(), fy = double(s.h) / source.Height();
+                x0 = uint32_t(std::clamp(std::floor(region.x * fx), 0.0, s.w - 1.0)), y0 = uint32_t(std::clamp(std::floor(region.y * fy), 0.0, s.h - 1.0));
+                x1 = uint32_t(std::clamp(std::ceil((region.x + region.w) * fx), x0 + 1.0, double(s.w)));
+                y1 = uint32_t(std::clamp(std::ceil((region.y + region.h) * fy), y0 + 1.0, double(s.h)));
+            }
+            FloatImage Floats(HostImage const& s) const
+            {
+                FloatImage out;
+                out.w = int32_t(x1 - x0);
+                out.h = int32_t(y1 - y0);
+                out.px.resize(size_t(out.w) * out.h * 3);
+                ParallelFor(out.h, [&](int32_t from, int32_t to) {
+                    for (int32_t y = from; y < to; ++y)
+                    {
+                        uint8_t const* p = s.Row(y0 + uint32_t(y)) + size_t(x0) * 4;
+                        float* r = out.Row(y);
+                        for (int32_t x = 0; x < out.w; ++x)
+                            for (int c = 0; c < 3; ++c) r[x * 3 + c] = p[x * 4 + 2 - c] / 255.0f;
+                    }
+                });
+                return out;
+            }
+        };
+    }
+
+    SliderPositionPtr LightOf::Position(EngineApi const& api, ToneSliders const& sliders) const
+    {
+        EngineError error;
+        std::shared_ptr<srup_touch_measure const> measure = light->Made();
+        if (!measure && input) measure = light->Of(api, *input, error);
+        else if (!measure && photo && !photo->levels.empty() && region.w > 0 && region.h > 0)
+        {
+            PartAt const part(*photo, region, 4e6); // a smaller copy says the same
+            FloatImage const rgb = part.Floats(photo->levels[part.level]);
+            measure = light->Of(api, rgb.px.data(), rgb.w, rgb.h, error);
+        }
+        return measure ? PositionOf(api, *measure, sliders, error) : nullptr;
+    }
+
+    std::shared_ptr<ImagePyramid> ColorSource(ImagePyramid const& source, SourceRect const& region, ColorStep const& color, SourceRect& placed, SourceTouch const& touch)
     {
         if (source.levels.empty() || region.w <= 0 || region.h <= 0) return nullptr;
-        size_t level = 0;
-        for (double area = region.w * region.h; area > 16e6 && level + 1 < source.levels.size(); area /= 4) ++level;
-        HostImage const& s = source.levels[level];
-        double const fx = double(s.w) / source.Width(), fy = double(s.h) / source.Height();
-        uint32_t const x0 = uint32_t(std::clamp(std::floor(region.x * fx), 0.0, s.w - 1.0)), y0 = uint32_t(std::clamp(std::floor(region.y * fy), 0.0, s.h - 1.0));
-        uint32_t const x1 = uint32_t(std::clamp(std::ceil((region.x + region.w) * fx), x0 + 1.0, double(s.w)));
-        uint32_t const y1 = uint32_t(std::clamp(std::ceil((region.y + region.h) * fy), y0 + 1.0, double(s.h)));
+        PartAt const part(source, region, 16e6);
+        HostImage const& s = source.levels[part.level];
+        double const fx = part.fx, fy = part.fy;
+        uint32_t const x0 = part.x0, y0 = part.y0, x1 = part.x1, y1 = part.y1;
         placed = {region.x * fx - x0, region.y * fy - y0, region.w * fx, region.h * fy};
         try
         {
             auto out = std::make_shared<ImagePyramid>();
             HostImage& d = out->levels.emplace_back();
             if (!d.Allocate(x1 - x0, y1 - y0)) return nullptr;
+            FloatImage touched;
+            if (touch.state)
+            {
+                touched = part.Floats(s);
+                TouchPlace const at{{x0 / fx, y0 / fy, d.w / fx, d.h / fy}, {source.Width(), source.Height()}, {d.w, d.h}};
+                if (!TouchPhoto(touched, color, touch, at)) return nullptr;
+            }
             constexpr uint32_t kBand = 512;
             for (uint32_t y = 0; y < d.h; y += kBand)
             {
@@ -311,16 +643,17 @@ namespace srup_app
                 band.y = y;
                 band.w = d.w;
                 band.h = std::min(kBand, d.h - y);
-                RecolorPlain(color, s.Row(y0 + y) + size_t(x0) * 4, s.stride, int32_t(d.w), int32_t(d.h), band);
+                if (!touch.state) RecolorPlain(color, s.Row(y0 + y) + size_t(x0) * 4, s.stride, int32_t(d.w), int32_t(d.h), band);
                 for (uint32_t i = 0; i < band.h; ++i)
                 {
                     uint8_t const* from = s.Row(y0 + y + i) + size_t(x0) * 4;
-                    uint8_t const* colored = band.bgra.data() + size_t(i) * d.w * 4;
+                    uint8_t const* colored = touch.state ? nullptr : band.bgra.data() + size_t(i) * d.w * 4;
+                    float const* rgb = touch.state ? touched.Row(int32_t(y + i)) : nullptr;
                     uint8_t* to = d.Row(y + i);
                     for (uint32_t x = 0; x < d.w; ++x)
                     {
                         uint8_t const a = from[x * 4 + 3]; // as transparent as the source
-                        for (int c = 0; c < 3; ++c) to[x * 4 + c] = std::min(colored[x * 4 + c], a);
+                        for (int c = 0; c < 3; ++c) to[x * 4 + c] = std::min(rgb ? ToByte(rgb[x * 3 + 2 - c]) : colored[x * 4 + c], a);
                         to[x * 4 + 3] = a;
                     }
                 }
@@ -338,10 +671,10 @@ namespace srup_app
         // The finished result in bands of rows, each composed with the operations' margin above and below; `band(y0, y1, image, top)`
         // gets the rows y0..y1, `image`'s first row being `top`. A few bands at once: it is called from several threads.
         template <class Band>
-        EngineError ComposeBands(EngineJob const& job, PostOptions const& post, Band const& band, srup_cancel* cancel)
+        EngineError ComposeBands(EngineJob const& job, PostOptions const& post, Band const& band, srup_cancel* cancel, int32_t reach = 0)
         {
             srup_grid const& g = job.Grid();
-            int32_t const margin = OperationsMargin(post);
+            int32_t const margin = OperationsMargin(post) + reach;
             constexpr int32_t kBand = 512, kAtOnce = 4;
             auto compose = [&](int32_t y0) {
                 int32_t const y1 = std::min(g.output_height, y0 + kBand);
@@ -350,8 +683,8 @@ namespace srup_app
                 model.w = bicubic.w = area.width;
                 model.h = bicubic.h = area.height;
                 model.px.assign(size_t(area.width) * area.height * 3, 0.0f);
-                EngineError e = BlendInto(job, area, SRUP_BLEND_FINAL, SRUP_LAYER_MODEL, SRUP_FORMAT_RGB_F32, model.px.data(), size_t(area.width) * 12, nullptr,
-                                          cancel);
+                EngineError e =
+                    ModelInto(job, post, area, SRUP_BLEND_FINAL, SRUP_FORMAT_RGB_F32, model.px.data(), size_t(area.width) * 12, nullptr, cancel);
                 if (!e.Ok()) return e;
                 if (post.NeedsBicubic())
                 {
@@ -484,7 +817,7 @@ namespace srup_app
         size_t const rowBytes = size_t(g.output_width) * 3;
         rgb.assign(rowBytes * g.output_height, 0);
         srup_rect const whole{0, 0, g.output_width, g.output_height};
-        if (post.IsIdentity()) return BlendInto(job, whole, SRUP_BLEND_FINAL, SRUP_LAYER_MODEL, SRUP_FORMAT_RGB8, rgb.data(), rowBytes, nullptr, cancel);
+        if (post.IsIdentity()) return ModelInto(job, post, whole, SRUP_BLEND_FINAL, SRUP_FORMAT_RGB8, rgb.data(), rowBytes, nullptr, cancel);
         return ComposeBands(
             job, post,
             [&](int32_t y0, int32_t y1, FloatImage const& image, int32_t top) {
@@ -496,6 +829,11 @@ namespace srup_app
                 }
             },
             cancel);
+    }
+
+    EngineError ComposeFloat(EngineJob const& job, PostOptions const& given, int32_t reach, FloatBand const& band, srup_cancel* cancel)
+    {
+        return ComposeBands(job, PostOf(job, given), band, cancel, reach);
     }
 
     EngineError ComposeReduced(EngineJob const& job, PostOptions const& given, int32_t longest, FloatImage& out)

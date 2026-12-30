@@ -8,6 +8,7 @@
 //   cursor (up-down arrows) until the mouse moves; the arrow is put back.
 #include "pch.h"
 #include "MainWindow.xaml.h"
+#include "TouchPane.xaml.h"
 
 #include <commctrl.h>
 #include <windowsx.h>
@@ -81,6 +82,15 @@ namespace winrt::SRUpscale::implementation
             if (self->LegacyWheel(screen, GET_WHEEL_DELTA_WPARAM(wp), msg == WM_MOUSEHWHEEL)) return 0;
             break;
         }
+        case WM_LBUTTONDOWN:
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONUP:
+        {
+            POINT screen{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ClientToScreen(hwnd, &screen);
+            if (self->TestPointer(msg, wp, screen)) return 0;
+            break;
+        }
         case WM_RBUTTONUP:
         {
             POINT screen{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -135,7 +145,7 @@ namespace winrt::SRUpscale::implementation
         return {static_cast<float>(screen.x / scale), static_cast<float>(screen.y / scale)};
     }
 
-    // A right-click delivered as a window message: the queue's menu, if it landed on the list; over the viewer, its sides.
+    // A right-click delivered as a window message: the queue's menu, if it landed on the list; over the viewer, its sides; a menu of the Touch-up panel.
     bool MainWindow::LegacyContextMenu(POINT screen)
     {
         if (GetTickCount64() - m_menuShownAt < 500) return true; // the input system already opened it
@@ -147,6 +157,7 @@ namespace winrt::SRUpscale::implementation
             ToggleAfterOnly();
             return true;
         }
+        if (m_touchPanelOpen && get_self<implementation::TouchPane>(TouchPanelView())->RightClickAt(at)) return true;
         auto list = QueueList();
         if (list.Visibility() != Visibility::Visible) return false;
         auto bounds = list.TransformToVisual(nullptr).TransformBounds({0, 0, static_cast<float>(list.ActualWidth()),

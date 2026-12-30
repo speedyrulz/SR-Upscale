@@ -11,6 +11,8 @@
 
 #include "api_internal.h"
 #include "area_plan.h"
+#include "cielab.h"
+#include "model_info.h"
 #include "parallel.h"
 #include "seam_texture.h"
 #include "upscale_kernels.h"
@@ -115,6 +117,8 @@ void put_pixel(srup_pixel_format fmt, uint8_t* row, int x, float r, float g, flo
     }
 }
 
+constexpr char kNoTiles[] = "the result was imported whole: there are no single tiles";
+
 size_t format_bytes(srup_pixel_format fmt) {
     switch (fmt) {
         case SRUP_FORMAT_RGB8: return 3;
@@ -164,6 +168,11 @@ int window_table_mismatches() {
     for (int i = 0; i < kTileOut; ++i)
         if (std::memcmp(&gpu[i], &window_table()[i], 4) != 0) ++bad;
     return bad;
+}
+
+float Job::timestep() const {
+    if (set_.timestep > 0.0f) return set_.timestep;
+    return (set_.gentle ? gentle_timesteps(set_.scale) : creativity_timesteps(set_.scale)).at(set_.creativity);
 }
 
 Job::Job(const uint8_t* rgb, int W, int H, const srup_job_settings& s) : set_(s) {
@@ -226,6 +235,7 @@ Job::Job(const uint8_t* rgb, int W, int H, const srup_job_settings& s) : set_(s)
         }
     });
     tiles_.resize(grid_.count());
+    tones_.resize(grid_.count());
 }
 
 Rect Job::support(int i) const {
@@ -244,7 +254,7 @@ const uint16_t* Job::tile(int i) const {
     return i >= 0 && i < static_cast<int>(tiles_.size()) ? tiles_[i].get() : nullptr;
 }
 
-void Job::store(int i, std::unique_ptr<uint16_t[]> t) {
+void Job::store(int i, TilePixels t) {
     std::unique_lock lk(m_);
     if (layer_ || tiles_[i]) return;  // tiles are immutable once stored
     tiles_[i] = std::move(t);
@@ -286,9 +296,69 @@ void Job::import_layer(ModelBinding b, const uint16_t* pixels, size_t stride, in
     done_.store(grid_.count());
 }
 
+TilePixels Job::pixels(int i) const {
+    std::shared_lock lk(m_);
+    if (layer_) throw ApiError(SRUP_E_TILES_MISSING, kNoTiles);
+    return tiles_[i];
+}
+
 bool Job::tiles_f16() const {
     std::lock_guard lk(binding_mutex);
     return binding.bound && binding.vae_precision == SRUP_VAE_FP16;
+}
+
+bool Job::evens_tones() const {
+    if (grid_.tiling != Tiling::Area || grid_.count() < 2 || set_.own_tones || imported()) return false;
+    std::lock_guard lk(binding_mutex);
+    return binding.bound && binding.transformer.variant != SRUP_VARIANT_FLASH;
+}
+
+std::vector<std::shared_ptr<const TileTones>> Job::tones(const std::vector<int>& which) const {
+    std::vector<std::shared_ptr<const TileTones>> out(grid_.count());
+    std::vector<int> fresh, mixed;
+    {
+        std::lock_guard lk(tones_m_);
+        for (const int i : which)
+            if (!(out[i] = tones_[i])) fresh.push_back(i);
+    }
+    if (fresh.empty()) return out;
+    // (Two threads may make the same one: it is the same.)
+    const bool f16 = tiles_f16();
+    std::vector<std::shared_ptr<ToneField>> made;
+    std::vector<TilePixels> px;
+    std::vector<std::pair<int, int>> rows;  // which of them, and the row of cells
+    for (const int i : fresh) {
+        px.push_back(pixels(i));
+        if (!px.back()) throw ApiError(SRUP_E_TILES_MISSING, "tile " + std::to_string(i) + " is not computed");
+        made.push_back(std::make_shared<ToneField>(grid_.output_rect(i)));
+        for (int y = 0; y < made.back()->h; ++y) rows.emplace_back(static_cast<int>(made.size()) - 1, y);
+        if (outside_ && touched(i)) mixed.push_back(i);
+    }
+    parallel_for(static_cast<int>(rows.size()), [&](int k) {
+        const auto [n, y] = rows[k];
+        const int i = fresh[n];
+        // (a tile that the mask leaves alone is the other job's, made of its picture)
+        const std::vector<float>& picture = touched(i) ? padded_ : outside_->before->padded_;
+        tone_difference(px[n].get(), f16, grid_.output_rect(i), picture.data(), static_cast<size_t>(grid_.Hp) * grid_.Wp, grid_.Wp, grid_.input_rect(i), grid_.scale, y,
+                        *made[n]);
+    });
+    parallel_for(static_cast<int>(fresh.size()), [&](int n) { tone_blur(*made[n]); });
+    std::vector<std::shared_ptr<const TileTones>> before;
+    if (!mixed.empty()) before = outside_->before->tones(mixed);
+    for (size_t n = 0; n < fresh.size(); ++n) {
+        const int i = fresh[n];
+        auto t = std::make_shared<TileTones>();
+        t->now = made[n];
+        if (outside_ && touched(i)) {
+            t->was = before[i]->now;
+            t->part = mask_part(grid_, grid_.output_rect(i), outside_->w, outside_->h);
+            t->mask = cut_mask(outside_->mask, t->part);
+        }
+        out[i] = std::move(t);
+    }
+    std::lock_guard lk(tones_m_);
+    for (const int i : fresh) tones_[i] = out[i];
+    return out;
 }
 
 void Job::tile_pixels(int i, srup_pixel_format fmt, void* dst, size_t stride) const {
@@ -296,7 +366,7 @@ void Job::tile_pixels(int i, srup_pixel_format fmt, void* dst, size_t stride) co
     const size_t px = format_bytes(fmt);
     const int tw = grid_.output_rect(i).w, th = grid_.output_rect(i).h;
     if (!dst || stride < px * tw) throw ApiError(SRUP_E_INVALID_ARGUMENT, "destination or stride too small");
-    if (layer()) throw ApiError(SRUP_E_TILES_MISSING, "the result was imported whole: there are no single tiles");
+    if (layer()) throw ApiError(SRUP_E_TILES_MISSING, kNoTiles);
     const uint16_t* t = tile(i);
     if (!t) throw ApiError(SRUP_E_TILES_MISSING, "tile " + std::to_string(i) + " is not computed");
     const size_t n = grid_.pixels(i);
@@ -308,6 +378,13 @@ void Job::tile_pixels(int i, srup_pixel_format fmt, void* dst, size_t stride) co
             put_pixel(fmt, row, x, tile_value(t[o], f16), tile_value(t[n + o], f16), tile_value(t[2 * n + o], f16));
         }
     });
+}
+
+void Job::need_tiles(const Rect& r) const {
+    int missing = 0;
+    for (int i = 0; i < grid_.count(); ++i)
+        if (const Rect c = common(grid_.output_rect(i), r); c.w > 0 && c.h > 0 && !tile(i)) ++missing;
+    if (missing) throw ApiError(SRUP_E_TILES_MISSING, std::to_string(missing) + " tile(s) covering the region are not computed");
 }
 
 void Job::blend(const srup_blend_options& options, CancelFlag cancel) const {
@@ -336,38 +413,60 @@ void Job::blend(const srup_blend_options& options, CancelFlag cancel) const {
     }
     if (imported) o.mode = SRUP_BLEND_FINAL;  // every tile is there
     const bool partial = o.mode == SRUP_BLEND_PARTIAL;
-    if (hold_ && !bicubic) {
-        std::vector<Rect> tiles(g.count());
-        for (int i = 0; i < g.count(); ++i) tiles[i] = g.visible_rect(i);
-        hold_->measure(tiles, [this](int i) { return has(i); },
-                       [&](const Rect& part, const RowSink& sink) { blend_rows(part, true, false, cancel, sink, false); });
-        const std::shared_ptr<const ColorHold::Now> now = hold_->now();
-        blend_out(o, r, cancel, [&](int y, float* rgb, const uint8_t* any) { hold_->row(*now, y, r.x, r.w, any, rgb); });
-        return;
-    }
+    // Before anything else is read: a tile stays once it is there, and the job is bound to its model before its first one, so
+    // the steps below see the same tiles and the right model while others are being stored.
+    if (!partial && !bicubic) need_tiles(r);
+    const bool any_tile = done() > 0;  // then the job is bound. Not yet: a tile that comes from now on may be of either model
     bool flash = false;
     {
         std::lock_guard lk(binding_mutex);
         flash = binding.bound && binding.transformer.variant == SRUP_VARIANT_FLASH;
     }
     // (a whole picture's one tile has had the wavelet step on the device: flash_pipeline.h)
-    if (flash && !bicubic && g.tiling != Tiling::Whole) {
-        // partial: only where every tile the step reads is present
+    const bool ends_with_wavelet = flash && !bicubic && !hold_ && g.tiling != Tiling::Whole;
+    bool wavelet = ends_with_wavelet;
+    if (wavelet && partial) {
+        // only where every tile the step reads is present
         const Rect reads = grown(r, kWaveletReach + (seams_.empty() ? 0 : kTextureReach));
-        bool complete = true;
-        for (int i = 0; partial && i < g.count(); ++i)
-            if (const Rect c = common(g.output_rect(i), reads); c.w > 0 && c.h > 0 && !tile(i)) complete = false;
-        if (complete) {
-            blend_wavelet(o, r, cancel);
-            return;
-        }
+        for (int i = 0; i < g.count(); ++i)
+            if (const Rect c = common(g.output_rect(i), reads); c.w > 0 && c.h > 0 && !tile(i)) wavelet = false;
     }
-    blend_out(o, r, cancel, {});
+    if (bicubic || (!hold_ && !hints_)) return blend_out(o, r, wavelet, cancel, {});
+
+    std::vector<Rect> tiles(g.count());
+    for (int i = 0; i < g.count(); ++i) tiles[i] = g.visible_rect(i);
+    const auto there = [this](int i) { return tile(i) != nullptr; };
+    std::shared_ptr<const ColorHold::Now> broad;
+    if (hold_) {
+        hold_->measure(tiles, there, [&](const Rect& part, const RowSink& sink) { blend_rows(part, true, false, cancel, sink, false); });
+        broad = hold_->now();
+    }
+    std::shared_ptr<const HintHold::Now> even;
+    if (hints_) {
+        // What is measured stays, so not before the model is known: the next blend does it then.
+        if (any_tile) hints_->measure(tiles, there, ends_with_wavelet ? kWaveletReach : 0, [&](const Rect& part, const RowSink& sink) {
+            if (ends_with_wavelet) blend_wavelet(part, true, cancel, sink, false);
+            else blend_rows(part, true, false, cancel, sink, false);
+        });
+        even = hints_->now(r, hold_.get(), broad);
+    }
+    blend_out(o, r, wavelet, cancel, [&](int y, float* rgb, const uint8_t* any) {
+        std::vector<float> more(even ? 2 * static_cast<size_t>(r.w) : 0);
+        const bool hinted = even && hints_->row(*even, y, r.x, r.w, more.data());
+        if (hold_) return hold_->row(*broad, y, r.x, r.w, any, rgb, hinted ? more.data() : nullptr);
+        for (int x = 0; hinted && x < r.w; ++x) {
+            if (!any[x] || (more[2 * x] == 0 && more[2 * x + 1] == 0)) continue;
+            float* const p = rgb + 3 * static_cast<size_t>(x);
+            float l, a, b;
+            lab_from_srgb(p[0], p[1], p[2], l, a, b);
+            srgb_from_lab(l, a + more[2 * x], b + more[2 * x + 1], p);
+        }
+    });
 }
 
-void Job::blend_out(const srup_blend_options& o, const Rect& r, CancelFlag cancel,
+void Job::blend_out(const srup_blend_options& o, const Rect& r, bool wavelet, CancelFlag cancel,
                     const std::function<void(int y, float* rgb, const uint8_t* any)>& alter) const {
-    blend_rows(r, o.mode == SRUP_BLEND_PARTIAL, o.layer == SRUP_LAYER_BICUBIC, cancel, [&](int y, const float* v, const uint8_t* any) {
+    const RowSink out = [&](int y, const float* v, const uint8_t* any) {
         std::vector<float> altered;
         if (alter) {
             altered.assign(v, v + static_cast<size_t>(3) * r.w);
@@ -384,7 +483,9 @@ void Job::blend_out(const srup_blend_options& o, const Rect& r, CancelFlag cance
             put_pixel(o.format, row, j, v[3 * j], v[3 * j + 1], v[3 * j + 2]);
             if (cov) cov[j] = 1;
         }
-    });
+    };
+    if (wavelet) blend_wavelet(r, false, cancel, out);
+    else blend_rows(r, o.mode == SRUP_BLEND_PARTIAL, o.layer == SRUP_LAYER_BICUBIC, cancel, out);
 }
 
 // An imported layer's pixels as they are: the blend and Flash's wavelet step were done where it was computed.
@@ -403,13 +504,15 @@ void Job::blend_layer(const Layer& l, const srup_blend_options& o, const Rect& r
 
 // Flash's final blend, and a partial one with every tile present: in bands of output rows, the blend of the band grown
 // by the wavelet step's reach (31 px, less at the picture's edges), the whole-picture bicubic enlargement of the same
-// rectangle, the wavelet step, and the band's own pixels written. Float until put_pixel.
-void Job::blend_wavelet(const srup_blend_options& o, const Rect& r, CancelFlag cancel) const {
+// rectangle, the wavelet step, and the band's own pixels given out. `partial`: there may be tiles missing, and what lies as near
+// to them as that reach is of no use.
+void Job::blend_wavelet(const Rect& r, bool partial, CancelFlag cancel, const RowSink& sink, bool texture) const {
     const Grid& g = grid_;
     constexpr int kBand = 512;
     const int x0 = std::max(0, r.x - kWaveletReach), x1 = std::min(g.outW, r.x + r.w + kWaveletReach);
     const int w = x1 - x0;
     std::vector<float> sr, ref;
+    const std::vector<uint8_t> any(r.w, 1);
     for (int by = r.y; by < r.y + r.h; by += kBand) {
         check_cancel(cancel);
         const int by1 = std::min(r.y + r.h, by + kBand);
@@ -418,31 +521,29 @@ void Job::blend_wavelet(const srup_blend_options& o, const Rect& r, CancelFlag c
         const size_t plane = static_cast<size_t>(h) * w;
         sr.assign(3 * plane, 0.0f);
         ref.resize(3 * plane);
-        blend_rows(Rect{x0, y0, w, h}, false, false, cancel, [&](int y, const float* v, const uint8_t*) {
+        blend_rows(Rect{x0, y0, w, h}, partial, false, cancel, [&](int y, const float* v, const uint8_t*) {
             const size_t off = static_cast<size_t>(y - y0) * w;
             for (int j = 0; j < w; ++j)
                 for (int c = 0; c < 3; ++c) sr[c * plane + off + j] = v[3 * j + c];
-        });
+        }, texture);
         check_cancel(cancel);
         bicubic_region(padded_.data() + static_cast<size_t>(g.padY) * g.Wp + g.padX, g.Hp, g.Wp, g.H, g.W, g.scale, x0, y0, w, h, ref.data());
         wavelet_correct(sr.data(), ref.data(), w, h);
         parallel_for(by1 - by, [&](int k) {
             const int y = by + k;
-            uint8_t* row = static_cast<uint8_t*>(o.pixels) + static_cast<size_t>(y - r.y) * o.stride;
-            uint8_t* cov = o.coverage ? o.coverage + static_cast<size_t>(y - r.y) * o.coverage_stride : nullptr;
             const size_t off = static_cast<size_t>(y - y0) * w + (r.x - x0);
-            for (int j = 0; j < r.w; ++j) {
-                put_pixel(o.format, row, j, sr[off + j], sr[plane + off + j], sr[2 * plane + off + j]);
-                if (cov) cov[j] = 1;
-            }
+            std::vector<float> row(static_cast<size_t>(3) * r.w);
+            for (int j = 0; j < r.w; ++j) row[3 * j] = sr[off + j], row[3 * j + 1] = sr[plane + off + j], row[3 * j + 2] = sr[2 * plane + off + j];
+            sink(y, row.data(), any.data());
         });
     }
 }
 
-void Job::blend_seam(const Rect& r, const std::vector<int>& tiles, const std::vector<const uint16_t*>& stored, bool f16, float* rgb) const {
+void Job::blend_seam(const Rect& r, const std::vector<int>& tiles, const std::vector<const uint16_t*>& stored, bool f16,
+                     const std::vector<std::shared_ptr<const TileTones>>& tones, float* rgb) const {
     const Rect all{0, 0, grid_.outW, grid_.outH}, near_by = common(grown(r, kTextureReach), all);
     Planes sum(near_by);
-    std::vector<float> wanted(static_cast<size_t>(r.w) * r.h), energy;
+    std::vector<float> wanted(static_cast<size_t>(r.w) * r.h), energy, light;
     for (const int idx : tiles) {
         const Rect part = common(support(idx), near_by);
         if (!stored[idx] || part.w == 0 || part.h == 0) continue;
@@ -457,6 +558,16 @@ void Job::blend_seam(const Rect& r, const std::vector<int>& tiles, const std::ve
                 float* d = p.row(c, y);
                 for (int x = 0; x < p.at.w; ++x) d[x] = tile_value(s[x], f16);
             }
+        if (!tones.empty()) {
+            light.resize(p.at.w);
+            for (int y = p.at.y; y < p.at.y + p.at.h; ++y) {
+                tones[idx]->row(y - t.y, p.at.x - t.x, p.at.w, light.data());
+                for (int c = 0; c < 3; ++c) {
+                    float* d = p.row(c, y);
+                    for (int x = 0; x < p.at.w; ++x) d[x] = std::clamp(d[x] + light[x], 0.0f, 1.0f);
+                }
+            }
+        }
         for (int c = 0; c < 3; ++c)
             for (int y = part.y; y < part.y + part.h; ++y) {
                 const float hy = py.w[y - t.y];
@@ -502,11 +613,18 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
     }
 
     // which of them are present; the final blend needs all
-    const bool f16 = tiles_f16();
     std::vector<const uint16_t*> stored(g.count(), nullptr);
     {
         std::shared_lock lk(m_);
         for (const int i : covering) stored[i] = tiles_[i].get();
+    }
+    const bool f16 = tiles_f16();  // after the tiles: the job is bound before its first one is stored
+    std::vector<std::shared_ptr<const TileTones>> even;  // empty: the tiles as they are
+    if (!bicubic && evens_tones()) {
+        std::vector<int> there;
+        for (const int i : covering)
+            if (stored[i]) there.push_back(i);
+        even = tones(there);
     }
     auto present = [&](int idx) { return bicubic ? (!partial || stored[idx] != nullptr) : stored[idx] != nullptr; };
     if (!partial) {
@@ -546,6 +664,7 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
         std::vector<float> acc(3 * static_cast<size_t>(w), 0.0f), ws(w, 0.0f), first(3 * static_cast<size_t>(w));
         std::vector<uint8_t> any(w, 0), complete(w, 1);
         std::vector<float> bt(bicubic ? 3 * static_cast<size_t>(w) : 0);  // a bicubic tile's part of the row (planar)
+        std::vector<float> light;
         for (const int idx : here) {
             const Rect& t = g.output_rect(idx);
             const Profile &px = profiles_[weights_[idx].x], &py = profiles_[weights_[idx].y];
@@ -561,12 +680,14 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
                 for (int x = xa; x < xb; ++x) complete[x - r.x] = 0;
                 continue;
             }
+            if (xb <= xa) continue;
             const size_t n = g.pixels(idx), row_off = static_cast<size_t>(ty) * t.w;
             const uint16_t* st = bicubic ? nullptr : stored[idx];
             if (bicubic) {
                 const Rect in = g.input_rect(idx);
                 bicubic_row(padded_.data() + static_cast<size_t>(in.y) * g.Wp + in.x, g.Hp, g.Wp, taps.at({in.w, t.w}).data() + (xa - t.x), taps.at({in.h, t.h})[ty], xb - xa, bt.data(), w);
             }
+            if (!even.empty()) light.resize(std::max(0, xb - xa)), even[idx]->row(ty, xa - t.x, xb - xa, light.data());
             for (int x = xa; x < xb; ++x) {
                 const int tx = x - t.x;
                 const float hx = px.w[tx];
@@ -574,6 +695,8 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
                 const size_t e = row_off + tx;
                 float v[3];
                 for (int c = 0; c < 3; ++c) v[c] = bicubic ? bt[c * static_cast<size_t>(w) + x - xa] : tile_value(st[c * n + e], f16);
+                if (!even.empty())
+                    for (float& u : v) u = std::clamp(u + light[x - xa], 0.0f, 1.0f);
                 const int j = x - r.x;
                 if (!any[j]) {
                     any[j] = 1;
@@ -633,7 +756,7 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
         parallel_team(nt, [&](int k, auto& sync) {
             for (size_t i; (i = next.fetch_add(1)) < raised.size() && !cancel_requested(cancel);) {
                 raised[i].rgb.resize(static_cast<size_t>(3) * raised[i].at.w * raised[i].at.h);
-                blend_seam(raised[i].at, covering, stored, f16, raised[i].rgb.data());
+                blend_seam(raised[i].at, covering, stored, f16, even, raised[i].rgb.data());
             }
             if (!sync()) return;
             size_t b = 0;

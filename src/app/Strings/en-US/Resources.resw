@@ -25,6 +25,13 @@
   <data name="StyleNoteGrey" xml:space="preserve"><value>For black-and-white photos.</value></data>
   <data name="RestorerNoteFlash" xml:space="preserve"><value>Needs the 4B model; not available with Flash.</value></data>
   <data name="RestorerTip" xml:space="preserve"><value>{0} Can neutralize sunsets and warm lighting; raise Keep tone to preserve them.</value></data>
+  <data name="AccentBlue" xml:space="preserve"><value>Blue</value></data>
+  <data name="AccentCombo.Header" xml:space="preserve"><value>Color</value></data>
+  <data name="AccentGray" xml:space="preserve"><value>Gray</value></data>
+  <data name="AccentNote.Text" xml:space="preserve"><value>The color of the main button, the sliders and the switches. Windows: the accent color chosen in Windows, under Personalization &gt; Colors. Gray: best for judging the colors of a photo.</value></data>
+  <data name="AccentRed" xml:space="preserve"><value>Red</value></data>
+  <data name="AccentTeal" xml:space="preserve"><value>Teal</value></data>
+  <data name="AccentWindows" xml:space="preserve"><value>Windows</value></data>
   <data name="AdvancedSection.Text" xml:space="preserve"><value>Advanced</value></data>
   <data name="AfterInterruptedAsk.Content" xml:space="preserve"><value>Offer to rewrite it as a standard MP4</value></data>
   <data name="AfterInterruptedLeave.Content" xml:space="preserve"><value>Leave the file as written</value></data>
@@ -69,19 +76,32 @@
   <data name="ToneLabel.Text" xml:space="preserve"><value>Recover tones</value></data>
   <data name="ToneTip" xml:space="preserve"><value>Generative recovery of blown-out highlights and clipped shadows.</value></data>
   <data name="ToneTipAdapter" xml:space="preserve"><value>{0} Adapter: {1}.</value></data>
+  <data name="SmallFacesNoteVideo" xml:space="preserve"><value>For photos, not for videos.</value></data>
+  <data name="SmallFacesLabel.Text" xml:space="preserve"><value>Small face fix</value></data>
+  <data name="SmallFacesRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Finds faces too small to come out well and draws them again, larger. A rebuilt face is a guess.</value></data>
+  <data name="SmallFacesSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
+  <data name="SmallFacesSwitch.OnContent" xml:space="preserve"><value>On</value></data>
+  <data name="SmallFacesSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Small face fix</value></data>
+  <data name="SmallFacesSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Finds faces too small to come out well and draws them again, larger. A rebuilt face is a guess.</value></data>
+  <data name="RedEyeLabel.Text" xml:space="preserve"><value>Red eye removal</value></data>
+  <data name="RedEyeRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Makes pupils that the flash has turned red dark again, before the upscale. Only in faces, and only for photos.</value></data>
+  <data name="RedEyeSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
+  <data name="RedEyeSwitch.OnContent" xml:space="preserve"><value>On</value></data>
+  <data name="RedEyeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Red eye removal</value></data>
+  <data name="RedEyeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Makes pupils that the flash has turned red dark again, before the upscale. Only in faces, and only for photos.</value></data>
   <data name="ToneSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
   <data name="ToneSwitch.OnContent" xml:space="preserve"><value>On</value></data>
   <data name="ToneSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Recover tones</value></data>
   <data name="ToneHighlightsLabel.Text" xml:space="preserve"><value>Highlights</value></data>
   <data name="ToneHighlightsRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Highlight recovery strength: 0 is off, 1 as generated, above 1 exaggerated.</value></data>
-  <data name="ToneHighlightsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Highlights</value></data>
+  <data name="ToneHighlightsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Recover tones, highlights</value></data>
   <data name="ToneHighlightsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Highlight recovery strength: 0 is off, 1 as generated, above 1 exaggerated.</value></data>
-  <data name="ToneHighlightsValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Highlights value</value></data>
+  <data name="ToneHighlightsValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Recover tones, highlights value</value></data>
   <data name="ToneShadowsLabel.Text" xml:space="preserve"><value>Shadows</value></data>
   <data name="ToneShadowsRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Shadow recovery strength: 0 is off, 1 as generated, above 1 exaggerated.</value></data>
-  <data name="ToneShadowsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Shadows</value></data>
+  <data name="ToneShadowsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Recover tones, shadows</value></data>
   <data name="ToneShadowsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Shadow recovery strength: 0 is off, 1 as generated, above 1 exaggerated.</value></data>
-  <data name="ToneShadowsValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Shadows value</value></data>
+  <data name="ToneShadowsValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Recover tones, shadows value</value></data>
   <data name="ToneNoteNoGpu" xml:space="preserve"><value>Needs a graphics card.</value></data>
   <data name="ColorRestoreAlways.Content" xml:space="preserve"><value>Always</value></data>
   <data name="ColorRestoreAlways.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Every picture. Colorizers then recolor color photos too.</value></data>
@@ -104,13 +124,31 @@
   <data name="GroupColors" xml:space="preserve"><value>Colors</value></data>
   <data name="GroupTones" xml:space="preserve"><value>Recover tones</value></data>
   <data name="GroupStyles" xml:space="preserve"><value>Styles</value></data>
+  <data name="GroupSelection" xml:space="preserve"><value>Fill (Touch-up)</value></data>
   <data name="ColorDownloadKandinsky" xml:space="preserve"><value>Download adapters...</value></data>
   <data name="GuidedTip" xml:space="preserve"><value>For faded or tinted color photos: uses the colors that are left. Also colorizes black-and-white photos.</value></data>
-  <data name="ContrastLabel.Text" xml:space="preserve"><value>Contrast</value></data>
-  <data name="ContrastRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>0 keeps the photo's own contrast; 1 uses all the contrast the colorizer suggests.</value></data>
-  <data name="ContrastSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>0 keeps the photo's own contrast; 1 uses all the contrast the colorizer suggests.</value></data>
-  <data name="ContrastSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Contrast</value></data>
-  <data name="ContrastValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Contrast value</value></data>
+  <data name="ColorInputLabel.Text" xml:space="preserve"><value>Treat as</value></data>
+  <data name="ColorInputRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>How the color model gets the photo. Black-and-white: without its colors and toning. Color: with them. Auto picks one of the two for each photo.</value></data>
+  <data name="ColorInputCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>How the color model gets the photo. Black-and-white: without its colors and toning. Color: with them. Auto picks one of the two for each photo.</value></data>
+  <data name="ColorInputCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Treat as</value></data>
+  <data name="TreatAuto" xml:space="preserve"><value>Auto</value></data>
+  <data name="TreatAutoGrey" xml:space="preserve"><value>Auto (black-and-white)</value></data>
+  <data name="TreatAutoColor" xml:space="preserve"><value>Auto (color)</value></data>
+  <data name="ColorInputAuto.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Black-and-white for photos without real colors, sepia included; Color for all others, faded ones too. Signals for blurry prints and for black and white have rules of their own; the list shows what they get.</value></data>
+  <data name="ColorInputGrey.Content" xml:space="preserve"><value>Black-and-white</value></data>
+  <data name="ColorInputGrey.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>The model gets the photo without its colors and toning. Your strokes are a hint on it, and only the things you painted change.</value></data>
+  <data name="ColorInputAsIs.Content" xml:space="preserve"><value>Color</value></data>
+  <data name="ColorInputAsIs.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>The model gets the photo with its colors or toning. Your strokes change only the things you paint. A photo without any color is treated as black-and-white.</value></data>
+  <data name="ContrastLabel.Text" xml:space="preserve"><value>Auto contrast</value></data>
+  <data name="ContrastRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>0: original contrast. 1: full contrast suggested by the color model.</value></data>
+  <data name="ContrastSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>0: original contrast. 1: full contrast suggested by the color model.</value></data>
+  <data name="ContrastSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Auto contrast</value></data>
+  <data name="ContrastValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Auto contrast value</value></data>
+  <data name="GrainLabel.Text" xml:space="preserve"><value>Film grain</value></data>
+  <data name="GrainRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Keeps the photo's own film grain, without the dust. 0: none. 1: full grain.</value></data>
+  <data name="GrainSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Keeps the photo's own film grain, without the dust. 0: none. 1: full grain.</value></data>
+  <data name="GrainSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Film grain</value></data>
+  <data name="GrainValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Film grain value</value></data>
   <data name="ColorizerTip" xml:space="preserve"><value>{0} Uses DDColor.</value></data>
   <data name="ColorizerLookArtistic" xml:space="preserve"><value>Colors black-and-white photographs in vivid, saturated colors.</value></data>
   <data name="ColorizerLookNatural" xml:space="preserve"><value>Colors black-and-white photographs in calm, restrained colors.</value></data>
@@ -162,6 +200,7 @@
   <data name="DownloadNameBf16" xml:space="preserve"><value>BF16 model</value></data>
   <data name="DownloadNameFlash" xml:space="preserve"><value>Flash model</value></data>
   <data name="DownloadNameInt8" xml:space="preserve"><value>INT8 model</value></data>
+  <data name="DownloadNameSelection" xml:space="preserve"><value>selection model</value></data>
   <data name="DownloadNameTaef1" xml:space="preserve"><value>TAEF1 fast VAE</value></data>
   <data name="DownloadNameVae" xml:space="preserve"><value>VAE</value></data>
   <data name="DownloadNoteBf16" xml:space="preserve"><value>Full precision. For cards with 16 GB or more.</value></data>
@@ -194,10 +233,12 @@
   <data name="EngineVersionMessage" xml:space="preserve"><value>srupengine.dll is version {0}; this SR Upscale needs {1}. Copy the whole SR Upscale folder again.</value></data>
   <data name="ErrorNoGraphicsMemory" xml:space="preserve"><value>not enough graphics memory</value></data>
   <data name="Error16xMemory" xml:space="preserve"><value>16x of this picture needs about {0} of memory, {1} available</value></data>
+  <data name="ErrorPassesMemory" xml:space="preserve"><value>the last pass makes {0} x {1} pixels and needs about {2} of memory, {3} available</value></data>
   <data name="ErrorNoHostMemory" xml:space="preserve"><value>the system is out of memory</value></data>
   <data name="ErrorNoModel" xml:space="preserve"><value>no model loaded</value></data>
   <data name="ErrorSameResultName" xml:space="preserve"><value>not upscaled: {0} has the same result name ({1})</value></data>
   <data name="ErrorUnreadable" xml:space="preserve"><value>the image could not be read</value></data>
+  <data name="ErrorResultGone" xml:space="preserve"><value>the result is not there any more</value></data>
   <data name="ErrorWrite" xml:space="preserve"><value>could not be written: {0}</value></data>
   <data name="FaithfulCombo.Header" xml:space="preserve"><value>Faithful recipe</value></data>
   <data name="FaithfulFull.Content" xml:space="preserve"><value>Full size</value></data>
@@ -250,6 +291,11 @@
   <data name="GpuNote.Text" xml:space="preserve"><value>At least one card is always used. Several cards share the tiles; each loads its own copy of the model.</value></data>
   <data name="GreyNote.Text" xml:space="preserve"><value>Black-and-white and toned sources (such as sepia) are saved as greyscale: no tint, smaller files. Colorized ones stay in color.</value></data>
   <data name="ExplorerHeader.Text" xml:space="preserve"><value>Explorer</value></data>
+  <data name="LookCombo.Header" xml:space="preserve"><value>Look</value></data>
+  <data name="LookInk.Content" xml:space="preserve"><value>Ink</value></data>
+  <data name="LookLaterText.Text" xml:space="preserve"><value>The new colors will be there at the next start of SR Upscale.</value></data>
+  <data name="LookNote.Text" xml:space="preserve"><value>Ink: black panels in the dark theme, white ones in the light theme, and a strong contrast for what is chosen.</value></data>
+  <data name="LookStandard.Content" xml:space="preserve"><value>Standard</value></data>
   <data name="MsgCrashLogOff" xml:space="preserve"><value>The crash log is off: SR Upscale cannot write to {0} ({1}). Move SR Upscale to a folder you can write to, such as Documents.</value></data>
   <data name="SendToFailed" xml:space="preserve"><value>The Send to entry could not be changed: {0}.</value></data>
   <data name="SendToNote.Text" xml:space="preserve"><value>In Explorer, right-click pictures or folders, then Send to &gt; SR Upscale to add them to the queue.</value></data>
@@ -294,7 +340,7 @@
   <data name="LoadOnDemandSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Load the model on demand</value></data>
   <data name="RecolorStrengthBox.Header" xml:space="preserve"><value>Recolor strength</value></data>
   <data name="RecolorStrengthBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Recolor strength</value></data>
-  <data name="RecolorStrengthNote.Text" xml:space="preserve"><value>Color strength of photos recolored from their own colors, such as faded or tinted ones. 0: black-and-white, 100: full strength. Does not affect black-and-white photos.</value></data>
+  <data name="RecolorStrengthNote.Text" xml:space="preserve"><value>Color strength of photos recolored from their own colors, such as faded or tinted ones, and of all photos restored with Blurry prints. 0: black-and-white, 100: full strength. Does not affect other black-and-white photos.</value></data>
   <data name="ShowFidelityNote.Text" xml:space="preserve"><value>Adds the Fidelity slider, which blends the enlarged original into the result. While it is hidden, Fidelity is 0.</value></data>
   <data name="ShowFidelitySwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Show Fidelity</value></data>
   <data name="ShowFidelitySwitch.Header" xml:space="preserve"><value>Show Fidelity</value></data>
@@ -326,11 +372,34 @@
   <data name="ModelsSection.Text" xml:space="preserve"><value>Models</value></data>
   <data name="MsgColorModelDownload" xml:space="preserve"><value>Download {0}</value></data>
   <data name="MsgColorModelMissing" xml:space="preserve"><value> {0} is not installed: the colors are left as they are.</value></data>
+  <data name="MsgColorNewer" xml:space="preserve"><value> Its colors were made with another version of {0}, so a new picture can differ.</value></data>
+  <data name="MsgColorOther" xml:space="preserve"><value> Its colors were made with {0}; {1} is used now, so they can differ slightly.</value></data>
   <data name="MsgColorMethodGone" xml:space="preserve"><value> Its colors were made with {0}, a method this version no longer has.</value></data>
   <data name="MsgColorizeFailed" xml:space="preserve"><value>The colorizer could not run, so the result has no new colors. Free some graphics memory, or download the colorizer again.</value></data>
   <data name="MsgColorizerDownloaded" xml:space="preserve"><value>The {0} is downloaded: choose it under Color model.</value></data>
-  <data name="MsgPassFailed" xml:space="preserve"><value>The tones or colors could not be restored: {0}</value></data>
-  <data name="MsgPassNoMemory" xml:space="preserve"><value>Not enough graphics memory to restore the tones or colors: needs about {0}, {1} free. Close programs that use the graphics card and try again.</value></data>
+  <data name="MsgPassFailed" xml:space="preserve"><value>The new tones or colors could not be made: {0}</value></data>
+  <data name="MsgTouchNoOriginal" xml:space="preserve"><value> The touch-ups need the original photo, which was not found beside this picture.</value></data>
+  <data name="MsgTouchUnread" xml:space="preserve"><value> Its touch-ups are damaged, or were made with a newer version: they were left out.</value></data>
+  <data name="MsgTouchOther" xml:space="preserve"><value> Its strokes were colored with {0}; {1} is used now, so the colors can differ slightly.</value></data>
+  <data name="MsgTouchLaidOn" xml:space="preserve"><value> Its strokes were colored by the AI. Here their color is only laid over the photo.</value></data>
+  <data name="MsgTouchByAi" xml:space="preserve"><value> The color of its strokes was only laid over the photo. Here the AI colors them, so the picture can differ.</value></data>
+  <data name="MsgTouchNotNow" xml:space="preserve"><value> Its touch-ups can't be applied while a video is being upscaled. Open the picture again after that.</value></data>
+  <data name="TouchLossTitle" xml:space="preserve"><value>Close without saving the touch-ups?</value></data>
+  <data name="TouchLossText" xml:space="preserve"><value>Photos with touch-ups that are in no saved picture: {0}.</value></data>
+  <data name="TouchLossYes" xml:space="preserve"><value>Close anyway</value></data>
+  <data name="TouchLossNo" xml:space="preserve"><value>Cancel</value></data>
+  <data name="NeverAskAgain" xml:space="preserve"><value>Never ask again</value></data>
+  <data name="NeverAskAgainTip" xml:space="preserve"><value>Settings &gt; Advanced brings the question back</value></data>
+  <data name="AskAgainButton.Content" xml:space="preserve"><value>Show all warnings again</value></data>
+  <data name="AskAgainNote.Text" xml:space="preserve"><value>Brings back every question that you turned off with "Never ask again". Dimmed when there are none.</value></data>
+  <data name="MsgTouchUpFailed" xml:space="preserve"><value>The touch-up could not be applied to the photo: {0}</value></data>
+  <data name="MsgTouchUpFull" xml:space="preserve"><value>This was not added: the photo has as many strokes and fills as a saved picture can keep. Take some back, or save this picture and go on with that one.</value></data>
+  <data name="MsgRedrawTooLarge" xml:space="preserve"><value>This restore stroke covers too much to be drawn anew at once, so it is left out. Take it back and paint smaller places, one by one.</value></data>
+  <data name="MsgFillFailed" xml:space="preserve"><value>Fill did not work: {0}</value></data>
+  <data name="MsgFillNothing" xml:space="preserve"><value>No object was found there. Click another place, or choose another area and click again.</value></data>
+  <data name="MsgFillLeftOut" xml:space="preserve"><value>The last fill was not finished and is left out.</value></data>
+  <data name="MsgFillNoMemory" xml:space="preserve"><value>Not enough graphics memory to find the object: needs about {0}, {1} free. Close programs that use the graphics card and try again.</value></data>
+  <data name="MsgPassNoMemory" xml:space="preserve"><value>Not enough graphics memory for the new tones or colors: needs about {0}, {1} free. Close programs that use the graphics card and try again.</value></data>
   <data name="MsgToneDownloaded" xml:space="preserve"><value>{0} is downloaded: switch on Recover tones to use it.</value></data>
   <data name="MsgToneInUse" xml:space="preserve"><value>{0} is downloaded and used by Recover tones from now on.</value></data>
   <data name="MsgFidelityHidden" xml:space="preserve"><value> It was made with Fidelity {0}; Fidelity is hidden and stays at 0.</value></data>
@@ -348,6 +417,7 @@
   <data name="MsgDownloadDamaged" xml:space="preserve"><value>The downloaded {0} was damaged and deleted. Download it again.</value></data>
   <data name="MsgDownloadDiskFull" xml:space="preserve"><value>Not enough disk space for the {0} in {1}: needs {2}, {3} free.</value></data>
   <data name="MsgDownloadDone" xml:space="preserve"><value>The {0} is downloaded.</value></data>
+  <data name="MsgSelectionDownloaded" xml:space="preserve"><value>Selection model downloaded. Fill can be used now.</value></data>
   <data name="MsgDownloadHttp" xml:space="preserve"><value>The server refused the download of the {0} ({1}).</value></data>
   <data name="MsgDownloadNetwork" xml:space="preserve"><value>The download of the {0} stopped: {1}. Resume continues where it stopped.</value></data>
   <data name="MsgEngineChoices" xml:space="preserve"><value> Made with attention {0} and INT8 {1}; your engine settings are kept.</value></data>
@@ -383,11 +453,15 @@
   <data name="MsgSaveCancelled" xml:space="preserve"><value>Cancelled: {0} was not saved.</value></data>
   <data name="MsgSaveFailed" xml:space="preserve"><value>{0} could not be saved: {1}</value></data>
   <data name="MsgSavedAs" xml:space="preserve"><value>Saved as {0}</value></data>
+  <data name="MsgRunNotWritten" xml:space="preserve"><value>The run was stopped, for two results in a row could not be written ({0}). They are kept while SR Upscale is open: check the output folder and the free disk space, then click Upscale to write them and go on.</value></data>
+  <data name="MsgSettingsNotSaved" xml:space="preserve"><value>The settings could not be saved to {0}: they are lost when SR Upscale closes. Move SR Upscale to a folder you can write to, such as Documents.</value></data>
   <data name="MsgTilingFitted" xml:space="preserve"><value> Tiles set to Fitted to the picture (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgTilingFittedTiles" xml:space="preserve"><value> Tiles set to Fitted tiles only (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgTilingFitted896" xml:space="preserve"><value> Tiles set to Fitted, 0.4.0 and earlier (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgTilingGrid1024" xml:space="preserve"><value> Tiles set to 1024 grid (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgRecolorStrength" xml:space="preserve"><value> Recolor strength set to {0} (Settings &gt; Advanced) to match it.</value></data>
+  <data name="MsgTilesUneven" xml:space="preserve"><value> It is made again: tiles now get the photo's brightness, so no edges show between them.</value></data>
+  <data name="MsgSmallFacesOff" xml:space="preserve"><value> Small face fix is now off to match it.</value></data>
   <data name="MsgTreeCopyAllDone" xml:space="preserve"><value>Already done: {0}. Nothing is left to upscale. Delete a result to upscale it again.</value></data>
   <data name="MsgTreeCopyResumed" xml:space="preserve"><value>Already done: {0}. Upscaling the rest.</value></data>
   <data name="MsgTreeCopyTaken" xml:space="preserve"><value>Skipped: {0}. Another file has the same result name (see the queue).</value></data>
@@ -459,6 +533,7 @@
   <data name="QueueStateCancelled" xml:space="preserve"><value>Cancelled</value></data>
   <data name="QueueStateDecoded" xml:space="preserve"><value>Decoded, waiting</value></data>
   <data name="QueueStateDecoding" xml:space="preserve"><value>Decoding</value></data>
+  <data name="QueueStatePass" xml:space="preserve"><value>Pass {0} of {1}</value></data>
   <data name="QueueStateDoneEarlier" xml:space="preserve"><value>Done earlier</value></data>
   <data name="QueueStateFailed" xml:space="preserve"><value>Failed: {0}</value></data>
   <data name="QueueStateFinished" xml:space="preserve"><value>Done, not saved</value></data>
@@ -468,7 +543,7 @@
   <data name="QueueStateSaving" xml:space="preserve"><value>Saving</value></data>
   <data name="PageAll.Content" xml:space="preserve"><value>Select all</value></data>
   <data name="PageButton.Content" xml:space="preserve"><value>Choose adapters</value></data>
-  <data name="PageButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Adapters for colors, tones and styles, from huggingface.co/aoleg/colorize.</value></data>
+  <data name="PageButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Adapters for colors, tones and styles, and the selection model for Fill, from huggingface.co/aoleg/colorize.</value></data>
   <data name="PageComing" xml:space="preserve"><value>Downloading</value></data>
   <data name="PageDownload.Content" xml:space="preserve"><value>Download</value></data>
   <data name="PageEarlier" xml:space="preserve"><value>Earlier version, {0}</value></data>
@@ -479,6 +554,7 @@
   <data name="PageMarked" xml:space="preserve"><value>{0} selected, {1}.</value></data>
   <data name="PageNameAdapter" xml:space="preserve"><value>{0} adapter</value></data>
   <data name="PageNewer" xml:space="preserve"><value>A newer version of SR Upscale can use more files.</value></data>
+  <data name="PageNoSelection" xml:space="preserve"><value>The selection model isn't available for download right now.</value></data>
   <data name="PageReading" xml:space="preserve"><value>Reading the list…</value></data>
   <data name="PageRefresh" xml:space="preserve"><value>Refresh</value></data>
   <data name="PageRetry" xml:space="preserve"><value>Try again</value></data>
@@ -547,10 +623,37 @@
   <data name="RowDiscardName" xml:space="preserve"><value>Cancel the job: {0}</value></data>
   <data name="RunEstimate" xml:space="preserve"><value>{0}, about {1}</value></data>
   <data name="RunEstimateDone" xml:space="preserve"><value>{0}, all computed</value></data>
+  <data name="RedEyeNone" xml:space="preserve"><value>No red eyes found.</value></data>
+  <data name="RedEyeDone" xml:space="preserve"><value>{0} red eyes fixed.</value></data>
+  <data name="RedEyeDoneOne" xml:space="preserve"><value>1 red eye fixed.</value></data>
+  <data name="RedEyeFailed" xml:space="preserve"><value>Red eyes could not be looked for.</value></data>
+  <data name="SmallFacesNone" xml:space="preserve"><value>No small faces found.</value></data>
+  <data name="SmallFacesDone" xml:space="preserve"><value>{0} small faces rebuilt.</value></data>
+  <data name="SmallFacesDoneOne" xml:space="preserve"><value>1 small face rebuilt.</value></data>
+  <data name="SmallFacesLeft" xml:space="preserve"><value>{0} small faces left as they are: out of focus.</value></data>
+  <data name="SmallFacesLeftOne" xml:space="preserve"><value>1 small face left as it is: out of focus.</value></data>
+  <data name="RedrawOutOfFocus" xml:space="preserve"><value>Out of focus where you painted: if this doesn't help, try Blurred.</value></data>
+  <data name="SmallFacesLooking" xml:space="preserve"><value>Looking for small faces…</value></data>
+  <data name="SmallFacesDrawing" xml:space="preserve"><value>Rebuilding small faces: part {0} of {1}</value></data>
+  <data name="NotSmallFaces" xml:space="preserve"><value>small faces not rebuilt</value></data>
+  <data name="NotAllRedrawn" xml:space="preserve"><value>not every place redrawn</value></data>
+  <data name="RedrawPlaces" xml:space="preserve"><value>Redrawing: place {0} of {1}</value></data>
+  <data name="RedrawFailedPlaces" xml:space="preserve"><value>Could not be redrawn: {0} of {1} places.</value></data>
+  <data name="SmallFacesFailed" xml:space="preserve"><value>Small faces could not be rebuilt.</value></data>
+  <data name="RedrawStopped" xml:space="preserve"><value>Not every place could be redrawn: Upscale tries again.</value></data>
+  <data name="RedrawTooLarge" xml:space="preserve"><value>{0} restore strokes left out: too large.</value></data>
+  <data name="RedrawTooLargeOne" xml:space="preserve"><value>1 restore stroke left out: too large.</value></data>
+  <data name="RedrawBlurredOff" xml:space="preserve"><value>{0} restore strokes left out: Blurred can't run here.</value></data>
+  <data name="RedrawBlurredOffOne" xml:space="preserve"><value>1 restore stroke left out: Blurred can't run here.</value></data>
   <data name="RunProgress.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Progress</value></data>
   <data name="RunStatusCancelled" xml:space="preserve"><value>Cancelled</value></data>
   <data name="RunStatusRestoring" xml:space="preserve"><value>{0}: restoring colors</value></data>
   <data name="RunStatusTones" xml:space="preserve"><value>{0}: recovering tones</value></data>
+  <data name="RunStatusRedrawing" xml:space="preserve"><value>{0}: redrawing, tile {1} of {2}</value></data>
+  <data name="RunStatusRedrawingFirst" xml:space="preserve"><value>{0}: redrawing</value></data>
+  <data name="RunStatusRedrawPlaces" xml:space="preserve"><value>{0}: redrawing, place {1} of {2}</value></data>
+  <data name="RunStatusSmallFaces" xml:space="preserve"><value>{0}: rebuilding small faces, part {1} of {2}</value></data>
+  <data name="RunStatusFindingFaces" xml:space="preserve"><value>{0}: looking for small faces</value></data>
   <data name="RunStatusColoring" xml:space="preserve"><value>{0}: coloring, tile {1} of {2}</value></data>
   <data name="RunStatusColoringFirst" xml:space="preserve"><value>{0}: coloring</value></data>
   <data name="RunStatusColoringLeft" xml:space="preserve"><value>{0}: coloring, tile {1} of {2}, about {3} left</value></data>
@@ -565,6 +668,8 @@
   <data name="RunStatusUpscalingLeft" xml:space="preserve"><value>{0}: upscaling, about {1} left</value></data>
   <data name="RunStatusTile" xml:space="preserve"><value>{0}: tile {1} of {2}</value></data>
   <data name="RunStatusTileLeft" xml:space="preserve"><value>{0}: tile {1} of {2}, about {3} left</value></data>
+  <data name="RunStatusPass" xml:space="preserve"><value>{0}: pass {1} of {2}</value></data>
+  <data name="RunStatusPassLeft" xml:space="preserve"><value>{0}: pass {1} of {2}, about {3} left</value></data>
   <data name="RunStatusVideo" xml:space="preserve"><value>{0}: frame {1} of {2}, {3} frames/s, about {4} left</value></data>
   <data name="RunStatusVideoDone" xml:space="preserve"><value>{0}: done</value></data>
   <data name="RunStatusVideoFailed" xml:space="preserve"><value>{0}: {1}</value></data>
@@ -577,10 +682,10 @@
   <data name="SaveAsButtonText.Text" xml:space="preserve"><value>Save as</value></data>
   <data name="SaveAsTitle" xml:space="preserve"><value>Save the upscaled image</value></data>
   <data name="ResizeBackLabel.Text" xml:space="preserve"><value>Resize back to original size</value></data>
-  <data name="ResizeBackRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Shrink the finished upscale to the original's size before it is saved or copied. Not with Resize before &gt; Auto.</value></data>
+  <data name="ResizeBackRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Saves and copies the result at the original's pixel dimensions. Not with Auto (training buckets).</value></data>
   <data name="ResizeBackSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
   <data name="ResizeBackSwitch.OnContent" xml:space="preserve"><value>On</value></data>
-  <data name="ResizeBackSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Shrink the finished upscale to the original's size before it is saved or copied. Not with Resize before &gt; Auto.</value></data>
+  <data name="ResizeBackSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Saves and copies the result at the original's pixel dimensions. Not with Auto (training buckets).</value></data>
   <data name="ResizeBackSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Resize back to original size</value></data>
   <data name="ResizeBackAutoNote.Text" xml:space="preserve"><value>Off in Auto (training buckets): each result has its bucket's size.</value></data>
   <data name="SaveAutoSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
@@ -594,6 +699,18 @@
   <data name="Scale2Button.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale 2x</value></data>
   <data name="Scale4Button.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale 4x</value></data>
   <data name="ScaleAutoNote.Text" xml:space="preserve"><value>Set for each picture by Auto (training buckets).</value></data>
+  <data name="PassesLabel.Text" xml:space="preserve"><value>Passes</value></data>
+  <data name="PassesRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Upscales the picture this many times, each time from the result before. 2x with 2 passes makes 4x. Every pass has the same Creativity.</value></data>
+  <data name="PassesSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Upscales the picture this many times, each time from the result before. 2x with 2 passes makes 4x. Every pass has the same Creativity.</value></data>
+  <data name="PassesSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Passes</value></data>
+  <data name="PassesValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Passes value</value></data>
+  <data name="PassesResizeLabel.Text" xml:space="preserve"><value>Resize to original size between passes</value></data>
+  <data name="PassesResizeRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Shrinks each pass's result to the size the first pass started from before it is upscaled again. The last result keeps its upscaled size.</value></data>
+  <data name="PassesResizeSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
+  <data name="PassesResizeSwitch.OnContent" xml:space="preserve"><value>On</value></data>
+  <data name="PassesResizeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Shrinks each pass's result to the size the first pass started from before it is upscaled again. The last result keeps its upscaled size.</value></data>
+  <data name="PassesResizeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Resize to original size between passes</value></data>
+  <data name="PassesNote.Text" xml:space="preserve"><value>No preview with more than one pass: click Upscale to see the result.</value></data>
   <data name="ScaleLabel.Text" xml:space="preserve"><value>Scale</value></data>
   <data name="ScaleRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>1x keeps the size and restores detail. 2x and 4x enlarge.</value></data>
   <data name="ScaleSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale</value></data>
@@ -645,6 +762,7 @@
   <data name="StillsGroupLabel.Text" xml:space="preserve"><value>Stills</value></data>
   <data name="StillsSummaryAuto" xml:space="preserve"><value>Auto</value></data>
   <data name="StillsSummaryScale" xml:space="preserve"><value>{0}x</value></data>
+  <data name="StillsSummaryPasses" xml:space="preserve"><value>{0}x, {1} passes</value></data>
   <data name="SuffixBox.Header" xml:space="preserve"><value>Suffix</value></data>
   <data name="SuffixBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>File name suffix</value></data>
   <data name="SuffixExample" xml:space="preserve"><value>photo.jpg becomes photo_{0}{1}, then photo_{0}_2{1}. Files ending in _{0} are skipped in folders.</value></data>
@@ -653,17 +771,19 @@
   <data name="ThemeDarkButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Dark theme</value></data>
   <data name="ThemeLightButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Light theme</value></data>
   <data name="ThemeLightButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Light theme</value></data>
+  <data name="ThemeNote.Text" xml:space="preserve"><value>Choose dark or light with the three buttons at the top right of the window.</value></data>
+  <data name="ThemeSection.Text" xml:space="preserve"><value>Theme</value></data>
   <data name="ThemeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Theme</value></data>
   <data name="ThemeSystemButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>System theme</value></data>
   <data name="ThemeSystemButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Follow the Windows theme</value></data>
   <data name="TierItem" xml:space="preserve"><value>{0} px</value></data>
   <data name="VersionsBox.Header" xml:space="preserve"><value>Earlier versions to keep</value></data>
   <data name="VersionsBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Earlier versions to keep</value></data>
-  <data name="VersionsNote.Text" xml:space="preserve"><value>Compare settings on the picture shown without upscaling it again: Ctrl+Z and Ctrl+Y step through its last versions, kept in memory. Fewer are kept when memory is short. 0 turns this off.</value></data>
+  <data name="VersionsNote.Text" xml:space="preserve"><value>Upscales of the picture shown that stay in memory when a setting changes. Ctrl+Z then brings them back at once. Fewer are kept when memory is short. With 0, going back upscales again.</value></data>
   <data name="TileCount" xml:space="preserve"><value>{0} tiles</value></data>
   <data name="TileCountOne" xml:space="preserve"><value>1 tile</value></data>
   <data name="TileCountOnePass" xml:space="preserve"><value>One pass</value></data>
-  <data name="TilePipelineNote.Text" xml:space="preserve"><value>Encodes and decodes the neighbouring tiles while the model works on one. Same result, about 5-8% faster, 0.3 GB more graphics memory; skipped when that memory is not free.</value></data>
+  <data name="TilePipelineNote.Text" xml:space="preserve"><value>Encodes and decodes the neighbouring tiles while the model works on one. Same result; the gain depends on the card. Takes 0.3 GB more graphics memory; skipped when that memory is not free.</value></data>
   <data name="TilePipelineSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Overlap tile stages</value></data>
   <data name="TilePipelineSwitch.Header" xml:space="preserve"><value>Overlap tile stages</value></data>
   <data name="VaePrecisionCombo.Header" xml:space="preserve"><value>VAE precision</value></data>
@@ -705,9 +825,12 @@
   <data name="UpscaleButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Upscale</value></data>
   <data name="UpscaleButtonText.Text" xml:space="preserve"><value>Upscale</value></data>
   <data name="UpscaleTip" xml:space="preserve"><value>Upscale every waiting file (Ctrl+Enter)</value></data>
+  <data name="UnsavedTitle" xml:space="preserve"><value>Results are not saved</value></data>
   <data name="UnsavedClearText" xml:space="preserve"><value>Only in memory: {0}. They are lost if you clear the queue now. To keep them, use Save as first.</value></data>
+  <data name="UnsavedClearTouchText" xml:space="preserve"><value>Only in memory: {0}. Photos with touch-ups that are in no saved picture: {1}. All of this is lost if you clear the queue now. To keep it, use Save as first.</value></data>
   <data name="UnsavedClearYes" xml:space="preserve"><value>Clear all</value></data>
   <data name="UnsavedCloseText" xml:space="preserve"><value>Only in memory: {0}. They are lost if you close SR Upscale now. To keep them, use Save as first. Close SR Upscale anyway?</value></data>
+  <data name="UnsavedCloseTouchText" xml:space="preserve"><value>Only in memory: {0}. Photos with touch-ups that are in no saved picture: {1}. All of this is lost if you close SR Upscale now. To keep it, use Save as first. Close SR Upscale anyway?</value></data>
   <data name="UseAppModelsFolder" xml:space="preserve"><value>Use the program's models folder</value></data>
   <data name="UseAsSourceButton" xml:space="preserve"><value>Use as source</value></data>
   <data name="VaeFolderAuto.Content" xml:space="preserve"><value>Find automatically</value></data>
@@ -842,8 +965,14 @@
   <data name="RemoteStepsBoth" xml:space="preserve"><value>Recover tones and Restore colors with the chosen model</value></data>
   <data name="RemoteStepsGo" xml:space="preserve"><value>Continue without it</value></data>
   <data name="Remote16xHere" xml:space="preserve"><value>16x is possible only on this PC. For the rented GPU, choose 1x, 2x or 4x.</value></data>
+  <data name="RemotePassesHere" xml:space="preserve"><value>More than one pass is possible only on this PC. For the rented GPU, set Passes to 1.</value></data>
   <data name="RemoteTilesHere" xml:space="preserve"><value>The rented GPU cannot make the fitted tiles of this version yet. Set Tiles to "Fitted, 0.4.0 and earlier" or "1024 grid" (Settings &gt; Advanced), or upscale on this PC.</value></data>
   <data name="RemoteSkinHere" xml:space="preserve"><value>Skin tones needs an NVIDIA graphics card in this PC, so the results are made without it.</value></data>
+  <data name="RemoteFacesHere" xml:space="preserve"><value>Small face fix works only on this PC, so the results are made without it.</value></data>
+  <data name="RemoteAskTouched" xml:space="preserve"><value>Photos with touch-ups can only be upscaled on this PC. So many wait in the list: {0}.</value></data>
+  <data name="MsgTouchRented" xml:space="preserve"><value>This photo is being upscaled on a rented GPU, or its result is not saved yet. Touch it up after that.</value></data>
+  <data name="MsgTouchNotRented" xml:space="preserve"><value> Its touch-ups can't be applied while it is being upscaled on a rented GPU, or while its result is not saved. Open the picture again after that.</value></data>
+  <data name="TouchUpTipRented" xml:space="preserve"><value>While the photo is being upscaled on a rented GPU, or its result is not saved, its touch-up can't be changed</value></data>
   <data name="RemoteVideosHere" xml:space="preserve"><value>Videos are always upscaled on this PC.</value></data>
   <data name="RemoteVideoLater" xml:space="preserve"><value>The video can go on when the pictures on the rented GPU are done.</value></data>
   <data name="RemoteUnsettledFirst" xml:space="preserve"><value>An earlier rented GPU may still be running. Nothing new is rented until it is gone.</value></data>
@@ -923,7 +1052,7 @@
   <data name="RemoteEndDone" xml:space="preserve"><value>{0} pictures done in {1} for about {2}.</value></data>
   <data name="RemoteEndSome" xml:space="preserve"><value>{0} of {1} pictures done in {2} for about {3}.</value></data>
   <data name="RemoteEndHeld" xml:space="preserve"><value>Results kept because this PC did not have the memory for them: {0}. Click Upscale to save them.</value></data>
-  <data name="RemoteEndNotWritten" xml:space="preserve"><value>The results could not be saved, so the run was ended. Those that could be read, or lacked only memory on this PC, are kept while SR Upscale is open: click Upscale to save them. The others have to be upscaled again.</value></data>
+  <data name="RemoteEndNotWritten" xml:space="preserve"><value>The results could not be saved, so the run was ended. Those that arrived completely are kept while SR Upscale is open, unless they could not be read: click Upscale to save them. The others have to be upscaled again.</value></data>
   <data name="RemoteEndNothing" xml:space="preserve"><value>Nothing was rented.</value></data>
   <data name="RemoteEndGone" xml:space="preserve"><value>The GPU is destroyed.</value></data>
   <data name="RemoteEndNotGone" xml:space="preserve"><value>The GPU may still be running: see the message at the top.</value></data>
@@ -1066,4 +1195,253 @@
   <data name="RemoteTestKey" xml:space="preserve"><value>TEST: no key is used</value></data>
   <data name="RemoteTestTitle" xml:space="preserve"><value>SR Upscale - TEST, nothing is rented</value></data>
   <data name="RemoteTestMark" xml:space="preserve"><value>TEST, nothing is paid</value></data>
+  <data name="TouchUpButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Touch-up</value></data>
+  <data name="TouchUpButtonText.Text" xml:space="preserve"><value>Touch-up</value></data>
+  <data name="TouchUpTip" xml:space="preserve"><value>Touch-up. Tell the AI what color things are, lighten or darken parts, correct the whole photo</value></data>
+  <data name="TouchUpTipPhotos" xml:space="preserve"><value>Touch-up is for photos</value></data>
+  <data name="TouchUpTipRunning" xml:space="preserve"><value>While pictures are being upscaled, the touch-up can't be changed</value></data>
+  <data name="TouchSplitter.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Touch-up panel width</value></data>
+  <data name="TouchSplitter.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Drag to resize. Double-click to reset.</value></data>
+  <data name="TouchSplitter.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Drag to resize. Double-click to reset.</value></data>
+  <data name="TouchPanelView.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Touch-up</value></data>
+  <data name="UndoPlain" xml:space="preserve"><value>Undo</value></data>
+  <data name="UndoNamed" xml:space="preserve"><value>Undo: {0}</value></data>
+  <data name="RedoPlain" xml:space="preserve"><value>Redo</value></data>
+  <data name="RedoNamed" xml:space="preserve"><value>Redo: {0}</value></data>
+  <data name="TouchUndoButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Undo (Ctrl+Z)</value></data>
+  <data name="TouchUndoButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.AcceleratorKey" xml:space="preserve"><value>Ctrl+Z</value></data>
+  <data name="TouchRedoButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Redo (Ctrl+Y)</value></data>
+  <data name="TouchRedoButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.AcceleratorKey" xml:space="preserve"><value>Ctrl+Y</value></data>
+  <data name="TouchResetButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Reset: remove all touch-ups from this photo</value></data>
+  <data name="TouchResetButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Reset: remove all touch-ups from this photo</value></data>
+  <data name="TouchOriginalRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Show the photo on the Before side as it is in the file, without your touch-up</value></data>
+  <data name="TouchOriginalLabel.Text" xml:space="preserve"><value>Show original</value></data>
+  <data name="TouchOriginalSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Show original</value></data>
+  <data name="TouchOriginalSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Show the photo on the Before side as it is in the file, without your touch-up</value></data>
+  <data name="TouchMoveText.Text" xml:space="preserve"><value>Move</value></data>
+  <data name="TouchMoveButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Move</value></data>
+  <data name="TouchMoveButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Move and zoom the photo</value></data>
+  <data name="TouchMoveButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Move and zoom the photo</value></data>
+  <data name="TouchFillText.Text" xml:space="preserve"><value>Fill</value></data>
+  <data name="TouchFillButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Fill</value></data>
+  <data name="TouchFillButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Click an object, and the AI gives it the hint color</value></data>
+  <data name="TouchFillButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Click an object, and the AI gives it the hint color</value></data>
+  <data name="TouchFillNote.Text" xml:space="preserve"><value>Fill needs the selection model (62 MB).</value></data>
+  <data name="TouchFillDownload.Content" xml:space="preserve"><value>Download...</value></data>
+  <data name="TouchFillDownload.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Download the selection model</value></data>
+  <data name="TouchFlatModel" xml:space="preserve"><value>Without the 4B model, the color is only laid over the photo as you paint it.</value></data>
+  <data name="TouchFlatGpu" xml:space="preserve"><value>Without a graphics card, the color is only laid over the photo as you paint it.</value></data>
+  <data name="RedrawOffGpu" xml:space="preserve"><value>Needs a graphics card.</value></data>
+  <data name="RedrawOffModel" xml:space="preserve"><value>Needs the 4B model.</value></data>
+  <data name="RedrawOffSignal" xml:space="preserve"><value>Blurred needs the signal for blurry prints, which is missing from res\signals.</value></data>
+  <data name="RedrawOffDrawn" xml:space="preserve"><value>Blurred is off: the whole photo is drawn with it already.</value></data>
+  <data name="TouchFlatSignal" xml:space="preserve"><value>The color is only laid over the photo as you paint it: the color strokes file is missing from res\signals.</value></data>
+  <data name="TouchFlatLook" xml:space="preserve"><value>This color model has not learned about strokes: a stroke may stay a stroke.</value></data>
+  <data name="TouchBrushText.Text" xml:space="preserve"><value>Brush</value></data>
+  <data name="TouchBrushButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Brush</value></data>
+  <data name="TouchBrushButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Draw a stroke on a thing, and the AI colors all of it. [ and ] change the size</value></data>
+  <data name="TouchBrushButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Draw a stroke on a thing, and the AI colors all of it. [ and ] change the size</value></data>
+  <data name="TouchEraserText.Text" xml:space="preserve"><value>Eraser</value></data>
+  <data name="TouchEraserButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Eraser</value></data>
+  <data name="TouchEraserButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Remove added color, dodge and burn</value></data>
+  <data name="TouchEraserButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Remove added color, dodge and burn</value></data>
+  <data name="TouchDodgeText.Text" xml:space="preserve"><value>Dodge</value></data>
+  <data name="TouchDodgeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Dodge</value></data>
+  <data name="TouchDodgeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Lighten</value></data>
+  <data name="TouchDodgeButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Lighten</value></data>
+  <data name="TouchBurnText.Text" xml:space="preserve"><value>Burn</value></data>
+  <data name="TouchBurnButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Burn</value></data>
+  <data name="TouchBurnButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Darken</value></data>
+  <data name="TouchBurnButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Darken</value></data>
+  <data name="TouchRedrawText.Text" xml:space="preserve"><value>Restore</value></data>
+  <data name="TouchRedrawButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Restore</value></data>
+  <data name="TouchRedrawButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Draw small faces and details anew, larger. The new detail is a guess.</value></data>
+  <data name="TouchRedrawButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Draw small faces and details anew, larger. The new detail is a guess.</value></data>
+  <data name="TouchMethodLabel.Text" xml:space="preserve"><value>Method</value></data>
+  <data name="TouchMethodFaithfulButton.Content" xml:space="preserve"><value>Faithful</value></data>
+  <data name="TouchMethodFaithfulButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Method: faithful</value></data>
+  <data name="TouchMethodFaithfulButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Closest to the photo. Some faces may stay soft.</value></data>
+  <data name="TouchMethodHelpFaithful" xml:space="preserve"><value>Closest to the photo. Some faces may stay soft.</value></data>
+  <data name="TouchMethodCleanButton.Content" xml:space="preserve"><value>Clean</value></data>
+  <data name="TouchMethodCleanButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Method: clean</value></data>
+  <data name="TouchMethodCleanButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Clearest eyes and skin. May lose small things such as glasses.</value></data>
+  <data name="TouchMethodHelpClean" xml:space="preserve"><value>Clearest eyes and skin. May lose small things such as glasses.</value></data>
+  <data name="TouchMethodBlurredButton.Content" xml:space="preserve"><value>Blurred</value></data>
+  <data name="TouchMethodBlurredButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Method: blurred</value></data>
+  <data name="TouchMethodBlurredButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>For faces out of focus. Mostly invented.</value></data>
+  <data name="TouchMethodHelpBlurred" xml:space="preserve"><value>For faces out of focus. Mostly invented.</value></data>
+  <data name="TouchAreaLabel.Text" xml:space="preserve"><value>Area</value></data>
+  <data name="TouchAreaSmallButton.Content" xml:space="preserve"><value>Small</value></data>
+  <data name="TouchAreaSmallButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Area: small</value></data>
+  <data name="TouchAreaMediumButton.Content" xml:space="preserve"><value>Medium</value></data>
+  <data name="TouchAreaMediumButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Area: medium</value></data>
+  <data name="TouchAreaLargeButton.Content" xml:space="preserve"><value>Large</value></data>
+  <data name="TouchAreaLargeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Area: large</value></data>
+  <data name="TouchAreaHelp.Text" xml:space="preserve"><value>Click a garment or an object. If too much is colored, choose a smaller area and click again, or use the Eraser.</value></data>
+  <data name="TouchSizeLabel.Text" xml:space="preserve"><value>Size</value></data>
+  <data name="TouchSizeRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Brush width on the screen. Zoom in for finer work</value></data>
+  <data name="TouchSizeSliderName" xml:space="preserve"><value>Size</value></data>
+  <data name="TouchSizeSliderHelp" xml:space="preserve"><value>Brush width on the screen. Zoom in for finer work</value></data>
+  <data name="TouchSizeValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Size value</value></data>
+  <data name="TouchFeatherLabel.Text" xml:space="preserve"><value>Feather</value></data>
+  <data name="TouchFeatherRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Softness of the edge</value></data>
+  <data name="TouchFeatherSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Feather</value></data>
+  <data name="TouchFeatherSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Softness of the edge</value></data>
+  <data name="TouchFeatherValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Feather value</value></data>
+  <data name="TouchToneStrengthLabel.Text" xml:space="preserve"><value>Strength</value></data>
+  <data name="TouchToneStrengthRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>How much one stroke lightens or darkens</value></data>
+  <data name="TouchToneStrengthSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Strength, dodge and burn</value></data>
+  <data name="TouchToneStrengthSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>How much one stroke lightens or darkens</value></data>
+  <data name="TouchToneStrengthValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Strength, dodge and burn value</value></data>
+  <data name="TouchColorGroup.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Hint color</value></data>
+  <data name="TouchColorGroupLabel.Text" xml:space="preserve"><value>Hint color</value></data>
+  <data name="TouchNotForTool" xml:space="preserve"><value>Not for this tool</value></data>
+  <data name="TouchColorNamed" xml:space="preserve"><value>Hint color: {0}</value></data>
+  <data name="TouchColorBar.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Choose another color</value></data>
+  <data name="TouchHoldButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Hold</value></data>
+  <data name="TouchHoldButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>A new color or strength also changes what you have just painted in one color</value></data>
+  <data name="TouchHoldButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Hold: a new color or strength also changes what you have just painted in one color</value></data>
+  <data name="TouchPickButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Pick a color from the photo</value></data>
+  <data name="TouchPickButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Pick a color from the photo (Ctrl+click)</value></data>
+  <data name="HintGray" xml:space="preserve"><value>Gray</value></data>
+  <data name="HintSkin" xml:space="preserve"><value>Skin</value></data>
+  <data name="HintBrown" xml:space="preserve"><value>Brown</value></data>
+  <data name="HintOlive" xml:space="preserve"><value>Olive</value></data>
+  <data name="HintGreen" xml:space="preserve"><value>Green</value></data>
+  <data name="HintNavy" xml:space="preserve"><value>Navy</value></data>
+  <data name="HintRed" xml:space="preserve"><value>Red</value></data>
+  <data name="HintPink" xml:space="preserve"><value>Pink</value></data>
+  <data name="HintOrange" xml:space="preserve"><value>Orange</value></data>
+  <data name="HintYellow" xml:space="preserve"><value>Yellow</value></data>
+  <data name="HintBlue" xml:space="preserve"><value>Blue</value></data>
+  <data name="HintPurple" xml:space="preserve"><value>Purple</value></data>
+  <data name="TouchOwnLabel.Text" xml:space="preserve"><value>Your colors</value></data>
+  <data name="TouchGrayNote.Text" xml:space="preserve"><value>Gray, black and white have no effect on black-and-white photos. To remove a color you added, use the Eraser.</value></data>
+  <data name="TouchOwnNamed" xml:space="preserve"><value>Your color {0}: {1}</value></data>
+  <data name="TouchChosen" xml:space="preserve"><value>{0}, chosen</value></data>
+  <data name="TouchAddColorButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Choose another color</value></data>
+  <data name="TouchAddColorButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Choose another color</value></data>
+  <data name="TouchRemoveColorItem.Text" xml:space="preserve"><value>Remove</value></data>
+  <data name="TouchRemoveColorsItem.Text" xml:space="preserve"><value>Remove all</value></data>
+  <data name="TouchHintBrightnessLabel.Text" xml:space="preserve"><value>Brightness</value></data>
+  <data name="TouchHintBrightnessRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>A darker color comes out duller: a dark orange makes a brown. Light and dark stay as they are in the photo</value></data>
+  <data name="TouchHintBrightnessSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Brightness, hint color</value></data>
+  <data name="TouchHintBrightnessSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>A darker color comes out duller: a dark orange makes a brown. Light and dark stay as they are in the photo</value></data>
+  <data name="TouchHintBrightnessValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Brightness, hint color value</value></data>
+  <data name="TouchHintSaturationLabel.Text" xml:space="preserve"><value>Saturation</value></data>
+  <data name="TouchHintSaturationRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>How strong the color is. 0: gray</value></data>
+  <data name="TouchHintSaturationSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Saturation, hint color</value></data>
+  <data name="TouchHintSaturationSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>How strong the color is. 0: gray</value></data>
+  <data name="TouchHintSaturationValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Saturation, hint color value</value></data>
+  <data name="TouchStrengthLabel.Text" xml:space="preserve"><value>Strength</value></data>
+  <data name="TouchStrengthRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>How much of the new color goes over the photo's own</value></data>
+  <data name="TouchStrengthSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Strength, hint color</value></data>
+  <data name="TouchStrengthSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>How much of the new color goes over the photo's own</value></data>
+  <data name="TouchStrengthValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Strength, hint color value</value></data>
+  <data name="ColorDialogTitle" xml:space="preserve"><value>Choose a color</value></data>
+  <data name="ColorDialogUse" xml:space="preserve"><value>OK</value></data>
+  <data name="ColorDialogAdd" xml:space="preserve"><value>Add to your colors</value></data>
+  <data name="ColorDialogCancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="ColorDialogNote.Text" xml:space="preserve"><value>Light and dark stay as they are in the photo. A darker color is a duller one there: a dark orange makes a brown.</value></data>
+  <data name="ColorField.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Hue and saturation</value></data>
+  <data name="ColorBrightnessSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Brightness</value></data>
+  <data name="ColorHexBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Color as a hex value</value></data>
+  <data name="ColorPickButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Pick a color from the photo</value></data>
+  <data name="ColorPickButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Pick a color from the photo</value></data>
+  <data name="ColorModeCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Numbers as</value></data>
+  <data name="ColorModeRgb.Content" xml:space="preserve"><value>RGB</value></data>
+  <data name="ColorModeHsl.Content" xml:space="preserve"><value>HSL</value></data>
+  <data name="ColorRed" xml:space="preserve"><value>Red</value></data>
+  <data name="ColorGreen" xml:space="preserve"><value>Green</value></data>
+  <data name="ColorBlue" xml:space="preserve"><value>Blue</value></data>
+  <data name="ColorHue" xml:space="preserve"><value>Hue</value></data>
+  <data name="ColorSaturation" xml:space="preserve"><value>Saturation</value></data>
+  <data name="ColorLightness" xml:space="preserve"><value>Lightness</value></data>
+  <data name="TouchWholeGroup.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Whole photo</value></data>
+  <data name="TouchWholeGroupLabel.Text" xml:space="preserve"><value>Whole photo</value></data>
+  <data name="TouchWholeGroupLabel.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Applied before the upscale</value></data>
+  <data name="TouchChanged" xml:space="preserve"><value>Changed</value></data>
+  <data name="TouchNotChanged" xml:space="preserve"><value>Not changed</value></data>
+  <data name="TouchAutoLevelsButton.Content" xml:space="preserve"><value>Auto levels</value></data>
+  <data name="TouchAutoLevelsButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Auto levels</value></data>
+  <data name="TouchAutoLevelsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Bring back the contrast of a faded photo</value></data>
+  <data name="TouchAutoLevelsButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Bring back the contrast of a faded photo</value></data>
+  <data name="TouchBrightnessLabel.Text" xml:space="preserve"><value>Brightness</value></data>
+  <data name="TouchBrightnessSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Brightness</value></data>
+  <data name="TouchBrightnessSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Whole photo</value></data>
+  <data name="TouchBrightnessValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Brightness value</value></data>
+  <data name="TouchContrastLabel.Text" xml:space="preserve"><value>Contrast</value></data>
+  <data name="TouchContrastSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Contrast</value></data>
+  <data name="TouchContrastSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Whole photo</value></data>
+  <data name="TouchContrastValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Contrast value</value></data>
+  <data name="TouchHighlightsLabel.Text" xml:space="preserve"><value>Highlights</value></data>
+  <data name="TouchHighlightsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Highlights</value></data>
+  <data name="TouchHighlightsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Whole photo</value></data>
+  <data name="TouchHighlightsValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Highlights value</value></data>
+  <data name="TouchShadowsLabel.Text" xml:space="preserve"><value>Shadows</value></data>
+  <data name="TouchShadowsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Shadows</value></data>
+  <data name="TouchShadowsSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Whole photo</value></data>
+  <data name="TouchShadowsValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Shadows value</value></data>
+  <data name="TouchSaturationRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Makes all colors stronger or paler alike. -100: black and white</value></data>
+  <data name="TouchSaturationLabel.Text" xml:space="preserve"><value>Saturation</value></data>
+  <data name="TouchSaturationSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Saturation</value></data>
+  <data name="TouchSaturationSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Whole photo. Makes all colors stronger or paler alike. -100: black and white</value></data>
+  <data name="TouchSaturationValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Saturation value</value></data>
+  <data name="TouchVibranceRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Above 0 makes pale colors stronger, skin less so. Below 0 calms the strong ones</value></data>
+  <data name="TouchVibranceLabel.Text" xml:space="preserve"><value>Vibrance</value></data>
+  <data name="TouchVibranceSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Vibrance</value></data>
+  <data name="TouchVibranceSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Whole photo. Above 0 makes pale colors stronger, skin less so. Below 0 calms the strong ones</value></data>
+  <data name="TouchVibranceValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Vibrance value</value></data>
+  <data name="TouchWarmthLabel.Text" xml:space="preserve"><value>Warmth</value></data>
+  <data name="TouchWarmthSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Warmth</value></data>
+  <data name="TouchWarmthSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Whole photo</value></data>
+  <data name="TouchWarmthValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Warmth value</value></data>
+  <data name="TouchTintLabel.Text" xml:space="preserve"><value>Tint</value></data>
+  <data name="TouchTintSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Tint</value></data>
+  <data name="TouchTintSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Whole photo</value></data>
+  <data name="TouchTintValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Tint value</value></data>
+  <data name="StepBrush" xml:space="preserve"><value>brush stroke</value></data>
+  <data name="StepEraser" xml:space="preserve"><value>eraser stroke</value></data>
+  <data name="StepDodge" xml:space="preserve"><value>dodge stroke</value></data>
+  <data name="StepBurn" xml:space="preserve"><value>burn stroke</value></data>
+  <data name="StepFill" xml:space="preserve"><value>fill</value></data>
+  <data name="StepRedraw" xml:space="preserve"><value>restore stroke</value></data>
+  <data name="StepHeldColor" xml:space="preserve"><value>color of what you painted</value></data>
+  <data name="StepHeldStrength" xml:space="preserve"><value>strength of what you painted</value></data>
+  <data name="StepLastArea" xml:space="preserve"><value>area of the last fill</value></data>
+  <data name="StepAutoLevels" xml:space="preserve"><value>auto levels</value></data>
+  <data name="StepBrightness" xml:space="preserve"><value>brightness</value></data>
+  <data name="StepContrast" xml:space="preserve"><value>contrast</value></data>
+  <data name="StepHighlights" xml:space="preserve"><value>highlights</value></data>
+  <data name="StepShadows" xml:space="preserve"><value>shadows</value></data>
+  <data name="StepSaturation" xml:space="preserve"><value>saturation</value></data>
+  <data name="StepVibrance" xml:space="preserve"><value>vibrance</value></data>
+  <data name="StepWarmth" xml:space="preserve"><value>warmth</value></data>
+  <data name="StepTint" xml:space="preserve"><value>tint</value></data>
+  <data name="StepReset" xml:space="preserve"><value>reset</value></data>
+  <data name="StepTouch" xml:space="preserve"><value>touch-up</value></data>
+  <data name="StepModel" xml:space="preserve"><value>model</value></data>
+  <data name="StepScale" xml:space="preserve"><value>scale</value></data>
+  <data name="StepPasses" xml:space="preserve"><value>passes</value></data>
+  <data name="StepCreativity" xml:space="preserve"><value>creativity</value></data>
+  <data name="StepFidelity" xml:space="preserve"><value>fidelity</value></data>
+  <data name="StepSharpen" xml:space="preserve"><value>sharpen</value></data>
+  <data name="StepSharpenMethod" xml:space="preserve"><value>sharpen method</value></data>
+  <data name="StepColorFix" xml:space="preserve"><value>color fix</value></data>
+  <data name="StepRestoreColors" xml:space="preserve"><value>restore colors</value></data>
+  <data name="StepColorModel" xml:space="preserve"><value>color model</value></data>
+  <data name="StepColors" xml:space="preserve"><value>treat as</value></data>
+  <data name="StepKeepTone" xml:space="preserve"><value>keep tone</value></data>
+  <data name="StepAutoContrast" xml:space="preserve"><value>auto contrast</value></data>
+  <data name="StepFilmGrain" xml:space="preserve"><value>film grain</value></data>
+  <data name="StepSkinTones" xml:space="preserve"><value>skin tones</value></data>
+  <data name="StepSmallFaces" xml:space="preserve"><value>rebuild small faces</value></data>
+  <data name="StepRedEye" xml:space="preserve"><value>red eye removal</value></data>
+  <data name="StepRecoverTones" xml:space="preserve"><value>recover tones</value></data>
+  <data name="StepToneHighlights" xml:space="preserve"><value>recover tones, highlights</value></data>
+  <data name="StepToneShadows" xml:space="preserve"><value>recover tones, shadows</value></data>
+  <data name="StepResize" xml:space="preserve"><value>resize</value></data>
+  <data name="StepSeed" xml:space="preserve"><value>seed</value></data>
+  <data name="StepSettings" xml:space="preserve"><value>settings</value></data>
+  <data name="PreviewTilesChanged" xml:space="preserve"><value>Preview: {0} of {1} tiles changed</value></data>
 </root>

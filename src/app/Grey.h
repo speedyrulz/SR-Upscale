@@ -31,6 +31,9 @@ namespace srup_app
     // old photos (2026-12-25) black-and-white and toned prints were at 2.3 or less there, and faded colour prints that
     // the second measure takes for toned ones at 3.3 or more. A print toned so unevenly that it is above is shown as it is.
     inline constexpr double kBwBandMax = 2.75;
+    // Nothing that anybody could see as color, anywhere: the largest colour of a reduced pixel. Of 1200 black-and-white scans (2026-12-27) 76 % have none
+    // at all and 85 % at most this, the noise of a JPEG file; of 1200 color photos none is below 8.
+    inline constexpr double kBwNeutralMax = 3.0;
     inline constexpr int32_t kBwReduceTo = 384;
     inline constexpr double kBwFarSideWeight = 4.0;
 
@@ -41,10 +44,12 @@ namespace srup_app
         double toneResidue = 0.0;   // colour across the mean tint plus kBwFarSideWeight x colour on its far side
         bool blackAndWhite = false; // residue <= kBwResidueMax
         bool colourless = false;    // and bandResidue <= kBwBandMax
+        bool neutral = false;       // no color at all, not even a tone (kBwNeutralMax)
     };
 
-    // Interleaved 8-bit RGB (stride in bytes). An empty image is not black-and-white.
-    BwMeasure MeasureBlackAndWhite(uint8_t const* rgb, int32_t width, int32_t height, size_t stride);
+    // Interleaved 8-bit RGB (stride in bytes). An empty image is not black-and-white. `leftOut`: width x height values, not 0 for a pixel that
+    // is not to be looked at; a block with one of those does not count.
+    BwMeasure MeasureBlackAndWhite(uint8_t const* rgb, int32_t width, int32_t height, size_t stride, uint8_t const* leftOut = nullptr);
 
     // The decision alone: decoded RGB in, yes or no out.
     inline bool IsBlackAndWhite(uint8_t const* rgb, int32_t width, int32_t height, size_t stride)

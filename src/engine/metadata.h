@@ -16,6 +16,7 @@ struct SourceMetadata {
         char type[4];
         std::vector<uint8_t> data;
     };
+    std::string xmp_said;  // a packet that is not copied, only asked what it says of AI: one that is not UTF-8, or of another file type
     std::vector<Chunk> text;  // PNG tEXt, zTXt and iTXt chunks copied as they are (a JPEG comment becomes one)
     bool converted = false;   // the pixels were converted to sRGB: the colour space the tags name is no longer theirs
     bool empty() const { return exif.empty() && xmp.empty() && text.empty(); }
@@ -33,12 +34,17 @@ int exif_block_orientation(const std::vector<uint8_t>& exif);
 struct ResultMetadata {
     std::vector<uint8_t> exif;  // TIFF layout
     std::string xmp;            // UTF-8
+    // JPEG only: what one segment cannot hold, in segments of its own after `xmp`, which has its name (record_xmp.h).
+    std::string xmp_extension, xmp_extension_name;
+    std::string xmp_least;  // what `xmp` is where the source's packet has no room: the source type alone (ai_mark.h); "" without one
 };
 ResultMetadata result_metadata(const SourceMetadata& m, int width, int height);
+// `source_type` (ai_mark.h) put into the packet, or into one of its own.
+void add_source_type(ResultMetadata& r, const std::string& source_type);
 
 // The PNG chunks for the result (width x height): eXIf, an iTXt "XML:com.adobe.xmp" and the text chunks, each
-// with length and CRC, ready to go before the first IDAT (EXIF and XMP from result_metadata).
-std::vector<uint8_t> metadata_chunks(const SourceMetadata& m, int width, int height);
+// with length and CRC, ready to go before the first IDAT (EXIF and XMP from result_metadata). `source_type`: "" for none.
+std::vector<uint8_t> metadata_chunks(const SourceMetadata& m, int width, int height, const std::string& source_type = {});
 
 // Shared with the record writer: one PNG chunk with length and CRC.
 void append_png_chunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data, size_t size);

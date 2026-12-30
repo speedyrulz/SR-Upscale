@@ -23,6 +23,11 @@
     <SRUP_OLD_COLOR Condition="'$(SRUP_OLD_COLOR)' != '1'">0</SRUP_OLD_COLOR>
     <SrupOldSuffix Condition="'$(SRUP_OLD_COLOR)' == '1'">-old-color</SrupOldSuffix>
   </PropertyGroup>
+  <!-- Whether tests of the window can hand it touch-ups and read its pictures (MainWindow.TouchUp.cpp, SRUP_TOUCH_TEST): 0, or 1 for a build
+       that is tested (build-app.cmd <configuration> window-tests). Never in a release. -->
+  <PropertyGroup>
+    <SRUP_WINDOW_TESTS Condition="'$(SRUP_WINDOW_TESTS)' != '1'">0</SRUP_WINDOW_TESTS>
+  </PropertyGroup>
   <PropertyGroup>
     <SrupIncludeDir Condition="'$(SrupIncludeDir)' == ''">$(MSBuildThisFileDirectory)..\..\include\</SrupIncludeDir>
     <SrupBinDir Condition="'$(SrupBinDir)' == ''">$(MSBuildThisFileDirectory)..\..\build\release$(SrupOldSuffix)\bin\</SrupBinDir>
@@ -109,9 +114,20 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <ProcessorNumber Condition="'$(CL_MPCount)' == ''">6</ProcessorNumber>
       <AdditionalOptions>%(AdditionalOptions) /bigobj /utf-8 /permissive-</AdditionalOptions>
-      <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;SRUP_OLD_COLOR=$(SRUP_OLD_COLOR);%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory);$(SrupIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;SRUP_OLD_COLOR=$(SRUP_OLD_COLOR);SRUP_WINDOW_TESTS=$(SRUP_WINDOW_TESTS);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory);$(IntDir);$(SrupIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
+    <!-- The shaders of the viewer (SliderPass.cpp): compiled into headers, with the compiler of the Windows SDK. -->
+    <FxCompile>
+      <EntryPointName>main</EntryPointName>
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>4.0</ShaderModel>
+      <DisableOptimizations>false</DisableOptimizations>
+      <EnableDebuggingInformation>false</EnableDebuggingInformation>
+      <VariableName>k%(Filename)</VariableName>
+      <HeaderFileOutput>$(IntDir)shaders\%(Filename).h</HeaderFileOutput>
+      <ObjectFileOutput></ObjectFileOutput>
+    </FxCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <AdditionalDependencies>shell32.lib;ole32.lib;user32.lib;gdi32.lib;advapi32.lib;shlwapi.lib;d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;windowscodecs.lib;propsys.lib;comctl32.lib;bcrypt.lib;winhttp.lib;%(AdditionalDependencies)</AdditionalDependencies>
@@ -155,9 +171,12 @@
     <ClInclude Include="App.xaml.h"><DependentUpon>App.xaml</DependentUpon></ClInclude>
     <ClInclude Include="MainWindow.xaml.h"><DependentUpon>MainWindow.xaml</DependentUpon></ClInclude>
     <ClInclude Include="SettingsDialog.xaml.h"><DependentUpon>SettingsDialog.xaml</DependentUpon></ClInclude>
+    <ClInclude Include="TouchPane.xaml.h"><DependentUpon>TouchPane.xaml</DependentUpon></ClInclude>
+    <ClInclude Include="ColorDialog.xaml.h"><DependentUpon>ColorDialog.xaml</DependentUpon></ClInclude>
     <ClInclude Include="Announce.h" />
     <ClInclude Include="AppContext.h" />
     <ClInclude Include="CrashLog.h" />
+    <ClInclude Include="Looks.h" />
     <ClInclude Include="Settings.h" />
     <ClInclude Include="FrameSource.h" />
     <ClInclude Include="TestSources.h" />
@@ -173,6 +192,8 @@
     <ClInclude Include="Queue.h" />
     <ClInclude Include="ResultNames.h" />
     <ClInclude Include="Grey.h" />
+    <ClInclude Include="TreatAs.h" />
+    <ClInclude Include="AiUse.h" />
     <ClInclude Include="TreeCopy.h" />
     <ClInclude Include="SendTo.h" />
     <ClInclude Include="SingleInstance.h" />
@@ -183,20 +204,73 @@
     <ClInclude Include="OldColor.h" />
     <ClInclude Include="Colorize.h" />
     <ClInclude Include="SkinTones.h" />
+    <ClInclude Include="ObjectFinder.h" />
+    <ClInclude Include="FillBorder.h" />
+    <ClInclude Include="FillGrow.h" />
+    <ClInclude Include="FillSky.h" />
+    <ClInclude Include="Knots.h" />
+    <ClInclude Include="LayBack.h" />
+    <ClInclude Include="Redraw.h" />
+    <ClInclude Include="RedrawRun.h" />
+    <ClInclude Include="RedrawTurns.h" />
+    <ClInclude Include="RedrawLayer.h" />
+    <ClInclude Include="FaceFinder.h" />
+    <ClInclude Include="FaceLanes.h" />
+    <ClInclude Include="FaceRules.h" />
+    <ClInclude Include="SmallFaces.h" />
+    <ClInclude Include="RedEyes.h" />
+    <None Include="FaceLanes.inl" />
     <ClInclude Include="Measures.h" />
     <ClInclude Include="Sizes.h" />
+    <ClInclude Include="ForEach.h" />
+    <ClInclude Include="Beside.h" />
+    <ClInclude Include="Shares.h" />
+    <ClInclude Include="LatePart.h" />
+    <ClInclude Include="RecolorRun.h" />
+    <ClInclude Include="Team.h" />
+    <ClInclude Include="WorkPool.h" />
+    <ClInclude Include="DragPace.h" />
+    <ClInclude Include="FineTimer.h" />
+    <ClInclude Include="CardPace.h" />
+    <ClInclude Include="SliderPass.h" />
+    <ClInclude Include="TouchUp.h" />
+    <ClInclude Include="StrokeWishes.h" />
+    <ClInclude Include="StrokesOnGrey.h" />
+    <ClInclude Include="TouchMerge.h" />
+    <ClInclude Include="TouchRecord.h" />
+    <ClInclude Include="TouchPicture.h" />
+    <ClInclude Include="TouchTest.h" />
+    <ClInclude Include="TouchRules.h" />
+    <ClInclude Include="TouchView.h" />
+    <ClInclude Include="TouchPanel.h" />
+    <ClInclude Include="TouchPaneHost.h" />
+    <ClInclude Include="TouchLive.h" />
+    <ClInclude Include="TouchShow.h" />
+    <ClInclude Include="RedrawVeil.h" />
+    <ClInclude Include="TouchPaneMath.h" />
+    <ClInclude Include="ColorMix.h" />
+    <ClInclude Include="PaneLayout.h" />
+    <ClInclude Include="StepText.h" />
+    <ClInclude Include="EditSteps.h" />
+    <ClInclude Include="FillClicks.h" />
+    <ClInclude Include="PhotoEdits.h" />
     <ClInclude Include="ImageInfo.h" />
     <ClInclude Include="ImageDecode.h" />
     <ClInclude Include="ViewMath.h" />
     <ClInclude Include="ViewRenderer.h" />
     <ClInclude Include="Divider.h" />
+    <ClInclude Include="SizeSlider.h" />
+    <ClInclude Include="ContextMenu.h" />
     <ClInclude Include="CursorIds.h" />
     <ClInclude Include="EngineApi.h" />
     <ClInclude Include="Engine.h" />
     <ClInclude Include="ModelCatalog.h" />
     <ClInclude Include="ImageOps.h" />
+    <ClInclude Include="AfterPicture.h" />
+    <ClInclude Include="FrameTimes.h" />
     <ClInclude Include="Compose.h" />
     <ClInclude Include="TwoPasses.h" />
+    <ClInclude Include="TileStore.h" />
     <ClInclude Include="Restore.h" />
     <ClInclude Include="MemoryCheck.h" />
     <ClInclude Include="Gpus.h" />
@@ -214,6 +288,7 @@
     <ClInclude Include="RemoteImport.h" />
     <ClInclude Include="RemoteHost.h" />
     <ClInclude Include="RemoteFake.h" />
+    <ClInclude Include="SelectionModel.h" />
     <ClInclude Include="ModelsHost.h" />
     <ClInclude Include="QueueRow.h"><DependentUpon>QueueRow.idl</DependentUpon></ClInclude>
   </ItemGroup>
@@ -221,6 +296,9 @@
     <ApplicationDefinition Include="App.xaml" />
     <Page Include="MainWindow.xaml" />
     <Page Include="SettingsDialog.xaml" />
+    <Page Include="TouchPane.xaml" />
+    <Page Include="ColorDialog.xaml" />
+    <Page Include="PaneStyles.xaml" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="pch.cpp"><PrecompiledHeader>Create</PrecompiledHeader></ClCompile>
@@ -236,21 +314,38 @@
     <ClCompile Include="MainWindow.Run.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Color.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Paint.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.TouchUp.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Skin.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.SmallFaces.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.Redraw.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.Fill.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.TouchSave.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Versions.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.History.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.Adjust.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.TouchLive.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.TouchTools.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.TouchPanel.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Restore.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Clipboard.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Models.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="Divider.cpp" />
+    <ClCompile Include="SizeSlider.cpp" />
+    <ClCompile Include="ContextMenu.cpp" />
     <ClCompile Include="ViewRenderer.cpp" />
+    <ClCompile Include="LargeBlocks.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="SliderPass.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="ViewMath.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="ImageDecode.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="EngineApi.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Engine.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="ModelCatalog.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="ImageOps.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="AfterPicture.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="FrameTimes.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Compose.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="TwoPasses.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TileStore.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Restore.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="MemoryCheck.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Gpus.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
@@ -286,7 +381,11 @@
       <AdditionalIncludeDirectories>$(SrupWebpDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <ClCompile Include="..\engine\json.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="SelectionModel.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SettingsDialog.xaml.cpp"><DependentUpon>SettingsDialog.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="TouchPane.xaml.cpp"><DependentUpon>TouchPane.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="ColorDialog.xaml.cpp"><DependentUpon>ColorDialog.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="StepText.cpp" />
     <ClCompile Include="AppContext.cpp" />
     <ClCompile Include="CrashLog.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Pickers.cpp" />
@@ -305,6 +404,7 @@
     <ClCompile Include="ResultNames.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Grey.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="TreeCopy.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="Looks.cpp" />
     <ClCompile Include="SendTo.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Buckets.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Report.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
@@ -312,8 +412,39 @@
     <ClCompile Include="Adapters.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Colorize.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SkinTones.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="ObjectFinder.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="FillBorder.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="FillGrow.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="FillSky.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="LayBack.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="Redraw.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RedrawRun.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RedrawLayer.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="FaceFinder.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="FaceRules.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="SmallFaces.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RedEyes.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="FaceLanes.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <!-- For processors with AVX2 alone; FaceFinder.cpp asks for it. -->
+    <ClCompile Include="FaceLanes8.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet></ClCompile>
     <ClCompile Include="Measures.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Sizes.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TouchUp.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="StrokeWishes.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="StrokesOnGrey.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TouchMerge.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TouchRecord.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TouchPicture.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TouchTest.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TouchRules.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TouchView.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TouchPanel.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TouchLive.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="TouchShow.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="RedrawVeil.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="EditSteps.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="FillClicks.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="PhotoEdits.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="ImageInfo.cpp" />
     <ClCompile Include="MainWindow.Shell.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="QueueRow.cpp"><DependentUpon>QueueRow.idl</DependentUpon></ClCompile>
@@ -322,9 +453,22 @@
     <ClCompile Include="$(GeneratedFilesDir)XamlTypeInfo.Impl.g.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <FxCompile Include="shaders\TileVs.hlsl"><ShaderType>Vertex</ShaderType></FxCompile>
+    <FxCompile Include="shaders\TilePs.hlsl" />
+    <FxCompile Include="shaders\AdjustPs.hlsl" />
+    <FxCompile Include="shaders\AroundStart.hlsl" />
+    <FxCompile Include="shaders\AroundAcross.hlsl" />
+    <FxCompile Include="shaders\AroundDown.hlsl" />
+    <FxCompile Include="shaders\AroundLine.hlsl" />
+    <None Include="shaders\Move.hlsli" />
+    <None Include="shaders\Around.hlsli" />
+  </ItemGroup>
+  <ItemGroup>
     
     <Midl Include="MainWindow.idl"><DependentUpon>MainWindow.xaml</DependentUpon></Midl>
     <Midl Include="SettingsDialog.idl"><DependentUpon>SettingsDialog.xaml</DependentUpon></Midl>
+    <Midl Include="TouchPane.idl"><DependentUpon>TouchPane.xaml</DependentUpon></Midl>
+    <Midl Include="ColorDialog.idl"><DependentUpon>ColorDialog.xaml</DependentUpon></Midl>
     <Midl Include="QueueRow.idl" />
   </ItemGroup>
   <ItemGroup>
@@ -441,6 +585,19 @@
   <!-- The network that finds skin (SkinTones.h), 7 MB. -->
   <Target Name="SrupCopySkinFinder" AfterTargets="Build">
     <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\assets\skin\skin-1.safetensors" DestinationFolder="$(OutDir)skin\" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- The network that finds faces (FaceFinder.h), 0.2 MB. -->
+  <Target Name="SrupCopyFaceFinder" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\assets\faces\faces-1.safetensors" DestinationFolder="$(OutDir)faces\" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- The networks that find the sky (2 MB, in the repository) and the object under a click or a stroke (SelectionModel.h, 62 MB: there only when
+       cmake\fetch-selection.ps1 has put it into build\selection). -->
+  <Target Name="SrupCopySelection" AfterTargets="Build">
+    <ItemGroup>
+      <SrupSelection Include="$(MSBuildThisFileDirectory)..\..\assets\selection\sky-1.safetensors" />
+      <SrupSelection Include="$(MSBuildThisFileDirectory)..\..\build\selection\selection-1.safetensors" Condition="Exists('$(MSBuildThisFileDirectory)..\..\build\selection\selection-1.safetensors')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(SrupSelection)" DestinationFolder="$(OutDir)selection\" SkipUnchangedFiles="true" />
   </Target>
   <!-- Licence and notice files of the redistributed Windows App SDK and WebView2 files, named as THIRD_PARTY_NOTICES.md refers to them. -->
   <Target Name="SrupCopyLicences" AfterTargets="Build">

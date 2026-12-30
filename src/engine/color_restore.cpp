@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "cut_pixel.h"
 #include "device.h"
 #include "parallel.h"
 #include "safetensors.h"
@@ -50,10 +51,8 @@ const Inverse3 kMinv;
 float srgb_to_linear(float c) {
     return c <= 0.04045f ? c / 12.92f : std::pow((std::max(c, 0.0f) + 0.055f) / 1.055f, 2.4f);
 }
-float linear_to_srgb(float l) {
-    l = std::min(std::max(l, 0.0f), 1.0f);
-    return l <= 0.0031308f ? l * 12.92f : 1.055f * std::pow(std::max(l, 1e-8f), 1.0f / 2.4f) - 0.055f;
-}
+float linear_to_srgb_open(float l) { return l <= 0.0031308f ? l * 12.92f : 1.055f * std::pow(std::max(l, 1e-8f), 1.0f / 2.4f) - 0.055f; }
+float linear_to_srgb(float l) { return linear_to_srgb_open(std::min(std::max(l, 0.0f), 1.0f)); }
 float lab_f(float t) { return t > 0.008856f ? std::pow(std::max(t, 1e-8f), 1.0f / 3.0f) : 7.787f * t + 16.0f / 116.0f; }
 float lab_finv(float f) {
     const float f3 = f * f * f;
@@ -69,13 +68,14 @@ void srgb_to_lab(const float c[3], float lab[3]) {
     lab[2] = 200.0f * (f[1] - f[2]);
 }
 
-void lab_to_srgb(const float lab[3], float c[3]) {
+// Below 0 and above 1 where the color lies outside.
+void lab_to_srgb_open(const float lab[3], float c[3]) {
     const float fy = (lab[0] + 16.0f) / 116.0f;
     const float f[3] = {fy + lab[1] / 500.0f, fy, fy - lab[2] / 200.0f};
     float xyz[3];
     for (int i = 0; i < 3; ++i) xyz[i] = lab_finv(f[i]) * kWhite[i];
     for (int i = 0; i < 3; ++i)
-        c[i] = linear_to_srgb(kMinv.m[i * 3] * xyz[0] + kMinv.m[i * 3 + 1] * xyz[1] + kMinv.m[i * 3 + 2] * xyz[2]);
+        c[i] = linear_to_srgb_open(kMinv.m[i * 3] * xyz[0] + kMinv.m[i * 3 + 1] * xyz[1] + kMinv.m[i * 3 + 2] * xyz[2]);
 }
 
 std::string meta_value(const SafeTensors& st, const std::string& key) {
@@ -426,20 +426,22 @@ void color_apply(const ColorTransform& t, float weight, float keep_tint, float* 
         const size_t end = std::min(pixels, (static_cast<size_t>(ci) + 1) * kChunk);
         for (size_t i = static_cast<size_t>(ci) * kChunk; i < end; ++i) {
             float* p = rgb + i * 3;
-            for (int c = 0; c < 3; ++c) p[c] = std::min(std::max(p[c], 0.0f), 1.0f);
+            const CutPixel in(p);
             float r[3];
-            color_transform_pixel(t, p, r);
+            color_transform_pixel(t, in.q, r);
             if (plain) {
                 p[0] = r[0], p[1] = r[1], p[2] = r[2];
+                in.add_rest(p);
                 continue;
             }
             float li[3], lr[3];
-            srgb_to_lab(p, li);
+            srgb_to_lab(in.q, li);
             srgb_to_lab(r, lr);
             const float tint = weight * (1.0f - keep_tint);
             const float lab[3] = {li[0] + weight * (lr[0] - li[0]), li[1] + tint * (lr[1] - li[1]),
                                   li[2] + tint * (lr[2] - li[2])};
-            lab_to_srgb(lab, p);
+            lab_to_srgb_open(lab, p);
+            in.add_rest(p);
         }
     });
 }

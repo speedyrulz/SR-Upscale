@@ -11,6 +11,9 @@
 
 #include "EngineApi.h"
 #include "ImageOps.h"
+#include "Sizes.h"
+#include "TouchMerge.h"
+#include "TouchPicture.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -28,6 +31,8 @@
 
 namespace srup_app
 {
+    class ObjectFinder;
+
     // A decoded source image (srup_image_load or srup_image_from_pixels); immutable, usable from any thread.
     using EngineImage = std::shared_ptr<srup_image const>;
     EngineImage LoadEngineImage(EngineApi const& api, std::wstring const& path, EngineError& error);
@@ -35,14 +40,9 @@ namespace srup_app
                                       void const* pixels, size_t stride, EngineError& error);
     // The same pixels, in one object or two.
     bool SamePixels(EngineApi const& api, EngineImage const& a, EngineImage const& b);
-    // The picture with its tones recovered: as far as the sliders say it is what the engine upscales; in full (1 and 1) it is
-    // what a colorizer looks at (a burnt-out sky would stay white).
-    // Its black-and-white copy, the mean of red, green and blue: what is upscaled for a guided colorizer (Adapters.h).
-    EngineImage GreyImage(EngineApi const& api, EngineImage const& picture, EngineError& error);
-    EngineImage HealedImage(EngineApi const& api, EngineImage const& picture, std::shared_ptr<AdapterFields const> const& tone, double highlights,
-                            double shadows, EngineError& error);
-    // The picture in the colours a painting adapter gave it, on its black-and-white copy (MainWindow.Paint.cpp).
-    EngineImage PaintedImage(EngineApi const& api, EngineImage const& picture, AdapterFields const& paint, EngineError& error);
+    // The picture with its tones recovered in full, whatever the sliders say: what a colorizer looks at (a burnt-out sky would stay
+    // white). What the engine upscales is EditedInput (PhotoEdits.h).
+    EngineImage HealedImage(EngineApi const& api, EngineImage const& picture, std::shared_ptr<AdapterFields const> const& tone, EngineError& error);
 
     // The tiles of "Fitted to the picture" (Settings.h): the whole picture in one pass when Flash is loaded, the card has the
     // memory (srup_engine_choose_tiling) and other programs leave it free (srup_engine_whole_fits_now), else fitted tiles. Used
@@ -75,11 +75,12 @@ namespace srup_app
     {
     public:
         // `first`: for the second pass of 16x (TwoPasses.h), the job whose result `image` was made of. `chooser`: says the
-        // tiling, instead of the settings.
+        // tiling, instead of the settings. `keepTiling`: not this time; it is to have the tiles of a job that was made before (TileStore.h).
         static std::shared_ptr<EngineJob> Create(EngineApi const& api, EngineImage image, srup_job_settings settings, EngineError& error,
-                                                 std::shared_ptr<EngineJob> first = nullptr, std::shared_ptr<TileChooser const> chooser = nullptr);
-        // The second pass until there is a first result to make it of: its grid, and no tile.
-        static std::shared_ptr<EngineJob> Planned(std::shared_ptr<EngineJob> const& first, EngineError& error);
+                                                 std::shared_ptr<EngineJob> first = nullptr, std::shared_ptr<TileChooser const> chooser = nullptr,
+                                                 bool keepTiling = false);
+        // The second pass until there is a first result to make it of: its grid, and no tile. `like`: with the tiling of this one.
+        static std::shared_ptr<EngineJob> Planned(std::shared_ptr<EngineJob> const& first, EngineError& error, EngineJob const* like = nullptr);
         ~EngineJob();
         EngineJob(EngineJob const&) = delete;
         EngineJob& operator=(EngineJob const&) = delete;
@@ -98,6 +99,25 @@ namespace srup_app
         bool Crowded() const { return m_crowded; }
         bool TileDone(int32_t index) const;
         int32_t TilesDone() const;
+        // A finished tile for another job, which holds the same memory; nullptr: not there. And one of another job, into a job that nobody
+        // uses yet: false when it is not the one that a run would make here.
+        std::shared_ptr<srup_tile const> ShareTile(int32_t index) const;
+        bool TakeTile(int32_t index, srup_tile const& tile);
+        // Its photo is that of `before` but for where `mask` (w x h, 0..1, of the whole picture) is above 0, and so are its tiles to be, whatever the model
+        // makes of them there (srup_job_keep_outside). Before it has any. Those that `before` lacks are computed with its own.
+        EngineError KeepOutside(std::shared_ptr<EngineJob> before, std::vector<float> const& mask, int32_t w, int32_t h);
+        std::shared_ptr<EngineJob> const& Before() const { return m_before; } // that one, or nullptr
+        struct Mask
+        {
+            std::vector<float> values;
+            int32_t w = 0, h = 0;
+        };
+        Mask const& Around() const { return m_around; } // the mask, or an empty one
+        // How many tiles a run puts into memory for one of this job, with that of `Before`; and for all that are not there.
+        int32_t TilesFor(int32_t index) const;
+        int32_t TilesToCome() const;
+        uint64_t TileBytes(int32_t index) const;
+        uint64_t Id() const { return m_id; } // a number of its own: an address may come again
         EngineError Blend(srup_blend_options const& options, srup_cancel* cancel = nullptr) const;
         // The finished result from another machine (srup_job_import_layer), for a job without tiles; every tile is then done.
         EngineError Import(srup_layer_source const& source, uint16_t const* pixels, size_t strideBytes, int32_t lowBits,
@@ -105,19 +125,35 @@ namespace srup_app
         // The id of the adapter its tiles run with, "" without one. And the colours the result's are held at (srup_job_hold_colors),
         // for a painted picture: set right after Create. `tiles`: that adapter's, whose numbers say how; nullptr without one.
         std::string const& UpscaleAdapter() const { return m_upscaleAdapter; }
-        EngineError HoldColors(AdapterFields const& paint, srup_adapter_info const* tiles);
+        // `held`: colors to hold them at instead of that paint's own, two planes of the same size (TouchedPicture).
+        EngineError HoldColors(AdapterFields const& paint, srup_adapter_info const* tiles, std::vector<float> const* held = nullptr);
+        // The colors laid on by hand (srup_job_hold_hints), after that: of the photo this job is made of, or the first of two passes. Set
+        // right after Create too; Hints: the ones set, or nullptr.
+        EngineError HoldHints(std::shared_ptr<TouchHints const> hints);
+        std::shared_ptr<TouchHints const> const& Hints() const { return m_hints; }
+        int32_t HoldReach() const { return m_holdReach; } // so many pixels around it a tile changes the colors held (srup_job_hold_colors); 0: none are
+        // Whether the left pane or Touch-up changed the photo before this upscale (InputEdits::Any, PhotoEdits.h); of a second pass, before
+        // the first. Then its result is worth more than 8 bits on its way to the file or to the second pass. Set right after Create too.
+        bool Edited() const { return m_first ? m_first->Edited() : m_edited; }
+        void SetEdited(bool edited) { m_edited = edited; }
 
     private:
-        EngineJob(EngineApi const& api) : m_api(api) {}
+        EngineJob(EngineApi const& api);
         EngineApi const& m_api;
         EngineImage m_image; // the job copied it; kept for the PNG's metadata and the record's hash
         srup_job* m_job = nullptr;
         srup_grid m_grid{};
-        std::shared_ptr<EngineJob> m_first;
+        std::shared_ptr<EngineJob> m_first, m_before;
+        Mask m_around;
+        std::vector<uint8_t> m_touched; // each tile, by that
         std::shared_ptr<TileChooser const> m_chooser;
         mutable std::atomic<uint64_t> m_decided{0}; // the chooser's Decisions its tiles were found right at
         bool m_crowded = false;
+        bool m_edited = false;
         std::string m_upscaleAdapter;
+        std::shared_ptr<TouchHints const> m_hints;
+        int32_t m_holdReach = 0;
+        uint64_t m_id;
     };
 
     // The order of a preview run, changed while the run takes tiles from it (UI design 6.2: the engine asks for the
@@ -220,14 +256,57 @@ namespace srup_app
         // fields made of it. Those take CPU threads some tenths of a second, during which the engine thread goes on with
         // the next call: `pending`, when asked for, is what a call queued behind it can wait for (empty: it failed).
         using Fields = std::shared_ptr<AdapterFields const>;
+        // What the model gives for a photo without any stroke: all strokes on it are compared with that. Of the engine thread.
+        struct PlainColors
+        {
+            std::vector<float> planes;
+            int32_t known = 0;
+        };
         using PendingFields = std::shared_future<Fields>;
+        // The same for a photo colored from black and white (FieldsRequest::lines): all that a pass without strokes gives, the drawing too. Of what is made
+        // with the strokes only the painted thing is taken over into it (TouchMerge.h). And what the selection network has seen of the photo, by which
+        // file. Of the engine thread.
+        struct Unpainted
+        {
+            Fields fields;
+            Fields colored; // its planes alone, when it was stopped before the drawing was there
+            // The tiles of the last whole drawing, and where that photo differs from the one without strokes: only the others are drawn for the next stroke.
+            std::shared_ptr<srup_drawing> drawing;
+            std::vector<float> drawnAround;
+            std::shared_ptr<srup_selection_photo> seen;
+            std::wstring seenBy;
+            std::map<PiecePoints, PieceArea> things; // and what it said, for the pieces that were painted last
+        };
         struct FieldsRequest
         {
             EngineImage picture;
+            EngineImage whole;                   // the photo as it is in its file, when `picture` is `region` of it made smaller: it has the finer
+            SourceRect region;                   // grain; else null
             std::wstring adapter, officialVae;   // as ColorizeRequest's
             srup_adapter_info info{};            // the adapter's
             bool grey = false;                   // for tones and paint: the picture is black-and-white or toned; with tones it stays so
             PendingFields tone;                  // for a restoration adapter with Recover tones on: it is shown the picture healed in full
+            // For an adapter that draws photos anew (RedrawsPhoto), which does so after its pass, in tiles (AdapterFields::drawn): how freely,
+            // and the picture's tones as far as they are to be recovered. `step`: on the UI thread, after each tile.
+            int32_t creativity = 0;
+            double highlights = 0, shadows = 0;
+            std::function<std::vector<float>()> exact; // `picture` as it was before it was rounded to 8 bits, when its file has more; engine thread
+            // The touch-up of the photo, when it has sliders for the tones: those come after Recover tones, before the pass. And what they know
+            // of the photo. Not for a tone adapter: its pass comes before them.
+            TouchStatePtr touch;
+            std::shared_ptr<PhotoLight> light;
+            // For SRUP_ADAPTER_STROKES: how `picture` lies on the photo that the strokes and fills of `touch` are on, and what is kept from one
+            // stroke to the next. Its planes are then a* and b*, each times the weight, and the weight (srup_engine_color_strokes).
+            TouchPlace place;
+            std::shared_ptr<PlainColors> plain;
+            // For SRUP_ADAPTER_PAINT with a photo that it colors from black and white: the strokes and fills of `touch` lie on that photo, at `place`, when
+            // the model colors it, and the answer is all of its colors (srup_engine_paint_strokes).
+            bool lines = false;
+            PendingFields before;                  // then: the pass without them, when it has been made or is under way,
+            std::shared_ptr<Unpainted> unpainted;  // where it is kept,
+            std::shared_ptr<ObjectFinder> finder;  // and who says what thing a stroke is on, with the network
+            std::wstring things;                   // in this file; "": there is none
+            std::function<void(int32_t done, int32_t total)> step;
             std::function<std::string()> sha256; // the adapter file's, on one of those threads
         };
         uint64_t MakeFields(FieldsRequest request, std::function<void(EngineError const&, Fields const&)> done, PendingFields* pending = nullptr);
@@ -276,12 +355,15 @@ namespace srup_app
         // CUDA context. Jobs keep their tiles. `done` runs when the memory is free.
         void Eject(std::function<void()> done = {});
         // Runs around every release of the devices, on the engine thread: it must free whatever else holds memory on
-        // them (the colorizer, Colorize.h) and then call the function it is given, which releases them. Set once,
-        // right after construction.
-        using ReleaseGuard = std::function<void(std::function<void()> const& release)>;
+        // them (the colorizer, Colorize.h) and then call the function it is given, which releases them, and `others`: devices that
+        // it has used itself. Also when nothing was loaded here: what it holds goes in any case. Set once, right after construction.
+        using ReleaseGuard = std::function<void(std::function<void(std::vector<int32_t> const& others)> const& release)>;
         void SetReleaseGuard(ReleaseGuard guard) { m_releaseGuard = std::move(guard); }
-        // Frees the scratch memory kept between runs (the next run allocates it again).
-        void Trim();
+        // Frees the scratch memory kept between runs (the next run allocates it again). `done` runs when it is free.
+        void Trim(std::function<void()> done = {});
+        // After a call beside this class has lost the card: unloads the model, in turn with what is queued, and releases the devices, so that
+        // they can be used again.
+        void DeviceLost(std::function<void()> done);
         // The model's memory now, after the calls queued before it.
         void QueryMemory(std::function<void(ModelMemory const&, EngineError const&)> done);
 
@@ -306,7 +388,11 @@ namespace srup_app
                              std::function<void(EngineError const&, std::shared_ptr<ChromaPlanes const>)> done);
         EngineError UseAdapterOnWorker(std::wstring const& adapter, std::wstring const& officialVae, srup_cancel* token);
         EngineError PassOnWorker(FieldsRequest const& request, srup_cancel* token, std::vector<float>& seen, std::vector<float>& made,
-                                 AdapterFields& fields);
+                                 AdapterFields& fields, std::vector<float> const* strokes = nullptr);
+        EngineError StrokesOnWorker(FieldsRequest const& request, srup_cancel* token, std::vector<float> const& rgb, int32_t w, int32_t h, AdapterFields& fields);
+        EngineError LinesOnWorker(FieldsRequest const& request, srup_cancel* token, AdapterFields& fields);
+        EngineError ThingsOnWorker(FieldsRequest const& request, std::vector<PaintedPiece> const& pieces, int32_t w, int32_t h, std::vector<PieceArea>& areas, StopAsked const& stop);
+        EngineError DrawOnWorker(FieldsRequest const& request, srup_cancel* token, AdapterFields& fields, Unpainted* kept = nullptr, std::vector<float> const* around = nullptr);
         EngineError FieldsFromPass(FieldsRequest const& request, std::vector<float> const& seen, std::vector<float> const& made, AdapterFields& fields) const;
         EngineError ColorizeOnWorker(ColorizeRequest const& request, ColorizeCallbacks const& callbacks, srup_cancel* token,
                                      std::shared_ptr<ChromaPlanes>& chroma);
