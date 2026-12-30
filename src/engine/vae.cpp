@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <type_traits>
+#include <memory>
 #include <regex>
 #include <stdexcept>
 
 #include "conv2d.h"
 #include "dit_kernels.h"
+#include "parallel.h"
 #include "safetensors.h"
 
 namespace srup {
@@ -87,9 +89,10 @@ struct Loader {
         bytes += v.size() * 4;
         return upload_vec(v);
     }
+    static int threads() { return std::clamp(static_cast<int>(std::thread::hardware_concurrency()), 1, 16); }
     ConvW conv(const std::string& prefix) {
-        std::vector<int64_t> sh;
-        auto w = get(prefix + ".weight", &sh);
+        const TensorInfo& ti = st.info(map_key(prefix + ".weight", layout));
+        const std::vector<int64_t>& sh = ti.shape;
         auto b = get(prefix + ".bias");
         if ((sh.size() != 2 && sh.size() != 4) || b.size() != static_cast<size_t>(sh[0])) unexpected(prefix);
         ConvW c;
@@ -99,16 +102,30 @@ struct Loader {
         c.S = sh.size() == 4 ? static_cast<int>(sh[3]) : 1;
         c.Cpad = (c.C + 7) / 8 * 8;
         c.Kpad = (c.K + 7) / 8 * 8;
-        std::vector<float> wr(static_cast<size_t>(c.Kpad) * c.R * c.S * c.Cpad, 0.0f);
-        for (int k = 0; k < c.K; ++k)
-            for (int ci = 0; ci < c.C; ++ci)
-                for (int r = 0; r < c.R; ++r)
-                    for (int s = 0; s < c.S; ++s)
-                        wr[((static_cast<size_t>(k) * c.R + r) * c.S + s) * c.Cpad + ci] =
-                            w[((static_cast<size_t>(k) * c.C + ci) * c.R + r) * c.S + s];
+        // [K, C, R, S] of the file to [Kpad, R, S, Cpad], zeros in the padding: a filter at a time, straight to 16 bits
+        const size_t taps = static_cast<size_t>(c.R) * c.S, in = taps * c.C, row = taps * c.Cpad;
+        const auto h = std::make_unique_for_overwrite<uint16_t[]>(c.Kpad * row);
+        const int nt = threads();
+        parallel_strided(nt, nt, [&](int t) {
+            std::vector<float> w(in), wr(row, 0.0f);
+            for (int k = t; k < c.Kpad; k += nt) {
+                if (k >= c.K) {
+                    std::fill_n(h.get() + k * row, row, uint16_t{0});
+                    continue;
+                }
+                st.read_f32(ti, k * in, in, w.data());
+                if (!f16)
+                    for (float& x : w) x = round_bf16(x);
+                for (int ci = 0; ci < c.C; ++ci)
+                    for (size_t i = 0; i < taps; ++i) wr[i * c.Cpad + ci] = w[ci * taps + i];
+                if (f16) to_f16_host(wr.data(), row, h.get() + k * row);
+                else to_bf16_host(wr.data(), row, h.get() + k * row);
+            }
+        });
         std::vector<float> br(c.Kpad, 0.0f);
         for (int k = 0; k < c.K; ++k) br[k] = b[k];
-        c.w = up16(wr);
+        bytes += c.Kpad * row * 2;
+        c.w = upload(h.get(), c.Kpad * row * 2);
         c.b = up16(br);
         c.b32 = up_f32(br);
         return c;
@@ -130,8 +147,9 @@ struct Loader {
         static const int taps[4][2] = {{2, -1}, {1, 2}, {0, 1}, {0, -1}};
         std::vector<float> w4(f16 ? 0 : static_cast<size_t>(c.C) * 16 * c.K);
         std::vector<uint16_t> w4h(f16 ? static_cast<size_t>(c.C) * 16 * c.K : 0);
-        for (int ci = 0; ci < c.C; ++ci) {
-            if ((ci & 31) == 0) check_cancel(current_cancel());  // about 60 ms for the 512-channel layers
+        const CancelFlag cancel = current_cancel();
+        parallel_strided(c.C, threads(), [&](int ci) {
+            check_cancel(cancel);
             for (int r = 0; r < 4; ++r)
                 for (int s = 0; s < 4; ++s)
                     for (int k = 0; k < c.K; ++k) {
@@ -144,7 +162,7 @@ struct Loader {
                         if (f16) w4h[o] = f64_to_f16(sum);
                         else w4[o] = round_double_to_bf16(sum);
                     }
-        }
+        });
         if (f16) {
             bytes += w4h.size() * 2;
             c.w = upload_vec(w4h);
