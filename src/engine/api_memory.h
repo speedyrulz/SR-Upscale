@@ -15,7 +15,7 @@ namespace srup {
 // Device bytes of the transformer's weights and tables as the loader allocates them, with its GEMM workspace only
 // when the stream-K test kernels are chosen (--gemm cutlass-sk): the default kernels need none.
 uint64_t transformer_device_bytes(const TransformerInfo& t, bool fused);
-// Device bytes of the VAE's weights (the same for both Flux key layouts), with its GEMM workspace; tiny: TAEF1.
+// Device bytes of the VAE's weights (the same for both Flux key layouts); tiny: TAEF1.
 uint64_t vae_device_bytes(bool tiny);
 // Shared arena, per-tile buffers and GroupNorm scratch, for tiles of tile_w x tile_h output pixels; tiny: the VAE
 // is TAEF1. pipeline: with the tile pipeline (srup_run_options.tile_pipeline): the VAE's and the transformer's

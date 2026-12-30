@@ -7,8 +7,9 @@ Status: the original author ran them in ComfyUI 0.50.0 on an RTX 5090, with engi
 model: a plain 2x upscale and Recover Tones gave the same pixels as the command line. This fork's nodes
 (version 0.2.0) ran in ComfyUI 0.50.0 on Windows with SR Upscale 0.6.0 and one card. Compared with the command line and
 the app, they gave the same pixels for the tile choices, Flash, Recover Tones, the color signals, Skin tones, Red eye
-removal, Small face fix and Touch-up. Not tried on a card yet: Small face fix with the rules of 0.5.1, styles, several
-pictures at once, videos, two GPUs, TAEF1 and the earlier engines.
+removal, Touch-up, 16x, passes and Resize back. Small face fix with the rules of 0.5.1 was compared with the command line
+outside ComfyUI: one or two values in a picture can differ by 1 of 255. Not tried on a card yet: styles, several pictures
+at once, videos, two GPUs, TAEF1 and the earlier engines.
 
 ## Requirements
 

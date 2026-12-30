@@ -164,7 +164,7 @@ class SRUpscaleModelLoader:
             "int8_path": (["fused", "dequantized"], {"default": "fused",
                           "tooltip": "INT8 models only. fused is faster; dequantized is the older way."}),
             "overlap_tile_stages": ("BOOLEAN", {"default": True, "tooltip": "Encodes and decodes the neighbouring tiles "
-                                    "while the model works on one. Same result, 0.3 GB more graphics memory."}),
+                                    "while the model works on one. Same result, 0.2 GB more graphics memory."}),
         }}
 
     @classmethod
