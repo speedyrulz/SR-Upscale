@@ -682,6 +682,20 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(seen, [(3.0, 0.05)])
             self.assertEqual(bool(np.abs(out - self.plain()).max() > 1e-4), laid)
 
+        # With new colors the faces are looked for in the photo as it was, and drawn again from the painted one
+        self.fake.fake_forget()
+        net = mock.Mock(**{"find.side_effect": [[face], []]})
+        with mock.patch.object(engine, "face_net", return_value=net):
+            out = self.run_upscale(extras=engine.Extras(small_faces=True),
+                                   colors=self.paint("signal-modern-1", contrast=0.0, strength=1.0))
+        np.testing.assert_array_equal(net.find.call_args_list[0].args[0], self.rgb)
+        photo = engine._to_8bit(self.painted(self.rgb.astype(np.float32) / 255))
+        window = engine.faces.SmallFaces([face], 160, 120, 2).windows[0]
+        self.assertEqual([j["first"] for j in self.notes()], [photo[0, 0, 0], engine.faces.cut_out(photo, window)[0, 0, 0]])
+        change = np.abs(out - self.enlarged(photo)).max(axis=2)
+        self.assertGreater(change[115:135, 150:170].mean(), 0.005)
+        self.assertEqual(change[:60].max(), 0)
+
         seen.clear()  # out of focus: nothing is drawn again
         self.fake.fake_forget()
         self.rgb = np.array(engine.ops.Image.fromarray(self.rgb).resize((20, 15)).resize((160, 120), 3))
