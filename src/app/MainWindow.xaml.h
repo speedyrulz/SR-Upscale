@@ -85,36 +85,6 @@ namespace winrt::SRUpscale::implementation
 
     // From a worker thread: `f` on the window's, for what the window waits for. As long as there is no memory for that it tries again.
     void TellWindow(Microsoft::UI::Dispatching::DispatcherQueue const& window, Microsoft::UI::Dispatching::DispatcherQueueHandler const& f) noexcept;
-
-    // The options of a picture upscaled on a rented GPU in place of the user's, while its result is saved or reported: saving
-    // reads the settings. Everything between the two ends runs through on the UI thread: it must not wait, nor open a window.
-    // `test`: with the stand-in for vast.ai; a made-up result gets a name of its own and never lands in a tree copy.
-    class WithOptions
-    {
-    public:
-        WithOptions(srup_app::Settings& settings, srup_app::UpscaleOptions const& options, bool test)
-            : m_settings(settings), m_options(options), m_suffix(test ? settings.suffix + L"_TEST" : settings.suffix), m_location(settings.outputLocation)
-        {
-            static_assert(std::is_nothrow_swappable_v<srup_app::UpscaleOptions>);
-            std::swap(settings.options, m_options); // nothing throws once the user's are touched: they would not come back
-            settings.suffix.swap(m_suffix);
-            if (test && settings.outputLocation == srup_app::OutputLocation::TreeCopy) settings.outputLocation = srup_app::OutputLocation::BesideImage;
-        }
-        ~WithOptions()
-        {
-            m_settings.options = std::move(m_options);
-            m_settings.suffix = std::move(m_suffix);
-            m_settings.outputLocation = m_location;
-        }
-        WithOptions(WithOptions const&) = delete;
-        WithOptions& operator=(WithOptions const&) = delete;
-
-    private:
-        srup_app::Settings& m_settings;
-        srup_app::UpscaleOptions m_options;
-        std::wstring m_suffix;
-        srup_app::OutputLocation m_location;
-    };
 }
 
 namespace srup_app
@@ -446,6 +416,7 @@ namespace winrt::SRUpscale::implementation
             std::string colorLeftOut;
             int32_t redEyes = -1;       // Prepared::redEyes
             srup_app::GpuSteps leftOut; // the steps that were left out of it: `options` are without them
+            srup_app::FileChoice fileOfRun; // of a `rented` one: what its run was to save it as
             bool healFailed = false;            // the job could not be made of its input with the edits (HealJob): the same
             // Skin tones: what is known of the skin in the job's picture, and the step on screen (MainWindow.Skin.cpp).
             std::shared_ptr<srup_app::SkinOfPicture> skin;
@@ -666,6 +637,7 @@ namespace winrt::SRUpscale::implementation
             bool skinLeftOut = false;         // Skin tones was on, and is off in `options`: the results come here, and no card is here for it
             srup_job_settings js{};
             srup_app::PictureChoices choices{};
+            srup_app::FileChoice file;        // what the results are saved as, whatever is set by then: they are fetched for it
             std::wstring model;               // file, VAE, its precision, INT8 path: what the machine's model stands for
             std::optional<srup_app::RemoteModel> remoteModel; // the selected one, when it is one of those a machine can load
             bool anyModel = false;            // one is selected here
@@ -695,6 +667,7 @@ namespace winrt::SRUpscale::implementation
             srup_app::UpscaleOptions options; // of its RemoteSetup, without the steps left out
             srup_app::GpuSteps without;       // those
             std::string colorLeftOut;         // Version::colorLeftOut
+            srup_app::FileChoice file;
             srup_app::PlannedPicture plan;
             std::shared_ptr<RemoteStash> stash;
             Stage stage = Stage::Waiting;
@@ -711,10 +684,11 @@ namespace winrt::SRUpscale::implementation
             srup_app::RemoteResult result;
             std::shared_ptr<RemoteStash> stash; // of the run; null once `made` is taken from it
             Prepared made;                      // without a job
-            std::wstring key;                   // these four as in RemoteItem
+            std::wstring key;                   // these five as in RemoteItem
             srup_app::UpscaleOptions options;
             srup_app::GpuSteps without;
             std::string colorLeftOut;
+            srup_app::FileChoice file;
             void TakeMade();
         };
         // A result to save. Without `held`: one whose job is in m_work and is only written. With an empty ticket it is there since
@@ -724,9 +698,10 @@ namespace winrt::SRUpscale::implementation
             uint64_t id = 0;
             srup_app::RunTicket ticket;
             std::shared_ptr<HeldRaw> held;
-            srup_app::UpscaleOptions options; // these three: what it is saved with
+            srup_app::UpscaleOptions options; // these four: what it is saved with
             srup_app::GpuSteps without;
             std::string colorLeftOut;
+            srup_app::FileChoice file;
             std::wstring savedAs; // of one held: the JobKey with the choice of colours of the click (TakeColorChoice). Empty: its own
         };
         // The import under way. Its thread writes here and sets `ready` last, so that nothing is lost when it cannot tell the window.

@@ -10,6 +10,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <srup.h>
@@ -101,6 +103,53 @@ namespace srup_app
         OutputFormat format; // of the saved result
     };
     RemotePicture PictureFor(PlannedPicture const& p, PictureChoices const& c, UpscaleOptions const& o); // without `pixels`
+
+    // ---- what a result is saved with -------------------------------------------------------------------------------
+
+    struct FileChoice
+    {
+        OutputFormat format = OutputFormat::Png;
+        int32_t jpegQuality = 95;
+        friend bool operator==(FileChoice const&, FileChoice const&) = default;
+    };
+    inline FileChoice FileChoiceOf(Settings const& s) { return {s.outputFormat, s.jpegQuality}; }
+
+    // The options of a picture upscaled on a rented GPU, and the file it was fetched for, in place of the user's, while its result
+    // is saved or reported: saving reads the settings. Everything between the two ends runs through on the UI thread: it must not
+    // wait, nor open a window.
+    // `test`: with the stand-in for vast.ai; a made-up result gets a name of its own and never lands in a tree copy.
+    class WithOptions
+    {
+    public:
+        WithOptions(Settings& settings, UpscaleOptions const& options, FileChoice const& file, bool test)
+            : m_settings(settings), m_options(options), m_suffix(test ? settings.suffix + L"_TEST" : settings.suffix), m_location(settings.outputLocation),
+              m_file(FileChoiceOf(settings))
+        {
+            static_assert(std::is_nothrow_swappable_v<UpscaleOptions>);
+            std::swap(settings.options, m_options); // nothing throws once the user's are touched: they would not come back
+            settings.suffix.swap(m_suffix);
+            if (test && settings.outputLocation == OutputLocation::TreeCopy) settings.outputLocation = OutputLocation::BesideImage;
+            settings.outputFormat = file.format;
+            settings.jpegQuality = file.jpegQuality;
+        }
+        ~WithOptions()
+        {
+            m_settings.options = std::move(m_options);
+            m_settings.suffix = std::move(m_suffix);
+            m_settings.outputLocation = m_location;
+            m_settings.outputFormat = m_file.format;
+            m_settings.jpegQuality = m_file.jpegQuality;
+        }
+        WithOptions(WithOptions const&) = delete;
+        WithOptions& operator=(WithOptions const&) = delete;
+
+    private:
+        Settings& m_settings;
+        UpscaleOptions m_options;
+        std::wstring m_suffix;
+        OutputLocation m_location;
+        FileChoice m_file;
+    };
 
     // JobKey of a result that is not saved yet (`held`), against `key`, the settings' without a colour step in it: whether the two
     // differ in nothing but that step, which the held one has at its end ("|paint ...", "|grey", "|grey?"). A touch-up ("|touch ...") is
