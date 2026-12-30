@@ -622,7 +622,7 @@ typedef struct srup_run_options {
     void* user; /* passed to next_tile and on_tile */
     /* Added with API version 4. 1 (the default, also for a caller with an older, shorter struct): the tile pipeline.
        On each device the transformer works on one tile while the VAE decodes the tile before it and encodes the tile
-       after it; the result is the same, byte for byte, about 5-8% faster, for about 0.3 GiB more VRAM (the VAE's own
+       after it; the result is the same, byte for byte, about 5-8% faster, for about 0.2 GiB more VRAM (the VAE's own
        scratch arena and a second tile's buffers). Where that memory is not free the run goes one stage at a time
        instead (with several devices: all of them), as with 0. Whole pictures (SRUP_TILING_WHOLE) always run one stage
        at a time. A run without the pipeline frees its memory. */

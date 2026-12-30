@@ -37,15 +37,18 @@ struct GemmDesc {
 
 class Gemm {
 public:
-    // The stream-K kernels' workspace: the VAE's attention (probabilities times V), and the transformer's linears with
-    // the stream-K test kernels. The other kernels need none (data-parallel tiles, no split-K).
+    // The stream-K kernels' workspace: the VAE's attention (probabilities times V), which lends its own to run(), and
+    // the transformer's linears with the stream-K test kernels. The other kernels need none (data-parallel tiles, no
+    // split-K).
     static constexpr size_t kWorkspace = 64ull << 20;
-    // workspace_bytes 0 for a Gemm whose callers never run a stream-K kernel (one would throw): no GPU memory held
+    // workspace_bytes 0 for a Gemm whose callers never run a stream-K kernel without lending it a workspace (one would
+    // throw): no GPU memory held
     explicit Gemm(size_t workspace_bytes = kWorkspace);
     Gemm(const Gemm&) = delete;
     Gemm& operator=(const Gemm&) = delete;
 
-    void run(const GemmDesc& d, cudaStream_t stream);
+    // workspace: lent for this product in place of the object's own (any content; free again once the stream is past it)
+    void run(const GemmDesc& d, cudaStream_t stream, void* workspace = nullptr, size_t workspace_bytes = 0);
     // The workspace of the stream-K kernels, lent to the transformer's tile linears on the same stream.
     void* workspace() const { return workspace_.get(); }
     size_t workspace_bytes() const { return workspace_.bytes(); }

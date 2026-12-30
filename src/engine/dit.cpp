@@ -609,8 +609,12 @@ void Transformer::predict(const float* lq, int lh, int lw, float t, float* pred,
         return o;
     };
     const size_t o_tok_in = take(static_cast<size_t>(L) * kPatchFeatures * 2), o_x = take(LD * 2),
-                 o_h = take(LD * 2), o_qkv = take(3 * LI * 2), o_att = take(LI * 2),
-                 o_ff = take(static_cast<size_t>(L) * F * 2), o_tok_out = take(static_cast<size_t>(L) * kPatchFeatures * 2);
+                 o_h = take(LD * 2), o_qkv = take(3 * LI * 2), o_att = take(LI * 2);
+    // the feed-forward's values lie where the block's attention had its own: those are read for the last time by the
+    // attention's output linear, before the feed-forward writes
+    const size_t o_ff = o_qkv;
+    total = std::max(total, o_ff + (static_cast<size_t>(L) * F * 2 + 255) / 256 * 256);
+    const size_t o_tok_out = take(static_cast<size_t>(L) * kPatchFeatures * 2);
     size_t o_xq = 0, o_xs = 0, o_att8 = 0, o_lse = 0, o_scores = 0, o_v32 = 0, o_o32 = 0, o_x32 = 0;
     if (w8a8_) {
         o_xq = take(static_cast<size_t>(L) * std::max(D, F));

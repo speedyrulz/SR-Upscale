@@ -822,7 +822,7 @@
   <data name="TileCount" xml:space="preserve"><value>{0} tiles</value></data>
   <data name="TileCountOne" xml:space="preserve"><value>1 tile</value></data>
   <data name="TileCountOnePass" xml:space="preserve"><value>One pass</value></data>
-  <data name="TilePipelineNote.Text" xml:space="preserve"><value>Encodes and decodes the neighbouring tiles while the model works on one. Same result; the gain depends on the card. Takes 0.3 GB more graphics memory; skipped when that memory is not free.</value></data>
+  <data name="TilePipelineNote.Text" xml:space="preserve"><value>Encodes and decodes the neighbouring tiles while the model works on one. Same result; the gain depends on the card. Takes 0.2 GB more graphics memory; skipped when that memory is not free.</value></data>
   <data name="TilePipelineSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Overlap tile stages</value></data>
   <data name="TilePipelineSwitch.Header" xml:space="preserve"><value>Overlap tile stages</value></data>
   <data name="VaePrecisionCombo.Header" xml:space="preserve"><value>VAE precision</value></data>
