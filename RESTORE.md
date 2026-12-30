@@ -1,7 +1,7 @@
 # Restoration
 
 > [!NOTE]
-> Tones and colors work in SR Upscale 0.4.1 and later, [blurred prints](#blurred-prints) in 0.4.2 and later, and [small faces](#small-faces) take 0.5.0. The signals come with the program: [get it](https://github.com/aoleg/SR-Upscale/releases). Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.4.0.
+> Everything described here is in SR Upscale 0.6.0 and later. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases). Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.5.0.
 
 SR Upscale can repair four things in old photos besides their resolution: tones that were lost to clipping, colors that faded or took on a tint, prints that are blurred, and faces that are too small. All of it is done by the upscaler itself, Kandinsky ImageSR 2.0, mostly with a small adapter to tell it what to do. This page is about how that works, and about what I tried before. If your photo is black and white and you want it in color, that's [the other page](COLORIZE.md).
 

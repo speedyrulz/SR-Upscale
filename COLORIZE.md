@@ -1,7 +1,7 @@
 # Colorization
 
 > [!NOTE]
-> Everything described here is in SR Upscale 0.4.1 and later, except for [guided color](#guided-color), which takes 0.5.0. The signals come with the program: [get it](https://github.com/aoleg/SR-Upscale/releases), pick a 4B model, and you're set. The LoRAs and the DDColor models on this page are how I got here. The program used them up to version 0.4.0, and that's what they are still on Hugging Face for: [aoleg/colorize](https://huggingface.co/aoleg/colorize).
+> Everything described here is in SR Upscale 0.6.0 and later. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases), pick a 4B model, and you're set. The LoRAs and the DDColor models on this page are how I got here. The program used them up to version 0.5.0, and that's what they are still on Hugging Face for: [aoleg/colorize](https://huggingface.co/aoleg/colorize).
 
 Colorization. Simple, huh? Load a Qwen Edit model, Ideogram or Klein 9B, or whatever your favorite edit model is, pass it an image and a prompt. The problem? It's slow. It loads a text encoder. Worst, it hallucinates details; it changes the pixels, not just the colors. But mostly slow. And heavy. Needs dedication, if you know what I mean.
 
@@ -258,7 +258,7 @@ Honestly, I am amazed. It came out much better than I could ever hope. The model
 
 I also counted faces: 89 small ones, marked by hand on real black-and-white photos. My DDColor left 37 of them pale or gray, most of them in one big crowd. Both LoRAs: zero. And the signals? Zero for Vintage colors, one for Modern colors.
 
-The colors are still guesses, of course. Good ones. [Try it](https://github.com/aoleg/SR-Upscale/releases).
+The colors are still guesses, of course. Good ones. [Try it](https://github.com/speedyrulz/SR-Upscale/releases).
 
 Now, the images.
 
