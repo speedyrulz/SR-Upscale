@@ -185,6 +185,9 @@ namespace winrt::SRUpscale::implementation
         void OnResizeExpanding(Microsoft::UI::Xaml::Controls::Expander const&, Microsoft::UI::Xaml::Controls::ExpanderExpandingEventArgs const&);
         void OnResizeCollapsed(Microsoft::UI::Xaml::Controls::Expander const&, Microsoft::UI::Xaml::Controls::ExpanderCollapsedEventArgs const&);
         void OnParallelChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
+        void OnPassesResizeToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void UpdatePassesUi();
+        void OnPassesChanged();
         void OnResizeBackToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnSaveAutoToggled(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnUpscaleOnChanged(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
@@ -379,6 +382,7 @@ namespace winrt::SRUpscale::implementation
             // has every tile (FirstWaits). Null otherwise.
             std::shared_ptr<srup_app::EngineJob> first;
             std::shared_ptr<srup_app::ImagePyramid const> firstView; // its result, shown where the second pass has no tile yet
+            int32_t earlierTiles = 0;                                // several passes: the tiles of those before the last one, whose job this is
             bool secondFailed = false;                               // the second job could not be made: not again by itself
             std::shared_ptr<srup_app::EngineJob> before;             // after a stroke, until the second job is made: the one before, for its tiles
             // Recover tones comes before the upscale. The job is made for the adapter `toneId` ("": none); until that has made
@@ -476,6 +480,16 @@ namespace winrt::SRUpscale::implementation
             bool failed = false;
         };
         struct HeldRaw;
+        // The passes before the last one, under way for a file (EarlierRunner). They stop when this goes.
+        struct EarlierRun
+        {
+            std::shared_ptr<std::atomic<bool>> stop = std::make_shared<std::atomic<bool>>(false); // the preparing thread's, too
+            int32_t pass = 0, passes = 0; // the one the card works on, from 1; 0: none yet
+            EarlierRun() = default;
+            EarlierRun(EarlierRun const&) = delete;
+            EarlierRun& operator=(EarlierRun const&) = delete;
+            ~EarlierRun() { *stop = true; }
+        };
         struct ItemWork : Version // the version of the settings as they are, or were when it was made (`key`)
         {
             std::shared_ptr<HeldRaw> held; // a paid result that this PC had no memory to import: Upscale tries it again
@@ -493,6 +507,8 @@ namespace winrt::SRUpscale::implementation
             bool preparing = false;
             std::wstring preparingKey; // JobKeyBase(): the touch-up comes when the job is there, as it is then
             std::vector<std::function<void(bool)>> waiters;
+            std::shared_ptr<EarlierRun> earlier;
+            srup_app::EngineError earlierFailed; // why there is no job, when it was one of those passes
             std::wstring error;
             bool skipped = false; // in Auto (training buckets), too small: there is no job
             bool colorPredicting = false;
@@ -543,6 +559,9 @@ namespace winrt::SRUpscale::implementation
             std::shared_ptr<AutoPrepared> automatic;
             std::shared_ptr<srup_app::ColorEstimates> colors;
             std::shared_ptr<ColorizePrepared> colorize;
+            int32_t earlierTiles = 0;   // Version::earlierTiles
+            bool earlierFailed = false; // `error` is of the passes before the last one
+            bool stopped = false;       // they were stopped: nobody waits for this any more
             srup_app::EngineImage file; // the one that was read; `source` is the same one, or a copy without red eyes
             int32_t redEyes = -1;       // how many were fixed; -1: not looked for, -2: could not be
         };
@@ -568,8 +587,12 @@ namespace winrt::SRUpscale::implementation
             std::optional<srup_adapter_info> tiles;
             std::shared_ptr<StillRequest> still;
             std::wstring videoStillFailed; // for a video's still only: what to say when it cannot be made
-            std::shared_ptr<srup_app::TileChooser const> chooser; // null: the tiles are those of `js`
+            std::shared_ptr<srup_app::TileChooser> chooser; // null: the tiles are those of `js`
             bool paintsAll = false; // the choice in "Treat as" says that the painter colours the photo, whatever is measured
+            // Several passes: runs the job of one of them (from 1) on the engine and waits for it; the last number: the tiles made before it.
+            std::function<srup_app::EngineError(std::shared_ptr<srup_app::EngineJob> const&, int32_t, int32_t)> runEarlier;
+            std::shared_ptr<std::atomic<bool>> stop;
+            std::optional<srup_app::OutputFormat> savedAs; // the type the result goes to by itself
         };
         std::wstring JobKey() const { return JobKey(m_current); }
         std::wstring JobKey(uint64_t id) const; // id: the file it is for (a video's still has its frame in it)
@@ -609,8 +632,8 @@ namespace winrt::SRUpscale::implementation
         static bool FirstWaits(Version const& v) { return v.first && v.job && v.job->IsPlanned(); }
         // The job whose result a colour adapter colours, and the one made of the picture itself: of 16x the first pass.
         static std::shared_ptr<srup_app::EngineJob> const& FirstJob(Version const& v) { return v.first ? v.first : v.job; }
-        static int32_t TileCount(Version const& v) { return v.job->Grid().tile_count + (v.first ? v.first->Grid().tile_count : 0); }
-        static int32_t TilesHeld(Version const& v) { return v.job->TilesDone() + (v.first ? v.first->TilesDone() : 0); }
+        static int32_t TileCount(Version const& v) { return v.earlierTiles + v.job->Grid().tile_count + (v.first ? v.first->Grid().tile_count : 0); }
+        static int32_t TilesHeld(Version const& v) { return v.earlierTiles + v.job->TilesDone() + (v.first ? v.first->TilesDone() : 0); }
         void MakeSecond(uint64_t id, std::function<void(srup_app::EngineError const&)> then = {});
         void OnSecondMade(uint64_t id, std::shared_ptr<Healing> const& making, std::shared_ptr<srup_app::EngineJob> const& job,
                           std::shared_ptr<srup_app::ImagePyramid const> const& view, srup_app::TileStore::Taken const& taken, srup_app::EngineError const& e);
@@ -1065,6 +1088,14 @@ namespace winrt::SRUpscale::implementation
         // The tiles a file of this size will take with the current settings (0 when unknown or skipped).
         bool IsVideo(uint64_t id) const; // a file of the list
         int32_t PlannedTiles(srup_app::PixelSize source) const;
+        // Several passes (Sizes.h: EarlierPasses).
+        std::function<srup_app::EngineError(std::shared_ptr<srup_app::EngineJob> const&, int32_t, int32_t)> EarlierRunner(uint64_t id, std::shared_ptr<std::atomic<bool>> const& stop);
+        static srup_app::EngineImage RunEarlierPasses(PrepareRequest const& request, srup_app::PixelSize source, srup_app::EngineImage input, int32_t& tiles,
+                                                      srup_app::EngineError& error);
+        void OnEarlierTiles(uint64_t id, int32_t done);
+        bool StopEarlierPasses(uint64_t id);
+        int32_t EarlierTiles(srup_app::PixelSize source, srup_app::UpscaleOptions const& o) const;
+        static uint64_t MemoryOf(srup_grid const& g); // host memory for a picture upscaled by this plan, from nothing to its file
         srup_tiling TilingFor(srup_app::PixelSize input, int32_t scale, bool video) const;
         bool TilesInstead(uint64_t id, srup_app::EngineError const& e); // true: it is to be run again
         static void NoteTilesInstead(std::string const& text);
@@ -1096,6 +1127,7 @@ namespace winrt::SRUpscale::implementation
         void RunItem(uint64_t id);
         void OnRunTile(uint64_t id, srup_tile_result const& t, bool fullRun, uint64_t job = 0); // job: its Id(), of a preview
         void OnRunDone(uint64_t id, uint64_t generation, srup_app::EngineError const& e);
+        bool FileFailed(srup_app::QueueItem& failed, srup_app::EngineError const& e);
         void CancelRun();
         void FinishRun(bool cancelled, bool stopped = false);
         std::wstring SecondsPerTileKey(int32_t scale) const; // scale: the job's (in Auto, each picture's own)

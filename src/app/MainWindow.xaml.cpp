@@ -584,6 +584,7 @@ namespace winrt::SRUpscale::implementation
         int32_t const creativity = automatic ? o.buckets.creativity : o.creativity;
         CreativitySlider().Value(creativity);
         CreativityValueBox().Value(creativity);
+        UpdatePassesUi();
         FidelityRow().Visibility(Ctx().settings.showFidelity ? Visibility::Visible : Visibility::Collapsed); // Settings > Advanced
         FidelitySlider().Value(o.fidelity);
         FidelityValueBox().Value(o.fidelity);
@@ -623,7 +624,41 @@ namespace winrt::SRUpscale::implementation
         Scale16Button().IsChecked(!automatic && o.twice);
         Scale16Button().IsEnabled(Scale4Button().IsEnabled());
         ScaleAutoNote().Visibility(automatic ? Visibility::Visible : Visibility::Collapsed);
+        UpdatePassesUi();
         UpdatePaneSummaries();
+    }
+
+    // Passes: one in Auto (training buckets), and with 16x, which has two of its own; the choice is there again after them.
+    void MainWindow::UpdatePassesUi()
+    {
+        bool const was = std::exchange(m_loading, true);
+        auto const& o = Ctx().settings.options;
+        bool const own = o.twice || o.resize.mode == ResizeMode::Auto;
+        int32_t const passes = EarlierPasses(o) + 1;
+        PassesSlider().Value(passes);
+        PassesValueBox().Value(passes);
+        PassesSlider().IsEnabled(!own);
+        PassesValueBox().IsEnabled(!own);
+        PassesResizeSwitch().IsOn(o.passesResize);
+        PassesResizeSwitch().IsEnabled(passes > 1);
+        PassesNote().Visibility(passes > 1 ? Visibility::Visible : Visibility::Collapsed);
+        m_loading = was;
+    }
+
+    // Another size of the result, and other tiles.
+    void MainWindow::OnPassesChanged()
+    {
+        UpdatePassesUi();
+        UpdatePaneSummaries();
+        UpdateResizeUi();
+        OnJobOptionsChanged();
+    }
+
+    void MainWindow::OnPassesResizeToggled(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (m_loading) return;
+        Ctx().settings.options.passesResize = PassesResizeSwitch().IsOn();
+        OnPassesChanged();
     }
 
     void MainWindow::OnScaleClick(IInspectable const& sender, RoutedEventArgs const&)
@@ -645,6 +680,11 @@ namespace winrt::SRUpscale::implementation
         auto& o = Ctx().settings.options;
         auto slider = sender.as<Slider>();
         double v = e.NewValue();
+        if (slider == PassesSlider())
+        {
+            o.passes = std::clamp(static_cast<int32_t>(std::lround(v)), 1, kMaxPasses);
+            return OnPassesChanged();
+        }
         if (slider == CreativitySlider())
             (o.resize.mode == ResizeMode::Auto ? o.buckets.creativity : o.creativity) = std::clamp(static_cast<int32_t>(std::lround(v)), 0, 8);
         else if (slider == FidelitySlider()) o.fidelity = SnapToStep(v, 0, 1, 0.05);
@@ -671,6 +711,16 @@ namespace winrt::SRUpscale::implementation
         if (m_loading) return;
         auto& o = Ctx().settings.options;
         double const v = e.NewValue();
+        if (box == PassesValueBox())
+        {
+            // Posted, as below.
+            DispatcherQueue().TryEnqueue([weak = get_weak()] {
+                if (auto self = weak.get()) self->UpdatePassesUi();
+            });
+            int32_t const passes = std::isfinite(v) ? std::clamp(static_cast<int32_t>(std::lround(v)), 1, kMaxPasses) : o.passes;
+            if (std::exchange(o.passes, passes) != passes) OnPassesChanged();
+            return;
+        }
         if (std::isfinite(v))
         {
             if (box == CreativityValueBox())
@@ -911,7 +961,8 @@ namespace winrt::SRUpscale::implementation
         else if (combo == ResizeFitCombo()) o.resize.fit = static_cast<FitMode>(i);
         else if (combo == ResizeConditionCombo()) o.resize.condition = static_cast<ResizeCondition>(i);
         UpdateResizeUi();
-        if (combo == SharpenMethodCombo() || combo == ColorFixCombo() || combo == SkinTonesCombo()) OnPostOptionsChanged(true);
+        if (combo == ColorFixCombo() && EarlierPasses(o) > 0) OnJobOptionsChanged(); // it is in the passes before the last one
+        else if (combo == SharpenMethodCombo() || combo == ColorFixCombo() || combo == SkinTonesCombo()) OnPostOptionsChanged(true);
         else OnJobOptionsChanged();
     }
 

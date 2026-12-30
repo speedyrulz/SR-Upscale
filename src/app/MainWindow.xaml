@@ -231,6 +231,31 @@
                                 <TextBlock x:Name="ScaleAutoNote" x:Uid="ScaleAutoNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                                            Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
 
+                                <Grid x:Uid="PassesRow" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="64" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="PassesLabel" VerticalAlignment="Center" />
+                                    <Slider x:Name="PassesSlider" x:Uid="PassesSlider" Grid.Column="1" Minimum="1" Maximum="5" StepFrequency="1"
+                                            SmallChange="1" LargeChange="1" TickFrequency="1" TickPlacement="Outside" SnapsTo="StepValues"
+                                            ValueChanged="OnSliderChanged" />
+                                    <NumberBox x:Name="PassesValueBox" x:Uid="PassesValueBox" Grid.Column="2" Minimum="1" Maximum="5" SmallChange="1" LargeChange="1"
+                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                               ValueChanged="OnValueBoxChanged" />
+                                </Grid>
+                                <Grid x:Uid="PassesResizeRow" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="PassesResizeLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ToggleSwitch x:Name="PassesResizeSwitch" x:Uid="PassesResizeSwitch" Grid.Column="1" MinWidth="0" Toggled="OnPassesResizeToggled" />
+                                </Grid>
+                                <TextBlock x:Name="PassesNote" x:Uid="PassesNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                           Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
                                 <Grid x:Name="SeedRow" ColumnSpacing="8" Visibility="Collapsed">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="108" />

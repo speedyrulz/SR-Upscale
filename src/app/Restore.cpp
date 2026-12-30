@@ -283,6 +283,13 @@ namespace srup_app
             o.twice = true;
             o.creativity = int32_t(IntIn(NumberOr(first->Find("creativity"), o.creativity), INT32_MIN, INT32_MAX));
         }
+        // Several passes: "upscale" tells of the last one, and all have its settings.
+        if (JsonValue const* passes = root.Path({"options", "passes"}); passes && passes->type == JsonValue::Type::Object)
+        {
+            o.passes = int32_t(IntIn(NumberOr(passes->Find("count"), o.passes), INT32_MIN, INT32_MAX));
+            JsonValue const* const between = passes->Find("resize_between");
+            o.passesResize = between && between->type == JsonValue::Type::Bool && between->boolean;
+        }
         o.seed = IntIn(NumberOr(root.Path({"upscale", "seed"}), double(o.seed)), -1, INT64_MAX);
         if (JsonValue const* ov = root.Path({"upscale", "overlap"}); ov && ov->type == JsonValue::Type::Number)
         {

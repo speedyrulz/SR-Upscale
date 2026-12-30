@@ -229,6 +229,8 @@ namespace winrt::SRUpscale::implementation
             s.options.sharpen = before.sharpen;
             s.options.sharpenMethod = before.sharpenMethod;
             s.options.resizeBack = before.resizeBack;
+            s.options.passes = before.passes;
+            s.options.passesResize = before.passesResize;
         }
         else s.options.buckets = before.buckets; // and the other way round: such a record has no settings of the mode
         if (r.options.twice) s.options.scale = before.scale; // 16x: what it goes back to

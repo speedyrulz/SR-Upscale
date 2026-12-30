@@ -4,9 +4,11 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 
 #include <windows.h>
 
+#include "Buckets.h"
 #include "ImageOps.h"
 #include "Queue.h"
 #include "Restore.h"
@@ -305,4 +307,89 @@ TEST(find_original_takes_only_a_plain_file_beside_the_result)
     CHECK(FindOriginal(result, "photo\n.jpg", "").empty());
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+// Passes: how often a picture is upscaled, each time from the result before.
+TEST(passes_are_kept_in_the_settings_file_and_clamped)
+{
+    Settings s = ParseSettings("scale = 2\n"); // of a version without them
+    CHECK(s.options.passes == 1 && !s.options.passesResize && EarlierPasses(s.options) == 0);
+    for (int32_t passes = 1; passes <= 5; ++passes)
+    {
+        s.options.passes = passes;
+        s.options.passesResize = passes % 2 == 0;
+        CHECK(ParseSettings(SerializeSettings(s)).options == s.options);
+    }
+    std::pair<char const*, int32_t> const cases[] = {{"passes = 0\n", 1}, {"passes = -3\n", 1}, {"passes = 6\n", 5}, {"passes = 99999999999\n", 5}, {"passes = many\n", 1}};
+    for (auto const& [text, passes] : cases)
+        CHECK(ParseSettings(text).options.passes == passes);
+    s.options.passes = 9;
+    s.Normalize();
+    CHECK(s.options.passes == 5);
+}
+
+TEST(passes_are_read_from_the_record)
+{
+    RecordSettings r;
+    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{"passes":{"count":3,"resize_between":true},"resize":{"mode":"none"}}})", r));
+    CHECK(r.options.passes == 3 && r.options.passesResize && r.options.scale == 2 && !r.options.twice);
+    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{"passes":{"count":2,"resize_between":false}}})", r));
+    CHECK(r.options.passes == 2 && !r.options.passesResize);
+    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{}})", r));
+    CHECK(r.options.passes == 1 && !r.options.passesResize);
+    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{"passes":{"count":1e300,"resize_between":1}}})", r));
+    CHECK(r.options.passes == 5 && !r.options.passesResize);
+}
+
+TEST(passes_multiply_the_size)
+{
+    UpscaleOptions o;
+    o.scale = 2;
+    PixelSize const source{300, 200};
+    CHECK(PlanInput(source, o).input == source && (PlanInput(source, o).result == PixelSize{600, 400}));
+    for (int32_t passes = 1; passes <= 5; ++passes)
+    {
+        o.passes = passes;
+        uint32_t const by = 1u << passes;
+        InputPlan const plan = PlanInput(source, o);
+        CHECK(EarlierPasses(o) == passes - 1);
+        CHECK((plan.result == PixelSize{300 * by, 200 * by}) && plan.modelOutput == plan.result);
+        CHECK((plan.input == PixelSize{150 * by, 100 * by}) && plan.scale == 2); // of the last pass
+        CHECK(PassInput(source, 0, o) == source);
+    }
+    o.scale = 1;
+    CHECK(PlanInput(source, o).result == source);
+    o.scale = 4;
+    CHECK((PassInput({65536, 16}, 4, o) == PixelSize{65536u << 8, 16u << 8})); // the largest there is
+}
+
+TEST(passes_with_the_resize_between_keep_the_size_of_one)
+{
+    UpscaleOptions o;
+    o.scale = 4;
+    o.passes = 5;
+    o.passesResize = true;
+    PixelSize const source{300, 200};
+    for (int32_t pass = 0; pass < 5; ++pass) CHECK(PassInput(source, pass, o) == source);
+    CHECK(PlanInput(source, o).input == source && (PlanInput(source, o).result == PixelSize{1200, 800}));
+    // Resize before comes once, before the first pass: that is the size gone back to.
+    o.resize.mode = ResizeMode::Width;
+    o.resize.width = 150;
+    o.resize.condition = ResizeCondition::Always;
+    CHECK((PlanInput(source, o).input == PixelSize{150, 100}) && (PlanInput(source, o).result == PixelSize{600, 400}));
+}
+
+TEST(passes_do_not_count_with_16x_and_auto)
+{
+    UpscaleOptions o;
+    o.passes = 4;
+    o.twice = true;
+    CHECK(EarlierPasses(o) == 0 && (PlanInput({100, 50}, o).result == PixelSize{1600, 800}) && (PlanInput({100, 50}, o).input == PixelSize{100, 50}));
+    UpscaleOptions one;
+    one.resize.mode = ResizeMode::Auto;
+    UpscaleOptions several = one;
+    several.passes = 4;
+    CHECK(EarlierPasses(several) == 0);
+    InputPlan const a = PlanInput({900, 700}, one), b = PlanInput({900, 700}, several);
+    CHECK(a.input == b.input && a.result == b.result && a.scale == b.scale);
 }

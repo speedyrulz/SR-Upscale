@@ -63,6 +63,11 @@ namespace winrt::SRUpscale::implementation
                SavedBytes(uint64_t(g.output_width) * uint64_t(g.output_height));
     }
 
+    uint64_t MainWindow::MemoryOf(srup_grid const& g)
+    {
+        return TileBytes(g, g.tile_count) + InputBytes(g) + SavedBytes(uint64_t(g.output_width) * uint64_t(g.output_height));
+    }
+
     // 16x is made of the 4x upscale with the same settings: one goes on where the other is.
     bool MainWindow::Convert(Version& v, bool twice, std::wstring const& key, std::wstring const& base)
     {
@@ -83,6 +88,7 @@ namespace winrt::SRUpscale::implementation
         v.secondOf = nullptr;
         v.before = nullptr;
         v.options.twice = twice;
+        v.options.passes = 1; // only a 4x of one pass is paired, and 16x keeps a number that it does not use
         v.key = key;
         v.base = base;
         v.family = v.job->Id();
@@ -109,9 +115,10 @@ namespace winrt::SRUpscale::implementation
         // The 4x upscale for the settings of a 16x one, and the other way round.
         UpscaleOptions pair = StillOptions(id);
         bool const twice = pair.twice;
-        bool const paired = twice || (pair.scale == 4 && pair.resize.mode != ResizeMode::Auto);
+        bool paired = twice || (pair.scale == 4 && pair.resize.mode != ResizeMode::Auto);
         pair.twice = !twice;
         pair.scale = 4;
+        if (UpscaleOptions const four = twice ? pair : StillOptions(id); EarlierPasses(four) > 0) paired = false; // not a 4x upscale of the photo
         std::wstring const pairKey = paired ? JobKey(id, pair) : std::wstring();
         std::wstring const base = JobKeyBase(id), pairBase = paired ? JobKeyBase(id, pair) : std::wstring();
         TouchStatePtr const touch = TouchOf(id);
@@ -187,6 +194,7 @@ namespace winrt::SRUpscale::implementation
             w.error.clear();
             // A preparation under way was for other settings; who waits for it gets this job.
             w.preparing = false;
+            w.earlier = nullptr;
             if (auto waiters = std::exchange(w.waiters, {}); !waiters.empty())
                 DispatcherQueue().TryEnqueue([strong = get_strong(), waiters = std::move(waiters)] {
                     for (auto const& fn : waiters)

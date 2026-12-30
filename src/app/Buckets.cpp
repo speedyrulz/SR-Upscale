@@ -304,7 +304,7 @@ namespace srup_app
         if (o.resize.mode != ResizeMode::Auto)
         {
             plan.region = SourceRegion(source, o.resize);
-            plan.input = PreResize(source, o.resize);
+            plan.input = PassInput(PreResize(source, o.resize), EarlierPasses(o), o);
             plan.twice = o.twice;
             plan.scale = o.twice ? 4 : o.scale;
             plan.modelOutput = Upscaled(plan.input, o.twice ? 16 : o.scale);

@@ -107,6 +107,7 @@ namespace winrt::SRUpscale::implementation
         std::string Pair(uint32_t a, uint32_t b) { return "[" + std::to_string(a) + ", " + std::to_string(b) + "]"; }
 
         // The application's options in the record (engine API section 5: its own JSON object, stored as given).
+        // `input`: the first pass's, when there are several.
         std::string OptionsJson(UpscaleOptions const& o, PixelSize input, InputPlan const* plan, std::string const& toneJson,
                                 std::string const& colorJson, std::string const& colorizeJson, PixelSize back, EngineJob const* first, std::string const& touchJson,
                                 std::string const& facesJson, std::string const& eyesJson)
@@ -127,6 +128,9 @@ namespace winrt::SRUpscale::implementation
                                          ", \"tiling\": \"" + TilingRecordName(first->Grid().tiling) + "\"" +
                                          (first->UpscaleAdapter().empty() ? std::string() : ", \"adapter\": \"" + first->UpscaleAdapter() + "\"") + "}"
                                    : std::string()) +
+                            (EarlierPasses(o) == 0 ? std::string()
+                                                   : ", \"passes\": {\"count\": " + std::to_string(EarlierPasses(o) + 1) +
+                                                         ", \"resize_between\": " + (o.passesResize ? "true" : "false") + "}") +
                             ", \"resize\": {\"mode\": \"" +
                             ResizeKey(o.resize.mode) + "\"";
             if (automatic) return j.substr(0, j.rfind("\"mode\"")) + AutoRecordFields(o.buckets, *plan) + "}}";
@@ -139,6 +143,15 @@ namespace winrt::SRUpscale::implementation
                      "\", \"result_width\": " + std::to_string(input.w) + ", \"result_height\": " + std::to_string(input.h);
             }
             return j + "}}";
+        }
+
+        // The most pixels a side of a file of this type can have; 0: more than any result.
+        int64_t LongestSide(OutputFormat f) { return f == OutputFormat::Webp ? 16383 : f == OutputFormat::Jpeg ? 65535 : 0; }
+
+        std::wstring TypeTooSmall(OutputFormat f, int64_t most, PixelSize saved)
+        {
+            return std::wstring(StrF(L"ErrorTypeTooSmall", {f == OutputFormat::Webp ? L"WebP" : L"JPEG", std::to_wstring(most), std::to_wstring(saved.w),
+                                                            std::to_wstring(saved.h)}));
         }
 
         bool FileExists(std::wstring const& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
@@ -241,6 +254,9 @@ namespace winrt::SRUpscale::implementation
         else if (r.mode != ResizeMode::None)
             k += L"," + std::to_wstring(r.width) + L"," + std::to_wstring(r.height) + L"," + std::to_wstring(int(r.fit)) + L"," +
                  std::to_wstring(int(r.condition));
+        // Several passes, with the Color fix that each of them gets.
+        if (int32_t const earlier = video ? 0 : EarlierPasses(o); earlier > 0)
+            k += L"|passes " + std::to_wstring(earlier + 1) + (o.passesResize ? L"r," : L",") + std::to_wstring(int(o.colorFix));
         if (o.redEye && !video) k += L"|eyes"; // the photo without its red eyes
         // Recover tones: the upscale is of the photo healed as far as the sliders say. Not for videos (VideoFrameOptions).
         if (Adapters::Entry const* const tone = ToneAdapter(); tone && !video)
@@ -269,7 +285,7 @@ namespace winrt::SRUpscale::implementation
     UpscaleOptions MainWindow::StillOptions(uint64_t id) const
     {
         UpscaleOptions o = Ctx().settings.options;
-        if (o.resize.mode == ResizeMode::Auto || IsVideo(id)) o.twice = false;
+        if (o.resize.mode == ResizeMode::Auto || IsVideo(id)) o.twice = false, o.passes = 1;
         return o;
     }
 
@@ -357,7 +373,7 @@ namespace winrt::SRUpscale::implementation
         if (Twice(id)) js.scale = 4; // of 16x this is the first pass
         if (item->kind == ItemKind::Video) js.tiling = SRUP_TILING_AREA;
         js.own_tones = item->kind == ItemKind::Video && item->video.jobOwnTones;
-        std::shared_ptr<TileChooser const> const chooser = s.tiling == Tiling::Fitted && item->kind == ItemKind::Picture ? m_engine->Chooser() : nullptr;
+        std::shared_ptr<TileChooser> const chooser = s.tiling == Tiling::Fitted && item->kind == ItemKind::Picture ? m_engine->Chooser() : nullptr;
         EngineImage source = item->kind == ItemKind::Picture ? w.file : w.source;
         // A still of a video: the engine's input, scale and timestep as the video's job has them (VideoBackend::PrepareStill).
         std::shared_ptr<StillRequest> still;
@@ -390,6 +406,17 @@ namespace winrt::SRUpscale::implementation
         // It is for every photo in Auto too: one that draws photos anew was chosen for that, and one shown without its colours needs them.
         bool const paintsAll = painter && (RedrawsPhoto(painter->info) || (options.colorInput == ColorInput::BlackAndWhite && !paintsGreyOnly));
         std::optional<srup_adapter_info> const tiles = painter && TileAdapter() ? std::optional(TileAdapter()->info) : std::nullopt;
+        PrepareRequest request{true, item->path, source, js, options, colorModels, colorThreads, m_colorizers, colorizeId, colorizeDevice, toneId, guided, paintId,
+                               paintsGreyOnly, tiles, still, videoStillFailed, chooser, paintsAll};
+        w.earlier = nullptr; // those of a preparation for other settings stop
+        if (int32_t const earlier = EarlierPasses(options); earlier > 0)
+        {
+            w.earlier = std::make_shared<EarlierRun>();
+            w.earlier->passes = earlier + 1;
+            request.stop = w.earlier->stop;
+            request.runEarlier = EarlierRunner(id, request.stop);
+            if (s.saveAutomatically && !item->pasted) request.savedAs = s.outputFormat;
+        }
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, std::wstring key,
            PrepareRequest request) -> fire_and_forget {
             co_await resume_background();
@@ -406,9 +433,152 @@ namespace winrt::SRUpscale::implementation
             dispatcher.TryEnqueue([weak, id, key, options = request.options, made = std::move(made)] {
                 if (auto self = weak.get()) self->OnJobPrepared(id, key, options, made);
             });
-        }(get_weak(), DispatcherQueue(), id, base,
-          PrepareRequest{true, item->path, source, js, options, colorModels, colorThreads, m_colorizers, colorizeId, colorizeDevice, toneId, guided, paintId,
-                         paintsGreyOnly, tiles, still, videoStillFailed, chooser, paintsAll});
+        }(get_weak(), DispatcherQueue(), id, base, std::move(request));
+    }
+
+    // ---- several passes (Sizes.h: EarlierPasses) ---------------------------------------------------------------
+
+    // The passes before the last one are part of preparing a picture in a run: their result takes the place of the engine's input, and all
+    // that follows (the touch-up, the colours, the small faces, Sharpen, the file) is done with the last pass, as it is with a single one.
+    // This gives the preparing thread the way to the engine, which is asked from the UI thread: the function runs a job and waits for it.
+    std::function<EngineError(std::shared_ptr<EngineJob> const&, int32_t, int32_t)> MainWindow::EarlierRunner(uint64_t id,
+                                                                                                               std::shared_ptr<std::atomic<bool>> const& stop)
+    {
+        struct Call
+        {
+            std::promise<EngineError> result; // goes unanswered when the window or the engine closes: the waiting thread is told so
+            uint64_t request = 0;             // UI thread
+        };
+        return [weak = get_weak(), dispatcher = DispatcherQueue(), id, stop](std::shared_ptr<EngineJob> const& job, int32_t pass, int32_t tilesBefore) {
+            EngineError cancelled;
+            cancelled.status = SRUP_CANCELLED;
+            auto call = std::make_shared<Call>();
+            std::future<EngineError> result = call->result.get_future();
+            std::weak_ptr<Call> const asked = call;
+            bool const posted = dispatcher.TryEnqueue([weak, id, stop, job, pass, tilesBefore, call] {
+                auto self = weak.get();
+                if (!self || self->m_closing || !self->m_engine || *stop) return;
+                Engine::RunCallbacks callbacks;
+                callbacks.tile = [weak, id, stop, job, tilesBefore](srup_tile_result const&) {
+                    if (auto self = weak.get(); self && !self->m_closing && !*stop) self->OnEarlierTiles(id, tilesBefore + job->TilesDone());
+                };
+                callbacks.done = [call](EngineError const& e) { call->result.set_value(e); };
+                if (auto const w = self->m_work.find(id); w != self->m_work.end() && w->second.earlier) w->second.earlier->pass = pass;
+                self->OnEarlierTiles(id, tilesBefore);
+                call->request = self->m_engine->Run({job, {}, nullptr, Ctx().settings.tilePipeline, L""}, std::move(callbacks));
+            });
+            call.reset(); // from here on only who answers holds it
+            if (!posted) return cancelled;
+            while (result.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready)
+            {
+                if (!*stop) continue;
+                dispatcher.TryEnqueue([weak, asked] {
+                    auto const running = asked.lock();
+                    if (auto self = weak.get(); self && self->m_engine && running && running->request) self->m_engine->Cancel(running->request);
+                });
+                return cancelled;
+            }
+            try
+            {
+                return result.get();
+            }
+            catch (std::future_error const&)
+            {
+                return cancelled;
+            }
+        };
+    }
+
+    void MainWindow::OnEarlierTiles(uint64_t id, int32_t done)
+    {
+        QueueItem* const item = m_queue.Find(id);
+        if (!item || item->state != ItemState::Decoding) return;
+        item->tileDone = std::min(done, item->tileCount);
+        RefreshRow(id);
+        UpdateRunProgress();
+    }
+
+    // The input of the last pass, from that of the first; any thread, blocking. nullptr: `error`, also SRUP_CANCELLED.
+    EngineImage MainWindow::RunEarlierPasses(PrepareRequest const& request, PixelSize source, EngineImage input, int32_t& tiles, EngineError& error)
+    {
+        EngineApi const& api = Ctx().engine;
+        UpscaleOptions const& o = request.options;
+        int32_t const earlier = EarlierPasses(o);
+        PixelSize const first{uint32_t(api.srup_image_width(input.get())), uint32_t(api.srup_image_height(input.get()))};
+        PixelSize const last = PassInput(first, earlier, o), result = Upscaled(last, request.js.scale);
+        auto const refuse = [&](std::wstring const& why) {
+            error = {};
+            error.status = SRUP_E_INVALID_ARGUMENT; // this file's own: the run goes on
+            error.message = ToUtf8(why);
+            return nullptr;
+        };
+        // What cannot end well is told before the work, not after it: the plan, the memory of this PC, the file type.
+        srup_grid g{};
+        g.size = sizeof(g);
+        srup_tiling const tiling = request.chooser ? request.chooser->Choose(int32_t(last.w), int32_t(last.h), request.js.scale) : srup_tiling(request.js.tiling);
+        error = CaptureError(api, api.srup_grid_compute_ex(int32_t(last.w), int32_t(last.h), request.js.scale, request.js.overlap, tiling, &g));
+        if (!error.Ok()) return nullptr;
+        if (uint64_t const needed = MemoryOf(g), has = ReadHostMemory().total; has && needed > has)
+            return refuse(std::wstring(StrF(L"ErrorPassesMemory", {std::to_wstring(result.w), std::to_wstring(result.h), FormatBytes(needed), FormatBytes(has)})));
+        if (request.savedAs)
+        {
+            PixelSize const saved = o.resizeBack ? OriginalSize(source, o.resize) : result;
+            if (int64_t const most = LongestSide(*request.savedAs); most && int64_t(std::max(saved.w, saved.h)) > most)
+                return refuse(TypeTooSmall(*request.savedAs, most, saved));
+        }
+        try
+        {
+            for (int32_t pass = 0; pass < earlier; ++pass)
+            {
+                std::shared_ptr<EngineJob> job;
+                for (;;)
+                {
+                    job = EngineJob::Create(api, input, request.js, error, nullptr, request.chooser);
+                    if (!job) return nullptr;
+                    error = request.runEarlier(job, pass + 1, tiles);
+                    // One pass for the whole picture did not fit on the card after all: in tiles, as in TilesInstead.
+                    if (error.status != SRUP_E_DEVICE_OUT_OF_MEMORY || !request.chooser || !OnePass(*job) || job->TilesDone() > 0) break;
+                    request.chooser->NoRoomFor(job->Grid());
+                }
+                if (!error.Ok()) return nullptr;
+                if (job->TilesDone() != job->Grid().tile_count) // (a run that ends well has them all)
+                {
+                    error.status = SRUP_E_INTERNAL;
+                    error.message = "a pass is not complete";
+                    return nullptr;
+                }
+                tiles += job->Grid().tile_count;
+                int32_t w = job->Grid().output_width, h = job->Grid().output_height;
+                // Color fix belongs to each pass, or what the model shifts would add up; all else comes once, at the end.
+                PostOptions post;
+                post.colorFix = o.colorFix;
+                if (post.colorFix == ColorFix::AdaIN) post.stats = MeasureColorStats(*job);
+                std::vector<uint8_t> rgb;
+                error = ComposeResult(*job, post, rgb);
+                if (!error.Ok()) return nullptr;
+                job.reset(); // its tiles, before the next one's
+                if (PixelSize const next = PassInput(first, pass + 1, o); next != PixelSize{uint32_t(w), uint32_t(h)})
+                {
+                    rgb = ResizeRgb8(rgb.data(), w, h, {0, 0, double(w), double(h)}, int32_t(next.w), int32_t(next.h));
+                    w = int32_t(next.w), h = int32_t(next.h);
+                }
+                input = EngineImageFromPixels(api, w, h, SRUP_FORMAT_RGB8, rgb.data(), size_t(w) * 3, error);
+                if (!input) return nullptr;
+                if (*request.stop)
+                {
+                    error.status = SRUP_CANCELLED;
+                    return nullptr;
+                }
+            }
+        }
+        catch (std::exception const&) // bad_alloc, or length_error
+        {
+            error = {};
+            error.status = SRUP_E_HOST_OUT_OF_MEMORY;
+            error.message = ToUtf8(Str(L"ErrorNoHostMemory"));
+            return nullptr;
+        }
+        return input;
     }
 
     // Reads a picture and makes the engine's input of it, and with `withJob` the job; any thread, blocking.
@@ -457,6 +627,8 @@ namespace winrt::SRUpscale::implementation
         double residue = -1;
         std::optional<BwMeasure> measured;
         bool greyed = false;
+        int32_t earlierTiles = 0;
+        bool earlierFailed = false;
         // The job of a picture, from its `input`: what the colours need to know of it comes first.
         auto const makeJob = [&] {
             if (!input) return;
@@ -573,6 +745,11 @@ namespace winrt::SRUpscale::implementation
                     error.message = ToUtf8(Str(L"ErrorNoHostMemory"));
                 }
             }
+            if (input && request.withJob && request.runEarlier)
+            {
+                input = RunEarlierPasses(request, size, input, earlierTiles, error);
+                earlierFailed = !input;
+            }
             makeJob();
         }
         bool const ready = request.withJob ? job != nullptr : input != nullptr;
@@ -595,7 +772,7 @@ namespace winrt::SRUpscale::implementation
             job = EngineJob::Planned(first, error);
         }
         return Prepared{std::move(source), std::move(input), std::move(job), std::move(first), js, std::move(error), std::move(automatic), std::move(colors),
-                        std::move(colorize), file, redEyes};
+                        std::move(colorize), earlierTiles, earlierFailed, request.stop && *request.stop, file, redEyes};
     }
 
     // What was made of a picture, into its work: the job, or in Auto why there is none.
@@ -627,6 +804,7 @@ namespace winrt::SRUpscale::implementation
             w.input = p.input;
             w.job = p.job;
             w.first = p.first;
+            w.earlierTiles = p.earlierTiles;
             w.firstView = nullptr;
             w.second = nullptr;
             w.secondFailed = false;
@@ -694,8 +872,10 @@ namespace winrt::SRUpscale::implementation
         ItemWork& w = it->second;
         // A still of a video was given its source by the player: one made for another frame is not kept.
         if (made.source && (item->kind == ItemKind::Picture || w.preparingKey == key)) w.source = made.source, w.file = made.file;
-        if (!w.preparing || w.preparingKey != key) return; // settings changed meanwhile: another preparation runs
+        if (!w.preparing || w.preparingKey != key || made.stopped) return; // settings changed meanwhile: another preparation runs; or the run has ended
         w.preparing = false;
+        w.earlier = nullptr;
+        w.earlierFailed = made.earlierFailed ? made.error : EngineError{};
         auto waiters = std::move(w.waiters);
         w.waiters.clear();
         if (EngineJob const* const job = made.first ? made.first.get() : made.job.get(); job && job->Crowded())
@@ -1127,7 +1307,9 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::PumpRun()
     {
         if (!m_running || m_closing) return;
-        for (auto const& step : m_pipeline.Pump(size_t(std::max(1, Ctx().settings.filesInParallel))))
+        // With several passes a file has the card while it is prepared: none is prepared beside another.
+        size_t const slots = EarlierPasses(Ctx().settings.options) > 0 ? 1 : size_t(std::max(1, Ctx().settings.filesInParallel));
+        for (auto const& step : m_pipeline.Pump(slots))
         {
             if (!m_running) return;
             switch (step.action)
@@ -1193,6 +1375,12 @@ namespace winrt::SRUpscale::implementation
                         self->AppendReport(id, "skipped", item->error);
                         self->UpdateRunProgress();
                     }
+                    else if (EngineError const e = std::exchange(self->m_work[id].earlierFailed, {}); !e.Ok())
+                    {
+                        if (e.status == SRUP_E_INVALID_ARGUMENT) // too large
+                            self->ShowMessage(StrF(L"Msg16xFailed", {FileNameOf(item->path), std::wstring(to_hstring(e.message))}), InfoBarSeverity::Error);
+                        if (self->FileFailed(*item, e)) return;
+                    }
                     else
                     {
                         item->state = ItemState::Failed;
@@ -1250,7 +1438,7 @@ namespace winrt::SRUpscale::implementation
         item->tileDone = TilesHeld(w);
         w.passFailed = {};
         if (!FitsFileType(id)) return;             // it has failed
-        if (w.first && !RoomForSecond(id)) return; // it waits for memory, or has failed
+        if ((w.first || w.earlierTiles) && !RoomForSecond(id)) return; // it waits for memory, or has failed
         if (JobWaits(w))
         {
             // Recover tones: first that pass, and the job made of the photo it heals; or the job is made again with the tiles the
@@ -1488,14 +1676,13 @@ namespace winrt::SRUpscale::implementation
         if (w.automatic) saved = w.plan.result;
         int64_t const longest = std::max<int64_t>(saved.w, saved.h);
         OutputFormat const format = Ctx().settings.outputFormat;
-        int64_t const most = format == OutputFormat::Webp ? 16383 : format == OutputFormat::Jpeg ? 65535 : longest;
-        if (longest <= most || !Ctx().settings.saveAutomatically || !item || item->pasted) return true;
-        RefuseItem(id, StrF(L"ErrorTypeTooSmall", {format == OutputFormat::Webp ? L"WebP" : L"JPEG", std::to_wstring(most), std::to_wstring(saved.w),
-                                                   std::to_wstring(saved.h)}));
+        int64_t const most = LongestSide(format);
+        if (!most || longest <= most || !Ctx().settings.saveAutomatically || !item || item->pasted) return true;
+        RefuseItem(id, hstring(TypeTooSmall(format, most, saved)));
         return false;
     }
 
-    // Whether a file made in two passes can go on now. If its result would not fit in the memory that is free, it waits for the results
+    // Whether a file made in two passes, or the last of several, can go on now. If its result would not fit in the memory that is free, it waits for the results
     // still being written; when that is not enough either, it fails, before any of the work.
     bool MainWindow::RoomForSecond(uint64_t id)
     {
@@ -1527,7 +1714,12 @@ namespace winrt::SRUpscale::implementation
             }(get_weak(), DispatcherQueue(), id, m_runGeneration);
             return false;
         }
-        RefuseItem(id, StrF(L"Error16xMemory", {FormatBytes(needed), FormatBytes(ReadHostMemory().free)}));
+        if (w.first) RefuseItem(id, StrF(L"Error16xMemory", {FormatBytes(needed), FormatBytes(ReadHostMemory().free)}));
+        else
+        {
+            srup_grid const& g = w.job->Grid();
+            RefuseItem(id, StrF(L"ErrorPassesMemory", {std::to_wstring(g.output_width), std::to_wstring(g.output_height), FormatBytes(needed), FormatBytes(ReadHostMemory().free)}));
+        }
         return false;
     }
 
@@ -1668,6 +1860,15 @@ namespace winrt::SRUpscale::implementation
             return PumpRun(); // the PNG is written behind while the next file runs
         }
         m_pipeline.RunEnded(id, false, false);
+        if (!FileFailed(*item, e)) PumpRun();
+    }
+
+    // A file of the run gets no result: its row, the report and, where the card or the memory is the cause, a message and the end of the
+    // run (true).
+    bool MainWindow::FileFailed(QueueItem& failed, EngineError const& e)
+    {
+        QueueItem* const item = &failed;
+        uint64_t const id = item->id;
         item->state = ItemState::Failed;
         if (e.status == SRUP_E_DEVICE_OUT_OF_MEMORY)
         {
@@ -1695,9 +1896,9 @@ namespace winrt::SRUpscale::implementation
                 ShowMessage(hstring(text), InfoBarSeverity::Error);
             }
             FinishRun(false, true);
-            return;
+            return true;
         }
-        PumpRun();
+        return false;
     }
 
     // Cancel stops at once (UI design 3.4): the window is free immediately, the file in progress keeps its tiles, a
@@ -1730,8 +1931,13 @@ namespace winrt::SRUpscale::implementation
         // Cancelled or stopped: files decoded ahead go back to waiting (their decoded jobs stay for the next run); results
         // being written finish in the background.
         for (uint64_t runId : m_runIds)
-            if (QueueItem* item = m_queue.Find(runId); item && (item->state == ItemState::Decoding || item->state == ItemState::Decoded))
-                item->state = ItemState::Waiting;
+        {
+            QueueItem* const item = m_queue.Find(runId);
+            bool const passes = StopEarlierPasses(runId); // nothing of them is kept
+            if (passes && item) item->tileDone = 0;
+            if (item && (item->state == ItemState::Decoding || item->state == ItemState::Decoded))
+                item->state = passes && cancelled ? ItemState::Cancelled : ItemState::Waiting;
+        }
         m_runNote.clear();
         SetThreadExecutionState(ES_CONTINUOUS);
         Ctx().Save(); // the measured seconds per tile
@@ -1783,7 +1989,34 @@ namespace winrt::SRUpscale::implementation
         RequestPreview();
     }
 
+    // The passes before the last one, when they are under way for a file: its preparation ends, and the next one begins anew.
+    bool MainWindow::StopEarlierPasses(uint64_t id)
+    {
+        auto const it = m_work.find(id);
+        if (it == m_work.end() || !it->second.earlier) return false;
+        ItemWork& w = it->second;
+        w.earlier = nullptr;
+        w.preparing = false;
+        w.preparingKey.clear();
+        w.waiters.clear(); // of the run that ends
+        return true;
+    }
+
     // ---- Auto (training buckets) -------------------------------------------------------------------------------
+
+    // Of the passes before the last one.
+    int32_t MainWindow::EarlierTiles(PixelSize source, UpscaleOptions const& o) const
+    {
+        int32_t tiles = 0;
+        PixelSize const first = PreResize(source, o.resize);
+        for (int32_t pass = 0; pass < EarlierPasses(o); ++pass)
+        {
+            srup_grid g{};
+            PixelSize const input = PassInput(first, pass, o);
+            if (GridFor(input, o.scale, TilingFor(input, o.scale, false), g)) tiles += g.tile_count;
+        }
+        return tiles;
+    }
 
     int32_t MainWindow::PlannedTiles(PixelSize source) const
     {
@@ -1794,7 +2027,7 @@ namespace winrt::SRUpscale::implementation
             srup_grid g{};
             return GridFor(input, scale, TilingFor(input, scale, false), g) ? g.tile_count : 0;
         };
-        return count(plan.input, plan.scale) + (plan.twice ? count(Upscaled(plan.input, 4), 4) : 0);
+        return count(plan.input, plan.scale) + (plan.twice ? count(Upscaled(plan.input, 4), 4) : 0) + EarlierTiles(source, s.options);
     }
 
     bool MainWindow::CurrentGrid(srup_grid& grid, srup_grid* first) const
@@ -2015,6 +2248,19 @@ namespace winrt::SRUpscale::implementation
         ShowProgress(p.done, p.total, counted);
         if (!running || running->state != ItemState::Running)
         {
+            // Or a file whose passes before the last one are under way.
+            for (uint64_t id : m_runIds)
+            {
+                auto const w = m_work.find(id);
+                QueueItem const* const item = m_queue.Find(id);
+                if (w == m_work.end() || !w->second.earlier || w->second.earlier->pass == 0 || !item || item->state != ItemState::Decoding) continue;
+                double const spt = SecondsPerTile(JobScale(id));
+                std::wstring const name = ShortenMiddle(FileNameOf(item->path), kStatusName), pass = std::to_wstring(w->second.earlier->pass),
+                                   passes = std::to_wstring(w->second.earlier->passes);
+                RunStatusText().Text(spt > 0 && p.tilesLeft > 0 ? StrF(L"RunStatusPassLeft", {name, pass, passes, Duration(SecondsLeft(p, spt, SecondsPerWrite()))})
+                                                                : StrF(L"RunStatusPass", {name, pass, passes}));
+                return;
+            }
             if (!m_runWrites.empty())
                 if (QueueItem const* saving = m_queue.Find(*m_runWrites.begin()))
                     RunStatusText().Text(StrF(L"RunStatusSaving", {ShortenMiddle(FileNameOf(saving->path), kStatusName)}));
@@ -2110,7 +2356,9 @@ namespace winrt::SRUpscale::implementation
         }
         // The job of another touch-up is made in a fraction of a second, and then it is known what it still needs: the line waits for that.
         if (auto it = m_work.find(m_current); it != m_work.end() && ((it->second.healing && it->second.touched && TilesHeld(it->second) > 0) || (it->second.before && it->second.second))) return;
-        int32_t const tiles = grid.tile_count + first.tile_count;
+        int32_t tiles = grid.tile_count + first.tile_count;
+        if (auto it = m_work.find(m_current); it != m_work.end() && it->second.job && it->second.key == JobKey()) tiles += it->second.earlierTiles;
+        else tiles += EarlierTiles(known->second, StillOptions(m_current));
         int32_t left = tiles;
         if (auto it = m_work.find(m_current); it != m_work.end() && it->second.job && it->second.key == JobKey())
             left = tiles - TilesHeld(it->second);
@@ -2362,12 +2610,16 @@ namespace winrt::SRUpscale::implementation
         UpscaleOptions o = item->kind == ItemKind::Picture ? OptionsFor(id) : Ctx().settings.options;
         o.resize = w.options.resize;
         o.buckets = w.options.buckets;
+        o.passes = w.options.passes;
+        o.passesResize = w.options.passesResize;
+        o.twice = w.options.twice;
         bool const guided = GuidedIn(o) != nullptr;
         if (guided || Painted(w)) o.keepTint = 0; // not for these
         PostOptions post = PostFor(id, true);
         EngineApi const& api = Ctx().engine;
         PixelSize const sourceSize{uint32_t(api.srup_image_width(w.source.get())), uint32_t(api.srup_image_height(w.source.get()))};
-        PixelSize const inputSize{uint32_t(FirstJob(w)->Grid().width), uint32_t(FirstJob(w)->Grid().height)};
+        PixelSize const inputSize = EarlierPasses(o) > 0 ? PreResize(sourceSize, o.resize)
+                                                         : PixelSize{uint32_t(FirstJob(w)->Grid().width), uint32_t(FirstJob(w)->Grid().height)};
         o.creativity = w.options.creativity;
         // Auto (training buckets): the model's output is resampled to the bucket, exactly, before anything else is done
         // with it; the black-and-white measurement was made when the picture was prepared.
@@ -4005,6 +4257,7 @@ namespace winrt::SRUpscale::implementation
         if (!haveJob)
         {
             StopPreview(); // of another file, or of this one with other settings
+            if (EarlierPasses(StillOptions(id)) > 0) return UpdateRunEstimate(); // several passes are the work of a run: no part of them can be had alone
             if (HoldsRented(id)) return; // a preview with other settings would take the place of a paid result that is not saved
             // The job first; preparing takes the decode and the pre-resize, off the UI thread.
             auto known = m_sizeById.find(id);
