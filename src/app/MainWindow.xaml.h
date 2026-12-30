@@ -906,12 +906,15 @@ namespace winrt::SRUpscale::implementation
         // Of a picture that this PC is to make, or makes; `done`: also when it has. nullptr: the settings are the user's, as they are now.
         RemoteSetup const* SplitSetup(uint64_t id, bool done = false) const;
         bool SplitTakes(size_t slots);
+        bool SplitTakesIt(uint64_t id);
         bool SplitRetakes(uint64_t id) const; // whether this PC upscales what the rented GPU gives back
         bool SplitAppend(uint64_t id);
         bool SplitCanGoBack(uint64_t id);
         void SplitGoesBack();
         void SplitPump();
         void SplitProgress(uint64_t id, RemoteItem const& r);
+        static double SplitMade(RemoteItem const& r);
+        static double SplitArrived(RemoteItem const& r);
         double SplitSecondsHere(uint64_t id) const;
         bool SplitBusyHere() const;
         void CountSplitHere();

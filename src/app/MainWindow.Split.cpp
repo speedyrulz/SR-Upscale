@@ -76,6 +76,21 @@ namespace winrt::SRUpscale::implementation
 
     // ---- who has which picture ---------------------------------------------------------------------------------
 
+    // How much of its work the rented GPU has done, and how much of that has come.
+    double MainWindow::SplitMade(RemoteItem const& r)
+    {
+        using Stage = RemoteItem::Stage;
+        if (r.stage == Stage::Downloading || r.stage == Stage::Importing) return WorkOf(r.plan);
+        return r.stage == Stage::Running ? double(std::clamp<int64_t>(r.done, 0, r.plan.tiles)) * r.plan.tileArea : 0;
+    }
+
+    double MainWindow::SplitArrived(RemoteItem const& r)
+    {
+        using Stage = RemoteItem::Stage;
+        if (r.stage == Stage::Importing) return WorkOf(r.plan);
+        return r.stage == Stage::Downloading && r.total > 0 ? WorkOf(r.plan) * std::clamp(double(r.done) / double(r.total), 0.0, 1.0) : 0;
+    }
+
     // On this PC, for what is not made of it yet. 0: not known.
     double MainWindow::SplitSecondsHere(uint64_t id) const
     {
@@ -89,7 +104,7 @@ namespace winrt::SRUpscale::implementation
         return all > 0 ? std::max(all * left, 0.001) : 0;
     }
 
-    // The next picture of the rented GPU's for this PC, when it has room for one. True: PumpRun goes on with it.
+    // The next picture of the rented GPU's for this PC, when it has room for one, or all that are left there. True: PumpRun goes on with it.
     bool MainWindow::SplitTakes(size_t slots)
     {
         if (!SplitHere() || !m_remoteRunning || m_remoteStopping || m_remoteEnded || m_remoteClose.Closing() || !m_remote || !m_pipeline.Wants(slots)) return false;
@@ -107,22 +122,46 @@ namespace winrt::SRUpscale::implementation
             double const seconds = SplitSecondsHere(id);
             now.hereBusy = seconds > 0 && now.hereBusy >= 0 ? now.hereBusy + seconds : -1;
         }
-        std::vector<std::pair<uint64_t, SplitPicture>> ordered; // by their place there
-        double work = 0;
+        struct There
+        {
+            uint64_t order = 0; // its place there
+            uint64_t id = 0;
+            double work = 0, coming = 0; // to be done, and of its result to come
+        };
+        std::vector<There> there;
         for (auto const& [id, r] : m_remoteItems)
         {
-            if (r.stage == RemoteItem::Stage::Downloading || r.stage == RemoteItem::Stage::Importing) continue; // made
-            ++now.thereHas;
-            work += WorkOf(r.plan) - (r.stage == RemoteItem::Stage::Running ? double(std::min(r.done, r.plan.tiles)) * r.plan.tileArea : 0);
-            // Also one that is there already: it gets a few ahead, which would leave this PC idle at the end.
-            if ((r.stage == RemoteItem::Stage::Waiting || r.stage == RemoteItem::Stage::Queued) && SplitRetakes(id)) ordered.push_back({m_split->pictures.at(id).order, {id, SplitSecondsHere(id)}});
+            if (r.stage == RemoteItem::Stage::Importing) continue; // its result is here
+            auto const picture = m_split->pictures.find(id);
+            there.push_back({picture == m_split->pictures.end() ? 0 : picture->second.order, id, WorkOf(r.plan) - SplitMade(r), WorkOf(r.plan) - SplitArrived(r)});
+            now.thereHas += r.stage == RemoteItem::Stage::Downloading ? 0 : 1;
         }
-        now.thereLeft = m_split->pace.Left(work, m_split->Seconds());
-        std::sort(ordered.begin(), ordered.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+        std::sort(there.begin(), there.end(), [](There const& a, There const& b) { return a.order < b.order; });
+        double const seconds = m_split->Seconds();
+        double work = 0, coming = 0;
         std::vector<SplitPicture> waiting;
-        for (auto const& entry : ordered) waiting.push_back(entry.second);
+        for (There const& t : there)
+        {
+            work += t.work, coming += t.coming;
+            // Also one that is there already: it gets a few ahead, which would leave this PC idle at the end.
+            auto const stage = m_remoteItems.at(t.id).stage;
+            if ((stage != RemoteItem::Stage::Waiting && stage != RemoteItem::Stage::Queued) || !SplitRetakes(t.id)) continue;
+            if (waiting.empty() && m_split->pace.Arriving()) now.thereNext = m_split->pace.Left(work, coming, seconds);
+            waiting.push_back({t.id, SplitSecondsHere(t.id)});
+        }
+        now.thereLeft = m_split->pace.Left(work, coming, seconds);
+        if (SplitTakesAll(waiting, now))
+        {
+            bool taken = false;
+            for (auto p = waiting.rbegin(); p != waiting.rend(); ++p) taken = SplitTakesIt(p->id) || taken; // the rented GPU's next one last
+            return taken;
+        }
         uint64_t const id = SplitTake(waiting, now);
-        if (!id) return false;
+        return id && SplitTakesIt(id);
+    }
+
+    bool MainWindow::SplitTakesIt(uint64_t id)
+    {
         size_t& letGo = ++m_split->letGo[id]; // before it is let go: then nothing may be thrown
         if (RemoteLetsGo(id)) return SplitAppend(id);
         if (--letGo == 0) m_split->letGo.erase(id); // its result is here already
@@ -202,9 +241,10 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::SplitProgress(uint64_t id, RemoteItem const& r)
     {
-        bool const made = r.stage == RemoteItem::Stage::Downloading || r.stage == RemoteItem::Stage::Importing;
-        if (made || r.stage == RemoteItem::Stage::Running)
-            m_split->pace.Progress(id, double(made ? r.plan.tiles : std::min(r.done, r.plan.tiles)) * r.plan.tileArea, m_split->Seconds());
+        using Stage = RemoteItem::Stage;
+        double const now = m_split->Seconds();
+        if (r.stage == Stage::Running || r.stage == Stage::Downloading || r.stage == Stage::Importing) m_split->pace.Progress(id, SplitMade(r), now);
+        if (r.stage == Stage::Downloading || r.stage == Stage::Importing) m_split->pace.Arrived(id, SplitArrived(r), now);
     }
 
     // ---- what is shown -----------------------------------------------------------------------------------------
