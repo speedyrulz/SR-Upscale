@@ -239,6 +239,7 @@ int cmd_video(const std::vector<std::string>& args) {
 
     // The frame function: the model through the engine (F0), or the bicubic stand-in. The models load before the job
     // is created or resumed, so that a load that fails leaves no files behind.
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);  // the PC stays awake until the command ends
     BicubicStandIn standIn;
     std::unique_ptr<F0Processor> f0;
     std::unique_ptr<srup_engine, srup_status (*)(srup_engine*)> engine(nullptr, srup_engine_destroy);
