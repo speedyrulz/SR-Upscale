@@ -1729,7 +1729,7 @@ namespace winrt::SRUpscale::implementation
         {
             failed = CaughtError();
         }
-        if (!failed.Ok()) return OnResultWritten(id, 0, {}, {}, failed, false, {}); // as any write that has failed
+        if (!failed.Ok()) return OnResultWritten(id, 0, {}, {}, failed, false, true, {}); // as any write that has failed
         Try([&] { UpdateUpscaleUi(); }); // whether the result shown can be saved: with the user's options again
         if (!writing) OnRemoteWritten(id, {}, false); // it waits for Save as, as a result made here
     }

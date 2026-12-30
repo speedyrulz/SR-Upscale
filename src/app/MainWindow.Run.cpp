@@ -2628,7 +2628,9 @@ namespace winrt::SRUpscale::implementation
         QueueItem* item = m_queue.Find(id);
         ItemWork& w = m_work[id];
         if (!item || !w.job) return;
-        if (saveAs) TakeColorChoice(id); // of a rented GPU's result
+        // A paid result is written without what Advanced had for it: known now, for the button can be switched while it is written.
+        bool const whole = Ctx().settings.advanced || !Switched(id);
+        if (saveAs && whole) TakeColorChoice(id); // of a rented GPU's result
         struct Pending
         {
             std::map<uint64_t, std::function<void()>>& writes;
@@ -2665,12 +2667,12 @@ namespace winrt::SRUpscale::implementation
                 row->outputPath = path;
                 AppendReport(id, "saved", {});
             };
-        Microsoft::UI::Dispatching::DispatcherQueueHandler const over = [weak = get_weak(), written, id, pendingId = pending.id, path, key = w.key, format, saveAs] {
+        Microsoft::UI::Dispatching::DispatcherQueueHandler const over = [weak = get_weak(), written, id, pendingId = pending.id, path, key = w.key, format, saveAs, whole] {
             auto self = weak.get();
             if (!self) return;
             if (auto it = self->m_work.find(id); it != self->m_work.end()) it->second.skinFailed = written->skinFailed;
             if (written->e.soft && self->WriteWithoutSoft(id, pendingId, path, key, format, saveAs, written->drawnFor)) return;
-            self->OnResultWritten(id, pendingId, path, key, written->e, saveAs, written->copied);
+            self->OnResultWritten(id, pendingId, path, key, written->e, saveAs, whole, written->copied);
         };
         Adapters::Entry const* const adapter = AdapterFor(id);
         bool const uncoloured = w.greyed && !(adapter && w.chroma.count(ColorKey(id, adapter->info.id))); // of a photo in colour
@@ -2910,7 +2912,7 @@ namespace winrt::SRUpscale::implementation
         auto const it = m_work.find(id);
         if (m_closing || !m_queue.Find(id) || it == m_work.end() || it->second.rented || it->second.key != key || !SoftBreaks(id, job)) return false;
         WithRedraw(id, [this, id, pendingId, path, key, format, saveAs](EngineError const& drawn) {
-            if (!drawn.Ok()) return OnResultWritten(id, pendingId, path, key, drawn, saveAs, {});
+            if (!drawn.Ok()) return OnResultWritten(id, pendingId, path, key, drawn, saveAs, true, {});
             m_writesPending.erase(pendingId);
             m_touchWriting.erase(pendingId);
             try
@@ -2919,20 +2921,20 @@ namespace winrt::SRUpscale::implementation
             }
             catch (...) // nothing is written
             {
-                OnResultWritten(id, pendingId, path, key, CaughtError(), saveAs, {});
+                OnResultWritten(id, pendingId, path, key, CaughtError(), saveAs, true, {});
             }
         });
         return true;
     }
 
     // Whatever is thrown here: for a result of a rented GPU the next one is taken, and its machine hears of this one.
-    void MainWindow::OnResultWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, EngineError const& e, bool saveAs,
+    void MainWindow::OnResultWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, EngineError const& e, bool saveAs, bool whole,
                                      SidecarCopy const& sidecars)
     {
         bool const ofRemote = !saveAs && id == m_remoteWriting; // MainWindow.Remote.cpp
         try
         {
-            TakeWritten(id, pendingId, path, key, e, saveAs, sidecars);
+            TakeWritten(id, pendingId, path, key, e, saveAs, whole, sidecars);
         }
         catch (...)
         {
@@ -2943,7 +2945,7 @@ namespace winrt::SRUpscale::implementation
         if (ofRemote) OnRemoteWritten(id, e);
     }
 
-    void MainWindow::TakeWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, EngineError const& e, bool saveAs,
+    void MainWindow::TakeWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, EngineError const& e, bool saveAs, bool whole,
                                  SidecarCopy const& sidecars)
     {
         m_writesPending.erase(pendingId);
@@ -2980,8 +2982,8 @@ namespace winrt::SRUpscale::implementation
                 ShowMessage(hstring(std::wstring(StrF(L"MsgSavedAs", {path})) + L". " + std::wstring(Str(L"SoftFacesFailed"))), InfoBarSeverity::Warning);
             else if (e.Ok()) ShowMessage(StrF(L"MsgSavedAs", {path}), InfoBarSeverity::Success);
             else ShowMessage(StrF(L"MsgSaveFailed", {FileNameOf(path), std::wstring(to_hstring(e.message))}), InfoBarSeverity::Error);
-            // A paid result written without what Advanced had for it is not saved yet: it stays, and closing the window asks.
-            if (item && e.Ok() && !(Switched(id) && !Ctx().settings.advanced) && (item->state == ItemState::Finished || item->state == ItemState::Failed || UnsavedRented(id)))
+            // A paid result that is not whole in the file is not saved yet: it stays, and closing the window asks.
+            if (item && e.Ok() && whole && (item->state == ItemState::Finished || item->state == ItemState::Failed || UnsavedRented(id)))
             {
                 std::wstring file = path, made = key; // copied before anything says Saved: there may be no memory for it
                 item->state = ItemState::Saved;
