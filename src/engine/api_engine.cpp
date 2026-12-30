@@ -21,6 +21,7 @@
 #include "api_memory.h"
 #include "api_objects.h"
 #include "area_plan.h"
+#include "cuda_text.h"
 #include "device.h"
 #include "dit.h"
 #include "dit_kernels.h"
@@ -316,7 +317,7 @@ void select_device(int dev) {
     }
     if (e != cudaSuccess) {
         cudaGetLastError();
-        const std::string text = std::string("cannot use CUDA device ") + std::to_string(dev) + ": " + cudaGetErrorString(e);
+        const std::string text = std::string("cannot use CUDA device ") + std::to_string(dev) + ": " + cuda_error_text(e);
         if (is_sticky_cuda_error(e) && e != cudaErrorDevicesUnavailable) throw CudaError(e, text);  // lost; one in use elsewhere is not
         throw ApiError(SRUP_E_NO_DEVICE, text);
     }
@@ -1613,7 +1614,7 @@ srup_status srup_device_release(int32_t device) {
         select_device(device);
         const cudaError_t r = cudaDeviceReset();
         cudaGetLastError();
-        if (r != cudaSuccess) throw ApiError(SRUP_E_INTERNAL, std::string("cudaDeviceReset: ") + cudaGetErrorString(r));
+        if (r != cudaSuccess) throw ApiError(SRUP_E_INTERNAL, "cudaDeviceReset: " + cuda_error_text(r));
         return SRUP_OK;
     });
 }
