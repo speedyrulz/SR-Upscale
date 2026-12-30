@@ -147,9 +147,9 @@ AdapterInfo open_adapter(const wchar_t* path, SafeTensors& st) {
         return read_adapter_info(st);
     } catch (const AdapterUnsupported& e) {
         throw ApiError(SRUP_E_UNSUPPORTED_SETTING, e.what());
-    } catch (const std::bad_alloc&) {
-        throw;
     } catch (const HostOutOfMemory&) {
+        throw;  // the system has no memory left: that says nothing of the file
+    } catch (const std::bad_alloc&) {
         throw;
     } catch (const std::exception& e) {
         throw ApiError(SRUP_E_UNSUPPORTED_FILE, e.what());
@@ -320,6 +320,8 @@ srup_status srup_get_timesteps(const wchar_t* path, int32_t list, float* out, in
                 st.open(p);
                 values = require_transformer(st).timesteps;
             } catch (const HostOutOfMemory&) {
+                throw;
+            } catch (const std::bad_alloc&) {
                 throw;
             } catch (const std::exception& e) {
                 throw ApiError(SRUP_E_UNSUPPORTED_FILE, e.what());

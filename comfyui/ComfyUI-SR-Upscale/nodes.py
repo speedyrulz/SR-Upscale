@@ -256,8 +256,8 @@ class SRUpscale:
                                "only where needed. In the app this is on Auto."}),
                 "small_face_fix": ("BOOLEAN", {"default": False,
                                    "tooltip": "Finds faces too small to come out well and draws them again, larger. A "
-                                              "rebuilt face is a guess. Needs the 4B model and 2x or more. In the app "
-                                              "this is on."}),
+                                              "rebuilt face is a guess. At 2x only, with the 4B model. In the app this "
+                                              "is on."}),
                 "red_eye_removal": ("BOOLEAN", {"default": False,
                                     "tooltip": "Makes pupils that the flash has turned red dark again, before the "
                                                "upscale. Only in faces."}),
@@ -285,8 +285,8 @@ class SRUpscale:
         twice = scale == "16x"
         if twice and passes > 1:
             raise RuntimeError("16x is two passes already: set passes to 1, or choose another scale.")
-        if small_face_fix and scale == "1x":
-            raise RuntimeError("Small face fix needs a scale of 2x or more: turn it off, or choose another scale.")
+        if small_face_fix and scale != "2x":
+            raise RuntimeError("Small face fix works at 2x only: turn it off, or choose 2x.")
         extras = engine.Extras(touch=touch_up, skin=SKIN_TONES[skin_tones], small_faces=small_face_fix, twice=twice,
                                passes=passes, passes_resize=resize_between_passes, overlap=tile_overlap)
         post = engine.Post(fidelity=fidelity, sharpen=sharpen, sharpen_method=SHARPEN_METHODS[sharpen_method],

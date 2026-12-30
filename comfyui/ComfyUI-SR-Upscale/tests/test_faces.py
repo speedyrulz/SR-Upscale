@@ -22,7 +22,7 @@ REPO = HERE.parents[2]
 APP = REPO / "src" / "app"
 NET = REPO / "assets" / "faces" / "faces-1.safetensors"
 PHOTO = REPO / "img" / "restore-1.jpg"  # with a face
-SOURCES = "FaceLanes FaceLanes8 FaceRules SmallFaces Redraw LayBack RedEyes Buckets TouchUp ImageOps Sizes".split()
+SOURCES = "FaceLanes FaceLanes8 FaceRules SmallFaces SoftParts Redraw LayBack RedEyes Buckets TouchUp ImageOps Sizes".split()
 SHIMS = {  # of the Windows headers, what FaceFinder.cpp uses
     "windows.h": "#pragma once\n#define PF_AVX2_INSTRUCTIONS_AVAILABLE 40\n"
                  'inline int IsProcessorFeaturePresent(int) { return __builtin_cpu_supports("avx2"); }\n',
@@ -44,6 +44,22 @@ def crowd(count, width, height, seed):
         x, y, h = r.uniform(-w / 2, width - w / 2), r.uniform(-w / 2, height - w / 2), w * r.uniform(1.1, 1.4)
         out.append(faces.Box(*(float(np.float32(v)) for v in (x, y, x + w, y + h, r.uniform(0.5, 1)))))
     return out
+
+
+def group_photo(width, height, seed, size=9):
+    """Rows of faces side by side, most of them found with little certainty, some twice, and a few people far larger."""
+    r = random.Random(seed)
+    out = []
+    for y in np.arange(size, height - size, size * 2.6):
+        for x in np.arange(size, width - size, size * 2.1):
+            w, dx, dy = size * r.uniform(0.8, 1.25), r.uniform(-3, 3), r.uniform(-3, 3)
+            for _ in range(r.choice([0, 1, 1, 1, 1, 2])):
+                a, b = x + dx + r.uniform(-1, 1), y + dy + r.uniform(-1, 1)
+                out.append((a, b, a + w, b + w * 1.25, r.choice([r.uniform(0.05, 0.5), r.uniform(0.05, 0.5), r.uniform(0.5, 1)])))
+    for _ in range(3):
+        x, y, w = r.uniform(0, width - 40), r.uniform(0, height - 50), r.uniform(24, 40)
+        out.append((x, y, x + w, y + w * 1.25, 0.95))
+    return [faces.Box(*(float(np.float32(v)) for v in box)) for box in out]
 
 
 def text(boxes):
@@ -164,7 +180,26 @@ class AgainstCpp(unittest.TestCase):
                 windows += len(plan.windows)
         self.assertGreater(windows, 50)
 
+    def test_crowds(self):
+        found = 0
+        for seed, (w, h, size) in enumerate([(300, 220, 9), (500, 330, 7), (640, 200, 12), (130, 100, 8), (400, 300, 20)]):
+            for scale in (2, 4):
+                boxes = group_photo(w, h, seed, size)
+                given = f"{len(boxes)}\n{text(boxes)}"
+                plan = faces.SmallFaces(boxes, w, h, scale)
+                with self.subTest(size=(w, h), scale=scale):
+                    self.compare(plan, self.run_ref("small", w, h, scale, given=given))
+                    more = [crowd(6, 128, 128, 2000 + 10 * seed + i) for i in range(len(plan.windows))]
+                    given += "".join(f"{len(m)}\n{text(m)}" for m in more)
+                    plan.add(more)
+                    plan.settle([i % 3 != 1 for i in range(len(plan.windows))])
+                    self.compare(plan, self.run_ref("small", w, h, scale, given=given))
+                self.assertLess(len(plan.known), len(boxes) + sum(map(len, more)))
+                found += plan.crowd
+        self.assertGreater(found, 200)
+
     def compare(self, plan, lines):
+        self.assertEqual(plan.crowd, self.rows(lines, "crowd")[0, 0])
         heads = self.rows(lines, "head")
         np.testing.assert_array_equal(np.array(plan.heads).reshape(-1, 4), heads.reshape(-1, 4))
         want = [[int(v) for v in line.split()[1:]] for line in lines if line.startswith("window")]
@@ -172,14 +207,15 @@ class AgainstCpp(unittest.TestCase):
 
     def test_lay_back(self):
         rng = np.random.default_rng(5)
-        for scale in (2, 4):
+        for scale, in_crowd in ((2, False), (4, False), (2, True)):
             w, h = 260, 170
-            boxes = crowd(9, w, h, 21)
+            boxes = group_photo(w, h, 3) if in_crowd else crowd(9, w, h, 21)
             plan = faces.SmallFaces(boxes, w, h, scale)
             self.assertGreater(len(plan.windows), 1)
+            self.assertEqual(plan.crowd > 0, in_crowd)
             result = rng.random((h * scale, w * scale, 3), np.float32) * 1.1 - 0.05
             path = self.file("result", result)
-            folder = self.dir / f"drawn{scale}"
+            folder = self.dir / f"drawn{scale}{in_crowd}"
             folder.mkdir()
             large = [rng.random((at.h * 8, at.w * 8, 3), np.float32) for at in plan.windows]
             large[0][:] = large[0][::16, ::16].repeat(16, 0).repeat(16, 1)  # soft
@@ -192,9 +228,12 @@ class AgainstCpp(unittest.TestCase):
             before = result.copy()
             count = faces.lay_back(result, plan, [faces.reduced(picture, 8 // scale) for picture in large])
             self.assertEqual(count, len(plan.heads))
-            np.testing.assert_allclose(result, np.fromfile(path, np.float32).reshape(result.shape), atol=2e-5)
+            # In a crowd a weight that is rounded the other way (1/65536) counts up to some 30 times as much at a border
+            wanted = np.fromfile(path, np.float32).reshape(result.shape)
+            np.testing.assert_allclose(result, wanted, atol=2e-4 if in_crowd else 2e-5)
+            self.assertLess((np.abs(result - wanted) > 2e-5).mean(), 1e-4)
             changed = np.abs(result - before).max(axis=2) > 0
-            self.assertTrue(0.001 < changed.mean() < 0.5)
+            self.assertTrue(0.001 < changed.mean() < (1 if in_crowd else 0.5))
 
     @staticmethod
     def part(result, at, scale):

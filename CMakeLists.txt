@@ -17,6 +17,7 @@ set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 option(SRUP_FLASH_ATTENTION "Build the FlashAttention-2 forward kernel" ON)
 option(SRUP_INT8 "Build the fused INT8 ConvRot path (comfy-kitchen kernels)" ON)
 option(SRUP_OLD_COLOR "Build the earlier color methods too, for comparison: coloring after the upscale, the LoRA adapters of that time, DDColor, the small color models" OFF)
+option(SRUP_FACE_LAB "Small faces at 4x too (src/app/FaceLab.h): not in a release" OFF)
 option(SRUP_CONVROT_FAST "With SRUP_INT8: comfy-kitchen's fast ConvRot quantizer for rows of 3072 to 16384 columns" ON)
 
 find_package(CUDAToolkit 12.8 REQUIRED)
@@ -38,6 +39,10 @@ if(WIN32)
 
     # FFmpeg (LGPL, shared, delay-loaded) for the video module
     include(cmake/ffmpeg.cmake)
+endif()
+
+if(SRUP_FACE_LAB)
+    add_compile_definitions($<$<COMPILE_LANGUAGE:CXX>:SRUP_FACE_LAB=1>)
 endif()
 
 add_subdirectory(src/engine)

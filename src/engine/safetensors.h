@@ -60,6 +60,8 @@ public:
 
     // Reads a tensor converted to float32 (F32, F16, BF16, I8, U8 supported).
     std::vector<float> read_f32(const std::string& name) const;
+    // The same for n of its values, from `first` on.
+    void read_f32(const TensorInfo& t, size_t first, size_t n, float* out) const;
     std::vector<uint8_t> read_bytes(const std::string& name) const;
 
 private:

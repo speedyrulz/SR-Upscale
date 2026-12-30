@@ -12,6 +12,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <new>
 
 namespace srup_app
 {
@@ -516,6 +517,20 @@ namespace srup_app
         if (!Stopped(how.stop)) return true;
         found.assign(photos.size(), {});
         return false;
+    }
+
+    bool FindBlurred(FaceNet const& net, FacePhoto const& photo, FaceSearch how, std::vector<FaceBox>& blurred)
+    {
+        how.enlarged = 1, how.sure = 0.42f; // below it a coat, mittens and the back of a head were among the finds
+        try
+        {
+            return net.Find(photo, how, blurred);
+        }
+        catch (std::bad_alloc const&)
+        {
+            blurred.clear();
+            return true;
+        }
     }
 
     std::vector<float> FaceNet::Answers(FacePhoto const& photo, bool plain) const

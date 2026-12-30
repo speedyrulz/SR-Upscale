@@ -80,7 +80,8 @@ namespace srup_app
                                                  std::shared_ptr<EngineJob> first = nullptr, std::shared_ptr<TileChooser const> chooser = nullptr,
                                                  bool keepTiling = false);
         // The second pass until there is a first result to make it of: its grid, and no tile. `like`: with the tiling of this one.
-        static std::shared_ptr<EngineJob> Planned(std::shared_ptr<EngineJob> const& first, EngineError& error, EngineJob const* like = nullptr);
+        // `scale`: the second pass's; 4 for 16x.
+        static std::shared_ptr<EngineJob> Planned(std::shared_ptr<EngineJob> const& first, EngineError& error, EngineJob const* like = nullptr, int32_t scale = 4);
         ~EngineJob();
         EngineJob(EngineJob const&) = delete;
         EngineJob& operator=(EngineJob const&) = delete;
@@ -136,6 +137,11 @@ namespace srup_app
         // the first. Then its result is worth more than 8 bits on its way to the file or to the second pass. Set right after Create too.
         bool Edited() const { return m_first ? m_first->Edited() : m_edited; }
         void SetEdited(bool edited) { m_edited = edited; }
+        // Its photo without the colors laid on by hand, for the soft parts, whose 2x tiles are larger than its own: a black-and-white photo comes out another one
+        // all over with a colored thing in it. It is made when it is asked for, on that thread; Image() without such colors. nullptr after an error.
+        EngineImage Uncolored(EngineError& error) const { return m_uncolored ? m_uncolored(error) : m_image; }
+        std::function<EngineImage(EngineError&)> const& UncoloredBy() const { return m_uncolored; }
+        void SetUncolored(std::function<EngineImage(EngineError&)> make) { m_uncolored = std::move(make); } // right after Create too
 
     private:
         EngineJob(EngineApi const& api);
@@ -150,6 +156,7 @@ namespace srup_app
         mutable std::atomic<uint64_t> m_decided{0}; // the chooser's Decisions its tiles were found right at
         bool m_crowded = false;
         bool m_edited = false;
+        std::function<EngineImage(EngineError&)> m_uncolored;
         std::string m_upscaleAdapter;
         std::shared_ptr<TouchHints const> m_hints;
         int32_t m_holdReach = 0;
@@ -276,6 +283,13 @@ namespace srup_app
             std::shared_ptr<srup_selection_photo> seen;
             std::wstring seenBy;
             std::map<PiecePoints, PieceArea> things; // and what it said, for the pieces that were painted last
+            std::vector<float> painted, painting;    // the strokes of a color that were on it last, and the colors that the model gave for them
+        };
+        // The same for its gray strokes (GrayStrokes.h), whatever look it has: the colors that the signal which finds their things gives for the photo in the
+        // tone, without strokes (one that was trained for it is not asked: FindsGray); the gray ones that were on it last; and the colors with those.
+        struct GrayPasses
+        {
+            std::vector<float> without, covered, with;
         };
         struct FieldsRequest
         {
@@ -296,7 +310,8 @@ namespace srup_app
             TouchStatePtr touch;
             std::shared_ptr<PhotoLight> light;
             // For SRUP_ADAPTER_STROKES: how `picture` lies on the photo that the strokes and fills of `touch` are on, and what is kept from one
-            // stroke to the next. Its planes are then a* and b*, each times the weight, and the weight (srup_engine_color_strokes).
+            // stroke to the next. Its planes are then a* and b*, each times the weight, and the weight (srup_engine_color_strokes), and end where the thing
+            // under each stroke does (LimitLayer): `finder`, `things` and, for what the network has said, `unpainted`, as below.
             TouchPlace place;
             std::shared_ptr<PlainColors> plain;
             // For SRUP_ADAPTER_PAINT with a photo that it colors from black and white: the strokes and fills of `touch` lie on that photo, at `place`, when
@@ -304,6 +319,9 @@ namespace srup_app
             bool lines = false;
             PendingFields before;                  // then: the pass without them, when it has been made or is under way,
             std::shared_ptr<Unpainted> unpainted;  // where it is kept,
+            std::wstring grayBy;                   // the file of the signal that finds what gray strokes are on,
+            srup_adapter_info grayInfo{};
+            std::shared_ptr<GrayPasses> grays;     // and what is kept of that; null: nothing
             std::shared_ptr<ObjectFinder> finder;  // and who says what thing a stroke is on, with the network
             std::wstring things;                   // in this file; "": there is none
             std::function<void(int32_t done, int32_t total)> step;
@@ -391,7 +409,7 @@ namespace srup_app
                                  AdapterFields& fields, std::vector<float> const* strokes = nullptr);
         EngineError StrokesOnWorker(FieldsRequest const& request, srup_cancel* token, std::vector<float> const& rgb, int32_t w, int32_t h, AdapterFields& fields);
         EngineError LinesOnWorker(FieldsRequest const& request, srup_cancel* token, AdapterFields& fields);
-        EngineError ThingsOnWorker(FieldsRequest const& request, std::vector<PaintedPiece> const& pieces, int32_t w, int32_t h, std::vector<PieceArea>& areas, StopAsked const& stop);
+        EngineError ThingsOnWorker(FieldsRequest const& request, std::vector<PaintedPiece> const& pieces, int32_t w, int32_t h, std::vector<PieceArea>& areas, StopAsked const& stop, bool sizes = false);
         EngineError DrawOnWorker(FieldsRequest const& request, srup_cancel* token, AdapterFields& fields, Unpainted* kept = nullptr, std::vector<float> const* around = nullptr);
         EngineError FieldsFromPass(FieldsRequest const& request, std::vector<float> const& seen, std::vector<float> const& made, AdapterFields& fields) const;
         EngineError ColorizeOnWorker(ColorizeRequest const& request, ColorizeCallbacks const& callbacks, srup_cancel* token,

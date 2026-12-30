@@ -53,6 +53,7 @@ namespace srup_app
         // options.creativity are the picture's (the scale its placement gave, the mode's Creativity), not the ordinary
         // ones, and are not restored as such.
         bool automatic = false;
+        bool skinCorrected = false; // options.skin_tones: its step has changed the picture
         // Restore colors: options.colorRestore, colorModel and keepTint hold the record's; the weight it applied to the
         // picture (information only, -1 when the record has none: off, or made before colour restoration).
         double colorWeight = -1;
@@ -65,6 +66,13 @@ namespace srup_app
         // options.small_faces: the faces that were drawn again, with those left as they were (out of focus), for the scale of `options`; nullptr with options.smallFaces on: no model looked for them.
         // Without the entry the switch is off: a picture made before there was such a thing comes out as it was.
         std::shared_ptr<SmallFaces const> smallFaces;
+        bool redEyesFixed = false; // options.red_eye: there were some
+        // options.true_size: the size the photo was reduced to, and the scale of the second pass, 0 for none. Without it (0): not reduced.
+        PixelSize trueInput;
+        int32_t trueSecond = 0;
+        double trueShare = 0, trueBlur = 0, trueTimestep = 0; // of the reduction, and of the second pass
+        double trueFirstTimestep = 0;                         // of the first one, where it was no Creativity (the command line's --t)
+        int32_t FirstScale() const { return options.twice || trueInput.w > 0 ? 4 : options.scale; } // of the pass the photo itself went through
     };
     // False when a required field is missing (the engine's reader has checked the rest).
     bool ReadRecordSettings(std::string_view json, RecordSettings& out);
@@ -75,6 +83,12 @@ namespace srup_app
     Tiling TilingOf(RecordSettings const& r, Tiling now, bool oneTile);
     // Whether its tiles kept a brightness each of their own (4B in 0.4.1 and 0.4.2): made again, the picture has other pixels.
     bool UnevenTiles(RecordSettings const& r, bool oneTile);
+    // Whether True size would go another way now than it went for the record: a second pass with other values, or none (the command line can be told so).
+    bool OtherTrueSize(RecordSettings const& r);
+
+    // Whether more than the model, the scale and Creativity has made it. What every upscale of a new installation has does not count: a little
+    // sharpening, and small faces that were looked for where there are none.
+    bool NeedsAdvanced(RecordSettings const& r);
 
     // Lower-case hex SHA-256 of a file's bytes (Windows CNG), or "" when it cannot be read.
     std::string Sha256OfFile(std::wstring const& path);

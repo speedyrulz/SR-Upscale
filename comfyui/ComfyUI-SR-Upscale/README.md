@@ -13,12 +13,13 @@ Touch-up, one pass with Flash. Not tried yet either: two GPUs, Flash, TAEF1, the
 
 - ComfyUI running natively on Windows. WSL and Linux do not work.
 - SR Upscale, installed, with at least one model downloaded in the app. The nodes run with engine API versions 7
-  (SR Upscale 0.4.0), 8, 11 (0.4.1), 12 (0.4.2) and 13 (0.5.0), and with this fork's 9 (its 0.5.0), 1011 and 1013
-  (its 0.6.0). They refuse a newer engine until its version is added to `API_VERSIONS` in `api.py`, after the structs
-  there got its new fields.
+  (SR Upscale 0.4.0), 8, 11 (0.4.1), 12 (0.4.2), 13 (0.5.0) and 14 (0.5.1), and with this fork's 9 (its 0.5.0), 1011,
+  1013 and 1014 (its 0.6.0). They refuse a newer engine until its version is added to `API_VERSIONS` in `api.py`, after
+  the structs there got its new fields.
 - For what version 0.2.0 of the nodes added (Colors and Styles, Skin tones, Small face fix, Touch-up): engine API version
-  13 or 1013. With an earlier engine Colors and Styles are not in the list, the others are refused with a message, and all
-  else works as before. Red eye removal and Small face fix also need the face finder that comes with the app (`res/faces`).
+  13, 14, 1013 or 1014. With an earlier engine Colors and Styles are not in the list, the others are refused with a
+  message, and all else works as before. Red eye removal and Small face fix also need the face finder that comes with the
+  app (`res/faces`).
 - A GeForce RTX 30-series card or newer.
 
 ## Install
@@ -94,7 +95,7 @@ what the app makes of a photo. One result can change by itself: with Flash and `
   `recolor_strength` are for these; `keep_tone` is not. With `color_fix` on Wavelet only the lightness is taken from the
   original then, as in the app.
 - **Skin tones** tones down oversaturated skin after the colors.
-- **Small face fix** needs the 4B model and a scale of 2x or more.
+- **Small face fix** works at 2x only, with the 4B model. In a crowd everybody is drawn again together, as in the app.
 - **16x** is 4x, a slight blur, and a weak second 4x, as in the app. With 16x and with several passes the result gets large
   quickly: a 1024 x 1024 picture at 16x has 16384 x 16384 pixels. ComfyUI keeps pictures as floats, 12 bytes a pixel, so
   that is 3 GB, and about three times as much while it is made. What cannot fit in this PC's memory is refused first.
@@ -171,7 +172,7 @@ workflow runs out of memory, turn it off.
 ## Not included
 
 - Touch-up on a part of the photo: Brush, Fill, Dodge, Burn and Redraw. Paint in the app, or in another node before this one.
-- Resize before: Auto (training buckets).
+- Resize before: True size and Auto (training buckets).
 - 16-bit files: ComfyUI's pictures reach the engine with 8 bits a color, as in the app's own upscale, but the app takes the
   film grain from the file itself.
 - The rented GPU.

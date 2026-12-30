@@ -51,8 +51,8 @@ class AgainstCpp(unittest.TestCase):
                 ("original_into", "Compose.cpp", "        EngineError OriginalInto(", "        // `region` of the result with"),
                 ("reducer", "Compose.cpp", "        class Reducer", "    }\n\n    EngineError ComposeResult("),
                 ("measure_stats", "Compose.cpp", "    ColorStats MeasureColorStats(", "    SerialWorker::SerialWorker()"),
-                ("mirror", "TwoPasses.cpp", "        int32_t Mirror(", "        // A row of the first result for the viewer"),
-                ("blur", "TwoPasses.cpp", "    int32_t BlurReach(", "    std::vector<uint8_t> BlurRgb8(")):
+                ("mirror", "Blur.cpp", "    int32_t BlurReach(", "    namespace"),
+                ("blur", "Blur.cpp", "        int32_t Mirror(", "    }\n\n    std::vector<uint8_t> BlurRgb8(")):
             text = (SRC / "app" / source).read_text(encoding="utf-8-sig")
             start = text.index(first)
             (cls.dir / f"{name}.inc").write_text(text[start:text.index(after, start)], encoding="utf-8")

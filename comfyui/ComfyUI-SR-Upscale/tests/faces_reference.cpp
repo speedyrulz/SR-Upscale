@@ -42,6 +42,7 @@ static void print(std::vector<FaceBox> const& boxes)
 }
 static void print(SmallFaces const& f)
 {
+    std::printf("crowd %zu\n", f.crowd);
     for (HeadBox const& h : f.heads) std::printf("head %.9g %.9g %.9g %.9g\n", h.x0, h.y0, h.x1, h.y1);
     for (FaceWindow const& w : f.windows)
     {

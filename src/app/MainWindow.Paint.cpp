@@ -96,7 +96,7 @@ namespace winrt::SRUpscale::implementation
     {
         if (m_closing) return;
         QueueItem const* const item = m_queue.Find(m_current);
-        Adapters::Entry const* const painter = item && item->kind == ItemKind::Picture && !item->viewOnly ? PainterIn(Ctx().settings.options) : nullptr;
+        Adapters::Entry const* const painter = item && item->kind == ItemKind::Picture && !item->viewOnly ? PainterIn(InEffect(m_current)) : nullptr;
         std::optional<BwMeasure> const photo = painter ? MeasuredShown() : std::nullopt;
         hstring const text = Str(!painter || !photo ? L"TreatAuto" : TreatPhoto(ColorInput::Auto, painter->info, *photo).blackAndWhite ? L"TreatAutoGrey" : L"TreatAutoColor");
         if (TreatAutoText().Text() == text) return;
@@ -158,13 +158,14 @@ namespace winrt::SRUpscale::implementation
     // The same for the look that is chosen now, also when the photo's job was made for another one.
     std::optional<Adapters::Entry const*> MainWindow::LinesChosen()
     {
-        Adapters::Entry const* const painter = PainterIn(Ctx().settings.options);
+        UpscaleOptions const o = InEffect(m_current);
+        Adapters::Entry const* const painter = PainterIn(o);
         if (!painter || MakesBlackAndWhite(painter->info)) return nullptr;
         std::optional<BwMeasure> const photo = MeasuredShown();
         if (!photo) return std::nullopt;
         // (One taught with black-and-white photos only leaves a color photo alone in Auto, as its job does: PrepareJob.)
-        if (painter->GreyOnly() && !RedrawsPhoto(painter->info) && PaintWeight(Ctx().settings.options.colorRestore, photo->residue, nullptr, true) <= 0) return nullptr;
-        return TreatPhoto(Ctx().settings.options.colorInput, painter->info, *photo).blackAndWhite ? painter : nullptr;
+        if (painter->GreyOnly() && !RedrawsPhoto(painter->info) && PaintWeight(o.colorRestore, photo->residue, nullptr, true) <= 0) return nullptr;
+        return TreatPhoto(o.colorInput, painter->info, *photo).blackAndWhite ? painter : nullptr;
     }
 
     // Of the next stroke or fill. One on a photo that is colored from black and white has no Strength (StrokesOnGrey.h), and the panel shows none.

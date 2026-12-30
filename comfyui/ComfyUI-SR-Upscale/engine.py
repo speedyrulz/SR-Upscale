@@ -620,8 +620,8 @@ class Session:
             library.need_new(colors.entry.name)
         if extras.small_faces:
             library.need_new("Small face fix")
-            if scale == 1:
-                raise SRUpError("Small face fix needs a scale of 2x or more.")
+            if scale != 2:
+                raise SRUpError("Small face fix works at 2x only.")
             if self._variant != api.VARIANT_4B:
                 raise SRUpError("Small face fix needs the 4B model, not Flash.")
             face_net(self._config.app)
@@ -742,7 +742,7 @@ class Session:
         before anything was done to it, in which the faces are looked for."""
         height, width = photo.shape[:2]
         scale, net = plan.scale, face_net(self._config.app)
-        small = faces.SmallFaces(net.find(source, 3.0, 0.5, check=cancel.check), width, height, scale)
+        small = faces.SmallFaces(net.find(source, 3.0, faces.WEAK_FACE, check=cancel.check), width, height, scale)
         if not small.windows:
             return
         # As the upscale, but at 4x, in tiles, and without the signal that keeps painted colors: the heads are laid back
@@ -754,16 +754,17 @@ class Session:
         drawn, found = [], []
         for window, grid in zip(small.windows, grids):
             x, y, w, h = window.x, window.y, window.w, window.h
-            picture = None
+            picture, haze = None, True
             if faces.out_of_focus(out[y * scale:(y + h) * scale, x * scale:(x + w) * scale], scale):
                 progress.total -= grid.tile_count
             else:
                 large, _ = self._run(cancel, faces.cut_out(photo, window), again, grid, progress)
-                if not faces.is_haze(large, scale):
+                haze = faces.is_haze(large)
+                if not haze or small.of_crowd(window):  # beside faces that stay garbled a soft one looks right
                     picture = faces.reduced(large, 8 // scale)
             drawn.append(picture)
             # The faces beside those, which show only now that they are drawn; on 3x of the photo again
-            again_found = [] if picture is None else net.find(picture, 3.0 / scale, 0.5, check=cancel.check)
+            again_found = [] if haze else net.find(picture, 3.0 / scale, faces.SURE_FACE, check=cancel.check)
             found.append([f._replace(x0=f.x0 / scale, y0=f.y0 / scale, x1=f.x1 / scale, y1=f.y1 / scale)
                           for f in again_found])
         small.add(found)

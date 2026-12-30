@@ -1,11 +1,13 @@
 # the manifest: paths longer than 260 characters where Windows allows them, as in the application and its launcher
 # ResultNames.cpp: the application's rules for naming results, so that a batch (--out-dir) names them alike;
 # Grey.cpp: its measure of black-and-white photos (--grey auto);
-# SmallFaces.cpp, RedEyes.cpp and those they are made of: --small-faces and --red-eye, the last two lines for the reader of JSON in Restore.cpp and the strokes in Redraw.cpp
+# SmallFaces.cpp, RedEyes.cpp and those they are made of: --small-faces and --red-eye, the last two lines for the reader of JSON in Restore.cpp and the strokes in Redraw.cpp;
+# TrueSize.cpp, Blur.cpp: --true-size
 set(_app_sources ResultNames Grey
-    SmallFaces RedEyes FaceFinder FaceRules FaceLanes FaceLanes8 Redraw LayBack Buckets
+    SmallFaces RedEyes SoftParts SoftCard SoftSteps SoftLayer FaceFinder FaceRules FaceLanes FaceLanes8 Redraw LayBack Buckets
     Restore Settings Gpus TouchRecord TouchPanel
-    TouchUp ImageOps Sizes)
+    TouchUp ImageOps Sizes
+    TrueSize Blur)
 list(TRANSFORM _app_sources PREPEND ${CMAKE_SOURCE_DIR}/src/app/)
 list(TRANSFORM _app_sources APPEND .cpp)
 add_executable(srupscale main.cpp small_faces.cpp video_cmd.cpp video_models.cpp ${_app_sources} srupscale.rc srupscale-cli.manifest)

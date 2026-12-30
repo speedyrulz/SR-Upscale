@@ -513,7 +513,8 @@ class NodeTests(unittest.TestCase):
     def test_what_does_not_go_together(self):
         self.session.log.clear()
         for changes, message in (
-                (dict(scale="16x", passes=2), "two passes already"), (dict(scale="1x", small_face_fix=True), "2x or more"),
+                (dict(scale="16x", passes=2), "two passes already"), (dict(scale="1x", small_face_fix=True), "at 2x only"),
+                (dict(scale="16x", small_face_fix=True), "at 2x only"),
                 (dict(scale="HD (1280x720)", passes=2), "More than one pass is not possible"),
                 (dict(scale="HD (1280x720)", resize_back=True), "Resize back is not possible"),
                 (dict(scale="Full HD (1920x1080)", small_face_fix=True), "Small face fix is not possible")):

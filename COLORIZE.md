@@ -1,7 +1,7 @@
 # Colorization
 
 > [!NOTE]
-> Everything described here is in SR Upscale 0.6.0 and later. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases), pick a 4B model, and you're set. The LoRAs and the DDColor models on this page are how I got here. The program used them up to version 0.5.0, and that's what they are still on Hugging Face for: [aoleg/colorize](https://huggingface.co/aoleg/colorize).
+> Everything described here is in SR Upscale 0.6.0 and later. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases), pick a 4B model, turn on **Advanced** in the top row, and you're set. The LoRAs and the DDColor models on this page are how I got here. The program used them up to version 0.5.0, and that's what they are still on Hugging Face for: [aoleg/colorize](https://huggingface.co/aoleg/colorize).
 
 Colorization. Simple, huh? Load a Qwen Edit model, Ideogram or Klein 9B, or whatever your favorite edit model is, pass it an image and a prompt. The problem? It's slow. It loads a text encoder. Worst, it hallucinates details; it changes the pixels, not just the colors. But mostly slow. And heavy. Needs dedication, if you know what I mean.
 
@@ -204,7 +204,7 @@ Same idea, but there's more at stake: these colors are real, and the model must 
 
 1. **A gray copy** goes to the model, small, with your line on it. The line gets thinner and paler on the way; more about that below.
 2. **The model colors it twice:** once with the line, once without.
-3. **The app compares the two.** Whatever moved toward your color, up to the nearest edge, is the shirt. No network here, just the difference.
+3. **The app compares the two.** Whatever moved toward your color is probably the shirt. The network that does [Fill](#fill-one-click) has a look, too, and says where the shirt ends. Without it, a red stroke on a bag could get you a red coat.
 4. **Only the shirt goes on the photo,** in the color you picked. If the model was shy about it, the rest of the color is added. Everything else in those two pictures goes in the bin.
 5. **The upscale draws it.** Only the tiles that have changed are made again.
 
@@ -219,9 +219,9 @@ And what if the model would have made the shirt blue anyway, and blue is what yo
 - **Light and dark stay out of it.** Only the color goes on. The same red is dark on a dark coat and light on a light one. It also means that a black coat won't turn white, whatever you pick.
 - **Strength is for color photos.** It says how much of the new color goes over the old one. On a black-and-white photo, there is no old one, so there's no Strength. You see the color as you've picked it, and the model gets a thin layer of it, always the same. Want a stronger red? Pick a stronger red.
 - **Don't be neat.** On a color photo, all the model gets is a thin line down the middle of your stroke. If you went over the edge a little, it will never know.
-- **Gray is a color, too.** Except that a gray line on a gray photo is... nothing. So, on a color photo, it goes in as a checker mark, and the signal has learned what that means: no color here, please. On a black-and-white photo there is no such mark, and a gray stroke asks for nothing.
+- **Gray is a color, too.** Except that a gray line on a gray photo is... nothing. So, on a color photo, it goes in as a checker mark, and the signal has learned what that means: no color here, please. On a black-and-white photo, it's the other way around: a small copy of the photo gets a violet tint all over, except under your gray stroke. One more signal, Gray strokes, has learned to take the tint off the whole thing, not just off the line. Where the tint is gone, the app leaves the color out.
 - **The last stroke wins.** Paint blue over red, and it's blue, not purple. The same color again only covers more; it doesn't get any denser. If the model has missed a part, draw another one there. And if you change your mind on a black-and-white photo, don't be thorough: once more than half of the old stroke is covered, the rest of it goes, too.
-- **Two colors on one thing?** On a color photo, each keeps its place. On a black-and-white one, the model blends them, or just leaves your lines standing there. I tried to get a striped balloon. I got a balloon with three lines on it.
+- **Two colors on one thing?** On a color photo, each keeps its place. On a black-and-white one, the model blends them, or just leaves your lines standing there. I tried to get a striped balloon. I got a balloon with three lines on it. Gray is different: if one of the two strokes is gray, the later one gets the whole thing.
 - **The Eraser takes your paint off.** That's all it does. It doesn't bring the old color back by itself; without the paint, the model is back to its own idea.
 
 ![What becomes of a stroke: only its color is used, and the photo keeps its light and dark, so the same red is dark on dark cloth and light on light; on a black-and-white photo, the model sees a thin layer of the red line, and the coat turns red; on a color photo, the model sees a gray copy with a thin line in half the color, and a checker mark where the stroke is gray](img/colorize-19.jpg)

@@ -97,7 +97,8 @@ class SessionTest(unittest.TestCase):
                     {"srup.kind": "colorize", "srup.format": "1", "srup.arch": "ddcolor-l", "id": "dd"})
         for name in ("restore-1", "colorize-1", "tone-2", "tone-10", "bad"):
             safetensors(app / "res" / "adapters" / f"{name}.safetensors")
-        for name in ("signal-tones-2", "signal-modern-1", "signal-upscale-3", "signal-drawn-1", "signal-mono-1", "signal-grey-1"):
+        for name in ("signal-tones-2", "signal-modern-1", "signal-upscale-3", "signal-drawn-1", "signal-mono-1", "signal-grey-1",
+                     "signal-gray-1"):
             safetensors(app / "res" / "signals" / f"{name}.safetensors")
         safetensors(app / "res" / "styles" / "style-velvet-1.safetensors")
         safetensors(app / "res" / "skin" / "skin-1.safetensors")
@@ -249,7 +250,7 @@ class SessionTest(unittest.TestCase):
                         self.run_upscale(colors=self.paint("signal-modern-1"))
 
     def test_other_engine_versions_are_refused(self):
-        for version in (6, 10, 14, 111, 112, 1012, 1014):
+        for version in (6, 10, 15, 111, 112, 1012, 1015):
             with self.subTest(version=version):
                 with self.assertRaisesRegex(api.SRUpError, f"engine API version {version}"):
                     self.engine_like(version)
@@ -617,7 +618,8 @@ class SessionTest(unittest.TestCase):
 
     def test_what_does_not_go_together(self):
         for scale, options, message in ((2, {"twice": True}, "two passes of 4x"), (4, {"twice": True, "passes": 2}, "set passes to 1"),
-                                        (2, {"passes": 6}, "1 to 5 passes"), (1, {"small_faces": True}, "scale of 2x or more")):
+                                        (2, {"passes": 6}, "1 to 5 passes"), (1, {"small_faces": True}, "at 2x only"),
+                                        (4, {"small_faces": True}, "at 2x only")):
             with self.assertRaisesRegex(api.SRUpError, message):
                 self.run_upscale(scale=scale, extras=engine.Extras(**options))
         self.rgb = np.zeros((3000, 3000, 3), np.uint8)
@@ -653,7 +655,18 @@ class SessionTest(unittest.TestCase):
         self.assertGreater(change[115:135, 150:170].mean(), 0.01)  # the middle of the head, at 2x
         self.assertEqual(change[:60].max() + change[:, :90].max(), 0)
 
+        # Haze is laid back only where it is people in a crowd, and nothing more is looked for in it
+        crowd = [engine.faces.Box(30 + 14 * i, 40 + 16 * j, 38 + 14 * i, 50 + 16 * j, 0.6) for i in range(4) for j in range(3)]
+        for found, laid in (([face], False), (crowd, True)):
+            seen.clear()
+            net = mock.Mock(**{"find.side_effect": lambda *a, **k: seen.append(a[1:]) or found})
+            with mock.patch.object(engine, "face_net", return_value=net), mock.patch.object(engine.faces, "is_haze", return_value=True):
+                out = self.run_upscale(engine.Post(0, 0, "bilateral", "none"), extras=engine.Extras(small_faces=True))
+            self.assertEqual(seen, [(3.0, 0.05)])
+            self.assertEqual(bool(np.abs(out - self.plain()).max() > 1e-4), laid)
+
         seen.clear()  # out of focus: nothing is drawn again
+        self.fake.fake_forget()
         self.rgb = np.array(engine.ops.Image.fromarray(self.rgb).resize((20, 15)).resize((160, 120), 3))
         with mock.patch.object(engine, "face_net", return_value=Net()):
             self.assert_plain(self.run_upscale(extras=engine.Extras(small_faces=True), step=lambda *s: steps.append(s)))

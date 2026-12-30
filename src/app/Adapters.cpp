@@ -79,6 +79,16 @@ namespace srup_app
         return id == "signal-modern-1" ? "signal-modern-2" : id == "signal-vintage-2" ? "signal-vintage-3" : std::string_view();
     }
 
+    bool FindsGray(std::string_view id) { return id.starts_with("signal-gray-"); }
+
+    Adapters::Entry const* Adapters::GrayHelper(Entry const& look) const
+    {
+        for (char const* const id : {"signal-gray-1", "signal-modern-2"})
+            if (Entry const* const e = Find(id); e && e->Paints() && e->info.variant == look.info.variant && e->info.first_long_side == look.info.first_long_side && // (both are given the same planes)
+                GetFileAttributesW(e->path.c_str()) != INVALID_FILE_ATTRIBUTES) return e; // (it may be deleted while the program runs)
+        return &look;
+    }
+
     void Adapters::Add(Entry e)
     {
         if (!Has(e.info.id, e.info.variant)) m_entries.push_back(std::move(e));
@@ -109,15 +119,6 @@ namespace srup_app
         return latest;
     }
 
-    Adapters::Entry const* Adapters::LatestRedraw() const
-    {
-        Entry const* latest = nullptr;
-        for (auto const& e : m_entries)
-            if (e.Signal() && RedrawsPhoto(e.info) && !MakesBlackAndWhite(e.info) && e.info.variant == m_variant && (!latest || LaterVersion(e.info.id, latest->info.id)))
-                latest = &e;
-        return latest;
-    }
-
     std::string Adapters::Sha256(std::wstring const& path)
     {
         std::lock_guard<std::mutex> guard(m_lock);
@@ -145,7 +146,7 @@ namespace srup_app
         std::vector<ColorChoice> out;
         for (auto const& e : entries)
         {
-            if (!e.Paints()) continue;
+            if (!e.Paints() || FindsGray(e.info.id)) continue;
             auto const same = std::find_if(out.begin(), out.end(), [&](ColorChoice const& c) { return !c.style && c.id == e.info.id; });
             if (e.Signal() && same != out.end()) same->variant = 0; // for the other model too
             else out.push_back({e.info.id, e.info.name, e.info.description, e.info.variant, !e.Signal(), e.GreyOnly(), RedrawsPhoto(e.info)});

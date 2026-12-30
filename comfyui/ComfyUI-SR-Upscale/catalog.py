@@ -247,6 +247,8 @@ def list_colors(app):
                 if folder != "adapters" and signal != (folder == "signals"):
                     continue
                 id_ = info.id.decode("utf-8", "replace")
+                if id_.startswith("signal-gray-"):  # for gray strokes in the app (src/app/Adapters.cpp FindsGray)
+                    continue
                 paints = info.kind == api.ADAPTER_PAINT
                 entries.append(ColorEntry(
                     id_, info.name.decode("utf-8", "replace") or id_, kinds[info.kind], path, signal,
