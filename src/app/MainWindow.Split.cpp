@@ -97,7 +97,12 @@ namespace winrt::SRUpscale::implementation
         for (uint64_t const id : m_runIds)
         {
             QueueItem const* const item = m_queue.Find(id);
-            if (!item || !Unfinished(item->state)) continue;
+            if (!item) continue;
+            if (!Unfinished(item->state))
+            {
+                now.hereAhead = now.hereAhead || (m_split->here.contains(id) && item->state != ItemState::Failed && !m_split->pace.Working());
+                continue;
+            }
             now.hereIdle = false;
             double const seconds = SplitSecondsHere(id);
             now.hereBusy = seconds > 0 && now.hereBusy >= 0 ? now.hereBusy + seconds : -1;
@@ -109,7 +114,8 @@ namespace winrt::SRUpscale::implementation
             if (r.stage == RemoteItem::Stage::Downloading || r.stage == RemoteItem::Stage::Importing) continue; // made
             ++now.thereHas;
             work += WorkOf(r.plan) - (r.stage == RemoteItem::Stage::Running ? double(std::min(r.done, r.plan.tiles)) * r.plan.tileArea : 0);
-            if (r.stage == RemoteItem::Stage::Waiting && SplitRetakes(id)) ordered.push_back({m_split->pictures.at(id).order, {id, SplitSecondsHere(id)}});
+            // Also one that is there already: it gets a few ahead, which would leave this PC idle at the end.
+            if ((r.stage == RemoteItem::Stage::Waiting || r.stage == RemoteItem::Stage::Queued) && SplitRetakes(id)) ordered.push_back({m_split->pictures.at(id).order, {id, SplitSecondsHere(id)}});
         }
         now.thereLeft = m_split->pace.Left(work, m_split->Seconds());
         std::sort(ordered.begin(), ordered.end(), [](auto const& a, auto const& b) { return a.first < b.first; });

@@ -50,11 +50,12 @@ namespace srup_app
         double hereBusy = 0;   // seconds that it needs for what it has; negative: not known
         double thereLeft = 0;  // seconds that the rented GPU needs for all it has (SplitPace::Left)
         size_t thereHas = 0;   // how many pictures that is
+        bool hereAhead = false; // this PC has done one of the run already, and the rented GPU has not begun any
     };
 
     // The one that this PC takes from `waiting`, which has the rented GPU's order; 0: none now. A picture is taken only when this PC is
     // done with it before the rented GPU has done all it has: else the run would end later for it. While this PC's speed is not known,
-    // it takes one at a time, and leaves the rented GPU at least one.
+    // it takes one at a time, and leaves the rented GPU at least one unless it is ahead of it.
     uint64_t SplitTake(std::vector<SplitPicture> const& waiting, SplitNow const& now);
 
     // Whether this PC tries a picture that failed on the rented GPU. Not one whose result this PC had no memory for.

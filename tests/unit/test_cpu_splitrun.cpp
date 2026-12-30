@@ -199,6 +199,8 @@ TEST(split_takes_one_at_a_time_while_the_speed_here_is_not_known)
     CHECK(SplitTake(waiting, {false, -1, 500, 2}) == 0);
     CHECK(SplitTake({{1, 0}}, {true, 0, 500, 1}) == 0); // the only one is the rented GPU's: it is paid for
     CHECK(SplitTake({{1, 0}}, {true, 0, 500, 2}) == 1); // it has another under way
+    CHECK(SplitTake({{1, 0}}, {true, 0, 500, 1, true}) == 1); // this PC has done one while the rented GPU was starting: it need not wait for it
+    CHECK(SplitTake({{1, 0}}, {false, -1, 500, 1, true}) == 0); // but one at a time
     CHECK(SplitTake({{1, 10}, {2, 0}}, {false, 10, 500, 2}) == 1); // known at one scale and not at the other
     CHECK(SplitTake({{1, 10}}, {true, 0, 500, 1}) == 1); // known, and sooner done here: the rental ends without having begun
 }

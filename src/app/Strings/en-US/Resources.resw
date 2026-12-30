@@ -987,8 +987,8 @@
   <data name="UpscaleOnCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Upscale on</value></data>
   <data name="UpscaleOnThisPc.Content" xml:space="preserve"><value>This PC</value></data>
   <data name="UpscaleOnRented.Content" xml:space="preserve"><value>Rented GPU</value></data>
-  <data name="UpscaleOnBoth.Content" xml:space="preserve"><value>This PC and a rented GPU</value></data>
-  <data name="UpscaleOnCombo.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Rented GPU: pictures are upscaled on a GPU rented from vast.ai for as long as they take. You see the price first. This PC and a rented GPU: the two share the pictures of a run.</value></data>
+  <data name="UpscaleOnBoth.Content" xml:space="preserve"><value>This PC + rented GPU</value></data>
+  <data name="UpscaleOnCombo.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Rented GPU: pictures are upscaled on a GPU rented from vast.ai for as long as they take. You see the price first. This PC + rented GPU: the two share the pictures of a run.</value></data>
   <data name="SplitStepsHere" xml:space="preserve"><value>Only possible on this PC: {0}. The pictures of a shared run would not look the same. Switch it off, or set Upscale on to This PC.</value></data>
   <data name="SplitModelHere" xml:space="preserve"><value>The model selected on this PC cannot be used on a rented GPU, so the two cannot share the pictures. Choose another model, or set Upscale on to This PC.</value></data>
   <data name="SplitFacesHere" xml:space="preserve"><value>Small face fix works only on this PC, so the results of the rented GPU are made without it. Switch it off if all pictures are to look the same.</value></data>

@@ -50,7 +50,7 @@ namespace srup_app
         {
             if (p->hereSeconds <= 0 || now.hereBusy < 0)
             {
-                if (now.hereIdle && now.thereHas > 1) return p->id;
+                if (now.hereIdle && (now.thereHas > 1 || now.hereAhead)) return p->id;
                 continue; // the speed at another scale may be known
             }
             if (now.hereBusy + p->hereSeconds < now.thereLeft) return p->id;
