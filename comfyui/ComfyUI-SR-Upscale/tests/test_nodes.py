@@ -194,6 +194,7 @@ class NodeTests(unittest.TestCase):
 
         def resize_to(rgb8, w, h):
             self.resized.append((rgb8.dtype, w, h))
+            self.first_value = rgb8[0, 0, 0]
             return np.full((h, w, 3), 51, np.uint8)
 
         def remove_red_eyes(net, rgb8, check):
@@ -489,6 +490,10 @@ class NodeTests(unittest.TestCase):
         self.assertEqual(self.resized, [(np.uint8, 5, 4)] * 2)
         self.assertEqual(tuple(out.shape), (2, 4, 5, 3))
         self.assertAlmostEqual(out[1, 0, 0, 0].item(), 0.2, places=6)
+        with mock.patch.object(self.session, "upscale", lambda *a, **k: np.full((8, 10, 3), 100.9 / 255, np.float32)):
+            self.upscale(torch.zeros(1, 4, 5, 3), resize_back=True)
+        self.assertEqual(self.first_value, 100)  # the fraction is cut off, as in the app
+        self.resized.pop()
         self.upscale(torch.zeros(1, 4, 5, 3), resize_back=True, scale="1x")  # it has the size already
         self.assertEqual(len(self.resized), 2)
         resize = self.nodes.SRUpscaleResizeBefore().make("Width and height", 3, 2, "Crop", "Always")[0]

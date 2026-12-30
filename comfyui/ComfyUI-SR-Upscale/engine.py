@@ -211,7 +211,14 @@ def _owned(destroy):
 
 
 def _to_8bit(rgb):
+    """A photo that was worked on, for the engine: rounded."""
     return np.clip(rgb * np.float32(255) + np.float32(0.5), 0, 255).astype(np.uint8)
+
+
+def _cut_to_8bit(rgb):
+    """A result, for the next step: the fractions are cut off, as the app does it (ToByte in ImageOps.h). Rounded, the
+    next pass would draw other fine texture than in the app."""
+    return np.clip(rgb * np.float32(255), 0, 255).astype(np.uint8)
 
 
 @contextmanager
@@ -463,7 +470,7 @@ class Session:
             wavelet = post.color_fix == "wavelet"
             out, bicubic = self._run(cancel, rgb8, plan, grid, progress, bicubic=wavelet)
             # Color fix belongs to each pass, or what the model shifts would add up; all else comes once, at the end.
-            rgb8 = _to_8bit(self._fix_colors(post, out, bicubic, rgb8))
+            rgb8 = _cut_to_8bit(self._fix_colors(post, out, bicubic, rgb8))
             if extras.passes_resize:
                 rgb8 = ops.resize_to(rgb8, *first)
             cancel.check()
@@ -546,7 +553,7 @@ class Session:
                 measured = out.copy()  # Color fix goes by the picture without the redrawn faces
             self._small_faces(cancel, rgb8, photo, out, plan, progress)
         if extras.twice:
-            between = ops.blur_between(out if changed else _to_8bit(out).astype(np.float32) / 255)
+            between = ops.blur_between(out if changed else _cut_to_8bit(out).astype(np.float32) / 255)
             measured = out = None  # they are large
             out, _ = self._run(cancel, between, self._second(plan), grids[-1], progress)
             del between

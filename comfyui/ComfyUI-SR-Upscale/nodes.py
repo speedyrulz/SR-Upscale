@@ -339,7 +339,8 @@ class SRUpscale:
                 result = session.upscale(rgb8, factor, creativity, timestep, post, tones, colors, step=step,
                                          interrupted=mm.processing_interrupted, tiling=TILINGS[tiling], extras=extras)
                 if resize_back and original != (result.shape[1], result.shape[0]):
-                    result = ops.resize_to(np.clip(result * 255.0 + 0.5, 0, 255).astype(np.uint8), *original)
+                    # The fractions are cut off, not rounded, as in the app.
+                    result = ops.resize_to(np.clip(result * 255.0, 0, 255).astype(np.uint8), *original)
                     result = result.astype(np.float32) / 255.0
                 if output is None:  # one allocation for the whole batch: video batches are large
                     output = torch.empty((count,) + result.shape, dtype=torch.float32)

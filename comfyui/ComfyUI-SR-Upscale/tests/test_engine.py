@@ -448,6 +448,11 @@ class SessionTest(unittest.TestCase):
         return rgb8.repeat(by, 0).repeat(by, 1).astype(np.float32) / 255
 
     @staticmethod
+    def cut(rgb):
+        """A result as the app hands it to the next step."""
+        return np.clip(rgb * np.float32(255), 0, 255).astype(np.uint8)
+
+    @staticmethod
     def painted(rgb):
         """As the fake paints a photo of floats."""
         middle = rgb.mean(axis=2, keepdims=True)
@@ -590,7 +595,9 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.run_upscale(scale=1, extras=engine.Extras(passes=2)).shape, (6, 10, 3))
         self.fake.fake_forget()
         out = self.run_upscale(engine.Post(0.5, 0, "bilateral", "wavelet"), extras=engine.Extras(passes=2))
-        between = engine._to_8bit(ops.color_fix_wavelet(self.plain(), self.plain() / 2))  # Color fix with each pass, not Fidelity
+        fixed = ops.color_fix_wavelet(self.plain(), self.plain() / 2)  # Color fix with each pass, not Fidelity
+        between = self.cut(fixed)
+        self.assertGreater(np.count_nonzero(between != engine._to_8bit(fixed)), between.size // 4)
         self.assertEqual(self.notes()[1]["first"], between[0, 0, 0])
         up = self.enlarged(between)
         np.testing.assert_allclose(out, np.clip(ops.fidelity(ops.color_fix_wavelet(up, up / 2), up / 2, 0.5), 0, 1), atol=1e-6)
@@ -601,11 +608,21 @@ class SessionTest(unittest.TestCase):
         table = {"baked": [0.1, float(np.float32(0.134)), 0.2]}
         with mock.patch.object(type(self.session), "timesteps", return_value=table):
             out = self.run_upscale(scale=4, extras=twice)
-        between = ops.blur_between(self.enlarged(self.rgb, 4))
+        between = ops.blur_between(self.cut(self.enlarged(self.rgb, 4)).astype(np.float32) / 255)
         np.testing.assert_allclose(out, self.enlarged(between, 4), atol=1e-6)
         first, second = self.notes()
         self.assertEqual([second[k] for k in ("w", "h", "scale", "creativity", "timestep")], [40, 24, 4, 0, 0.134])
         self.assertEqual((first["creativity"], first["timestep"]), (4, 0))
+        # what lies between two values of the first result is cut off, as in the app
+        run, more = self.session._run, [np.float32(0.7 / 255), 0]
+
+        def uneven(*args, **options):
+            out, bicubic = run(*args, **options)
+            return out + more.pop(0), bicubic
+
+        with mock.patch.object(self.session, "_run", uneven):
+            np.testing.assert_allclose(self.run_upscale(scale=4, extras=twice), out, atol=1e-6)
+        self.fake.fake_forget()
         # without that timestep: Creativity 0
         out = self.run_upscale(engine.Post(0.5, 0, "bilateral", "wavelet"), scale=4, extras=twice,
                                colors=self.paint("signal-modern-1", contrast=0.0, strength=1.0))
