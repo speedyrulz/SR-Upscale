@@ -2980,7 +2980,8 @@ namespace winrt::SRUpscale::implementation
                 ShowMessage(hstring(std::wstring(StrF(L"MsgSavedAs", {path})) + L". " + std::wstring(Str(L"SoftFacesFailed"))), InfoBarSeverity::Warning);
             else if (e.Ok()) ShowMessage(StrF(L"MsgSavedAs", {path}), InfoBarSeverity::Success);
             else ShowMessage(StrF(L"MsgSaveFailed", {FileNameOf(path), std::wstring(to_hstring(e.message))}), InfoBarSeverity::Error);
-            if (item && e.Ok() && (item->state == ItemState::Finished || item->state == ItemState::Failed || UnsavedRented(id)))
+            // A paid result written without what Advanced had for it is not saved yet: it stays, and closing the window asks.
+            if (item && e.Ok() && !(Switched(id) && !Ctx().settings.advanced) && (item->state == ItemState::Finished || item->state == ItemState::Failed || UnsavedRented(id)))
             {
                 std::wstring file = path, made = key; // copied before anything says Saved: there may be no memory for it
                 item->state = ItemState::Saved;

@@ -458,6 +458,7 @@ namespace winrt::SRUpscale::implementation
             std::map<std::string, srup_app::Engine::Fields> fields;
             std::set<std::string> passDeclined; // the passes that were cancelled or failed: not started by themselves again
             bool rented = false; // its tiles came from a rented GPU: all of them. The engine does not go on with them here
+            bool boughtSimple = false; // and Advanced was off when they were bought (Switched)
             // The colour choice (ColorSetting) that was left out of such a result, else empty. As long as it is the choice of the
             // settings, OptionsFor says Never for this picture: the viewer shows what the file has.
             std::string colorLeftOut;
@@ -730,6 +731,7 @@ namespace winrt::SRUpscale::implementation
         {
             srup_app::UpscaleOptions options; // as the user has them, but for `skinLeftOut`
             srup_app::GpuSteps steps;         // of them: what they need this PC's card for
+            bool simple = false;              // Advanced was off: they are what was left of them
             bool skinLeftOut = false;         // Skin tones was on, and is off in `options`: the results come here, and no card is here for it
             srup_job_settings js{};
             srup_app::PictureChoices choices{};
@@ -762,6 +764,7 @@ namespace winrt::SRUpscale::implementation
             srup_app::UpscaleOptions options; // of its RemoteSetup, without the steps left out
             srup_app::GpuSteps without;       // those
             std::string colorLeftOut;         // Version::colorLeftOut
+            bool simple = false;              // RemoteSetup::simple
             srup_app::PlannedPicture plan;
             std::shared_ptr<RemoteStash> stash;
             Stage stage = Stage::Waiting;
@@ -778,10 +781,11 @@ namespace winrt::SRUpscale::implementation
             srup_app::RemoteResult result;
             std::shared_ptr<RemoteStash> stash; // of the run; null once `made` is taken from it
             Prepared made;                      // without a job
-            std::wstring key;                   // these four as in RemoteItem
+            std::wstring key;                   // these five as in RemoteItem
             srup_app::UpscaleOptions options;
             srup_app::GpuSteps without;
             std::string colorLeftOut;
+            bool simple = false;
             void TakeMade();
         };
         // A result to save. Without `held`: one whose job is in m_work and is only written. With an empty ticket it is there since
@@ -869,6 +873,7 @@ namespace winrt::SRUpscale::implementation
         std::wstring const* PaidKey(uint64_t id) const; // null: it has none
         bool SameSettings(uint64_t id, std::wstring const& key) const; // but for the choice of colours
         bool PaidStands(uint64_t id) const;
+        bool Switched(uint64_t id) const;
         bool RemoteQueued(uint64_t id) const; // its result is being saved, or waits for that
         void DropPaid(uint64_t id);
         size_t HeldResults() const;

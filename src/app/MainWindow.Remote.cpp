@@ -402,6 +402,7 @@ namespace winrt::SRUpscale::implementation
                 held.options = std::move(r.options);
                 held.without = r.without;
                 held.colorLeftOut = std::move(r.colorLeftOut);
+                held.simple = r.simple;
                 held.result = std::move(e.result);
                 done.options = held.options;
                 done.without = held.without;
@@ -511,6 +512,7 @@ namespace winrt::SRUpscale::implementation
         auto const& s = Ctx().settings;
         auto setup = std::make_shared<RemoteSetup>();
         setup->options = InEffect(); // with Advanced off: only the model, the scale and Creativity
+        setup->simple = !s.advanced;
         setup->options.twice = false; // of Auto, which does not use it (SixteenHere)
         setup->options.passes = 1;    // nor this
         setup->skinLeftOut = WithoutSkin(setup->options, ColorizeDevice());
@@ -1091,6 +1093,7 @@ namespace winrt::SRUpscale::implementation
         item.options = WithoutGpuSteps(setup.options, setup.steps);
         item.without = setup.steps;
         item.colorLeftOut = setup.steps.color ? ColorSetting(setup.options) : std::string();
+        item.simple = setup.simple;
         item.plan = plan;
         item.stash = std::make_shared<RemoteStash>();
 
@@ -1345,6 +1348,14 @@ namespace winrt::SRUpscale::implementation
         return w.held || w.job->TilesDone() == w.job->Grid().tile_count;
     }
 
+    // Advanced has been switched since this result was bought. One press takes away all that Advanced has, or brings it all: that is no choice
+    // for a result that is paid for, as a slider moved is.
+    bool MainWindow::Switched(uint64_t id) const
+    {
+        auto const it = m_work.find(id);
+        return it != m_work.end() && HeldPaid(id) && (it->second.held ? it->second.held->simple : it->second.boughtSimple) == Ctx().settings.advanced;
+    }
+
     bool MainWindow::RemoteQueued(uint64_t id) const
     {
         return (m_remoteNow && m_remoteNow->id == id) || std::any_of(m_remoteDone.begin(), m_remoteDone.end(), [&](RemoteDone const& d) { return d.id == id; });
@@ -1395,14 +1406,23 @@ namespace winrt::SRUpscale::implementation
             PaidStep const step = PaidStepOf(kind, PaidStands(id), s.saveAutomatically, item && item->pasted);
             if (!item || step == PaidStep::None || step == PaidStep::Ask) return false; // for other settings: it is upscaled anew
             std::wstring savedAs;
-            if (step == PaidStep::Import) savedAs = JobKeyBase(id); // no job holds it to its own key: this is with the colours
-            else TakeColorChoice(id);
+            bool const asBought = Switched(id); // as SavePaidFirst does, under its own key
+            if (!asBought && step == PaidStep::Import) savedAs = JobKeyBase(id); // no job holds it to its own key: this is with the colours
+            else if (!asBought) TakeColorChoice(id);
             if (step == PaidStep::Stays)
             {
                 item->state = ItemState::Finished;
                 item->error.clear();
                 RefreshRow(id);
                 stays = true;
+                return true;
+            }
+            if (asBought)
+            {
+                ItemWork const& w = m_work[id];
+                RemoteDone d{id, {}, w.held, w.held ? w.held->options : w.options, w.held ? w.held->without : w.leftOut, w.held ? w.held->colorLeftOut : w.colorLeftOut};
+                WithoutSkin(d.options, ColorizeDevice());
+                m_remoteDone.push_back(std::move(d));
                 return true;
             }
             GpuSteps const steps = GpuStepsNow();
@@ -1541,6 +1561,7 @@ namespace winrt::SRUpscale::implementation
             TakePrepared(into, id, m_remoteNow->savedAs.empty() ? m_remoteNow->held->key : m_remoteNow->savedAs, m_remoteNow->held->options, made, true);
             into.colorLeftOut = m_remoteNow->colorLeftOut;
             into.leftOut = m_remoteNow->without;
+            into.boughtSimple = m_remoteNow->held->simple;
         }
         catch (...) // half of it: as if it had not been imported
         {
