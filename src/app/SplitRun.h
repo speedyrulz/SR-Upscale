@@ -25,10 +25,16 @@ namespace srup_app
         void Begin(double estimated, double work, double perWork);
         // The rented GPU has done so much of this picture.
         void Progress(uint64_t id, double work, double now) { m_made.Progress(id, work, now); }
-        // So much of this picture's result has come.
-        void Arrived(uint64_t id, double work, double now) { m_come.Progress(id, work, now); }
+        // So much of this picture's result has come. `more`: of it or of another one there is more to come already; if not, the time until
+        // the next is not the line's.
+        void Arrived(uint64_t id, double work, double now, bool more)
+        {
+            m_come.Progress(id, work, now);
+            m_come.on = more;
+        }
         // So much of this picture is done on this PC.
         void Here(uint64_t id, double work, double now) { m_here.Progress(id, work, now); }
+        void HereIdle() { m_here.on = false; } // until the next of these it does nothing, or something else
         bool Working() const { return m_made.begun; }
         bool Arriving() const { return m_come.PerWork(0) > 0; } // it is known how fast
         double PerWork() const { return m_made.PerWork(m_perWork); } // seconds for one unit
@@ -41,8 +47,9 @@ namespace srup_app
         struct Speed
         {
             bool begun = false;
-            double first = 0, firstWork = 0; // when the first progress came, and what was done then
-            double last = 0, done = 0;       // the same of the latest
+            bool on = false;                 // measured since `last`
+            double last = 0;                 // when the latest progress came
+            double done = 0, seconds = 0;    // what was measured
             std::map<uint64_t, double> of;   // done, by picture
             void Progress(uint64_t id, double work, double now);
             double PerWork(double otherwise) const; // `otherwise`: until enough is done to go by

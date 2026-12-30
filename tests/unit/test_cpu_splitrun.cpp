@@ -213,16 +213,37 @@ TEST(split_pace_counts_the_way_of_the_results)
     pace.Progress(1, 11, 110); // 1 s for each tile
     CHECK(!pace.Arriving());
     CHECK(Near(pace.Left(10, 40, 110), 10)); // how long they take to come is not known
-    pace.Arrived(1, 1, 110);
-    pace.Arrived(1, 2, 113);
+    pace.Arrived(1, 1, 110, true);
+    pace.Arrived(1, 2, 113, true);
     CHECK(!pace.Arriving()); // too little to go by
-    pace.Arrived(1, 5, 122); // 3 s for each
+    pace.Arrived(1, 5, 122, true); // 3 s for each
     CHECK(pace.Arriving());
     CHECK(Near(pace.Left(10, 40, 122), 120)); // the line is what takes the time
     CHECK(Near(pace.Left(10, 3, 122), 10));   // or the rented GPU
     CHECK(Near(pace.Left(0, -1, 122), 0));
     pace.Begin(10, 100, 2); // another run
     CHECK(!pace.Arriving());
+}
+
+TEST(split_pace_leaves_out_that_no_result_was_there_to_come)
+{
+    SplitPace pace;
+    pace.Begin(10, 100, 2);
+    pace.Progress(1, 1, 5);
+    for (int picture = 0; picture < 4; ++picture) // made in 14 s, and here 1 s after that, in four parts
+        for (int part = 1; part <= 4; ++part) pace.Arrived(uint64_t(picture + 1), part, picture * 15 + 14 + part * 0.25, part < 4);
+    CHECK(pace.Arriving() && Near(pace.Left(0, 8, 60), 2)); // not 30
+}
+
+TEST(split_pace_leaves_out_what_this_pc_did_not_do_for_the_batch)
+{
+    SplitPace pace;
+    pace.Begin(10, 100, 2);
+    for (int tile = 0; tile <= 4; ++tile) pace.Here(1, tile, 10 + tile);
+    pace.HereIdle(); // it had none left; or did one of its own, which is not counted in tiles
+    pace.Here(2, 1, 500);
+    pace.Here(2, 3, 502);
+    CHECK(Near(pace.PerWorkHere(9), 1));
 }
 
 TEST(split_pace_measures_this_pc_with_the_time_between_two_pictures)
@@ -283,7 +304,7 @@ TEST(split_shares_a_batch_and_both_end_together)
             if (comes && now >= lineUntil)
             {
                 CHECK(made.insert(comes).second);
-                pace.Arrived(comes, 4, now);
+                pace.Arrived(comes, 4, now, !line.empty());
                 comes = 0, thereEnd = now;
             }
             if (thereHas && now >= thereUntil)

@@ -150,14 +150,12 @@ namespace winrt::SRUpscale::implementation
             waiting.push_back({t.id, SplitSecondsHere(t.id)});
         }
         now.thereLeft = m_split->pace.Left(work, coming, seconds);
+        bool taken = false;
         if (SplitTakesAll(waiting, now))
-        {
-            bool taken = false;
             for (auto p = waiting.rbegin(); p != waiting.rend(); ++p) taken = SplitTakesIt(p->id) || taken; // the rented GPU's next one last
-            return taken;
-        }
-        uint64_t const id = SplitTake(waiting, now);
-        return id && SplitTakesIt(id);
+        else if (uint64_t const id = SplitTake(waiting, now)) taken = SplitTakesIt(id);
+        if (!taken && now.hereIdle) m_split->pace.HereIdle();
+        return taken;
     }
 
     bool MainWindow::SplitTakesIt(uint64_t id)
@@ -228,6 +226,7 @@ namespace winrt::SRUpscale::implementation
             else m_remoteGivenBack.insert(id); // the end says that some wait
         }
         if (!m_remoteRunning || m_remoteStopping || m_remoteEnded || m_remoteClose.Closing()) return;
+        if (std::none_of(m_remoteItems.begin(), m_remoteItems.end(), [](auto const& entry) { return SplitMade(entry.second) < WorkOf(entry.second.plan); })) return;
         std::wstring text = MessageBar().IsOpen() ? std::wstring(MessageBar().Message()) : std::wstring(); // why this PC has stopped
         text += (text.empty() ? L"" : L" ") + std::wstring(Str(L"SplitGoesOnThere"));
         ShowMessage(hstring(text), InfoBarSeverity::Warning);
@@ -241,8 +240,10 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::SplitProgressHere(QueueItem const& item)
     {
-        if (auto const picture = m_split->pictures.find(item.id); picture != m_split->pictures.end() && item.tileCount > 0)
-            m_split->pace.Here(item.id, WorkOf(picture->second.plan) * std::clamp(double(item.tileDone) / item.tileCount, 0.0, 1.0), m_split->Seconds());
+        auto const picture = m_split->pictures.find(item.id);
+        double const work = picture == m_split->pictures.end() || item.tileCount <= 0 ? 0 : WorkOf(picture->second.plan);
+        if (work > 0) m_split->pace.Here(item.id, work * std::clamp(double(item.tileDone) / item.tileCount, 0.0, 1.0), m_split->Seconds());
+        else m_split->pace.HereIdle(); // one that was not planned for a rented GPU, with a touch-up or too large: its tiles are not known here
     }
 
     void MainWindow::SplitProgress(uint64_t id, RemoteItem const& r)
@@ -250,7 +251,12 @@ namespace winrt::SRUpscale::implementation
         using Stage = RemoteItem::Stage;
         double const now = m_split->Seconds();
         if (r.stage == Stage::Running || r.stage == Stage::Downloading || r.stage == Stage::Importing) m_split->pace.Progress(id, SplitMade(r), now);
-        if (r.stage == Stage::Downloading || r.stage == Stage::Importing) m_split->pace.Arrived(id, SplitArrived(r), now);
+        if (r.stage != Stage::Downloading && r.stage != Stage::Importing) return;
+        bool const more = std::any_of(m_remoteItems.begin(), m_remoteItems.end(), [](auto const& entry) {
+            RemoteItem const& other = entry.second;
+            return other.stage != Stage::Importing && SplitMade(other) >= WorkOf(other.plan) && SplitArrived(other) < WorkOf(other.plan);
+        });
+        m_split->pace.Arrived(id, SplitArrived(r), now, more);
     }
 
     // ---- what is shown -----------------------------------------------------------------------------------------

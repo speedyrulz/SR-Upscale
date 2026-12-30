@@ -17,26 +17,23 @@ namespace srup_app
         m_start = std::max(estimated - std::max(work, 0.0) * m_perWork, 0.0);
     }
 
+    // What comes first says only where to begin: how long it took is not known.
     void SplitPace::Speed::Progress(uint64_t id, double work, double now)
     {
         double& known = of[id];
-        if (work > known)
+        double const more = work - known;
+        if (on && more <= 0) return;
+        known = std::max(known, work);
+        if (on)
         {
-            done += work - known;
-            known = work;
-            last = std::max(last, now);
+            done += more;
+            seconds += std::max(now - last, 0.0);
         }
-        if (begun) return;
-        begun = true;
-        first = last = now;
-        firstWork = done;
+        begun = on = true;
+        last = std::max(last, now);
     }
 
-    double SplitPace::Speed::PerWork(double otherwise) const
-    {
-        double const work = done - firstWork, seconds = last - first;
-        return work >= kMeasured && seconds > 0 ? seconds / work : otherwise;
-    }
+    double SplitPace::Speed::PerWork(double otherwise) const { return done >= kMeasured && seconds > 0 ? seconds / done : otherwise; }
 
     double SplitPace::Left(double work, double coming, double now) const
     {
