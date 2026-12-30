@@ -229,7 +229,24 @@ STORE = ("SRUpscale", "rentals-test")
 SCENES = []
 def scene(f): SCENES.append(f); return f
 
+def crashes():
+    """What Windows and the app know about an end that nobody asked for."""
+    f = os.path.join(REL, 'SRUpscale.log')
+    if os.path.exists(f): log('SRUpscale.log:', open(f, encoding='utf-8', errors='replace').read()[-3000:])
+    log(subprocess.run(['powershell', '-c', "Get-WinEvent -FilterHashtable @{LogName='Application';Level=2} -MaxEvents 3 | % Message"], capture_output=True, text=True).stdout[-3500:])
+    d, cdb = os.path.join(OUT, 'dumps'), r'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+    for x in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        log('dump', x, os.path.getsize(os.path.join(d, x)), 'cdb', os.path.exists(cdb))
+        if os.path.exists(cdb):
+            try: log(subprocess.run([cdb, '-z', os.path.join(d, x), '-y', PDB, '-c', '.ecxr;kn 60;lm m SRUp*;q'], capture_output=True, text=True, timeout=150, errors='replace').stdout[-9000:])
+            except Exception as e: log('cdb', e)
+        os.remove(os.path.join(d, x))
+
+
+PDB = ';'.join({os.path.dirname(os.path.join(d, x)) for top in ('src', 'build', 'RELEASE') for d, _, n in os.walk(top) for x in n if x.lower().startswith('srupscale') and x.lower().endswith('.pdb')}) or '.'
 if __name__ == '__main__':
+    for v, t, x in (('DumpFolder', 'REG_EXPAND_SZ', os.path.join(OUT, 'dumps')), ('DumpType', 'REG_DWORD', '1'), ('DumpCount', 'REG_DWORD', '10')):
+        subprocess.run(['reg', 'add', r'HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\SRUpscale.App.exe', '/v', v, '/t', t, '/d', x, '/f'])
     sys.modules['probe'] = sys.modules['__main__']
     import scenes
     ONLY = sys.argv[3:]
@@ -240,5 +257,5 @@ if __name__ == '__main__':
     for f in SCENES:
         if ONLY and f.__name__ not in ONLY: continue
         try: f()
-        except Exception: failed.append(f.__name__); log('FAILED', f.__name__, traceback.format_exc()); ImageGrab.grab().save(os.path.join(OUT, f'fail-{f.__name__}.png')); subprocess.run(['taskkill', '/f', '/im', 'SRUpscale.App.exe'])
+        except Exception: failed.append(f.__name__); log('FAILED', f.__name__, traceback.format_exc()); ImageGrab.grab().save(os.path.join(OUT, f'fail-{f.__name__}.png')); subprocess.run(['taskkill', '/f', '/im', 'SRUpscale.App.exe']); time.sleep(8); crashes()
     sys.exit('failed scenes: ' + ', '.join(failed) if failed else 0)

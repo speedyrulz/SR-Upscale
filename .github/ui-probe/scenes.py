@@ -75,6 +75,12 @@ def rented():  # as before
     begin(a); follow(a, 'rented', 60, (1,)); a.shot('done'); a.close(); results('rented')
 
 
+@scene
+def rented_six():
+    a = App('rentedsix', DARK + 'upscale_on = rented_gpu\n', batch('rentedsix', 6), wait=8)
+    begin(a); follow(a, 'rentedsix', 60, (3,)); a.shot('done'); a.close(); results('rentedsix')
+
+
 if AFTER:
     @scene
     def choice():

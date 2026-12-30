@@ -68,7 +68,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: RELEASE
-          key: ui-probe-app-${{ hashFiles('src/app/**', 'src/launcher/**', 'include/**', 'src/video/**') }}
+          key: ui-probe-app-pdb-${{ hashFiles('src/app/**', 'src/launcher/**', 'include/**', 'src/video/**') }}
       - name: Build the app
         if: steps.app.outputs.cache-hit != 'true'
         shell: cmd
@@ -89,6 +89,9 @@ jobs:
           cl /nologo /std:c++20 /EHsc /MT /LD /Iinclude .github\ui-probe\standin.cpp real.lib /Fe:standin.dll /link /DEF:standin.def
           if errorlevel 1 exit /b 1
           copy /y standin.dll RELEASE\res\srupengine.dll
+      - name: Where the symbols are
+        shell: pwsh
+        run: Get-ChildItem -Recurse -Filter SRUpscale*.pdb | % FullName; Test-Path "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
       - name: Drive the app
         env:
           PROBE_APP: ${{ matrix.app }}
@@ -96,7 +99,7 @@ jobs:
         shell: pwsh
         run: |
           pip install --quiet uiautomation pillow numpy comtypes
-          python -X utf8 .github/ui-probe/probe.py "$PWD/RELEASE" "$PWD/probe-out"
+          python -X utf8 .github/ui-probe/probe.py "$PWD/RELEASE" "$PWD/probe-out" first rented_six share
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
