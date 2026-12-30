@@ -1,4 +1,4 @@
-// Gives the video module's frame function (src/video/F0Processor.cpp, which calls the engine's C functions by name)
+// Gives those sources that call the engine's C functions by name (the video module's src/video/F0Processor.cpp; the soft parts)
 // the engine functions of the table the application loaded (EngineApi.h). Set once, when srupengine.dll has loaded.
 #pragma once
 

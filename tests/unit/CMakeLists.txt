@@ -46,6 +46,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/ImageOps.cpp
     ${SRUP_ROOT}/src/app/Compose.cpp
     ${SRUP_ROOT}/src/app/Adapters.cpp
+    ${SRUP_ROOT}/src/app/Blur.cpp
     ${SRUP_ROOT}/src/app/Buckets.cpp
     ${SRUP_ROOT}/src/app/Colorize.cpp
     ${SRUP_ROOT}/src/app/FaceFinder.cpp
@@ -55,6 +56,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/FillBorder.cpp
     ${SRUP_ROOT}/src/app/FillGrow.cpp
     ${SRUP_ROOT}/src/app/FillSky.cpp
+    ${SRUP_ROOT}/src/app/GrayStrokes.cpp
     ${SRUP_ROOT}/src/app/Grey.cpp
     ${SRUP_ROOT}/src/app/LayBack.cpp
     ${SRUP_ROOT}/src/app/Measures.cpp
@@ -64,6 +66,11 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/RedrawRun.cpp
     ${SRUP_ROOT}/src/app/SelectionModel.cpp
     ${SRUP_ROOT}/src/app/SmallFaces.cpp
+    ${SRUP_ROOT}/src/app/SoftCard.cpp
+    ${SRUP_ROOT}/src/app/SoftLayer.cpp
+    ${SRUP_ROOT}/src/app/SoftParts.cpp
+    ${SRUP_ROOT}/src/app/SoftRun.cpp
+    ${SRUP_ROOT}/src/app/SoftSteps.cpp
     ${SRUP_ROOT}/src/app/RedEyes.cpp
     ${SRUP_ROOT}/src/app/StrokesOnGrey.cpp
     ${SRUP_ROOT}/src/app/StrokeWishes.cpp
@@ -74,9 +81,11 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/TouchRules.cpp
     ${SRUP_ROOT}/src/app/TouchUp.cpp
     ${SRUP_ROOT}/src/app/TouchView.cpp
+    ${SRUP_ROOT}/src/app/TrueSize.cpp
     ${SRUP_ROOT}/src/app/ImageDecode.cpp
     ${SRUP_ROOT}/src/app/Sizes.cpp
     ${SRUP_ROOT}/src/app/EngineApi.cpp
+    ${SRUP_ROOT}/src/app/EngineBridge.cpp
     ${SRUP_ROOT}/src/app/CrashLog.cpp
     ${SRUP_ROOT}/src/app/Gpus.cpp
     ${SRUP_ROOT}/src/app/Restore.cpp
@@ -97,6 +106,13 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/RemoteImport.cpp
     ${SRUP_ROOT}/src/app/RemoteFake.cpp)
 set_source_files_properties(${SRUP_ROOT}/src/app/FaceLanes8.cpp PROPERTIES COMPILE_OPTIONS /arch:AVX2) # called only where the processor has it
+# These call the engine by name; EngineBridge.cpp stands for it, as in the app. No test here has an engine for them.
+set_source_files_properties(
+    ${SRUP_ROOT}/src/app/EngineBridge.cpp
+    ${SRUP_ROOT}/src/app/SoftCard.cpp
+    ${SRUP_ROOT}/src/app/SoftSteps.cpp
+    ${SRUP_ROOT}/src/app/SoftLayer.cpp
+    PROPERTIES COMPILE_DEFINITIONS SRUP_STATIC)
 target_include_directories(srup_unit_cpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SRUP_ROOT}/include ${SRUP_ROOT}/src/engine
                                                  ${SRUP_ROOT}/src/app)
 file(TO_CMAKE_PATH "${SRUP_ROOT}/src/app/Strings/en-US/Resources.resw" SRUP_RESOURCES_RESW) # test_cpu_remoteplan.cpp

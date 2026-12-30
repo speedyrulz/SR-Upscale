@@ -19,7 +19,7 @@ namespace winrt::SRUpscale::implementation
     // The setting is off: the finder's memory on the card is given back (in the background: it waits for a picture).
     void MainWindow::ReleaseSkinFinder()
     {
-        if (!m_skinFinder || Ctx().settings.options.skinTones != SkinTones::Off) return;
+        if (!m_skinFinder || InEffect().skinTones != SkinTones::Off) return;
         [](std::shared_ptr<SkinFinder> finder) -> fire_and_forget {
             co_await resume_background();
             finder->Release();

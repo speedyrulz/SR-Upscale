@@ -18,6 +18,7 @@
 #include "FaceRules.h"
 #include "ImageOps.h"
 #include "LayBack.h"
+#include "SoftParts.h"
 #include "TouchUp.h"
 
 namespace srup_app
@@ -26,9 +27,8 @@ namespace srup_app
 
     struct RedrawSteps // of a RedrawMethod (TouchUp.h)
     {
-        bool signal = false;  // the signal comes first
-        int32_t enlarge = 1;  // then the plain enlargement (2, or 1: none), ...
-        int32_t passes = 1;   // ... and so many passes at 4x, the picture halved between two
+        int32_t enlarge = 1;  // the plain enlargement (2, or 1: none), ...
+        int32_t passes = 1;   // ... and so many passes at 4x, the picture halved between two; 0: Soft, of which nothing is drawn
         int32_t canvas() const { return enlarge * 4 * (passes == 2 ? 2 : 1); } // of the last pass, for one pixel of the input
         bool operator==(RedrawSteps const&) const = default;
     };
@@ -129,6 +129,10 @@ namespace srup_app
     {
         FloatImage picture; // 0..1
         bool haze = false;  // the enlarged cut-out was that; of a window with small faces nothing is laid back then, and it can be without a picture (OutOfFocus)
+        bool upscaleSoft = false; // so is the upscale there (OutOfFocus)
+        // Whether a window with small faces is laid back. One with people of a crowd also as haze: beside those of the next window that stay garbled, a face that
+        // is soft looks right, and so does a blurred crowd. Not where the upscale is soft itself: there it stays.
+        bool LiesOn(bool crowd) const { return !haze || (crowd && !upscaleSoft && !picture.px.empty()); }
         size_t Bytes() const { return picture.px.size() * sizeof(float); }
     };
     using RedrawnCutPtr = std::shared_ptr<RedrawnCut const>;
@@ -170,8 +174,6 @@ namespace srup_app
     // How broad tones are that stay the normal result's: half the brush's radius, at least 4 pixels of the original photo. `radius` in those,
     // `place`: how the input lies on it. In pixels of the result.
     double LaySigma(double radius, TouchPlace const& place, int32_t scale);
-    // Blurred: the drawing has colors of its own, often wrong ones. `redrawn` with the lightness that it has and the colors of `normal`, which has the same size.
-    FloatImage LightnessOnly(FloatImage const& redrawn, float const* normal, size_t stride);
 
     // ---- from the strokes to the windows ---------------------------------------------------------------------------
 
@@ -180,26 +182,40 @@ namespace srup_app
         TouchActionPtr stroke;
         RedrawMethod method = RedrawMethod::Faithful;
         std::vector<TouchActionPtr> later; // the strokes of the Eraser after it; others are left alone
-        bool off = false; // it cannot be drawn here (Blurred without its signal): no place, and the strokes under it stay
+        bool off = false; // it does nothing here (Soft at a scale without it): no place, and the strokes under it stay
     };
     std::vector<RedrawWish> RedrawWishesOf(std::vector<TouchActionPtr> const& actions); // of a touch-up, in its order
+    // Whether Soft does anything in a job of this scale: at 1x and 2x there is no softer upscale to take. At 16x the first pass has it.
+    inline constexpr bool SoftAt(int32_t scale) { return scale == 4; }
+    struct RedrawSoft // a stroke with Soft: what it covers, less what the Eraser took. Later strokes lie on it by themselves
+    {
+        size_t wish = 0;
+        RedrawMask mask; // in pixels of the input
+    };
+    // The same for the soft parts: each cell has the mean of its pixels, those outside the photo left out. (The Eraser and the soft edge of the brush are in the
+    // mask.) `hash`: of the cells and their weights, so that an Eraser elsewhere makes it no other one.
+    SoftStroke SoftStrokeOf(RedrawMask const& mask, PixelSize input);
     struct RedrawPlace // what is redrawn and laid back in one piece
     {
         size_t wish = 0; // of which stroke; kFoundPlace: a window with small faces (SmallFaces.h)
         RedrawMethod method = RedrawMethod::Faithful;
         PixelRect cut;       // of the input; as it is redrawn
         RedrawMask mask;     // in pixels of the input
-        double sigma = 0;    // LaySigma
+        double sigma = 0;    // LaySigma; of a window with faces only where some were taken out (LeaveCovered): that of all its heads
         PixelSize input;               // of a window with faces: the photo's, ...
         std::vector<HeadBox> heads;    // ... and the heads, instead of the mask: only these are laid back, ...
         std::vector<RedrawMask> above; // ... less what strokes of the Restore brush have there
-        bool Found() const { return !heads.empty(); }
+        bool crowd = false;            // some of the heads are of a crowd (OfCrowd in SmallFaces.h)
+        bool covered = false;          // all heads lie in soft parts and were taken out: nothing is laid back, and nothing needs to be drawn
+        bool Found() const { return covered || !heads.empty(); }
     };
     inline constexpr size_t kFoundPlace = SIZE_MAX;
     // In the order of the strokes, the ones first that are to be drawn first. A stroke on another gives way to nobody: the older one keeps what
     // is left of it. `tooLarge`: the strokes that want too much at once (PartsOf), and have no place here; those under them stay whole.
-    std::vector<RedrawPlace> PlacesOf(std::vector<RedrawWish> const& wishes, TouchPlace const& place, int32_t scale, std::vector<size_t>* tooLarge = nullptr);
-    // A drawn place, ready for LayBack.h. `normal`: the upscale under the whole of the window, whose rows are `stride` values apart.
-    std::optional<LayWindow> WindowOf(RedrawPlace const& place, RedrawnCutPtr const& drawn, int32_t scale, float const* normal, size_t stride);
+    // A stroke with Soft has no place, whatever its size: `soft` gets it, unless nothing is left of it. Older strokes give way to it as to any other.
+    std::vector<RedrawPlace> PlacesOf(std::vector<RedrawWish> const& wishes, TouchPlace const& place, int32_t scale, std::vector<size_t>* tooLarge = nullptr,
+                                      std::vector<RedrawSoft>* soft = nullptr);
+    // A drawn place, ready for LayBack.h
+    std::optional<LayWindow> WindowOf(RedrawPlace const& place, RedrawnCutPtr const& drawn, int32_t scale);
     PixelRect WindowAt(RedrawPlace const& place, int32_t scale); // where it will lie, before there is a drawing
 }

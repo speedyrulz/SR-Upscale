@@ -5,6 +5,7 @@
 #include "Buckets.h" // PillowResize
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <utility>
@@ -51,9 +52,9 @@ namespace srup_app
     {
         switch (method)
         {
-        case RedrawMethod::Clean: return {false, 1, 2};
-        case RedrawMethod::Blurred: return {true, 1, 1};
-        default: return {false, 2, 1};
+        case RedrawMethod::Clean: return {1, 2};
+        case RedrawMethod::Soft: return {1, 0};
+        default: return {2, 1};
         }
     }
 
@@ -877,22 +878,6 @@ namespace srup_app
         return std::max(radius / 2, 4.0) * by * scale;
     }
 
-    FloatImage LightnessOnly(FloatImage const& redrawn, float const* normal, size_t stride)
-    {
-        FloatImage out = redrawn;
-        for (int32_t y = 0; y < out.h; ++y)
-        {
-            float* d = out.Row(y);
-            float const* s = normal + size_t(y) * stride;
-            for (int32_t x = 0; x < out.w; ++x, d += 3, s += 3)
-            {
-                float const change = 0.299f * (d[0] - s[0]) + 0.587f * (d[1] - s[1]) + 0.114f * (d[2] - s[2]);
-                for (int c = 0; c < 3; ++c) d[c] = s[c] + change;
-            }
-        }
-        return out;
-    }
-
     // ---- from the strokes to the windows ---------------------------------------------------------------------------
 
     std::vector<RedrawWish> RedrawWishesOf(std::vector<TouchActionPtr> const& actions)
@@ -926,9 +911,36 @@ namespace srup_app
         }
     }
 
-    std::vector<RedrawPlace> PlacesOf(std::vector<RedrawWish> const& wishes, TouchPlace const& place, int32_t scale, std::vector<size_t>* tooLarge)
+    SoftStroke SoftStrokeOf(RedrawMask const& mask, PixelSize input)
+    {
+        SoftStroke out;
+        int32_t const x0 = std::max(0, mask.at.x), y0 = std::max(0, mask.at.y);
+        int32_t const x1 = std::min(int32_t(input.w), mask.at.x + mask.at.w), y1 = std::min(int32_t(input.h), mask.at.y + mask.at.h);
+        if (mask.Empty() || x0 >= x1 || y0 >= y1) return out;
+        out.cells = {x0 / 2, y0 / 2, (x1 + 1) / 2 - x0 / 2, (y1 + 1) / 2 - y0 / 2};
+        out.weight.reserve(size_t(out.cells.w) * out.cells.h);
+        out.hash = 14695981039346656037ull; // FNV-1a
+        auto const add = [&](uint32_t v) {
+            for (int i = 0; i < 32; i += 8) out.hash = (out.hash ^ ((v >> i) & 255)) * 1099511628211ull;
+        };
+        for (int32_t const v : {out.cells.x, out.cells.y, out.cells.w, out.cells.h, int32_t(input.w), int32_t(input.h)}) add(uint32_t(v));
+        for (int32_t y = out.cells.y; y < out.cells.y + out.cells.h; ++y)
+            for (int32_t x = out.cells.x; x < out.cells.x + out.cells.w; ++x)
+            {
+                float sum = 0;
+                for (int32_t v = std::max(y0, 2 * y); v < std::min(y1, 2 * y + 2); ++v)
+                    for (int32_t u = std::max(x0, 2 * x); u < std::min(x1, 2 * x + 2); ++u) sum += mask.weight[size_t(v - mask.at.y) * mask.at.w + (u - mask.at.x)];
+                int32_t const pixels = std::min(2, int32_t(input.w) - 2 * x) * std::min(2, int32_t(input.h) - 2 * y); // at the end of an odd photo fewer
+                add(std::bit_cast<uint32_t>(out.weight.emplace_back(std::min(sum / float(pixels), 1.0f))));
+            }
+        return out;
+    }
+
+    std::vector<RedrawPlace> PlacesOf(std::vector<RedrawWish> const& wishes, TouchPlace const& place, int32_t scale, std::vector<size_t>* tooLarge,
+                                      std::vector<RedrawSoft>* soft)
     {
         if (tooLarge) tooLarge->clear();
+        if (soft) soft->clear();
         PixelSize const input{uint32_t(place.input.w), uint32_t(place.input.h)};
         // Each as it was painted: an Eraser neither moves its cut-outs, and so changes the drawing, nor makes the next one a first try again.
         std::vector<RedrawStroke> strokes;
@@ -937,6 +949,12 @@ namespace srup_app
         for (size_t i = 0; i < wishes.size(); ++i)
         {
             RedrawWish const& w = wishes[i];
+            if (StepsOf(w.method).passes == 0) // Soft: no cut-outs, and no tries. (Its mask can be as large as the photo: there is one of it.)
+            {
+                whole.emplace_back(), divided.emplace_back(), strokes.push_back({w.method, {}});
+                masks.push_back(w.stroke && !w.off ? MaskOf(*w.stroke, w.later, place) : RedrawMask{});
+                continue;
+            }
             bool large = false;
             whole.push_back(w.stroke ? MaskOf(*w.stroke, {}, place) : RedrawMask{});
             divided.push_back(PartsOf(whole[i], input, &large));
@@ -964,12 +982,14 @@ namespace srup_app
                 out.push_back(std::move(p));
             }
         }
+        for (size_t i = 0; soft && i < wishes.size(); ++i)
+            if (StepsOf(wishes[i].method).passes == 0 && !masks[i].Empty()) soft->push_back({i, std::move(masks[i])});
         return out;
     }
 
     PixelRect WindowAt(RedrawPlace const& place, int32_t scale) { return {place.cut.x * scale, place.cut.y * scale, place.cut.w * scale, place.cut.h * scale}; }
 
-    std::optional<LayWindow> WindowOf(RedrawPlace const& place, RedrawnCutPtr const& drawn, int32_t scale, float const* normal, size_t stride)
+    std::optional<LayWindow> WindowOf(RedrawPlace const& place, RedrawnCutPtr const& drawn, int32_t scale)
     {
         if (place.Found()) return FaceWindowOf(place, drawn, scale);
         LayWindow window;
@@ -978,7 +998,6 @@ namespace srup_app
         if (!drawn || drawn->picture.w != window.at.w || drawn->picture.h != window.at.h) return std::nullopt;
         window.redrawn = std::shared_ptr<FloatImage const>(drawn, &drawn->picture);
         window.masks = {LayMaskOf(place.mask, scale)};
-        if (place.method == RedrawMethod::Blurred) window.redrawn = std::make_shared<FloatImage const>(LightnessOnly(*window.redrawn, normal, stride));
         return window;
     }
 }

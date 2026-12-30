@@ -12,6 +12,7 @@ namespace srup_app
     {
         None,
         OldColors,  // a build with the earlier color methods has no Touch-up
+        Simple,     // Advanced is off
         NoPhoto,    // the list is empty
         Video,
         ViewOnly,   // a result without its original
@@ -23,7 +24,8 @@ namespace srup_app
     };
     struct TouchSituation
     {
-        bool oldColors = false, item = false, video = false, viewOnly = false, engine = false, running = false, image = false, failed = false, rented = false;
+        bool oldColors = false, item = false, video = false, viewOnly = false, engine = false, running = false, image = false, failed = false, rented = false,
+             simple = false;
     };
     TouchBlock WhyNotTouch(TouchSituation const& s);
 

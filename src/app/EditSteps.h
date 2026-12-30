@@ -83,6 +83,8 @@ namespace srup_app
         // The settings were put right, not chosen: no step. After a Settle before the change.
         void Renew(SettingsStep const& now) { m_settled = now; }
 
+        uint64_t Photo() const { return m_photo; }
+
         // Of the step that Look would give; None: there is none.
         StepName Name(int by, SettingsStep const& now) const;
         // The step to take back (by < 0) or to take again, after a Settle; nullptr: none. It stays where it is until Took. Good until the next call.

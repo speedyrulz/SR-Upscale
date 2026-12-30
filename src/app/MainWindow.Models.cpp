@@ -503,7 +503,7 @@ namespace winrt::SRUpscale::implementation
                 if (tone && tone->info.id != std::string_view(f.id))
                     ShowMessage(StrF(L"MsgToneSuperseded", {to_hstring(f.id), to_hstring(tone->info.id)}), InfoBarSeverity::Informational);
                 else if (tone)
-                    ShowMessage(StrF(Ctx().settings.options.tone ? L"MsgToneInUse" : L"MsgToneDownloaded", {to_hstring(f.id)}), InfoBarSeverity::Success);
+                    ShowMessage(StrF(InEffect().tone ? L"MsgToneInUse" : L"MsgToneDownloaded", {to_hstring(f.id)}), InfoBarSeverity::Success);
                 else ShowMessage(StrF(L"MsgColorizerDownloaded", {DownloadName(f)}), InfoBarSeverity::Success);
                 UpdateColorUi();
                 // A later version replaces the one before it at once; and a guided colorizer that was missing has other tiles.

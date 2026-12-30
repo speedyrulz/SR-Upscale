@@ -36,7 +36,7 @@ namespace srup_app
         // Whether two places are laid on alike, given the same drawing.
         bool SamePlace(RedrawPlace const& a, RedrawPlace const& b)
         {
-            return &a == &b || (a.cut == b.cut && a.method == b.method && a.sigma == b.sigma && SameMask(a.mask, b.mask) &&
+            return &a == &b || (a.cut == b.cut && a.method == b.method && a.sigma == b.sigma && a.crowd == b.crowd && SameMask(a.mask, b.mask) &&
                                 std::equal(a.heads.begin(), a.heads.end(), b.heads.begin(), b.heads.end(),
                                            [](HeadBox const& p, HeadBox const& q) { return p.x0 == q.x0 && p.y0 == q.y0 && p.x1 == q.x1 && p.y1 == q.y1; }) &&
                                 std::equal(a.above.begin(), a.above.end(), b.above.begin(), b.above.end(), SameMask));
@@ -86,6 +86,8 @@ namespace srup_app
         : m_job(job.Id()), m_scale(job.Grid().scale), m_size{uint32_t(job.Grid().output_width), uint32_t(job.Grid().output_height)}, m_of(std::move(of)),
           m_pieces(std::move(pieces))
     {
+        if (m_of.soft && m_of.soft->JobId() != m_job) m_of.soft = nullptr;
+        if (m_of.soft && !m_of.card) m_of.card = std::make_shared<SoftCard>(); // (never opened)
         srup_grid const& g = job.Grid();
         std::vector<srup_rect> tiles;
         for (int32_t i = 0; i < g.tile_count; ++i)
@@ -108,7 +110,7 @@ namespace srup_app
             auto slot = std::make_shared<Slot>();
             PixelRect const at = WindowAt(*p.place, m_scale);
             srup_rect const seen{at.x - reach, at.y - reach, at.w + 2 * reach, at.h + 2 * reach};
-            for (size_t i = 0; i < tiles.size(); ++i)
+            for (size_t i = 0; i < tiles.size() && !p.place->covered; ++i)
                 if (Both(tiles[i], seen).width > 0) slot->tiles.push_back(int32_t(i));
             m_slots.push_back(std::move(slot));
         }
@@ -117,7 +119,7 @@ namespace srup_app
     RedrawLayer::RedrawLayer(RedrawLayer const& before, size_t piece, RedrawnCutPtr drawn)
         : m_job(before.m_job), m_scale(before.m_scale), m_size(before.m_size), m_of(before.m_of), m_pieces(before.m_pieces), m_slots(before.m_slots)
     {
-        if (piece >= m_pieces.size()) return;
+        if (piece >= m_pieces.size() || m_pieces[piece].place->covered) return; // (asked for before that was known)
         m_pieces[piece].failed = !drawn;
         m_pieces[piece].drawn = std::move(drawn);
         auto slot = std::make_shared<Slot>(); // the fit was of the other drawing
@@ -127,12 +129,17 @@ namespace srup_app
 
     size_t RedrawLayer::Done() const
     {
-        return size_t(std::count_if(m_pieces.begin(), m_pieces.end(), [](Piece const& p) { return p.drawn || p.failed; }));
+        return size_t(std::count_if(m_pieces.begin(), m_pieces.end(), [](Piece const& p) { return !p.Missing(); }));
     }
 
     size_t RedrawLayer::Failed() const
     {
         return size_t(std::count_if(m_pieces.begin(), m_pieces.end(), [](Piece const& p) { return p.failed; }));
+    }
+
+    bool RedrawLayer::SoftWaits(uint64_t stroke) const
+    {
+        return std::any_of(m_of.softStrokes.begin(), m_of.softStrokes.end(), [&](SoftOne const& s) { return s.stroke == stroke && !s.laid; });
     }
 
     std::vector<RedrawnCutPtr> RedrawLayer::Faces() const
@@ -143,11 +150,18 @@ namespace srup_app
         return out;
     }
 
+    std::vector<bool> RedrawLayer::Covered() const
+    {
+        std::vector<bool> out;
+        for (Piece const& p : m_pieces)
+            if (p.place->Found()) out.push_back(p.place->covered);
+        return out;
+    }
+
     std::optional<SmallFaces> RedrawLayer::FacesSettled() const
     {
         if (!m_of.faces || !m_of.faces->searched || !Whole()) return std::nullopt;
-        std::vector<bool> laid;
-        for (RedrawnCutPtr const& cut : Faces()) laid.push_back(cut && !cut->haze);
+        std::vector<bool> const laid = LaidOf(*m_of.faces, Faces());
         return laid.size() == m_of.faces->windows.size() ? Settled(*m_of.faces, laid) : std::nullopt;
     }
 
@@ -155,7 +169,7 @@ namespace srup_app
     {
         size_t n = 0;
         for (Piece const& p : m_pieces)
-            if (p.place->Found() && p.drawn && !p.drawn->haze) n += p.place->heads.size();
+            if (p.place->Found() && p.drawn && p.drawn->LiesOn(p.place->crowd)) n += p.place->heads.size();
         return n;
     }
 
@@ -163,8 +177,13 @@ namespace srup_app
     {
         size_t n = 0;
         for (Piece const& p : m_pieces)
-            if (p.place->Found() && p.drawn && p.drawn->haze) n += p.place->heads.size();
+            if (p.place->Found() && p.drawn && !p.drawn->LiesOn(p.place->crowd)) n += p.place->heads.size();
         return n;
+    }
+
+    bool RedrawLayer::OfCrowd(bool rebuilt) const
+    {
+        return std::any_of(m_pieces.begin(), m_pieces.end(), [&](Piece const& p) { return p.place->crowd && !p.place->heads.empty() && p.drawn && p.drawn->LiesOn(true) == rebuilt; });
     }
 
     size_t RedrawLayer::PlacesDrawn() const
@@ -174,27 +193,33 @@ namespace srup_app
 
     size_t RedrawLayer::PlacesOutOfFocus() const
     {
-        return size_t(std::count_if(m_pieces.begin(), m_pieces.end(), [](Piece const& p) { return !p.place->Found() && p.drawn && p.drawn->haze; }));
+        // (Under a later stroke only the soft edges are left of a place, where both count: w * (1 - w), never more than a fourth.)
+        auto const shows = [](RedrawMask const& m) { return std::any_of(m.weight.begin(), m.weight.end(), [](float w) { return w > 0.5f; }); };
+        return size_t(std::count_if(m_pieces.begin(), m_pieces.end(), [&](Piece const& p) { return !p.place->Found() && p.drawn && p.drawn->haze && shows(p.place->mask); }));
     }
 
     std::optional<SmallFaces> RedrawLayer::FacesDrawn() const
     {
-        if (!m_of.faces) return std::nullopt;
-        SmallFaces const& all = *m_of.faces;
-        std::vector<RedrawnCutPtr> const drawn = Faces();
-        std::vector<bool> in(all.heads.size());
-        for (size_t i = 0; i < std::min(drawn.size(), all.windows.size()); ++i)
-            for (uint32_t const head : all.windows[i].heads) in[head] = drawn[i] != nullptr;
         SmallFaces out;
-        out.input = all.input;
+        out.input = {m_size.w / uint32_t(m_scale), m_size.h / uint32_t(m_scale)};
         out.searched = true;
+        if (!m_of.faces) return SoftHeads() ? std::optional(std::move(out)) : std::nullopt;
+        SmallFaces const& all = *m_of.faces;
+        std::vector<bool> drawn, in(all.heads.size());
+        for (Piece const& p : m_pieces)
+            if (p.place->Found()) drawn.push_back(p.drawn || p.place->covered);
+        for (size_t i = 0; i < std::min(drawn.size(), all.windows.size()); ++i)
+            for (uint32_t const head : all.windows[i].heads) in[head] = drawn[i];
+        out.input = all.input;
+        out.soft = all.soft;
         for (size_t i = 0; i < in.size(); ++i)
         {
             if (!in[i]) continue;
             out.heads.push_back(all.heads[i]);
             out.first += i < all.first;
+            out.crowd += i < all.crowd;
         }
-        return out.heads.empty() ? std::nullopt : std::optional(std::move(out));
+        return out.heads.empty() && !SoftHeads() ? std::nullopt : std::optional(std::move(out));
     }
 
     bool RedrawLayer::Ready(EngineJob const& job, size_t i) const
@@ -228,7 +253,7 @@ namespace srup_app
         if (at.width == 0) return;
         RedrawPlace const& p = *m_pieces[i].place;
         if (!p.Found()) return to.push_back(at);
-        if (m_pieces[i].drawn && m_pieces[i].drawn->haze) return; // the upscale stays
+        if (m_pieces[i].drawn && !m_pieces[i].drawn->LiesOn(p.crowd)) return; // the upscale stays
         for (HeadBox const& h : p.heads) // (LayHeads; what a stroke takes away only makes it less)
         {
             LayMask const m = HeadMask(h.x0 * m_scale, h.y0 * m_scale, h.x1 * m_scale, h.y1 * m_scale);
@@ -242,6 +267,7 @@ namespace srup_app
     std::vector<srup_rect> RedrawLayer::In(EngineJob const& job, srup_rect const& region) const
     {
         std::vector<srup_rect> out;
+        if (m_of.soft && job.Id() == m_job) out = m_of.soft->Changes(region); // (it is made once all tiles under it are there)
         for (size_t i = 0; i < m_pieces.size(); ++i)
             if (Both(Reach(i), region).width > 0 && Ready(job, i)) AddChanges(i, region, out);
         return Joined(std::move(out), kPart);
@@ -264,13 +290,19 @@ namespace srup_app
         o.pixels = normal.data();
         o.stride = size_t(at.w) * 12;
         if (EngineError const e = job.Blend(o, cancel); !e.Ok()) return e;
-        if (auto const window = WindowOf(*p.place, p.drawn, m_scale, normal.data(), size_t(at.w) * 3)) s.fit.push_back(FitWindow(*window, normal.data(), size_t(at.w) * 3));
+        if (auto const window = WindowOf(*p.place, p.drawn, m_scale)) s.fit.push_back(FitWindow(*window, normal.data(), size_t(at.w) * 3));
         s.made = true;
         return {};
     }
 
     EngineError RedrawLayer::LayOnto(EngineJob const& job, srup_rect const& region, float* rgb, size_t stride, srup_cancel* cancel) const
     {
+        if (m_of.soft && job.Id() == m_job)
+            if (EngineError e = m_of.soft->Apply(*m_of.card, m_job, region, rgb, stride, cancel); !e.Ok())
+            {
+                e.soft = !e.Cancelled();
+                return e;
+            }
         std::vector<LayFit> fits; // (they share their pixels)
         for (size_t i = 0; i < m_pieces.size(); ++i)
         {
@@ -301,6 +333,8 @@ namespace srup_app
         };
         if (before) add(*before, now);
         if (now) add(*now, before);
+        auto const soft = SoftLayer::Differ(before ? before->m_of.soft.get() : nullptr, now && now->m_job == job.Id() ? now->m_of.soft.get() : nullptr);
+        out.insert(out.end(), soft.begin(), soft.end());
         return Joined(std::move(out), kPart);
     }
 
@@ -309,18 +343,47 @@ namespace srup_app
     {
         int32_t const scale = job.Grid().scale;
         std::vector<RedrawWish> wishes = RedrawWishesOf(ask.actions);
-        for (RedrawWish& w : wishes) w.off = StepsOf(w.method).signal && ask.signal.file.empty();
+        for (RedrawWish& w : wishes) w.off = w.method == RedrawMethod::Soft && !SoftAt(scale);
         std::vector<size_t> large;
-        std::vector<RedrawPlace> places = PlacesOf(wishes, ask.place, scale, &large);
+        std::vector<RedrawSoft> soft;
+        std::vector<RedrawPlace> places = PlacesOf(wishes, ask.place, scale, &large, &soft);
+        RedrawLayer::Of of;
+        of.wish = ask.wish, of.faces = ask.faces, of.card = ask.card;
+        of.off = size_t(std::count_if(wishes.begin(), wishes.end(), [](RedrawWish const& w) { return w.off; }));
+
+        SoftOutcome const* const known = ask.soft && ask.soft->job == job.Id() ? ask.soft.get() : nullptr;
+        if (known) of.soft = known->layer;
+        if (ask.look && ask.look->JobId() == job.Id() && !(known && known->failed)) of.soft = ask.look;
+        auto const has = [](std::vector<uint64_t> const& hashes, uint64_t h) { return std::find(hashes.begin(), hashes.end(), h) != hashes.end(); };
+        PixelSize const input{uint32_t(ask.place.input.w), uint32_t(ask.place.input.h)};
+        bool all = true; // what is known is of all these strokes
+        for (RedrawSoft const& s : soft)
+        {
+            auto cells = std::make_shared<SoftStroke const>(SoftStrokeOf(s.mask, input));
+            bool const asked = known && has(known->strokes, cells->hash), laid = (of.soft && has(of.soft->Strokes(), cells->hash)) || (asked && known->settled);
+            all = all && asked;
+            of.softStrokes.push_back({wishes[s.wish].stroke->hash, std::move(cells), laid});
+        }
+        if (known && known->failed && all) // the picture is that without any soft part: those strokes take nothing away
+        {
+            of.softFailed = true;
+            for (RedrawLayer::SoftOne& s : of.softStrokes) s.laid = true;
+            if (!soft.empty())
+            {
+                for (RedrawWish& w : wishes) w.off = w.off || w.method == RedrawMethod::Soft;
+                large.clear(), soft.clear();
+                places = PlacesOf(wishes, ask.place, scale, &large);
+            }
+        }
         if (ask.faces)
         {
-            std::vector<RedrawPlace> faces = PlacesOf(*ask.faces, places); // the last: the user waits for the strokes
+            std::vector<RedrawPlace> faces = PlacesOf(*ask.faces, places, soft); // the last: the user waits for the strokes
+            if (of.soft) LeaveCovered(faces, *ask.faces, of.soft->Map(), scale);
             places.insert(places.end(), std::make_move_iterator(faces.begin()), std::make_move_iterator(faces.end()));
         }
-        RedrawLayer::Of of{ask.wish, {}, ask.faces, size_t(std::count_if(wishes.begin(), wishes.end(), [](RedrawWish const& w) { return w.off; }))};
         for (size_t i = 0; i < wishes.size(); ++i)
         {
-            if (wishes[i].off) continue;
+            if (wishes[i].off || wishes[i].method == RedrawMethod::Soft) continue;
             bool const none = std::find(large.begin(), large.end(), i) != large.end();
             if (!none) of.strokes.push_back(wishes[i].stroke->hash);
             else
@@ -333,12 +396,12 @@ namespace srup_app
         for (RedrawPlace& place : places)
         {
             RedrawLayer::Piece p;
-            p.key = KeyOf(job, {place.cut, place.method, place.Found()}, ask.settings, ask.signal);
+            p.key = KeyOf(job, {place.cut, place.method, place.Found()}, ask.settings);
             p.stroke = place.Found() ? 0 : wishes[place.wish].stroke->hash;
-            if (before)
+            if (before && !place.covered)
                 for (RedrawLayer::Piece const& q : before->Pieces())
                     if ((q.drawn || q.failed) && q.key == p.key) p.drawn = q.drawn, p.failed = q.failed;
-            if (!p.drawn) p.drawn = store.Find(p.key);
+            if (!p.drawn && !place.covered) p.drawn = store.Find(p.key);
             if (p.drawn) p.failed = false;
             p.place = std::make_shared<RedrawPlace const>(std::move(place));
             pieces.push_back(std::move(p));
