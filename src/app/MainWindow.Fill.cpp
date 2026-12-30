@@ -81,7 +81,7 @@ namespace winrt::SRUpscale::implementation
         TouchPoint point = TouchPointAt(place, at);
         point.x = std::clamp(point.x, 0, int32_t(4 * size.w) - 1); // the right and the bottom edge belong to the last pixel
         point.y = std::clamp(point.y, 0, int32_t(4 * size.h) - 1);
-        FillClick const& click = m_fills.Add({m_current, m_image, size, point, values.color.hint, press.strength, values.area}, TouchSeen().actions, m_steps.Last());
+        FillClick const& click = m_fills.Add({m_current, m_image, size, point, values.color.hint, press.strength, values.area}, TouchSeen().actions, Steps().Last());
         TouchNote("a click of Fill");
         FindObject(click);
         UpdateToolPointer();

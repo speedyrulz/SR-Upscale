@@ -1,6 +1,7 @@
-// The engine functions the video module's frame function (src/video/F0Processor.cpp) calls by name, forwarded to the
+// The engine functions that the video module's frame function (src/video/F0Processor.cpp) and the soft parts (SoftSteps.h,
+// SoftCard.h, SoftLayer.h: the command line has them too) call by name, forwarded to the
 // table the application filled from srupengine.dll (EngineApi.h): the application does not link the engine's import
-// library. This file and F0Processor.cpp are compiled with SRUP_STATIC, so that srup.h declares plain functions.
+// library. This file and those are compiled with SRUP_STATIC, so that srup.h declares plain functions.
 #include "EngineBridge.h"
 
 #include <atomic>
@@ -54,4 +55,45 @@ extern "C"
     const char* srup_last_error_message(void) { return Api().srup_last_error_message(); }
     void srup_run_options_init(srup_run_options* o) { Api().srup_run_options_init(o); }
     const char* srup_status_name(srup_status s) { return Api().srup_status_name(s); }
+
+    // the soft parts
+    int32_t srup_cancel_requested(const srup_cancel* c) { return Api().srup_cancel_requested(c); }
+    srup_status srup_grid_compute_ex(int32_t width, int32_t height, int32_t scale, double overlap, srup_tiling tiling, srup_grid* out)
+    {
+        return Api().srup_grid_compute_ex(width, height, scale, overlap, tiling, out);
+    }
+    srup_status srup_grid_tile(const srup_grid* grid, int32_t index, int64_t job_seed, srup_tile_info* out)
+    {
+        return Api().srup_grid_tile(grid, index, job_seed, out);
+    }
+    int32_t srup_image_width(const srup_image* img) { return Api().srup_image_width(img); }
+    int32_t srup_image_height(const srup_image* img) { return Api().srup_image_height(img); }
+    const uint8_t* srup_image_rgb8(const srup_image* img) { return Api().srup_image_rgb8(img); }
+    srup_status srup_job_get_settings(const srup_job* job, srup_job_settings* out) { return Api().srup_job_get_settings(job, out); }
+    int32_t srup_job_tile_done(const srup_job* job, int32_t index) { return Api().srup_job_tile_done(job, index); }
+    srup_status srup_job_tile_pixels(const srup_job* job, int32_t index, srup_pixel_format format, void* pixels, size_t stride)
+    {
+        return Api().srup_job_tile_pixels(job, index, format, pixels, stride);
+    }
+    srup_status srup_job_share_tile(const srup_job* job, int32_t index, srup_tile** out) { return Api().srup_job_share_tile(job, index, out); }
+    srup_status srup_job_take_tile(srup_job* job, int32_t index, const srup_tile* tile) { return Api().srup_job_take_tile(job, index, tile); }
+    srup_status srup_tile_destroy(srup_tile* tile) { return Api().srup_tile_destroy(tile); }
+    void srup_last_error_memory(uint64_t* needed_bytes, uint64_t* free_bytes) { Api().srup_last_error_memory(needed_bytes, free_bytes); }
+    srup_status srup_card_create(int32_t device, srup_card** out) { return Api().srup_card_create(device, out); }
+    void srup_card_destroy(srup_card* c) { Api().srup_card_destroy(c); }
+    srup_status srup_soft_blur(srup_card* c, const float* rgb, int32_t width, int32_t height, int64_t stride, int32_t unit, float* blur, size_t count)
+    {
+        return Api().srup_soft_blur(c, rgb, width, height, stride, unit, blur, count);
+    }
+    void srup_soft_seen_init(srup_soft_seen* s) { Api().srup_soft_seen_init(s); }
+    srup_status srup_soft_compare(srup_card* c, const float* twice, int64_t twice_stride, const float* large, int64_t large_stride, int32_t width,
+                                  int32_t height, srup_soft_seen* out)
+    {
+        return Api().srup_soft_compare(c, twice, twice_stride, large, large_stride, width, height, out);
+    }
+    void srup_soft_layer_init(srup_soft_layer* l) { Api().srup_soft_layer_init(l); }
+    srup_status srup_soft_apply(srup_card* c, const srup_soft_layer* layer, float* rgb, int32_t width, int32_t height, int64_t stride, int32_t x, int32_t y)
+    {
+        return Api().srup_soft_apply(c, layer, rgb, width, height, stride, x, y);
+    }
 }

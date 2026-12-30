@@ -32,6 +32,10 @@
   <data name="AccentRed" xml:space="preserve"><value>Red</value></data>
   <data name="AccentTeal" xml:space="preserve"><value>Teal</value></data>
   <data name="AccentWindows" xml:space="preserve"><value>Windows</value></data>
+  <data name="AdvancedButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Advanced</value></data>
+  <data name="AdvancedButtonText.Text" xml:space="preserve"><value>Advanced</value></data>
+  <data name="AdvancedTipOff" xml:space="preserve"><value>Show the controls for colors, tones, sharpness, resizing and Touch-up. Your earlier choices come back.</value></data>
+  <data name="AdvancedTipOn" xml:space="preserve"><value>All controls are shown. Click for a simple upscale: only model, size and Creativity.</value></data>
   <data name="AdvancedSection.Text" xml:space="preserve"><value>Advanced</value></data>
   <data name="AfterInterruptedAsk.Content" xml:space="preserve"><value>Offer to rewrite it as a standard MP4</value></data>
   <data name="AfterInterruptedLeave.Content" xml:space="preserve"><value>Leave the file as written</value></data>
@@ -77,12 +81,14 @@
   <data name="ToneTip" xml:space="preserve"><value>Generative recovery of blown-out highlights and clipped shadows.</value></data>
   <data name="ToneTipAdapter" xml:space="preserve"><value>{0} Adapter: {1}.</value></data>
   <data name="SmallFacesNoteVideo" xml:space="preserve"><value>For photos, not for videos.</value></data>
+  <data name="SmallFacesNoteScale" xml:space="preserve"><value>Only at 2x.</value></data>
+  <data name="SmallFacesNoteTrueSize" xml:space="preserve"><value>Not with True size.</value></data>
+  <data name="SmallFacesNoteTime" xml:space="preserve"><value>Slower with many faces.</value></data>
   <data name="SmallFacesLabel.Text" xml:space="preserve"><value>Small face fix</value></data>
-  <data name="SmallFacesRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Finds faces too small to come out well and draws them again, larger. A rebuilt face is a guess.</value></data>
+  <data name="SmallFacesTip" xml:space="preserve"><value>Rebuilds faces too small to come out well. A rebuilt face is a guess.</value></data>
   <data name="SmallFacesSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
   <data name="SmallFacesSwitch.OnContent" xml:space="preserve"><value>On</value></data>
   <data name="SmallFacesSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Small face fix</value></data>
-  <data name="SmallFacesSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Finds faces too small to come out well and draws them again, larger. A rebuilt face is a guess.</value></data>
   <data name="RedEyeLabel.Text" xml:space="preserve"><value>Red eye removal</value></data>
   <data name="RedEyeRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Makes pupils that the flash has turned red dark again, before the upscale. Only in faces, and only for photos.</value></data>
   <data name="RedEyeSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
@@ -449,6 +455,10 @@
   <data name="MsgResultQueued" xml:space="preserve"><value>{0} is an SR Upscale result. Its picture is already in the queue; its settings are not applied.</value></data>
   <data name="MsgResultRestored" xml:space="preserve"><value>This is an SR Upscale result. Settings restored from {0}.</value></data>
   <data name="MsgResultRestoredAlone" xml:space="preserve"><value>This is an SR Upscale result. Settings restored from {0}; the original was not found.</value></data>
+  <data name="MsgResultSimple" xml:space="preserve"><value>This is an SR Upscale result. Model, scale and Creativity taken from {0}.</value></data>
+  <data name="MsgResultSimpleAlone" xml:space="preserve"><value>This is an SR Upscale result. Model, scale and Creativity taken from {0}; the original was not found.</value></data>
+  <data name="MsgResultRest" xml:space="preserve"><value>Not all settings of {0} are applied.</value></data>
+  <data name="MsgResultMadeAdvanced" xml:space="preserve"><value> It was made with settings that only Advanced has.</value></data>
   <data name="MsgRunNoMemory" xml:space="preserve"><value>Not enough graphics memory to upscale: needs about {0}, {1} free. Close programs that use the graphics card and try again.</value></data>
   <data name="MsgSaveCancelled" xml:space="preserve"><value>Cancelled: {0} was not saved.</value></data>
   <data name="MsgSaveFailed" xml:space="preserve"><value>{0} could not be saved: {1}</value></data>
@@ -460,6 +470,7 @@
   <data name="MsgTilingFitted896" xml:space="preserve"><value> Tiles set to Fitted, 0.4.0 and earlier (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgTilingGrid1024" xml:space="preserve"><value> Tiles set to 1024 grid (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgRecolorStrength" xml:space="preserve"><value> Recolor strength set to {0} (Settings &gt; Advanced) to match it.</value></data>
+  <data name="MsgTrueSizeOther" xml:space="preserve"><value> It is made again: True size differs.</value></data>
   <data name="MsgTilesUneven" xml:space="preserve"><value> It is made again: tiles now get the photo's brightness, so no edges show between them.</value></data>
   <data name="MsgSmallFacesOff" xml:space="preserve"><value> Small face fix is now off to match it.</value></data>
   <data name="MsgTreeCopyAllDone" xml:space="preserve"><value>Already done: {0}. Nothing is left to upscale. Delete a result to upscale it again.</value></data>
@@ -609,6 +620,24 @@
   <data name="ResizeStateNone" xml:space="preserve"><value>None</value></data>
   <data name="ResizeStateShortest" xml:space="preserve"><value>Shortest {0}</value></data>
   <data name="ResizeStateWidth" xml:space="preserve"><value>Width {0}</value></data>
+  <data name="ResizeTrueSize.Content" xml:space="preserve"><value>True size</value></data>
+  <data name="ResizeTrueSize.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>For soft scans: shrinks the photo to its real detail, then upscales it.</value></data>
+  <data name="ResizeStateTrueSize" xml:space="preserve"><value>True size</value></data>
+  <data name="TrueSizeKeepBox.Header" xml:space="preserve"><value>Shrink to (%)</value></data>
+  <data name="TrueSizeKeepBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Shrink to, percent of the width and height</value></data>
+  <data name="TrueSizeKeepBox.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Size before the upscale. 100: not shrunk. Empty: measure again.</value></data>
+  <data name="TrueSizeActive" xml:space="preserve"><value>Shrunk to {0}, upscaled to {1}</value></data>
+  <data name="TrueSizeSharp" xml:space="preserve"><value>Already sharp, upscaled to {0}</value></data>
+  <data name="TrueSizeWhole" xml:space="preserve"><value>Not shrunk, upscaled to {0}</value></data>
+  <data name="TrueSizeUnknown" xml:space="preserve"><value>Can't be measured, upscaled to {0}</value></data>
+  <data name="TrueSizeMeasuring" xml:space="preserve"><value>Measuring…</value></data>
+  <data name="TrueSizeFailed" xml:space="preserve"><value>Can't be measured</value></data>
+  <data name="TrueSizeOff16x" xml:space="preserve"><value>Not used at 16x</value></data>
+  <data name="TrueSizeOffPasses" xml:space="preserve"><value>Not used with more than one pass</value></data>
+  <data name="TrueSizeOffVideo" xml:space="preserve"><value>For photos only</value></data>
+  <data name="TrueSizeOffFlash" xml:space="preserve"><value>Needs the 4B model</value></data>
+  <data name="TrueSizeOffRedraws" xml:space="preserve"><value>Not used with {0}</value></data>
+  <data name="ErrorTrueSizeMemory" xml:space="preserve"><value>True size needs about {0} of memory, {1} available</value></data>
   <data name="ResizeWidth.Content" xml:space="preserve"><value>Width</value></data>
   <data name="ResizeWidthAndHeight.Content" xml:space="preserve"><value>Width and height</value></data>
   <data name="ResizeWidthBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Target width in pixels</value></data>
@@ -630,12 +659,20 @@
   <data name="SmallFacesNone" xml:space="preserve"><value>No small faces found.</value></data>
   <data name="SmallFacesDone" xml:space="preserve"><value>{0} small faces rebuilt.</value></data>
   <data name="SmallFacesDoneOne" xml:space="preserve"><value>1 small face rebuilt.</value></data>
-  <data name="SmallFacesLeft" xml:space="preserve"><value>{0} small faces left as they are: out of focus.</value></data>
-  <data name="SmallFacesLeftOne" xml:space="preserve"><value>1 small face left as it is: out of focus.</value></data>
-  <data name="RedrawOutOfFocus" xml:space="preserve"><value>Out of focus where you painted: if this doesn't help, try Blurred.</value></data>
+  <data name="SmallFacesCrowd" xml:space="preserve"><value>Small faces rebuilt.</value></data>
+  <data name="SmallFacesLeftSome" xml:space="preserve"><value>Small faces left blurred.</value></data>
+  <data name="SmallFacesLeft" xml:space="preserve"><value>{0} small faces left blurred.</value></data>
+  <data name="SmallFacesLeftOne" xml:space="preserve"><value>1 small face left blurred.</value></data>
+  <data name="RedrawOutOfFocus" xml:space="preserve"><value>Out of focus where you painted: if this doesn't help, try Soft (4x and 16x).</value></data>
   <data name="SmallFacesLooking" xml:space="preserve"><value>Looking for small faces…</value></data>
   <data name="SmallFacesDrawing" xml:space="preserve"><value>Rebuilding small faces: part {0} of {1}</value></data>
+  <data name="SoftFacesLooking" xml:space="preserve"><value>Looking at blurred faces…</value></data>
+  <data name="SoftFacesDrawing" xml:space="preserve"><value>Keeping blurred faces soft: part {0} of {1}</value></data>
+  <data name="SoftFacesDone" xml:space="preserve"><value>{0} blurred faces kept soft.</value></data>
+  <data name="SoftFacesDoneOne" xml:space="preserve"><value>1 blurred face kept soft.</value></data>
+  <data name="SoftFacesFailed" xml:space="preserve"><value>Blurred faces could not be kept soft.</value></data>
   <data name="NotSmallFaces" xml:space="preserve"><value>small faces not rebuilt</value></data>
+  <data name="NotSoftFaces" xml:space="preserve"><value>blurred faces not kept soft</value></data>
   <data name="NotAllRedrawn" xml:space="preserve"><value>not every place redrawn</value></data>
   <data name="RedrawPlaces" xml:space="preserve"><value>Redrawing: place {0} of {1}</value></data>
   <data name="RedrawFailedPlaces" xml:space="preserve"><value>Could not be redrawn: {0} of {1} places.</value></data>
@@ -643,8 +680,8 @@
   <data name="RedrawStopped" xml:space="preserve"><value>Not every place could be redrawn: Upscale tries again.</value></data>
   <data name="RedrawTooLarge" xml:space="preserve"><value>{0} restore strokes left out: too large.</value></data>
   <data name="RedrawTooLargeOne" xml:space="preserve"><value>1 restore stroke left out: too large.</value></data>
-  <data name="RedrawBlurredOff" xml:space="preserve"><value>{0} restore strokes left out: Blurred can't run here.</value></data>
-  <data name="RedrawBlurredOffOne" xml:space="preserve"><value>1 restore stroke left out: Blurred can't run here.</value></data>
+  <data name="RedrawSoftOff" xml:space="preserve"><value>{0} restore strokes left out: Soft works at 4x and 16x.</value></data>
+  <data name="RedrawSoftOffOne" xml:space="preserve"><value>1 restore stroke left out: Soft works at 4x and 16x.</value></data>
   <data name="RunProgress.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Progress</value></data>
   <data name="RunStatusCancelled" xml:space="preserve"><value>Cancelled</value></data>
   <data name="RunStatusRestoring" xml:space="preserve"><value>{0}: restoring colors</value></data>
@@ -654,6 +691,8 @@
   <data name="RunStatusRedrawPlaces" xml:space="preserve"><value>{0}: redrawing, place {1} of {2}</value></data>
   <data name="RunStatusSmallFaces" xml:space="preserve"><value>{0}: rebuilding small faces, part {1} of {2}</value></data>
   <data name="RunStatusFindingFaces" xml:space="preserve"><value>{0}: looking for small faces</value></data>
+  <data name="RunStatusSoftLooking" xml:space="preserve"><value>{0}: looking at blurred faces</value></data>
+  <data name="RunStatusSoftFaces" xml:space="preserve"><value>{0}: keeping blurred faces soft, part {1} of {2}</value></data>
   <data name="RunStatusColoring" xml:space="preserve"><value>{0}: coloring, tile {1} of {2}</value></data>
   <data name="RunStatusColoringFirst" xml:space="preserve"><value>{0}: coloring</value></data>
   <data name="RunStatusColoringLeft" xml:space="preserve"><value>{0}: coloring, tile {1} of {2}, about {3} left</value></data>
@@ -969,6 +1008,7 @@
   <data name="RemoteStepsGo" xml:space="preserve"><value>Continue without it</value></data>
   <data name="Remote16xHere" xml:space="preserve"><value>16x is possible only on this PC. For the rented GPU, choose 1x, 2x or 4x.</value></data>
   <data name="RemotePassesHere" xml:space="preserve"><value>More than one pass is possible only on this PC. For the rented GPU, set Passes to 1.</value></data>
+  <data name="RemoteTrueSizeHere" xml:space="preserve"><value>True size is possible only on this PC. For the rented GPU, choose another Resize before.</value></data>
   <data name="RemoteTilesHere" xml:space="preserve"><value>The rented GPU cannot make the fitted tiles of this version yet. Set Tiles to "Fitted, 0.4.0 and earlier" or "1024 grid" (Settings &gt; Advanced), or upscale on this PC.</value></data>
   <data name="RemoteSkinHere" xml:space="preserve"><value>Skin tones needs an NVIDIA graphics card in this PC, so the results are made without it.</value></data>
   <data name="RemoteFacesHere" xml:space="preserve"><value>Small face fix works only on this PC, so the results are made without it.</value></data>
@@ -1198,10 +1238,12 @@
   <data name="RemoteTestKey" xml:space="preserve"><value>TEST: no key is used</value></data>
   <data name="RemoteTestTitle" xml:space="preserve"><value>SR Upscale - TEST, nothing is rented</value></data>
   <data name="RemoteTestMark" xml:space="preserve"><value>TEST, nothing is paid</value></data>
+  <data name="TurnOnAdvancedButton" xml:space="preserve"><value>Turn on Advanced</value></data>
   <data name="TouchUpButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Touch-up</value></data>
   <data name="TouchUpButtonText.Text" xml:space="preserve"><value>Touch-up</value></data>
   <data name="TouchUpTip" xml:space="preserve"><value>Touch-up. Tell the AI what color things are, lighten or darken parts, correct the whole photo</value></data>
   <data name="TouchUpTipPhotos" xml:space="preserve"><value>Touch-up is for photos</value></data>
+  <data name="TouchUpTipSimple" xml:space="preserve"><value>Turn on Advanced to use Touch-up.</value></data>
   <data name="TouchUpTipRunning" xml:space="preserve"><value>While pictures are being upscaled, the touch-up can't be changed</value></data>
   <data name="TouchSplitter.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Touch-up panel width</value></data>
   <data name="TouchSplitter.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Drag to resize. Double-click to reset.</value></data>
@@ -1236,8 +1278,7 @@
   <data name="TouchFlatGpu" xml:space="preserve"><value>Without a graphics card, the color is only laid over the photo as you paint it.</value></data>
   <data name="RedrawOffGpu" xml:space="preserve"><value>Needs a graphics card.</value></data>
   <data name="RedrawOffModel" xml:space="preserve"><value>Needs the 4B model.</value></data>
-  <data name="RedrawOffSignal" xml:space="preserve"><value>Blurred needs the signal for blurry prints, which is missing from res\signals.</value></data>
-  <data name="RedrawOffDrawn" xml:space="preserve"><value>Blurred is off: the whole photo is drawn with it already.</value></data>
+  <data name="RedrawOffScale" xml:space="preserve"><value>Soft works at 4x and 16x.</value></data>
   <data name="TouchFlatSignal" xml:space="preserve"><value>The color is only laid over the photo as you paint it: the color strokes file is missing from res\signals.</value></data>
   <data name="TouchFlatLook" xml:space="preserve"><value>This color model has not learned about strokes: a stroke may stay a stroke.</value></data>
   <data name="TouchBrushText.Text" xml:space="preserve"><value>Brush</value></data>
@@ -1258,8 +1299,8 @@
   <data name="TouchBurnButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Darken</value></data>
   <data name="TouchRedrawText.Text" xml:space="preserve"><value>Restore</value></data>
   <data name="TouchRedrawButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Restore</value></data>
-  <data name="TouchRedrawButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Draw small faces and details anew, larger. The new detail is a guess.</value></data>
-  <data name="TouchRedrawButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Draw small faces and details anew, larger. The new detail is a guess.</value></data>
+  <data name="TouchRedrawButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Draw small faces and details anew, larger. The new detail is a guess. Soft keeps blurred faces soft.</value></data>
+  <data name="TouchRedrawButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Draw small faces and details anew, larger. The new detail is a guess. Soft keeps blurred faces soft.</value></data>
   <data name="TouchMethodLabel.Text" xml:space="preserve"><value>Method</value></data>
   <data name="TouchMethodFaithfulButton.Content" xml:space="preserve"><value>Faithful</value></data>
   <data name="TouchMethodFaithfulButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Method: faithful</value></data>
@@ -1269,10 +1310,10 @@
   <data name="TouchMethodCleanButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Method: clean</value></data>
   <data name="TouchMethodCleanButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Clearest eyes and skin. May lose small things such as glasses.</value></data>
   <data name="TouchMethodHelpClean" xml:space="preserve"><value>Clearest eyes and skin. May lose small things such as glasses.</value></data>
-  <data name="TouchMethodBlurredButton.Content" xml:space="preserve"><value>Blurred</value></data>
-  <data name="TouchMethodBlurredButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Method: blurred</value></data>
-  <data name="TouchMethodBlurredButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>For faces out of focus. Mostly invented.</value></data>
-  <data name="TouchMethodHelpBlurred" xml:space="preserve"><value>For faces out of focus. Mostly invented.</value></data>
+  <data name="TouchMethodSoftButton.Content" xml:space="preserve"><value>Soft</value></data>
+  <data name="TouchMethodSoftButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Method: soft</value></data>
+  <data name="TouchMethodSoftButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>For faces out of focus. Keeps them soft and natural.</value></data>
+  <data name="TouchMethodHelpSoft" xml:space="preserve"><value>For faces out of focus. Keeps them soft and natural.</value></data>
   <data name="TouchAreaLabel.Text" xml:space="preserve"><value>Area</value></data>
   <data name="TouchAreaSmallButton.Content" xml:space="preserve"><value>Small</value></data>
   <data name="TouchAreaSmallButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Area: small</value></data>

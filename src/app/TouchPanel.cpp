@@ -87,7 +87,7 @@ namespace srup_app
         bool LooksLike(PanelColor const& a, PanelColor const& b) { return RgbOf(a) == RgbOf(b); }
 
         constexpr std::string_view kTools[] = {"move", "fill", "brush", "eraser", "dodge", "burn", "restore"}; // in the order of ViewTool
-        constexpr std::string_view kMethods[] = {"faithful", "clean", "blurred"};
+        constexpr std::string_view kMethods[] = {"faithful", "clean", "soft"};
     }
 
     // ---- colors ------------------------------------------------------------------------------------------------
@@ -370,6 +370,7 @@ namespace srup_app
         else if (key == "restore_feather") number(p.redrawFeather, 0, 100);
         else if (key == "restore_method")
         {
+            if (v == "blurred") v = "soft"; // what had its place before
             if (auto const it = std::find(std::begin(kMethods), std::end(kMethods), v); it != std::end(kMethods)) p.method = int32_t(it - std::begin(kMethods));
         }
         else if (key == "colors_open") yes(p.colorsOpen);

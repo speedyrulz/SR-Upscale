@@ -6,6 +6,8 @@
 #include "Colorize.h"
 #include "Compose.h"
 #include "Buckets.h"
+#include "TrueSize.h"
+#include "TwoPasses.h"
 #include "Divider.h"
 #include "DragPace.h"
 #include "FineTimer.h"
@@ -35,6 +37,8 @@
 #include "RedrawTurns.h"
 #include "SmallFaces.h"
 #include "SkinTones.h"
+#include "SoftCard.h"
+#include "SoftRun.h"
 #include "StrokeWishes.h"
 #include "StrokesOnGrey.h"
 #include "TestSources.h"
@@ -105,6 +109,7 @@ namespace winrt::SRUpscale::implementation
         void OnSaveAsClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnEjectClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnThemeClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAdvancedClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnTouchUpClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         Windows::Foundation::IAsyncAction OnSettingsClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         // Opens Settings; `downloads`: at Models, with the download choice focused ("Download models..."); `remote`: at Remote.
@@ -151,6 +156,7 @@ namespace winrt::SRUpscale::implementation
         void OnColorModelListOpened(Windows::Foundation::IInspectable const&, Windows::Foundation::IInspectable const&) { m_colorListOpen = true; }
         void OnColorModelListClosed(Windows::Foundation::IInspectable const&, Windows::Foundation::IInspectable const&);
         void OnColorDownloadRow(int32_t row);
+        void OnTrueSizeKeepChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnResizeNumberChanged(Microsoft::UI::Xaml::Controls::NumberBox const&, Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs const&);
         void OnResizeExpanding(Microsoft::UI::Xaml::Controls::Expander const&, Microsoft::UI::Xaml::Controls::ExpanderExpandingEventArgs const&);
         void OnResizeCollapsed(Microsoft::UI::Xaml::Controls::Expander const&, Microsoft::UI::Xaml::Controls::ExpanderCollapsedEventArgs const&);
@@ -354,6 +360,8 @@ namespace winrt::SRUpscale::implementation
             std::shared_ptr<srup_app::EngineJob> first;
             std::shared_ptr<srup_app::ImagePyramid const> firstView; // its result, shown where the second pass has no tile yet
             int32_t earlierTiles = 0;                                // several passes: the tiles of those before the last one, whose job this is
+            srup_app::SecondPass pass;                               // what the second is: that of 16x, or of True size
+            srup_app::TrueSizePlan sized;                            // True size: what the photo was reduced to, if it was
             bool secondFailed = false;                               // the second job could not be made: not again by itself
             std::shared_ptr<srup_app::EngineJob> before;             // after a stroke, until the second job is made: the one before, for its tiles
             // Recover tones comes before the upscale. The job is made for the adapter `toneId` ("": none); until that has made
@@ -375,6 +383,8 @@ namespace winrt::SRUpscale::implementation
             // The signal that colors what its strokes and fills ask for (StrokePass), the one the job is to have and the one its picture has; "": none, they
             // are laid on as they are.
             std::string strokesId, strokesIn;
+            srup_app::Engine::Fields strokesOf; // that signal's answer in the picture
+            std::wstring thingsIn; // `things` of the picture
             std::wstring things; // the file of the network that says what thing a stroke is on (Engine::FieldsRequest), "": none
             std::shared_ptr<srup_app::TouchedPicture const> touchPicture; // what `touched` made of the picture
             std::shared_ptr<srup_app::PhotoLight> light;                  // of `input`, for the touch-up
@@ -411,6 +421,7 @@ namespace winrt::SRUpscale::implementation
             std::map<std::string, srup_app::Engine::Fields> fields;
             std::set<std::string> passDeclined; // the passes that were cancelled or failed: not started by themselves again
             bool rented = false; // its tiles came from a rented GPU: all of them. The engine does not go on with them here
+            bool boughtSimple = false; // and Advanced was off when they were bought (Switched)
             // The colour choice (ColorSetting) that was left out of such a result, else empty. As long as it is the choice of the
             // settings, OptionsFor says Never for this picture: the viewer shows what the file has.
             std::string colorLeftOut;
@@ -425,6 +436,9 @@ namespace winrt::SRUpscale::implementation
             // What is redrawn of it (MainWindow.Redraw.cpp): it lies on the tiles as the operations do, of 16x on those of the first pass; `secondOf`: what
             // `job` was made with there.
             std::shared_ptr<srup_app::RedrawLayer const> redrawn, secondOf;
+            // What is known of its soft parts (SoftRun.h): with the switch off too, so that they are there again at once. nullptr: nothing was asked for yet.
+            std::shared_ptr<srup_app::SoftKept> soft;
+            std::shared_ptr<srup_app::SoftLayer const> softLook; // after a touch-up, until that knows it for the new job: how it was (SoftLook), for the screen
         };
         // The small faces of a photo (MainWindow.SmallFaces.cpp)
         struct FaceSearchUnderWay // ends with whoever wanted it
@@ -436,10 +450,12 @@ namespace winrt::SRUpscale::implementation
         {
             std::weak_ptr<srup_image const> of;                 // the photo, as it goes into the model
             std::optional<std::vector<srup_app::FaceBox>> found; // all of them, in the photo itself
+            std::vector<srup_app::FaceBox> blurred;             // and those of the extra look, for the soft parts alone (FindBlurred)
             std::shared_ptr<srup_app::SmallFaces const> plan;   // what is rebuilt of them, for ...
             double scale = 0;                                   // ... this one, ...
             std::wstring settings;                              // ... and drawings made with these (FacesMadeWith): they were looked through
             std::unique_ptr<FaceSearchUnderWay> search;
+            std::optional<std::vector<bool>> covered;           // the windows that lay in soft parts, and were not looked through; nothing: not looked yet, or from a record
             bool failed = false;                                // they could not be looked for
         };
         struct FaceFile // the network's file, read once
@@ -465,12 +481,16 @@ namespace winrt::SRUpscale::implementation
         struct ItemWork : Version // the version of the settings as they are, or were when it was made (`key`)
         {
             std::shared_ptr<HeldRaw> held; // a paid result that this PC had no memory to import: Upscale tries it again
+            std::optional<bool> begunSimple; // Advanced was off when its last run began it (Simple)
             std::vector<Version> kept;    // earlier ones of the picture shown, the oldest first (MainWindow.Versions.cpp)
             std::string plainKey;         // what the photo is like without strokes (Engine::PlainColors), for this signal, input and tones
             std::shared_ptr<srup_app::Engine::PlainColors> plain;
             std::string unpaintedKey;     // and of one that is colored from black and white, its whole coloring without them (Engine::Unpainted):
             srup_app::EngineImage unpaintedOf; // for this input
             std::shared_ptr<srup_app::Engine::Unpainted> unpainted;
+            std::string graysKey;                 // the same for its gray strokes, whatever look it has
+            srup_app::EngineImage graysOf;
+            std::shared_ptr<srup_app::Engine::GrayPasses> grays;
             srup_app::EngineImage source; // the photo: `file`, or its pixels without red eyes
             srup_app::EngineImage file;   // as the engine read it (hash, metadata)
             std::shared_ptr<std::vector<uint8_t> const> alpha; // and, in Auto, its transparency, when it has any (PhotoSource)
@@ -521,6 +541,32 @@ namespace winrt::SRUpscale::implementation
             srup_app::PictureMeasures measures;
             std::shared_ptr<std::vector<uint8_t> const> alpha;
         };
+        // True size (MainWindow.TrueSize.cpp; TrueSize.h).
+        struct TrueSized
+        {
+            srup_app::TrueSizeMeasure measure;
+            srup_app::TrueSizePlan plan;
+        };
+        static bool MeasureInto(srup_app::EngineImage const& photo, srup_app::TrueSizeMeasure& measure, srup_app::EngineError& error); // on a worker thread
+        // The options with this photo's own Keep, or without True size where it is not used: 16x, a video, Flash, a signal that draws photos anew.
+        srup_app::UpscaleOptions WithTrueSize(uint64_t id, srup_app::UpscaleOptions o) const;
+        winrt::hstring TrueSizeOff(uint64_t id, srup_app::UpscaleOptions const& o) const; // why it is not; empty: it is
+        std::optional<srup_app::TrueSizeMeasure> MeasureOf(uint64_t id) const;
+        srup_app::InputPlan PlanFor(uint64_t id, srup_app::PixelSize source, srup_app::UpscaleOptions const& o) const; // PlanInput with what is known of the photo
+        int32_t SecondScale(uint64_t id) const; // of the file's second pass, 0 for none
+        static srup_app::PixelSize SavedSize(Version const& v, srup_app::PixelSize back); // what the model's output is reduced to at the end; 0: it is not. `back`: Resize back
+        std::string TrueSizeRecord(uint64_t id, Version const& v) const;
+        double KeepOf(uint64_t id) const;
+        void SetKeep(uint64_t id, double percent);
+        bool ShowTrueSize(srup_app::QueueItem const* item, srup_app::InputPlan const& plan); // the line and the box; false: the mode is another
+        void MeasureLater(uint64_t id, bool soon = false); // where no job is to come that would
+        void MeasureRun(bool anew);                        // the files of the run that wait
+        void TakeMeasure(uint64_t id, std::wstring const& path, srup_app::TrueSizeMeasure const& measure);
+        void RenewTrueSize(); // its texts, the Keep box and the viewer's shape, after a change of anything it depends on
+        void TakeTypedKeep();
+        void ForgetSize(uint64_t id);
+        void ForgetSizes();
+        double ShownOfResult() const { return m_shownReduction / m_resultReduction; } // the reduction as the user sees it
         // What PreparePicture makes of a picture. `job` is null when it was not asked for, or cannot be: `error`, or `automatic`, says why.
         struct Prepared
         {
@@ -536,6 +582,8 @@ namespace winrt::SRUpscale::implementation
             bool stopped = false;       // they were stopped: nobody waits for this any more
             srup_app::EngineImage file; // the one that was read; `source` is the same one, or a copy without red eyes
             int32_t redEyes = -1;       // how many were fixed; -1: not looked for, -2: could not be
+            std::shared_ptr<TrueSized> sized; // True size: what was measured and planned
+            srup_app::SecondPass pass;        // of `job`, when there is a `first`
         };
         struct StillRequest;
         // All that PreparePicture needs: it reads no settings.
@@ -565,6 +613,7 @@ namespace winrt::SRUpscale::implementation
             std::function<srup_app::EngineError(std::shared_ptr<srup_app::EngineJob> const&, int32_t, int32_t)> runEarlier;
             std::shared_ptr<std::atomic<bool>> stop;
             std::optional<srup_app::OutputFormat> savedAs; // the type the result goes to by itself
+            std::optional<srup_app::TrueSizeMeasure> known; // True size: the photo's, when it has been measured
         };
         std::wstring JobKey() const { return JobKey(m_current); }
         std::wstring JobKey(uint64_t id) const; // id: the file it is for (a video's still has its frame in it)
@@ -572,7 +621,9 @@ namespace winrt::SRUpscale::implementation
         std::wstring JobKeyBase(uint64_t id, srup_app::UpscaleOptions const& o) const; // without the touch-up
         std::wstring JobKeyBase(uint64_t id) const;
         // Touch-up (MainWindow.TouchUp.cpp).
-        srup_app::TouchStatePtr TouchOf(uint64_t id) const;
+        srup_app::TouchStatePtr TouchOf(uint64_t id) const;   // that applies: none with Advanced off, nor in a result of a rented GPU (TouchHeld)
+        bool TouchWanted(uint64_t id) const { return !Simple(id) && TouchKept(id) != nullptr; } // whether its next upscale is to have one
+        srup_app::TouchStatePtr TouchKept(uint64_t id) const; // whether it applies or not
         srup_app::TouchStatePtr TestTouch(uint64_t id) const;
         int32_t StrengthInside(srup_app::TouchStatePtr const& touch, srup_app::UpscaleOptions const& o) const;
         // Brush and Fill ask the model for their colors in a pass of their own, before the upscale. Who answers, or nullptr: nobody; for a file: its pass.
@@ -599,6 +650,16 @@ namespace winrt::SRUpscale::implementation
         static void LimitPasses(ItemWork& w, srup_app::Engine::Fields const& made);
         // 16x: whether a file is made in two passes with the settings as they are, and the options that say so (off for a
         // video and in Auto).
+        // The Advanced button (MainWindow.Advanced.cpp). Everything that computes, shows a result, makes a key or writes a record goes by the options in
+        // effect; settings.options are the user's own, for the controls, the settings file and the steps of undo.
+        bool Simple(uint64_t id) const; // a file under way is finished as it was begun
+        srup_app::UpscaleOptions InEffect(uint64_t id) const;
+        srup_app::UpscaleOptions InEffect() const;
+        void ShowAdvanced();
+        void ShowAsNow(uint64_t id); // a file that was begun the other way is done: it is shown as the button says
+        void SetAdvanced(bool on);
+        void TakeSimpleSettings(uint64_t id);
+        void OfferTheRest();
         srup_app::UpscaleOptions StillOptions(uint64_t id) const;
         bool Twice(uint64_t id) const { return StillOptions(id).twice; }
         static bool FirstWaits(Version const& v) { return v.first && v.job && v.job->IsPlanned(); }
@@ -616,7 +677,7 @@ namespace winrt::SRUpscale::implementation
         void RefuseItem(uint64_t id, winrt::hstring const& why);
         std::vector<int32_t> TilesNearView(uint64_t id, srup_app::EngineJob const& job, int32_t of) const; // `of`: output pixels to one of the job's
         srup_attention JobAttention() const;
-        srup_job_settings JobSettingsNow() const;
+        srup_job_settings JobSettingsNow(srup_app::UpscaleOptions const& options) const;
         static std::shared_ptr<FaceFile> const& Faces(); // Small face fix and Red eye removal; any thread
         static Prepared PreparePicture(PrepareRequest request); // any thread; blocking
         void PrepareJob(uint64_t id, std::function<void(bool)> then);
@@ -634,6 +695,7 @@ namespace winrt::SRUpscale::implementation
         {
             srup_app::UpscaleOptions options; // as the user has them, but for `skinLeftOut`
             srup_app::GpuSteps steps;         // of them: what they need this PC's card for
+            bool simple = false;              // Advanced was off: they are what was left of them
             bool skinLeftOut = false;         // Skin tones was on, and is off in `options`: the results come here, and no card is here for it
             srup_job_settings js{};
             srup_app::PictureChoices choices{};
@@ -668,6 +730,7 @@ namespace winrt::SRUpscale::implementation
             srup_app::GpuSteps without;       // those
             std::string colorLeftOut;         // Version::colorLeftOut
             srup_app::FileChoice file;
+            bool simple = false;              // RemoteSetup::simple
             srup_app::PlannedPicture plan;
             std::shared_ptr<RemoteStash> stash;
             Stage stage = Stage::Waiting;
@@ -684,11 +747,12 @@ namespace winrt::SRUpscale::implementation
             srup_app::RemoteResult result;
             std::shared_ptr<RemoteStash> stash; // of the run; null once `made` is taken from it
             Prepared made;                      // without a job
-            std::wstring key;                   // these five as in RemoteItem
+            std::wstring key;                   // these six as in RemoteItem
             srup_app::UpscaleOptions options;
             srup_app::GpuSteps without;
             std::string colorLeftOut;
             srup_app::FileChoice file;
+            bool simple = false;
             void TakeMade();
         };
         // A result to save. Without `held`: one whose job is in m_work and is only written. With an empty ticket it is there since
@@ -777,6 +841,7 @@ namespace winrt::SRUpscale::implementation
         std::wstring const* PaidKey(uint64_t id) const; // null: it has none
         bool SameSettings(uint64_t id, std::wstring const& key) const; // but for the choice of colours
         bool PaidStands(uint64_t id) const;
+        bool Switched(uint64_t id) const;
         bool RemoteQueued(uint64_t id) const; // its result is being saved, or waits for that
         void DropPaid(uint64_t id);
         size_t HeldResults() const;
@@ -896,30 +961,49 @@ namespace winrt::SRUpscale::implementation
         // Small face fix (MainWindow.SmallFaces.cpp)
         std::wstring RedEyeNote(ItemWork const& w) const;
         bool WantsSmallFaces(uint64_t id);
+        bool SmallFacesHere(uint64_t id);
+        std::shared_ptr<srup_app::SmallFaces const> SmallFacesOfRecord(uint64_t id);
         std::shared_ptr<srup_app::SmallFaces const> SmallFacesOf(uint64_t id, bool look = true);
         bool SmallFacesWait(uint64_t id, bool look = true);
         void SmallFacesDrawn(uint64_t id, std::shared_ptr<srup_app::SmallFaces const> const& of, std::vector<srup_app::RedrawnCutPtr> windows);
         void SmallFacesChanged(uint64_t id);
         void LookForFaces(uint64_t id, PhotoFaces& f, std::vector<srup_app::RedrawnCutPtr> windows, double enlarged);
         // The Restore brush and the small faces on the picture (MainWindow.Redraw.cpp).
-        enum class RedrawNext { Nothing, Comes, Draw }; // nothing is missing; something is made or looked for; places are to be drawn
-        struct RedrawRun // the passes under way
+        enum class RedrawNext { Nothing, Comes, Draw, Soft }; // nothing is missing; something is made or looked for; places are to be drawn; soft parts are to be made
+        enum class RedrawKind { Strokes, Soft, Faces };       // in the order in which they are done
+        struct RedrawRun // what is under way on the card: one for all kinds, so that nobody has to ask twice
         {
+            RedrawKind kind = RedrawKind::Strokes;
             uint64_t item = 0;
             std::shared_ptr<srup_app::EngineJob> job;
             std::wstring wish;
             std::vector<srup_app::RedrawKey> keys;          // as they were asked for
-            std::vector<srup_app::RedrawKey> left, strokes; // still to come, one for each place; and those that are of strokes
-            size_t total = 0;                               // the places, with those that were there before
-            size_t Done() const { return total - std::min(total, left.size()); }
+            std::vector<srup_app::RedrawKey> left;          // still to come, one for each place
+            size_t total = 0;                               // the places, with those that were there before. Soft: tiles at 2x, 0 while it is not known which, ...
+            size_t tiles = 0;                               // ... and so many of these are there
+            size_t Done() const { return kind == RedrawKind::Soft ? std::min(total, tiles) : total - std::min(total, left.size()); }
         };
         std::wstring RedrawWishOf(uint64_t id, bool look = true);
         static std::wstring DrawnWith(ItemWork const& w); // the settings that its drawings are known again by (RedrawKey)
         static std::wstring FacesMadeWith(ItemWork const& w); // the same with the touch-up of its photo: what the second search looked through
-        srup_app::Adapters::Entry const* BlurredBy(uint64_t id);
-        srup_app::Redrawer::Signal SignalFor(uint64_t id, ItemWork& w);
         static bool SecondStale(ItemWork& w);
+        static bool CoveredElsewhere(ItemWork const& w);
+        static std::wstring StrokeWords(ItemWork const& w); // how RedrawWishOf begins
         bool RedrawLacks(uint64_t id, bool look = true);
+        // The soft parts of a 4x result (SoftRun.h).
+        srup_app::SoftWish SoftWishOf(uint64_t id, bool look); // of a stroke the hash alone, which is enough for the words. `cells`: SoftRun::Request
+        srup_app::SoftStand SoftStandOf(uint64_t id, bool look = true);
+        std::shared_ptr<srup_app::SoftOutcome const> SoftKnownOf(uint64_t id, bool look = true); // for the layer; nullptr: nothing is known, or nothing asked for
+        std::shared_ptr<srup_app::SoftLayer const> SoftLookOf(uint64_t id, bool look = true); // ItemWork::softLook, while it is to be seen
+        void DropSoftLook(ItemWork& w, uint64_t id); // once what is known tells more
+        void LeaveSoftOut(uint64_t id); // there is no memory for it: as after a failure
+        bool SoftFailed(uint64_t id) { return SoftStandOf(id, false) == srup_app::SoftStand::Failed; }
+        void StartSoft(uint64_t id);
+        void OnSoftEnded(std::shared_ptr<RedrawRun> const& run, srup_app::SoftEnd end, srup_app::EngineError const& e);
+        void OnSoftNotLaid(uint64_t id, uint64_t job, uint64_t generation); // on the picture shown
+        bool SoftBreaks(uint64_t id, uint64_t job); // they could not be laid on a job's result: it goes on without any. false: that job is gone
+        bool TakesTurn(uint64_t id);
+        std::vector<size_t> StrokesMissing(uint64_t id) const;
         RedrawNext SyncRedraw(uint64_t id);
         void MakeLayer(uint64_t id, ItemWork& w, std::wstring const& wish);
         void OnLayerMade(uint64_t id, std::shared_ptr<ItemWork::RedrawMaking> const& making, std::shared_ptr<srup_app::RedrawLayer const> layer,
@@ -931,6 +1015,7 @@ namespace winrt::SRUpscale::implementation
         void StepRedraw(uint64_t id);
         void WithRedraw(uint64_t id, std::function<void(srup_app::EngineError const&)> then, bool ofRun = false);
         std::vector<size_t> RedrawMissing(uint64_t id, bool all) const;
+        bool RedrawsAll(uint64_t id) const; // whatever part of it is in view
         void StartRedraw(uint64_t id, bool all);
         void OnRedrawn(std::shared_ptr<RedrawRun> const& run, size_t place, srup_app::RedrawnCutPtr const& cut);
         void OnRedrawEnded(std::shared_ptr<RedrawRun> const& run, srup_app::EngineError const& e, std::vector<size_t> const& failed);
@@ -944,7 +1029,7 @@ namespace winrt::SRUpscale::implementation
         void NextRedraw(); // a moment later: the card is free for whoever waits
         void DropStaleRedraws();
         double FarFromView(uint64_t id, srup_app::EngineJob const& job, srup_rect const& r) const;
-        void TilesForRedraw(uint64_t id, std::vector<int32_t>& wanted) const;
+        void TilesForRedraw(uint64_t id, std::vector<int32_t>& wanted);
         void ShowRedrawn();
         void ShowRedrawnSoon(); // together with those that come within the next second
         void ShowLaid();
@@ -955,7 +1040,10 @@ namespace winrt::SRUpscale::implementation
         bool OfThisModel(ItemWork const& w) const; // its job is of the model chosen now
         bool StrokesLeftOut(ItemWork const& w); // the brush was used, and with this model or card nothing can be redrawn
         std::shared_ptr<srup_app::RedrawStore> m_redrawStore = std::make_shared<srup_app::RedrawStore>();
-        std::unique_ptr<srup_app::Redrawer> m_redrawer; // set with the engine
+        std::unique_ptr<srup_app::Redrawer> m_redrawer; // set with the engine, ...
+        std::shared_ptr<srup_app::SoftCard> m_softCard; // ... and so are these
+        std::unique_ptr<srup_app::SoftRun> m_softRun;
+        std::wstring m_softNeedsModel; // what was asked of it last without a model, and needs one (SoftWishText)
         std::shared_ptr<RedrawRun> m_redrawRun;
         srup_app::RedrawWaiters m_redrawWaiters; // a Save as, a Copy or the run
         bool m_redrawNextDue = false;            // NextRedraw is on its way
@@ -964,7 +1052,7 @@ namespace winrt::SRUpscale::implementation
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_redrawnTimer{nullptr};
         std::vector<uint64_t> m_laid;                                // the strokes that need no mask on the "after" side
         std::set<uint64_t> m_tooLargeTold;                           // strokes: said once
-        srup_app::Adapters::Entry const* ToneAdapter() const;
+        srup_app::Adapters::Entry const* ToneAdapter(srup_app::UpscaleOptions const& o) const;
         // The passes that tone and restoration adapters make on a file's input, the first steps of the file, in their order:
         // its tones, then its faded colours, those of the photo with its tones recovered; or a guided colorizer's first pass.
         // `now`: what Auto weighs is made here if it is missing.
@@ -1063,7 +1151,7 @@ namespace winrt::SRUpscale::implementation
         srup_app::UpscaleOptions OptionsFor(uint64_t id);
         // The tiles a file of this size will take with the current settings (0 when unknown or skipped).
         bool IsVideo(uint64_t id) const; // a file of the list
-        int32_t PlannedTiles(srup_app::PixelSize source) const;
+        int32_t PlannedTiles(uint64_t id, srup_app::PixelSize source) const;
         // Several passes (Sizes.h: EarlierPasses).
         std::function<srup_app::EngineError(std::shared_ptr<srup_app::EngineJob> const&, int32_t, int32_t)> EarlierRunner(uint64_t id, std::shared_ptr<std::atomic<bool>> const& stop);
         static srup_app::EngineImage RunEarlierPasses(PrepareRequest const& request, srup_app::PixelSize source, srup_app::EngineImage input, int32_t& tiles,
@@ -1082,7 +1170,7 @@ namespace winrt::SRUpscale::implementation
         void AppendReport(uint64_t id, char const* status, std::wstring const& note);
         static std::wstring AutoDetail(srup_app::InputPlan const& plan);
         static void DropJob(ItemWork& w);
-        void DropStaleJobs();
+        void DropStaleJobs(bool keepDone = false); // keepDone: finished upscales of other files that are in no file yet stay
         void StartRun() { StartRun(RunAnswer()); }
         void StartRun(RunAnswer const& answer);
         void RunItemsWait(bool paid);
@@ -1108,6 +1196,8 @@ namespace winrt::SRUpscale::implementation
         void FinishRun(bool cancelled, bool stopped = false);
         std::wstring SecondsPerTileKey(int32_t scale) const; // scale: the job's (in Auto, each picture's own)
         double SecondsPerTile(int32_t scale) const;
+        double SecondsPerTile(srup_grid const& last, srup_grid const& first) const; // of two passes with scales of their own the average
+        double SecondsPerJobTile(uint64_t id) const;
         int32_t JobScale(uint64_t id) const;  // the scale of the file's job, else the one set
         double SecondsPerWrite() const;       // this session's average time to write a result, 0 before the first
         void UpdateRunProgress();
@@ -1125,9 +1215,10 @@ namespace winrt::SRUpscale::implementation
         static srup_app::EngineError CaughtError() noexcept; // in a catch: what was thrown
         // format: the file type to write (automatic saves: the one set in Settings; Save as: the one chosen).
         void WriteResult(uint64_t id, std::wstring const& path, srup_app::OutputFormat format, bool saveAs);
-        void OnResultWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, srup_app::EngineError const& e, bool saveAs,
+        bool WriteWithoutSoft(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, srup_app::OutputFormat format, bool saveAs, uint64_t job);
+        void OnResultWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, srup_app::EngineError const& e, bool saveAs, bool whole,
                              srup_app::SidecarCopy const& sidecars);
-        void TakeWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, srup_app::EngineError const& e, bool saveAs,
+        void TakeWritten(uint64_t id, uint64_t pendingId, std::wstring const& path, std::wstring const& key, srup_app::EngineError const& e, bool saveAs, bool whole,
                          srup_app::SidecarCopy const& sidecars); // OnResultWritten's
         bool CanSaveCurrent() const;
         void SyncAfter();
@@ -1170,8 +1261,9 @@ namespace winrt::SRUpscale::implementation
 
         // A dropped upscaled picture (MainWindow.Restore.cpp).
         void OnResultDropped(DroppedResult d, bool append); // append: it joins a queue that has files, as in AddPaths
-        void ApplyDroppedSettings(uint64_t id);
-        void ApplyOfferedSettings(uint64_t id);
+        void ApplyDroppedSettings(uint64_t id, std::optional<srup_app::SettingsStep> const& undoTo = {}); // what its Undo goes back to; none: what is there now
+        int32_t ModelOf(srup_app::RecordSettings const& r) const; // in the list, or -1
+        void ApplyOfferedSettings(uint64_t id, std::optional<srup_app::SettingsStep> const& undoTo = {});
         void UndoRestore();
         void UseAsSource(uint64_t id); // asks before an unsaved touch-up is lost
         void SourceIs(uint64_t id);    // the dropped result
@@ -1318,6 +1410,8 @@ namespace winrt::SRUpscale::implementation
         mutable std::optional<SelectionFound> m_selectionModel; // Fill; empty until its folder is looked at (SelectionModelFile)
         std::vector<std::string> m_colorModelIds;             // the Color model list's ids by index ("" for a heading, "?..." for a download)
         std::wstring m_colorListKey;                          // what the list holds now (UpdateColorUi)
+        winrt::hstring m_smallFacesTip;
+        std::wstring m_colorModelTip; // of the closed list: what the chosen entry is
         bool m_colorListOpen = false;                         // dropped down, or closed by the choice being handled
         std::string m_missingColor;                           // the last id set that is not installed: its row stays
         bool m_closing = false;
@@ -1369,6 +1463,7 @@ namespace winrt::SRUpscale::implementation
             srup_app::TouchStatePtr saved; // of the one that the row points to (QueueItem::outputPath)
             srup_app::TouchStatePtr written; // in the last file, wherever it is
             srup_app::TouchStatePtr opened;  // in the saved picture that it was restored from last
+            std::wstring writtenPath, openedPath; // these files: one that is written over has them no more
             srup_app::Engine::Fields answer; // the colors that the model gave for the strokes of `saved` (StrokeAnswer), and for what it was asked
             std::string answerKey;
             bool inside = false; // these strokes are in the colors of the photo (TouchMade::inside)
@@ -1402,6 +1497,7 @@ namespace winrt::SRUpscale::implementation
         std::unordered_map<uint64_t, TouchResult> m_touchResults;
         std::unordered_map<uint64_t, TouchWritten> m_touchWriting; // by the number of the write
         bool TouchToRun(srup_app::QueueItem const& item) const;
+        bool TouchDiffers(srup_app::QueueItem const& item) const; // the same, whatever the Advanced button says
         // Of the picture shown: tiles of its touch-ups before this one, for undo and redo. Goes with the earlier versions.
         std::shared_ptr<srup_app::TileStore> m_undoTiles = std::make_shared<srup_app::TileStore>();
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_touchTestTimer{nullptr};
@@ -1429,12 +1525,14 @@ namespace winrt::SRUpscale::implementation
         static bool PartThere(ItemWork const& w, uint64_t part);
         bool TakeSide(std::wstring const& signature, std::wstring const& place, std::wstring const& base, ItemWork const& w);
         bool ComposedTogether(uint64_t id);
-        uint64_t HostMemoryToCome() const;
+        uint64_t HostMemoryToCome();
+        uint64_t SoftToCome(uint64_t id); // the same for its soft parts alone
         static uint64_t MemoryToCome(Version const& v); // what one upscale can still take, to its saved result
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_versionTimer{nullptr};
 
         // Undo and redo, and every change of a touch-up (MainWindow.History.cpp).
-        srup_app::SettingsStep CurrentStep() const;
+        srup_app::SettingsStep CurrentStep() const; // with Advanced off, of the options only those that are on screen
+        srup_app::SettingsStep OwnStep(uint64_t photo) const; // Keep is that photo's
         bool StepsHere(); // the picture shown has undo
         // On a rented GPU the other photos can be edited meanwhile; those of the run cannot (TouchHeld).
         bool EditsOff() const { return m_closing || m_running || m_videoRunning || m_remoteClose.Closing(); }
@@ -1454,7 +1552,11 @@ namespace winrt::SRUpscale::implementation
         void EndEdits();
         void ForgetTouch(uint64_t id);
         void ForgetTouches();
-        srup_app::EditSteps m_steps;
+        // With Advanced off a list of its own, empty at first: the other waits as it is, and no step changes what is hidden.
+        srup_app::EditSteps& Steps();
+        void SettleHidden(); // around what the program puts right by itself: no step in the list that waits either
+        void RenewSteps();
+        srup_app::EditSteps m_steps, m_simpleSteps;
         struct MovingTouch
         {
             uint64_t item = 0;
@@ -1525,9 +1627,9 @@ namespace winrt::SRUpscale::implementation
         void DrawMasks(); // of the Restore brush
         std::pair<std::wstring, std::wstring> RedrawOff();
         bool RedrawWorks();
+        int32_t ScaleShown();
         bool ToolDraws();
         srup_app::RedrawMethod RedrawMethodNow();
-        srup_app::Adapters::Entry const* BlurrySignal() const;
         void TellNewPaint();
         void OnLayersDrawn(uint64_t id, uint64_t number, uint64_t strokes, srup_app::StrokeLayers::Drawn const& drawn, std::vector<srup_app::TouchShow::New> paint);
         struct LayersWish
@@ -1711,7 +1813,11 @@ namespace winrt::SRUpscale::implementation
         winrt::com_ptr<ITaskbarList3> m_taskbar;
         std::unordered_map<uint64_t, DroppedResult> m_dropped; // rows made from a dropped result, with its record
         uint64_t m_restoreAfterScan = 0; // a dropped result whose settings wait for the model list (0 = none)
+        std::optional<srup_app::SettingsStep> m_restoreAfterScanUndo;
         std::optional<srup_app::SettingsStep> m_restoreUndo;
+        uint64_t m_restoreUndoOf = 0; // the photo whose Keep is in it
+        bool m_restoreShown = false; // the message on screen is the one with this Undo
+        uint64_t m_restoreOffer = 0; // opened with Advanced off, it has more settings, or a touch-up: offered when Advanced is turned on (0 = none)
         std::shared_ptr<srup_app::ImagePyramid> m_after; // the viewer's "after" side of the current file
         std::shared_ptr<std::atomic<uint64_t>> m_afterGeneration = std::make_shared<std::atomic<uint64_t>>(0);
         std::shared_ptr<srup_app::ColorStats> m_afterStats = std::make_shared<srup_app::ColorStats>();
@@ -1803,6 +1909,11 @@ namespace winrt::SRUpscale::implementation
         Windows::Foundation::Collections::IObservableVector<Windows::Foundation::IInspectable> m_rows{nullptr};
         std::unordered_map<uint64_t, SRUpscale::QueueRow> m_rowById;
         std::unordered_map<uint64_t, srup_app::PixelSize> m_sizeById; // displayed sizes read so far ({0,0}: unreadable)
+        std::unordered_map<uint64_t, srup_app::TrueSizeMeasure> m_trueSizes; // the photos measured so far
+        std::unordered_map<uint64_t, double> m_trueKeep;                     // the percent set by hand
+        uint64_t m_measuring = 0;                 // by MeasureLater
+        uint64_t m_unmeasured = 0;                // it could not be; tried again when it is shown anew
+        std::unordered_set<uint64_t> m_measureTried; // by MeasureRun
         uint64_t m_current = 0;                   // the item shown in the viewer
         bool m_running = false;                   // a run is in progress (milestone 5); drops then append
 
@@ -1937,6 +2048,7 @@ namespace winrt::SRUpscale::implementation
         uint64_t m_imageId = 0;
         std::shared_ptr<std::atomic<uint64_t>> m_decodeGeneration = std::make_shared<std::atomic<uint64_t>>(0);
         double m_shownReduction = 1;              // below 1 when the output is over what a graphics card shows in one piece
+        double m_resultReduction = 1;             // True size: the part of it that the saved picture has, too
         winrt::com_ptr<BeforeAfterDivider> m_divider;
         bool m_holdBefore = false;                // B held: the "before" side everywhere
         bool m_afterOnly = false;                 // the "after" side everywhere, after a right-click (ToggleAfterOnly)

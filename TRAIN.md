@@ -28,7 +28,7 @@ SR Upscale can prepare a set of pictures for training a LoRA: upscale it into a 
 
 ## Training buckets
 
-*Resize before > Auto (training buckets)* prepares a set for training a LoRA. Each picture goes to the family of aspect ratios nearest its own (9:16, 2:3, 4:5, 1:1, 5:4, 3:2 or 16:9) and is cropped to the bucket the trainer would use for it, so the trainer does not crop or rescale it again. The crop is centred, or a third from the top for portrait buckets.
+*Resize before > Auto (training buckets)* prepares a set for training a LoRA. Resize before is there while the **Advanced** button in the top row is on. Each picture goes to the family of aspect ratios nearest its own (9:16, 2:3, 4:5, 1:1, 5:4, 3:2 or 16:9) and is cropped to the bucket the trainer would use for it, so the trainer does not crop or rescale it again. The crop is centred, or a third from the top for portrait buckets.
 
 - **Which tier:** from the resolution set in Settings > Advanced down to the minimum tier, the first whose bucket the crop reaches at x2 (within 3 %), or at x4 when *4x, then lower tier* is chosen. Tiers below the resolution go into the same folders. A source too small for the minimum tier is skipped, not failed: its row says *Skipped: too small for 512*.
 - **Which recipe:** each picture gets one of two. The *cheap* one gives the model half the bucket and takes the model's x2 output as it is: the fastest, and it smooths what lies below the model's input size, which is what removes the dots of a printed screen. The *faithful* one gives the model more of the source (see *Faithful recipe* above), so fine detail and film grain survive. Three numbers, measured on each picture before it goes to the model, decide:

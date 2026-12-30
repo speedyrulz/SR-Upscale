@@ -44,6 +44,9 @@ namespace srup_app
     };
     GpuSteps GpuStepsOf(UpscaleOptions const& o, RemoteColor kind); // by the settings, whatever models are installed
     UpscaleOptions WithoutGpuSteps(UpscaleOptions o, GpuSteps steps);
+    // Ways to upscale that only this PC has, of the options in effect: nothing is rented for them. In this order.
+    enum class LocalOnly { None, Passes, Sixteen, TrueSize };
+    LocalOnly LocalOnlyOf(UpscaleOptions const& o);
     // Skin tones is made here, of the result: off without a card for it (`device` negative). True: it was on.
     bool WithoutSkin(UpscaleOptions& o, int32_t device);
 
@@ -123,11 +126,13 @@ namespace srup_app
     public:
         WithOptions(Settings& settings, UpscaleOptions const& options, FileChoice const& file, bool test)
             : m_settings(settings), m_options(options), m_suffix(test ? settings.suffix + L"_TEST" : settings.suffix), m_location(settings.outputLocation),
-              m_file(FileChoiceOf(settings))
+              m_file(FileChoiceOf(settings)), m_advanced(settings.advanced)
         {
             static_assert(std::is_nothrow_swappable_v<UpscaleOptions>);
             std::swap(settings.options, m_options); // nothing throws once the user's are touched: they would not come back
             settings.suffix.swap(m_suffix);
+            ++s_active;
+            settings.advanced = true; // `options` are what it was made with, whole: the button has had its say (InEffect), and may be another by now
             if (test && settings.outputLocation == OutputLocation::TreeCopy) settings.outputLocation = OutputLocation::BesideImage;
             settings.outputFormat = file.format;
             settings.jpegQuality = file.jpegQuality;
@@ -139,9 +144,12 @@ namespace srup_app
             m_settings.outputLocation = m_location;
             m_settings.outputFormat = m_file.format;
             m_settings.jpegQuality = m_file.jpegQuality;
+            m_settings.advanced = m_advanced;
+            --s_active;
         }
         WithOptions(WithOptions const&) = delete;
         WithOptions& operator=(WithOptions const&) = delete;
+        static bool Active() { return s_active > 0; } // then nothing is Simple, however a run here once began the picture
 
     private:
         Settings& m_settings;
@@ -149,6 +157,8 @@ namespace srup_app
         std::wstring m_suffix;
         OutputLocation m_location;
         FileChoice m_file;
+        bool m_advanced;
+        static inline int s_active = 0; // on the UI thread alone
     };
 
     // JobKey of a result that is not saved yet (`held`), against `key`, the settings' without a colour step in it: whether the two

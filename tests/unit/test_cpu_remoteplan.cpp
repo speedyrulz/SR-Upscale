@@ -413,15 +413,17 @@ TEST(plan_result_is_saved_as_its_run_was_started)
     s.jpegQuality = 95;
     s.options.sharpen = 0.1;
     s.outputLocation = OutputLocation::TreeCopy;
+    s.advanced = false;
     for (bool test : {false, true})
     {
         {
             WithOptions const its(s, options, ofRun, test);
-            CHECK(FileChoiceOf(s) == ofRun && s.options.sharpen == 0.5);
+            CHECK(FileChoiceOf(s) == ofRun && s.options.sharpen == 0.5 && s.advanced && WithOptions::Active());
             CHECK(s.suffix == (test ? L"upscaled_TEST" : L"upscaled"));
             CHECK(s.outputLocation == (test ? OutputLocation::BesideImage : OutputLocation::TreeCopy));
         }
         CHECK((FileChoiceOf(s) == FileChoice{OutputFormat::Png, 95}) && s.options.sharpen == 0.1); // the user's again
+        CHECK(!s.advanced && !WithOptions::Active());
         CHECK(s.suffix == L"upscaled" && s.outputLocation == OutputLocation::TreeCopy);
     }
 }

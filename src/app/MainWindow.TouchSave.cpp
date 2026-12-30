@@ -19,7 +19,7 @@ namespace winrt::SRUpscale::implementation
     bool MainWindow::TouchUnsaved(QueueItem const& item) const
     {
         if (item.kind != ItemKind::Picture || item.viewOnly) return false;
-        TouchStatePtr const now = TouchOf(item.id);
+        TouchStatePtr const now = TouchKept(item.id);
         if (!now) return false;
         auto const known = m_touchResults.find(item.id);
         if (known == m_touchResults.end()) return true;
@@ -153,12 +153,13 @@ namespace winrt::SRUpscale::implementation
             if (id == m_current ? !EditTouch(r.touch) : !SetTouch(id, next)) return std::wstring(Str(TouchHeld(id) ? L"MsgTouchNotRented" : L"MsgTouchNotNow"));
             m_restoreTouch = {id, before};
         }
-        if (next) m_touchResults[id].opened = next;
+        if (next) m_touchResults[id].opened = next, m_touchResults[id].openedPath = d.path;
         if (item->state == ItemState::Saved && SamePath(item->outputPath, d.path))
         {
             TouchResult& result = m_touchResults[id];
             result.known = true;
             result.last = result.saved = result.written = next;
+            result.writtenPath = d.path;
             result.inside = !r.signal.empty() && r.signal == d.settings.options.colorModel; // by the look itself, in its one coloring
         }
         // Colored by another version of the signal than there is here, or here by none.

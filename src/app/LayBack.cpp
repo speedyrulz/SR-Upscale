@@ -96,7 +96,7 @@ namespace srup_app
         }
         bool Before(LayFit const& a, LayFit const& b)
         {
-            auto const key = [](LayFit const& f) { return std::tuple(f.at.y, f.at.x, f.at.h, f.at.w, f.whole, f.step, f.masks.size()); };
+            auto const key = [](LayFit const& f) { return std::tuple(f.at.y, f.at.x, f.at.h, f.at.w, f.deep, f.whole, f.step, f.masks.size()); };
             if (key(a) != key(b)) return key(a) < key(b);
             if (int const c = CompareAll(a.redrawn->px, b.redrawn->px)) return c < 0;
             if (int const c = CompareAll(a.tones, b.tones)) return c < 0;
@@ -164,7 +164,7 @@ namespace srup_app
 
         struct RowScratch
         {
-            std::vector<float> sum, change, mine, tones, pixels, whole, wholeChange, soft;
+            std::vector<float> sum, change, mine, tones, pixels, whole, wholeChange, soft, parts;
         };
     }
 
@@ -187,29 +187,27 @@ namespace srup_app
         return all;
     }
 
-    LayFit FitWindow(LayWindow const& window, float const* normal, size_t stride)
+    namespace
     {
-        LayFit fit;
-        fit.at = window.at, fit.redrawn = window.redrawn, fit.masks = window.masks, fit.whole = window.whole;
-        int32_t const w = window.at.w, h = window.at.h;
-        if (!(window.sigma > 0) || w <= 0 || h <= 0) return fit;
+    // The broad part of a picture of w x h pixels, into `fit`. row(y, to): its rows.
+    template <typename Row> void Broad(LayFit& fit, int32_t w, int32_t h, double wanted, Row const& picture)
+    {
         // The blur is wide beside a pixel: means of `step` pixels are blurred and drawn out again. Both of these blur a little, too, which the
         // blur between them makes up for.
-        int32_t const step = std::max(1, static_cast<int32_t>(window.sigma / 3));
+        int32_t const step = std::max(1, static_cast<int32_t>(wanted / 3));
         double between = 0;
         for (int32_t i = 0; i < step; ++i)
         {
             double const at = (i + 0.5) / step + 0.5, share = at - std::floor(at);
             between += share * (1 - share) * step;
         }
-        double const own = window.sigma * window.sigma - (step * step - 1) / 12.0 - between, sigma = std::sqrt(std::max(own, 0.0)) / step;
+        double const own = wanted * wanted - (step * step - 1) / 12.0 - between, sigma = std::sqrt(std::max(own, 0.0)) / step;
         int32_t const cw = (w + step - 1) / step + 2, ch = (h + step - 1) / step + 2, reach = std::max(1, static_cast<int32_t>(4 * sigma + 0.5));
         fit.step = step, fit.w = cw, fit.h = ch;
 
         // The means, with a cell of the outermost pixels repeated on each side
         size_t const cells = size_t(cw) * 3;
         std::vector<float> small(cells * ch), row(size_t(w) * 3), sum(cells);
-        FloatImage const& redrawn = *window.redrawn;
         float const share = 1.0f / (float(step) * step);
         for (int32_t cy = 0; cy < ch; ++cy)
         {
@@ -217,8 +215,7 @@ namespace srup_app
             for (int32_t k = 0; k < step; ++k)
             {
                 int32_t const y = std::clamp((cy - 1) * step + k, 0, h - 1);
-                float const *const n = normal + size_t(y) * stride, *const r = redrawn.Row(y);
-                for (size_t i = 0; i < row.size(); ++i) row[i] = n[i] - r[i];
+                picture(y, row.data());
                 for (int32_t cx = 0; cx < cw; ++cx)
                     for (int32_t j = 0; j < step; ++j)
                     {
@@ -271,6 +268,55 @@ namespace srup_app
                 for (size_t i = 0; i < cells; ++i) to[i] += v * (a[i] + b[i]);
             }
         }
+    }
+    }
+
+    LayFit FitWindow(LayWindow const& window, float const* normal, size_t stride)
+    {
+        LayFit fit;
+        fit.at = window.at, fit.redrawn = window.redrawn, fit.masks = window.masks, fit.deep = window.deep, fit.whole = window.whole;
+        int32_t const w = window.at.w, h = window.at.h;
+        if (!(window.sigma > 0) || w <= 0 || h <= 0) return fit;
+        auto const difference = [&](int32_t y, float* to) {
+            float const *const n = normal + size_t(y) * stride, *const r = window.redrawn->Row(y);
+            for (size_t i = 0; i < size_t(w) * 3; ++i) to[i] = n[i] - r[i];
+        };
+        if (!(window.color > 0) || window.color >= window.sigma)
+        {
+            Broad(fit, w, h, window.sigma, difference);
+            return fit;
+        }
+        auto const light = [](float const* p) { return 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]; };
+        LayFit tones;
+        Broad(tones, w, h, window.sigma, [&](int32_t y, float* to) {
+            difference(y, to);
+            for (float *p = to, *end = to + size_t(w) * 3; p < end; p += 3) p[0] = p[1] = p[2] = light(p);
+        });
+        Broad(fit, w, h, window.color, [&](int32_t y, float* to) {
+            difference(y, to);
+            for (float *p = to, *end = to + size_t(w) * 3; p < end; p += 3)
+            {
+                float const v = light(p);
+                p[0] -= v, p[1] -= v, p[2] -= v;
+            }
+        });
+        // Both in one: the tones, at the middles of the finer cells
+        auto const place = [&](int32_t cell, int32_t cells) { return std::clamp(((cell - 0.5) * fit.step) / tones.step + 0.5, 0.0, cells - 1.0); };
+        for (int32_t y = 0; y < fit.h; ++y)
+        {
+            double const v = place(y, tones.h);
+            int32_t const cy = std::min(static_cast<int32_t>(v), tones.h - 2);
+            float const ty = static_cast<float>(v - cy);
+            for (int32_t x = 0; x < fit.w; ++x)
+            {
+                double const u = place(x, tones.w);
+                int32_t const cx = std::min(static_cast<int32_t>(u), tones.w - 2);
+                float const tx = static_cast<float>(u - cx), *const p = tones.tones.data() + (size_t(cy) * tones.w + cx) * 3, *const q = p + size_t(tones.w) * 3;
+                float const above = p[0] + tx * (p[3] - p[0]), below = q[0] + tx * (q[3] - q[0]), tone = above + ty * (below - above);
+                float* const to = fit.tones.data() + (size_t(y) * fit.w + x) * 3;
+                to[0] += tone, to[1] += tone, to[2] += tone;
+            }
+        }
         return fit;
     }
 
@@ -317,11 +363,16 @@ namespace srup_app
                 if (Bottom(f.at) < static_cast<int32_t>(size.h)) d = std::min(d, Bottom(f.at) - y - 0.5);
                 return static_cast<float>(d);
             };
+            auto const depth = [&](LayFit const& f, int32_t x, int32_t y) // most for the window whose border is far, so that two are mixed in a narrow strip only
+            {
+                float const d = std::min(farFromBorder(f, x, y), 1024.0f) / 64, d2 = d * d;
+                return d2 * d2 * d2 * d2;
+            };
 
             team.Run(size_t((seen.h + kRows - 1) / kRows), [&](size_t band) {
                 thread_local RowScratch s;
                 size_t const n = size_t(seen.w);
-                for (auto* v : {&s.sum, &s.mine, &s.whole, &s.soft}) v->resize(std::max(v->size(), n + 4));
+                for (auto* v : {&s.sum, &s.mine, &s.whole, &s.soft, &s.parts}) v->resize(std::max(v->size(), n + 4));
                 for (auto* v : {&s.change, &s.pixels, &s.wholeChange}) v->resize(std::max(v->size(), 3 * n + 12));
                 int32_t const y0 = seen.y + static_cast<int32_t>(band) * kRows, y1 = std::min(y0 + kRows, Bottom(seen));
                 std::vector<Part const*> here;
@@ -332,7 +383,9 @@ namespace srup_app
                 {
                     float* const row = rgb + size_t(y - piece.y) * stride + size_t(seen.x - piece.x) * 3;
                     std::memset(s.sum.data(), 0, n * sizeof(float)), std::memset(s.change.data(), 0, 3 * n * sizeof(float));
-                    bool anyWhole = false, any = false;
+                    bool anyWhole = false, anyDeep = false, any = false;
+                    for (Part const* p : here) anyDeep |= p->fit->deep;
+                    if (anyDeep) std::memset(s.parts.data(), 0, n * sizeof(float));
                     for (Part const* p : here)
                     {
                         if (y < p->seen.y || y >= Bottom(p->seen)) continue;
@@ -388,13 +441,21 @@ namespace srup_app
                             // (AddMask may write 3 values too far, so onto what comes there: only zeros, and the scratch is longer)
                             for (auto const& [m, b] : p->masks)
                                 if (y >= b.y && y < Bottom(b)) AddMask(*m, y, b.x, Right(b), mine + (b.x - maskFrom));
-                            lay(maskFrom, maskTo, s.sum.data(), s.change.data());
+                            if (!anyDeep) lay(maskFrom, maskTo, s.sum.data(), s.change.data());
+                            else // `sum` stays that of the weights, `parts` is what `change` is made of
+                            {
+                                for (int32_t i = 0; i < maskTo - maskFrom; ++i) s.sum[size_t(maskFrom - seen.x + i)] += mine[i];
+                                if (f.deep)
+                                    for (int32_t i = 0; i < maskTo - maskFrom; ++i)
+                                        if (mine[i] > 0) mine[i] *= depth(f, maskFrom + i, y);
+                                lay(maskFrom, maskTo, s.parts.data(), s.change.data());
+                            }
                         }
                         if (f.whole)
                         {
                             if (!anyWhole) std::memset(s.whole.data(), 0, n * sizeof(float)), std::memset(s.wholeChange.data(), 0, 3 * n * sizeof(float));
                             anyWhole = true;
-                            for (int32_t x = from; x < to; ++x) // most for the window whose border is far, so that two are mixed in a narrow strip only
+                            for (int32_t x = from; x < to; ++x)
                             {
                                 float const d = std::min(farFromBorder(f, x, y), 1024.0f) / 64, d2 = d * d;
                                 mine[x - from] = d2 * d2;
@@ -403,6 +464,13 @@ namespace srup_app
                         }
                     }
                     if (!any) continue;
+                    if (anyDeep)
+                        for (size_t i = 0; i < n; ++i)
+                        {
+                            if (!(s.parts[i] > 0) || s.parts[i] == s.sum[i]) continue;
+                            float const share = s.sum[i] / s.parts[i];
+                            s.change[3 * i] *= share, s.change[3 * i + 1] *= share, s.change[3 * i + 2] *= share;
+                        }
                     if (anyWhole) // together they are one place more, below the masks, whose weight falls towards their common edge
                     {
                         std::fill_n(s.soft.data(), n, 1.0f);
@@ -444,7 +512,7 @@ namespace srup_app
         LayRows(team, rgb, stride, piece, size, fits, options.edge);
     }
 
-    bool LayBack(FloatImage& result, std::vector<LayWindow> const& windows, LayOptions const& options)
+    std::vector<LayFit> FitAll(FloatImage const& result, std::vector<LayWindow> const& windows, LayOptions const& options)
     {
         Team team(options.threads);
         std::vector<LayFit> fits(windows.size());
@@ -472,8 +540,14 @@ namespace srup_app
                 }
             fits[i] = FitWindow(w, under.data(), size_t(w.at.w) * 3);
         });
+        return fits;
+    }
+
+    bool LayBack(FloatImage& result, std::vector<LayWindow> const& windows, LayOptions const& options)
+    {
+        std::vector<LayFit> const fits = FitAll(result, windows, options);
         if (Stopped(options.stop)) return false;
-        LayRows(team, result.px.data(), size_t(result.w) * 3, all, {static_cast<uint32_t>(result.w), static_cast<uint32_t>(result.h)}, fits, options.edge);
+        LayOn(result.px.data(), size_t(result.w) * 3, {0, 0, result.w, result.h}, {static_cast<uint32_t>(result.w), static_cast<uint32_t>(result.h)}, fits, options);
         return true;
     }
 }
