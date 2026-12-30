@@ -267,6 +267,7 @@ namespace winrt::SRUpscale::implementation
         RedEyeSwitch().IsOn(o.redEye);
         SaveAutoSwitch().IsOn(s.saveAutomatically);
         UpscaleOnCombo().SelectedIndex(s.remote.upscaleOn == UpscaleOn::RentedGpu ? 1 : 0);
+        FileFormatCombo().SelectedIndex(static_cast<int32_t>(s.outputFormat));
         m_loading = false;
         UpdateScaleButtons();
         SyncValueControls();
@@ -1149,6 +1150,7 @@ namespace winrt::SRUpscale::implementation
         if (!failure.empty()) ShowMessage(failure, InfoBarSeverity::Error);
         SaveSettingsOrSay();
         RefreshModelList();
+        FileFormatCombo().SelectedIndex(static_cast<int32_t>(Ctx().settings.outputFormat)); // it can be set there too
         UpdateResizeUi(); // the summary of Auto (training buckets) names the settings of Settings > Advanced
         SyncValueControls(); // Fidelity is shown or hidden
         OnJobOptionsChanged(); // overlap, the engine choices and the bucket settings make the tiles too

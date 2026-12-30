@@ -190,6 +190,16 @@ namespace winrt::SRUpscale::implementation
         UpdateRunEstimate();
     }
 
+    // The file format of Settings > Output, here too: with a rented GPU it decides how much there is to fetch (LowBitsFor). A run
+    // that is going on there keeps the one it was started with, for what it fetches and for its files (RemoteSetup::file).
+    void MainWindow::OnFileFormatChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        int32_t const i = FileFormatCombo().SelectedIndex();
+        if (m_loading || i < 0 || i == static_cast<int32_t>(Ctx().settings.outputFormat)) return;
+        Ctx().settings.outputFormat = static_cast<OutputFormat>(i);
+        Ctx().Save();
+    }
+
     // At the start: a machine of an earlier one may still cost money. Without a key and without a rental on the disk nothing
     // here talks to vast.ai.
     void MainWindow::SetupRemote()
@@ -402,11 +412,13 @@ namespace winrt::SRUpscale::implementation
                 held.options = std::move(r.options);
                 held.without = r.without;
                 held.colorLeftOut = std::move(r.colorLeftOut);
+                held.file = r.file;
                 held.simple = r.simple;
                 held.result = std::move(e.result);
                 done.options = held.options;
                 done.without = held.without;
                 done.colorLeftOut = held.colorLeftOut;
+                done.file = held.file;
                 m_remoteDone.push_back(done);
             }
             catch (...) // no memory even for this
@@ -434,7 +446,7 @@ namespace winrt::SRUpscale::implementation
             {
                 item->state = ItemState::Failed;
                 item->error = Str(ErrorTextId(e.problem.kind));
-                WithOptions const its(Ctx().settings, it->second.options, RemoteBackend() == RemoteMode::Test);
+                WithOptions const its(Ctx().settings, it->second.options, it->second.file, RemoteBackend() == RemoteMode::Test);
                 AppendReport(e.picture, "failed", item->error);
             }
             ForgetRemoteItem(e.picture, false);
@@ -518,7 +530,8 @@ namespace winrt::SRUpscale::implementation
         setup->skinLeftOut = WithoutSkin(setup->options, ColorizeDevice());
         setup->steps = GpuStepsNow();
         setup->js = JobSettingsNow(setup->options);
-        setup->choices = PictureChoices{s.overlap, setup->js.attention, setup->js.tiling, s.tilePipeline, setup->js.seed};
+        setup->choices = PictureChoices{s.overlap, setup->js.attention, setup->js.tiling, s.tilePipeline, setup->js.seed, s.outputFormat};
+        setup->file = FileChoiceOf(s);
         setup->taef1 = s.fastVae && !m_catalog.tinyVae.path.empty();
         setup->int8Fused = s.int8Fused;
         setup->vaePrecision = s.vaePrecision;
@@ -871,7 +884,7 @@ namespace winrt::SRUpscale::implementation
         std::vector<PlannedPicture> pictures;
         for (PlannedItem const& p : d->plans) pictures.push_back(p.picture);
         RemoteLoad const load = LoadFor(*d->model, d->setup->taef1, d->setup->vaePrecision, d->setup->int8Fused);
-        d->search = m_remote->Search(NeedsFor(*d->model, load, pictures, LowBitsFor(WithoutGpuSteps(d->setup->options, d->setup->steps))), d->setup->limits);
+        d->search = m_remote->Search(NeedsFor(*d->model, load, pictures, LowBitsFor(WithoutGpuSteps(d->setup->options, d->setup->steps), d->setup->choices.format)), d->setup->limits);
         d->refused = d->search == 0;
         UpdateRemoteDialog();
     }
@@ -1093,6 +1106,7 @@ namespace winrt::SRUpscale::implementation
         item.options = WithoutGpuSteps(setup.options, setup.steps);
         item.without = setup.steps;
         item.colorLeftOut = setup.steps.color ? ColorSetting(setup.options) : std::string();
+        item.file = setup.file;
         item.simple = setup.simple;
         item.plan = plan;
         item.stash = std::make_shared<RemoteStash>();
@@ -1135,7 +1149,7 @@ namespace winrt::SRUpscale::implementation
     {
         std::vector<uint64_t> refused;
         {
-            WithOptions const its(Ctx().settings, WithoutGpuSteps(setup.options, setup.steps), RemoteBackend() == RemoteMode::Test);
+            WithOptions const its(Ctx().settings, WithoutGpuSteps(setup.options, setup.steps), setup.file, RemoteBackend() == RemoteMode::Test);
             for (PlannedItem const& p : plans)
             {
                 uint64_t const id = p.picture.id;
@@ -1420,7 +1434,8 @@ namespace winrt::SRUpscale::implementation
             if (asBought)
             {
                 ItemWork const& w = m_work[id];
-                RemoteDone d{id, {}, w.held, w.held ? w.held->options : w.options, w.held ? w.held->without : w.leftOut, w.held ? w.held->colorLeftOut : w.colorLeftOut};
+                RemoteDone d{id, {}, w.held, w.held ? w.held->options : w.options, w.held ? w.held->without : w.leftOut, w.held ? w.held->colorLeftOut : w.colorLeftOut,
+                             w.held ? w.held->file : w.fileOfRun};
                 WithoutSkin(d.options, ColorizeDevice());
                 m_remoteDone.push_back(std::move(d));
                 return true;
@@ -1429,7 +1444,8 @@ namespace winrt::SRUpscale::implementation
             UpscaleOptions const now = InEffect(id);
             UpscaleOptions options = WithoutGpuSteps(now, steps);
             WithoutSkin(options, ColorizeDevice());
-            m_remoteDone.push_back({id, {}, m_work[id].held, std::move(options), steps, steps.color ? ColorSetting(now) : std::string(), std::move(savedAs)});
+            m_remoteDone.push_back({id, {}, m_work[id].held, std::move(options), steps, steps.color ? ColorSetting(now) : std::string(), FileChoiceOf(s),
+                                    std::move(savedAs)});
             return true;
         });
         NextRemoteResult();
@@ -1561,6 +1577,7 @@ namespace winrt::SRUpscale::implementation
             TakePrepared(into, id, m_remoteNow->savedAs.empty() ? m_remoteNow->held->key : m_remoteNow->savedAs, m_remoteNow->held->options, made, true);
             into.colorLeftOut = m_remoteNow->colorLeftOut;
             into.leftOut = m_remoteNow->without;
+            into.fileOfRun = m_remoteNow->file;
             into.boughtSimple = m_remoteNow->held->simple;
         }
         catch (...) // half of it: as if it had not been imported
@@ -1666,7 +1683,7 @@ namespace winrt::SRUpscale::implementation
                 std::wstring const why = error.message.empty() && error.status == SRUP_E_HOST_OUT_OF_MEMORY ? std::wstring(Str(L"ErrorNoHostMemory")) : Wide(error.message);
                 item->error = kept ? Str(L"RemoteHeld") : StrF(L"RemoteImportFailed", {why});
                 {
-                    WithOptions const its(Ctx().settings, failed.options, RemoteBackend() == RemoteMode::Test);
+                    WithOptions const its(Ctx().settings, failed.options, failed.file, RemoteBackend() == RemoteMode::Test);
                     AppendReport(id, "failed", item->error);
                 }
                 if (ofRun)
@@ -1722,7 +1739,8 @@ namespace winrt::SRUpscale::implementation
             ItemWork& w = m_work[id];
             w.colorLeftOut = m_remoteNow->colorLeftOut;
             w.leftOut = m_remoteNow->without;
-            WithOptions const its(Ctx().settings, m_remoteNow->options, RemoteBackend() == RemoteMode::Test);
+            w.fileOfRun = m_remoteNow->file;
+            WithOptions const its(Ctx().settings, m_remoteNow->options, m_remoteNow->file, RemoteBackend() == RemoteMode::Test);
             writing = SaveResult(id);
         }
         catch (...)
@@ -1842,7 +1860,8 @@ namespace winrt::SRUpscale::implementation
             std::wstring const* const now = PaidKey(id);
             if (!now || *now != key || RemoteQueued(id)) continue; // removed, or saved meanwhile
             ItemWork const& w = m_work[id];
-            RemoteDone d{id, {}, w.held, w.held ? w.held->options : w.options, w.held ? w.held->without : w.leftOut, w.held ? w.held->colorLeftOut : w.colorLeftOut};
+            RemoteDone d{id, {}, w.held, w.held ? w.held->options : w.options, w.held ? w.held->without : w.leftOut, w.held ? w.held->colorLeftOut : w.colorLeftOut,
+                         w.held ? w.held->file : w.fileOfRun};
             WithoutSkin(d.options, ColorizeDevice());
             results.push_back(std::move(d));
             waits.emplace(id, key);

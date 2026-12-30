@@ -1,9 +1,11 @@
 // Tests of putting a rented GPU's result into a job here (RemoteImport.cpp), with stand-ins for the engine's functions: no GPU,
 // no model.
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <new>
 #include <string>
+#include <vector>
 
 #include "RemoteImport.h"
 #include "test.h"
@@ -16,6 +18,8 @@ namespace
     bool g_throws = false; // no memory in this process, not in the engine
     int g_created = 0, g_imported = 0, g_destroyed = 0;
     std::string g_name;
+    std::vector<uint16_t> g_taken; // what the engine was given
+    int32_t g_lowBits = -1;
 
     EngineApi StandIn()
     {
@@ -43,6 +47,8 @@ namespace
             if (g_throws) throw std::bad_alloc();
             ++g_imported;
             g_name = source->transformer_name;
+            g_taken.assign(pixels, pixels + 6);
+            g_lowBits = lowBits;
             return g_import == SRUP_OK && (stride != 12 || lowBits != 8 || pixels[5] != 77) ? SRUP_E_INVALID_ARGUMENT : g_import;
         };
         return api;
@@ -64,7 +70,7 @@ namespace
 TEST(remote_import)
 {
     EngineApi const api = StandIn();
-    RemoteResult const result = Result();
+    RemoteResult result = Result();
     EngineError error;
     {
         std::shared_ptr<EngineJob> const job = ImportRemote(api, Input(), {}, result, error);
@@ -78,7 +84,7 @@ TEST(remote_import)
 TEST(remote_import_again_after_no_memory)
 {
     EngineApi const api = StandIn();
-    RemoteResult const result = Result();
+    RemoteResult result = Result();
     EngineImage const input = Input();
     EngineError error;
     g_create = SRUP_E_HOST_OUT_OF_MEMORY;
@@ -111,4 +117,24 @@ TEST(remote_import_that_cannot_work)
     result.pixels.reset();
     error = {};
     CHECK(!ImportRemote(api, Input(), {}, result, error) && error.status == SRUP_E_INTERNAL);
+}
+
+// A result of 8 bits is floor(v * 255): what was cut off is half a step on average. It goes in as the middle of the step, or
+// everything made of it would be darker. Its 8-bit values stay.
+TEST(remote_import_puts_8_bits_in_the_middle_of_their_step)
+{
+    EngineApi const api = StandIn();
+    EngineImage const input = Input();
+    RemoteResult result = Result();
+    result.lowBits = 0;
+    uint16_t const came[6] = {0, 1 << 8, 127 << 8, 128 << 8, 254 << 8, 255 << 8};
+    std::copy(came, came + 6, result.pixels.get());
+    EngineError error;
+    g_import = SRUP_E_HOST_OUT_OF_MEMORY;
+    for (int i = 0; i < 2; ++i) // tried again, it is the same
+    {
+        CHECK(!ImportRemote(api, input, {}, result, error) && error.status == SRUP_E_HOST_OUT_OF_MEMORY);
+        CHECK(g_lowBits == 8 && g_taken.size() == 6);
+        for (int k = 0; k < 6; ++k) CHECK(g_taken[k] == (came[k] | 0x80));
+    }
 }

@@ -12,7 +12,7 @@
 namespace srup_app
 {
     // The job of `input` with every tile from `result`. Null: `error` says why, for lack of memory perhaps with the status alone.
-    // `input` and `result` are left as they are, so it can be tried again.
-    std::shared_ptr<EngineJob> ImportRemote(EngineApi const& api, EngineImage const& input, srup_job_settings const& js, RemoteResult const& result,
+    // `input` is left as it is, and `result` but for one thing: 8-bit values are moved to the middle of their step. It can be tried again.
+    std::shared_ptr<EngineJob> ImportRemote(EngineApi const& api, EngineImage const& input, srup_job_settings const& js, RemoteResult& result,
                                             EngineError& error) noexcept;
 }
