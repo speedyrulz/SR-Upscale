@@ -28,16 +28,16 @@ def results(name):
 
 
 def state(a, tag=''):
-    c = a.find('RunProgress', 1)
+    c = a.find('RunProgress', 1); t = calm(a.tip)
     try: v = round(c.GetPattern(ua.PatternId.RangeValuePattern).Value, 3) if c else None
     except Exception: v = '-'
-    log(f'  {tag} {a.tip()} | {a.text("RunStatusText")!r} | bar {v}')
+    log(f'  {tag} {t} | {calm(lambda: a.text("RunStatusText"))!r} | bar {v}')
     log('     ', a.rows())
 
 
 def bar(a):
     c = a.find('MessageBar', 1)
-    if c: log('  message:', [x.Name for x, d in ua.WalkControl(c, True, 8) if x.ControlTypeName == 'TextControl'])
+    if c: log('  message:', calm(lambda: [x.Name for x, d in ua.WalkControl(c, True, 8) if x.ControlTypeName == 'TextControl']))
 
 
 def follow(a, tag, seconds, shots=()):
@@ -46,7 +46,7 @@ def follow(a, tag, seconds, shots=()):
         state(a, f'{tag} {time.time() - begin:.0f}s')
         if n in shots: a.shot(f'{tag}{n}')
         n += 1
-        if '"Upscale"' in (a.tip() or ''): break
+        if '"Upscale"' in (calm(a.tip) or ''): break
         time.sleep(2)
     state(a, tag + ' end'); bar(a)
 
@@ -56,6 +56,11 @@ def begin(a, wait=1.5):
     for c, d in ua.WalkControl(a.w, True, 30):
         if c.ControlTypeName == 'TextControl' and any(s in c.Name for s in ('This PC', 'this PC', 'About', 'about', 'rented')): log('  dialog:', c.Name)
     return a.click_name('Start the test', wait)
+
+
+@scene
+def first():  # the first start on a fresh runner is slow
+    a = App('first', DARK, IN(0), wait=20); a.shot('start'); a.close()
 
 
 @scene
