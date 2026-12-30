@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-sr-upscale"
 description = "ComfyUI nodes that run the installed SR Upscale app's engine (Kandinsky ImageSR 2.0)."
-version = "0.1.0"
+version = "0.2.0"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = []

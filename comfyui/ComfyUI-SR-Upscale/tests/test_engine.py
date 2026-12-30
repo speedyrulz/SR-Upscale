@@ -36,7 +36,7 @@ api, catalog, engine = load("api"), load("catalog"), load("engine")
 ops = load("ops")
 
 GCC = shutil.which("gcc")
-ENGINE, CANCEL, IMAGE, JOB, COLOR, COLORIZE = range(6)
+ENGINE, CANCEL, IMAGE, JOB, COLOR, COLORIZE, LIGHT, SKIN, MAP = KINDS = range(9)
 
 
 def gcc(*args):
@@ -56,7 +56,7 @@ class LayoutTest(unittest.TestCase):
                     continue
                 lines.append(f'printf("{s.__name__} {name} %zu\\n", offsetof({s.__name__}, {name}));')
                 expected.append(f"{s.__name__} {name} {getattr(s, name).offset}")
-        self.assertEqual(len(api.STRUCTS), 18)
+        self.assertEqual(len(api.STRUCTS), 24)
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "layout.c"
             source.write_text('#include <stdio.h>\n#include "srup.h"\nint main(void) {\n' + "\n".join(lines)
@@ -84,6 +84,7 @@ class SessionTest(unittest.TestCase):
         cls.fake = C.CDLL(str(dll))
         cls.fake.fake_value.restype = C.c_float
         cls.fake.fake_overlap.restype = C.c_double
+        cls.fake.fake_note.restype = C.c_double
         cls.header_version = cls.fake.srup_api_version()  # SRUP_API_VERSION, before any test changes it
         for name in ("model.safetensors", "model_flash.safetensors", "vae.safetensors", "taef1_vae.sft"):
             safetensors(app / "models" / name)
@@ -96,9 +97,13 @@ class SessionTest(unittest.TestCase):
                     {"srup.kind": "colorize", "srup.format": "1", "srup.arch": "ddcolor-l", "id": "dd"})
         for name in ("restore-1", "colorize-1", "tone-2", "tone-10", "bad"):
             safetensors(app / "res" / "adapters" / f"{name}.safetensors")
-        for name in ("signal-tones-2", "signal-modern-1", "signal-upscale-3"):
+        for name in ("signal-tones-2", "signal-modern-1", "signal-upscale-3", "signal-drawn-1", "signal-mono-1", "signal-grey-1",
+                     "signal-gray-1"):
             safetensors(app / "res" / "signals" / f"{name}.safetensors")
+        safetensors(app / "res" / "styles" / "style-velvet-1.safetensors")
+        safetensors(app / "res" / "skin" / "skin-1.safetensors")
         cls.colors = {e.kind: e for e in catalog.list_colors(app) if not e.signal}
+        cls.painters = {e.id: e for e in catalog.list_colors(app) if e.kind.startswith("paint")}
 
     @classmethod
     def tearDownClass(cls):
@@ -146,8 +151,9 @@ class SessionTest(unittest.TestCase):
     def assert_clean(self):
         self.fake.fake_set_delay(0)
         self.fake.fake_set_lost(0)
+        self.fake.fake_set_whole(1, 0)
         self.session.eject()
-        for kind in (ENGINE, CANCEL, IMAGE, JOB, COLOR, COLORIZE):
+        for kind in KINDS:
             self.assertEqual(self.fake.fake_live(kind), 0, f"kind {kind} still alive")
 
     def run_upscale(self, post=None, tones=None, colors=None, scale=2, timestep=None, **kw):
@@ -177,14 +183,35 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(list(catalog.list_vaes(self.app)), ["vae.safetensors", "taef1_vae.sft"])
         self.assertEqual(catalog.auto_vae(self.app).name, "vae.safetensors")
         entries = catalog.list_colors(self.app)
-        # of res/signals the tone signal only: the nodes cannot paint a photo
-        self.assertEqual([e.kind for e in entries], ["restore-adapter", "restore-fast", "colorize-adapter",
-                                                     "colorize-fast", "tone-adapter", "tone-adapter", "tone-adapter"])
-        self.assertEqual([e.id for e in entries if e.signal], ["signal-tones-2"])
+        self.assertEqual([e.kind for e in entries],
+                         ["restore-adapter", "restore-fast", "colorize-adapter", "colorize-fast", *["paint-signal"] * 4,
+                          "paint-style", *["tone-adapter"] * 3, "upscale-adapter"])
+        self.assertEqual([e.id for e in entries if e.signal],
+                         ["signal-drawn-1", "signal-grey-1", "signal-modern-1", "signal-mono-1", "signal-tones-2",
+                          "signal-upscale-3"])
+        self.assertEqual({e.id: (e.grey_only, e.redraws, e.to_grey) for e in self.painters.values()},
+                         {"signal-drawn-1": (False, True, False), "signal-grey-1": (True, False, False),
+                          "signal-modern-1": (False, False, False), "signal-mono-1": (False, True, True),
+                          "style-velvet-1": (False, False, False)})
+        self.assertEqual([getattr(catalog.latest_upscale(entries, scale), "id", None) for scale in (1, 2, 4)],
+                         [None, "signal-upscale-3", "signal-upscale-3"])
         self.assertEqual(catalog.latest_tone(entries).id, "tone-10")  # an earlier adapter before a signal, as the app
         self.assertIsNone(catalog.latest_tone([]))
         self.assertEqual((catalog.list_colors(None), catalog.list_models(None), catalog.list_vaes(None),
                           catalog.settings(None)), ([], {}, {}, {}))
+
+    def test_a_signal_that_a_later_one_has_replaced(self):
+        later = self.app / "res" / "signals" / "signal-modern-2.safetensors"
+        safetensors(later)
+        self.addCleanup(later.unlink)
+        self.assertEqual([e.id for e in catalog.list_colors(self.app) if "modern" in e.id], ["signal-modern-2"])
+
+    def test_files_that_come_with_the_app(self):
+        self.assertEqual(catalog.skin_finder(self.app).name, "skin-1.safetensors")
+        with self.assertRaisesRegex(api.SRUpError, "Red eye removal and the small face fix need it"):
+            catalog.face_finder(self.app)
+        with self.assertRaisesRegex(api.SRUpError, "Skin tones needs it"):
+            catalog.skin_finder(self.app / "models")
 
     def test_engine_versions(self):
         self.assertIn(self.header_version, api.API_VERSIONS)  # include/srup.h's own
@@ -210,7 +237,17 @@ class SessionTest(unittest.TestCase):
                     with self.assertRaisesRegex(api.SRUpError, "needs engine API version 11"):
                         self.run_upscale(tiling="area")
                 signals = [e.id for e in catalog.list_colors(self.app) if e.signal]
-                self.assertEqual(signals, ["signal-tones-2"] if area else [])
+                if layout >= 13:
+                    self.assertEqual(len(signals), 6)
+                else:  # the nodes paint photos with engine 13 and later
+                    self.assertEqual(signals, ["signal-tones-2"] if area else [])
+                    self.assertFalse(any(e.kind == "paint-style" for e in catalog.list_colors(self.app)))
+                    for name, options in (("Touch-up", {"touch": engine.Touch(tint=5)}), ("Skin tones", {"skin": "auto"}),
+                                          ("Small face fix", {"small_faces": True})):
+                        with self.assertRaisesRegex(api.SRUpError, f"{name} needs a newer SR Upscale"):
+                            self.run_upscale(extras=engine.Extras(**options))
+                    with self.assertRaisesRegex(api.SRUpError, "signal-modern-1 needs a newer SR Upscale"):
+                        self.run_upscale(colors=self.paint("signal-modern-1"))
 
     def test_other_engine_versions_are_refused(self):
         for version in (6, 10, 15, 111, 112, 1012, 1015):
@@ -232,8 +269,10 @@ class SessionTest(unittest.TestCase):
         self.engine_like(old_color=False)
         self.assertFalse(catalog.old_color_methods(self.app))
         entries = catalog.list_colors(self.app)
-        self.assertEqual([(e.kind, e.id) for e in entries],
-                         [("restore-fast", "faded-1"), ("tone-adapter", "signal-tones-2")])
+        self.assertEqual([(e.kind, e.id) for e in entries if not e.kind.startswith("paint")],
+                         [("restore-fast", "faded-1"), ("tone-adapter", "signal-tones-2"),
+                          ("upscale-adapter", "signal-upscale-3")])
+        self.assertEqual(sum(e.kind.startswith("paint") for e in entries), 5)
         tone = catalog.latest_tone(entries)
         self.assertEqual(tone.id, "signal-tones-2")
         steps = []
@@ -324,9 +363,9 @@ class SessionTest(unittest.TestCase):
         # One hue left, in different strengths: black-and-white by the residue, not by the first measure alone.
         self.rgb[...] = 120
         self.rgb[:, ::2] = 136, 114, 118
-        residue, band = ops.bw_measure(self.rgb)
-        self.assertLess(residue, 2.0)
-        self.assertGreater(band, 2.75)
+        measure = ops.bw_measure(self.rgb)
+        self.assertLess(measure.residue, 2.0)
+        self.assertGreater(measure.band, 2.75)
         signal = str(self.app / "res" / "signals" / "signal-tones-2.safetensors")
         for adapter, grey in ((self.tones().adapter, 1), (signal, 0)):
             self.run_upscale(tones=engine.Tones(adapter, 1.0, 0.0))
@@ -392,6 +431,309 @@ class SessionTest(unittest.TestCase):
         self.run_upscale(tones=self.tones(0.5), colors=self.colors_of("restore-adapter"))
         self.assertEqual(self.fake.fake_value(0), 1)  # cut to 0..1, which engine 13 leaves to its callers
 
+    # ---- a photo painted before its upscale
+
+    def paint(self, name, mode="always", **options):
+        return engine.Colors(mode, self.painters[name], 0.0, **options)
+
+    def notes(self):
+        """The jobs since the last call."""
+        fields = "w h scale creativity timestep tiling overlap gentle adapter first hold sigma gain".split()
+        jobs = [{f: round(self.fake.fake_note(j, k), 4) for k, f in enumerate(fields)} for j in range(self.fake.fake_jobs())]
+        self.fake.fake_forget()
+        return jobs
+
+    @staticmethod
+    def enlarged(rgb8, by=2):
+        return rgb8.repeat(by, 0).repeat(by, 1).astype(np.float32) / 255
+
+    @staticmethod
+    def cut(rgb):
+        """A result as the app hands it to the next step."""
+        return np.clip(rgb * np.float32(255), 0, 255).astype(np.uint8)
+
+    @staticmethod
+    def painted(rgb):
+        """As the fake paints a photo of floats."""
+        middle = rgb.mean(axis=2, keepdims=True)
+        return np.concatenate([middle + 0.1, middle, middle - 0.1], axis=2)
+
+    @staticmethod
+    def paler(rgb, strength):
+        middle = rgb.mean(axis=2, keepdims=True)
+        return middle + (rgb - middle) * strength
+
+    def test_paint(self):
+        steps, photo = [], engine._to_8bit(self.painted(self.rgb.astype(np.float32) / 255))
+        self.fake.fake_forget()
+        out = self.run_upscale(colors=self.paint("signal-modern-1"), step=lambda *s: steps.append(s))
+        np.testing.assert_allclose(out, np.clip(self.paler(self.enlarged(photo), 0.7) + 0.04, 0, 1), atol=1e-5)
+        self.assertEqual(steps, [(n, 7) for n in range(1, 8)])
+        job, = self.notes()
+        self.assertEqual([job[k] for k in ("adapter", "first", "hold", "sigma", "gain", "gentle")],
+                         [1, photo[0, 0, 0], 10, 3, 0.5, 0])
+        out = self.run_upscale(colors=self.paint("style-velvet-1", contrast=0.0, strength=1.0), scale=1)
+        np.testing.assert_allclose(out, photo / np.float32(255), atol=1e-6)
+        job, = self.notes()  # no adapter was made for the tiles of 1x: the engine's own numbers
+        self.assertEqual([job[k] for k in ("adapter", "hold", "sigma", "gain")], [0, 10, 32, 1])
+        # Color fix brings back the lightness alone: the original has other colors.
+        out = self.run_upscale(engine.Post(0, 0, "bilateral", "wavelet"),
+                               colors=self.paint("signal-modern-1", contrast=0.0, strength=1.0))
+        up = self.enlarged(photo)
+        np.testing.assert_allclose(out, np.clip(ops.color_fix_wavelet(up, up / 2, True), 0, 1), atol=1e-6)
+
+    def test_when_a_photo_is_painted_and_from_what(self):
+        colourful, grey, faded = self.rgb, np.full_like(self.rgb, 90), self.rgb.copy()
+        faded[0, 0] = 200, 51, 26  # the fake's small model goes by the first red value
+        for name, mode, treat_as, rgb, sees in (
+                ("signal-modern-1", "always", "auto", colourful, 0), ("signal-modern-1", "always", "bw", colourful, 1),
+                ("signal-modern-1", "auto", "auto", colourful, None), ("signal-modern-1", "auto", "auto", faded, 0),
+                ("signal-modern-1", "auto", "auto", grey, 1), ("signal-modern-1", "auto", "color", grey, 1),
+                ("signal-modern-1", "never", "auto", grey, None), ("signal-grey-1", "auto", "auto", faded, None),
+                ("signal-grey-1", "auto", "auto", grey, 1), ("signal-grey-1", "always", "color", colourful, 1),
+                ("signal-drawn-1", "auto", "auto", colourful, 0), ("signal-mono-1", "auto", "auto", colourful, 1),
+                ("signal-mono-1", "auto", "auto", grey, 0), ("signal-mono-1", "auto", "color", colourful, 0)):
+            with self.subTest(name=name, mode=mode, treat_as=treat_as, first=rgb[0, 0].tolist()):
+                self.rgb = rgb
+                self.fake.fake_set_seen_grey(-1)
+                self.run_upscale(colors=self.paint(name, mode, treat_as=treat_as))
+                self.assertEqual(self.fake.fake_seen_grey(), -1 if sees is None else sees)
+        # What was painted from a black-and-white copy has no contrast and no strength to give back.
+        self.rgb = colourful
+        out = self.run_upscale(colors=self.paint("signal-modern-1", treat_as="bw"))
+        photo = engine._to_8bit(self.painted(self.rgb.astype(np.float32) / 255))
+        np.testing.assert_allclose(out, self.enlarged(photo), atol=1e-6)
+
+    def test_a_photo_drawn_anew(self):
+        steps = []
+        self.fake.fake_forget()
+        out = self.run_upscale(colors=self.paint("signal-drawn-1", "auto"), step=lambda *s: steps.append(s))
+        painted = np.clip(self.painted(self.rgb.astype(np.float32) / 255), 0, 1)
+        photo = engine._to_8bit(painted + np.float32(0.05))
+        np.testing.assert_allclose(out, np.clip(self.paler(self.enlarged(photo) + 0.02, 0.7), 0, 1), atol=1e-5)
+        self.assertEqual((steps[0], steps[1], steps[-1]), ((1, 7), (2, 11), (11, 11)))  # its tiles are known when it begins
+        job, = self.notes()
+        self.assertEqual([job[k] for k in ("adapter", "first", "gentle")], [1, photo[0, 0, 0], 1])
+        # In black and white, with the grain it had.
+        plain, grainy = (self.run_upscale(colors=self.paint("signal-mono-1", grain=g)) for g in (0.0, 0.5))
+        np.testing.assert_allclose(plain, plain[..., :1].repeat(3, 2), atol=1e-6)
+        np.testing.assert_allclose(grainy, np.clip(plain + 0.05, 0, 1), atol=1e-5)
+        # How blurred it is, is measured without the touch-up.
+        self.run_upscale(colors=self.paint("signal-drawn-1"), extras=engine.Extras(touch=engine.Touch(brightness=50)))
+        shown, measured = self.fake.fake_value(4), self.fake.fake_value(5)
+        self.assertAlmostEqual(measured, float(painted[0, 0, 0]), 5)
+        self.assertAlmostEqual(shown, measured + 0.05, 5)
+
+    def test_painting_needs_the_4b_model(self):
+        self.session.ensure(replace(self.config, transformer=str(self.app / "models" / "model_flash.safetensors")))
+        with self.assertRaisesRegex(api.SRUpError, "signal-modern-1 needs the 4B model, not Flash"):
+            self.run_upscale(colors=self.paint("signal-modern-1"))
+        with self.assertRaisesRegex(api.SRUpError, "Small face fix needs the 4B model"):
+            self.run_upscale(extras=engine.Extras(small_faces=True))
+
+    # ---- touch-up, skin tones
+
+    def test_touch_up(self):
+        touch = engine.Extras(touch=engine.Touch(brightness=100, warmth=50))
+        photo = self.rgb.astype(np.float32) / 255 + np.float32(0.1)
+        photo[..., 0] += np.float32(0.05)
+        np.testing.assert_allclose(self.run_upscale(extras=touch), self.enlarged(engine._to_8bit(photo)), atol=1e-6)
+        self.assert_plain(self.run_upscale(extras=engine.Extras(touch=engine.Touch())))
+        # An adapter for the colors sees its tones, not its colors; the small model judges the photo as it was.
+        self.run_upscale(extras=touch, colors=self.colors_of("restore-adapter", "auto"))
+        self.assertAlmostEqual(self.fake.fake_value(0), 102 / 255 + 0.1, 5)
+        self.assertAlmostEqual(self.fake.fake_value(2), 102 / 255, 5)
+        self.run_upscale(extras=touch, colors=self.colors_of("restore-adapter"), tones=self.tones(0.5))
+        self.assertAlmostEqual(self.fake.fake_value(0), 102 / 255 + 0.15 + 0.1, 5)
+
+    def test_touch_up_of_a_painted_photo(self):
+        self.fake.fake_forget()
+        out = self.run_upscale(colors=self.paint("signal-modern-1"), extras=engine.Extras(touch=engine.Touch(warmth=50)))
+        # Recolor strength is laid on below the sliders, and not once more after the upscale.
+        photo = self.paler(self.painted(self.rgb.astype(np.float32) / 255), 0.7)
+        photo[..., 0] += 0.05
+        photo = engine._to_8bit(photo)
+        np.testing.assert_allclose(out, np.clip(self.enlarged(photo) + 0.04, 0, 1), atol=1e-5)
+        job, = self.notes()
+        self.assertAlmostEqual(job["hold"], 0.7 * 10 + 5, delta=0.01)  # the fake's a* is 100 (r - g)
+
+    def test_skin_tones(self):
+        for level, less in (("off", 0), ("auto", 0.01), ("high", 0.04)):
+            out = self.run_upscale(extras=engine.Extras(skin=level))
+            wanted = self.plain()
+            wanted[..., 0] -= np.float32(less)
+            np.testing.assert_allclose(out, np.clip(wanted, 0, 1), atol=1e-6)
+        self.assertEqual((self.fake.fake_live(SKIN), self.fake.fake_live(MAP)), (1, 0))  # the network is kept
+        # It is found on the picture with its colors in full, and measured with those it gets.
+        out = self.run_upscale(colors=self.colors_of("restore-fast", "auto", 0.5), extras=engine.Extras(skin="low"))
+        green, share = 51 / 255, 102 / 255
+        self.assertAlmostEqual(self.fake.fake_value(6), green + 0.1 * share, 5)
+        self.assertAlmostEqual(self.fake.fake_value(7), green + 0.1 * share + 0.01, 5)
+        self.assertAlmostEqual(float(out[0, 0, 0]), 102 / 255 - 0.02, 5)
+        self.run_upscale(engine.Post(0, 0, "bilateral", "none"), colors=self.paint("signal-mono-1"),
+                         extras=engine.Extras(skin="high"))
+        self.assertAlmostEqual(self.fake.fake_value(7), green + 0.1 * share + 0.01, 5)  # not measured
+        self.rgb = np.full_like(self.rgb, 90)  # nothing to correct in black and white
+        self.assert_plain(self.run_upscale(extras=engine.Extras(skin="high")))
+
+    # ---- several passes, 16x
+
+    def test_passes(self):
+        steps = []
+        self.fake.fake_forget()
+        out = self.run_upscale(step=lambda *s: steps.append(s), extras=engine.Extras(passes=3), tones=self.tones())
+        self.assertEqual(out.shape, (48, 80, 3))
+        jobs = self.notes()
+        self.assertEqual([(j["w"], j["h"], j["scale"], j["creativity"]) for j in jobs],
+                         [(10, 6, 2, 4), (20, 12, 2, 4), (40, 24, 2, 4)])
+        self.assertEqual(jobs[0]["first"], jobs[1]["first"])
+        self.assertGreater(jobs[2]["first"], jobs[1]["first"] + 20)  # the tones once, with the last pass
+        self.assertEqual((steps[0], steps[-1]), ((1, 6 + 15 + 60), (82, 82)))
+        out = self.run_upscale(extras=engine.Extras(passes=3, passes_resize=True))
+        self.assertEqual(out.shape, (12, 20, 3))
+        self.assertEqual([(j["w"], j["h"]) for j in self.notes()], [(10, 6)] * 3)
+        self.assertEqual(self.run_upscale(scale=1, extras=engine.Extras(passes=2)).shape, (6, 10, 3))
+        self.fake.fake_forget()
+        out = self.run_upscale(engine.Post(0.5, 0, "bilateral", "wavelet"), extras=engine.Extras(passes=2))
+        fixed = ops.color_fix_wavelet(self.plain(), self.plain() / 2)  # Color fix with each pass, not Fidelity
+        between = self.cut(fixed)
+        self.assertGreater(np.count_nonzero(between != engine._to_8bit(fixed)), between.size // 4)
+        self.assertEqual(self.notes()[1]["first"], between[0, 0, 0])
+        up = self.enlarged(between)
+        np.testing.assert_allclose(out, np.clip(ops.fidelity(ops.color_fix_wavelet(up, up / 2), up / 2, 0.5), 0, 1), atol=1e-6)
+
+    def test_16x(self):
+        self.fake.fake_forget()
+        twice = engine.Extras(twice=True)
+        table = {"baked": [0.1, float(np.float32(0.134)), 0.2]}
+        with mock.patch.object(type(self.session), "timesteps", return_value=table):
+            out = self.run_upscale(scale=4, extras=twice)
+        between = ops.blur_between(self.cut(self.enlarged(self.rgb, 4)).astype(np.float32) / 255)
+        np.testing.assert_allclose(out, self.enlarged(between, 4), atol=1e-6)
+        first, second = self.notes()
+        self.assertEqual([second[k] for k in ("w", "h", "scale", "creativity", "timestep")], [40, 24, 4, 0, 0.134])
+        self.assertEqual((first["creativity"], first["timestep"]), (4, 0))
+        # what lies between two values of the first result is cut off, as in the app
+        run, more = self.session._run, [np.float32(0.7 / 255), 0]
+
+        def uneven(*args, **options):
+            out, bicubic = run(*args, **options)
+            return out + more.pop(0), bicubic
+
+        with mock.patch.object(self.session, "_run", uneven):
+            np.testing.assert_allclose(self.run_upscale(scale=4, extras=twice), out, atol=1e-6)
+        self.fake.fake_forget()
+        # without that timestep: Creativity 0
+        out = self.run_upscale(engine.Post(0.5, 0, "bilateral", "wavelet"), scale=4, extras=twice,
+                               colors=self.paint("signal-modern-1", contrast=0.0, strength=1.0))
+        first, second = self.notes()
+        self.assertEqual([(j["adapter"], j["hold"], j["timestep"]) for j in (first, second)], [(1, 10, 0), (0, 0, 0)])
+        photo = self.enlarged(engine._to_8bit(self.painted(self.rgb.astype(np.float32) / 255)), 4)
+        up, bicubic = self.enlarged(ops.blur_between(photo), 4), ops.enlarge_bicubic(photo / 2)
+        wanted = ops.fidelity(ops.color_fix_wavelet_wide(up, bicubic, True), bicubic, 0.5)
+        np.testing.assert_allclose(out, np.clip(wanted, 0, 1), atol=1e-5)
+
+    def test_what_does_not_go_together(self):
+        for scale, options, message in ((2, {"twice": True}, "two passes of 4x"), (4, {"twice": True, "passes": 2}, "set passes to 1"),
+                                        (2, {"passes": 6}, "1 to 5 passes"), (1, {"small_faces": True}, "at 2x only"),
+                                        (4, {"small_faces": True}, "at 2x only")):
+            with self.assertRaisesRegex(api.SRUpError, message):
+                self.run_upscale(scale=scale, extras=engine.Extras(**options))
+        self.rgb = np.zeros((3000, 3000, 3), np.uint8)
+        psutil = mock.Mock(**{"virtual_memory.return_value.total": 64 << 30})
+        with (mock.patch.dict(sys.modules, {"psutil": psutil}),
+              self.assertRaisesRegex(api.SRUpError, "768000 x 768000 pixels and need about .* GB of memory; this PC has 64 GB")):
+            self.run_upscale(scale=4, extras=engine.Extras(passes=4))
+
+    # ---- small faces
+
+    def test_small_faces(self):
+        rng = np.random.default_rng(5)
+        self.rgb = rng.integers(60, 200, (120, 160, 3)).astype(np.uint8)
+        face = engine.faces.Box(75, 55, 87, 69, 0.9)
+        seen = []
+
+        class Net:
+            def find(self, photo, enlarged, sure, overlap=0.3, check=None):
+                check()
+                seen.append((photo.shape, photo.dtype.name, enlarged))
+                return [face] if len(seen) == 1 else []
+
+        steps = []
+        self.fake.fake_forget()
+        with mock.patch.object(engine, "face_net", return_value=Net()):
+            out = self.run_upscale(engine.Post(0, 0, "bilateral", "none"), extras=engine.Extras(small_faces=True),
+                                   step=lambda *s: steps.append(s))
+        self.assertEqual(seen, [((120, 160, 3), "uint8", 3.0), ((240, 256, 3), "float32", 1.5)])
+        normal, again = self.notes()
+        self.assertEqual([again[k] for k in ("w", "h", "scale", "tiling", "timestep")], [256, 240, 4, api.TILING_AREA, 0])
+        self.assertEqual(steps[-1], (30 * 40 + 60 * 64,) * 2)
+        change = np.abs(out - self.plain()).max(axis=2)
+        self.assertGreater(change[115:135, 150:170].mean(), 0.01)  # the middle of the head, at 2x
+        self.assertEqual(change[:60].max() + change[:, :90].max(), 0)
+
+        # Haze is laid back only where it is people in a crowd, and nothing more is looked for in it
+        crowd = [engine.faces.Box(30 + 14 * i, 40 + 16 * j, 38 + 14 * i, 50 + 16 * j, 0.6) for i in range(4) for j in range(3)]
+        for found, laid in (([face], False), (crowd, True)):
+            seen.clear()
+            net = mock.Mock(**{"find.side_effect": lambda *a, **k: seen.append(a[1:]) or found})
+            with mock.patch.object(engine, "face_net", return_value=net), mock.patch.object(engine.faces, "is_haze", return_value=True):
+                out = self.run_upscale(engine.Post(0, 0, "bilateral", "none"), extras=engine.Extras(small_faces=True))
+            self.assertEqual(seen, [(3.0, 0.05)])
+            self.assertEqual(bool(np.abs(out - self.plain()).max() > 1e-4), laid)
+
+        # With new colors the faces are looked for in the photo as it was, and drawn again from the painted one
+        self.fake.fake_forget()
+        net = mock.Mock(**{"find.side_effect": [[face], []]})
+        with mock.patch.object(engine, "face_net", return_value=net):
+            out = self.run_upscale(extras=engine.Extras(small_faces=True),
+                                   colors=self.paint("signal-modern-1", contrast=0.0, strength=1.0))
+        np.testing.assert_array_equal(net.find.call_args_list[0].args[0], self.rgb)
+        photo = engine._to_8bit(self.painted(self.rgb.astype(np.float32) / 255))
+        window = engine.faces.SmallFaces([face], 160, 120, 2).windows[0]
+        self.assertEqual([j["first"] for j in self.notes()], [photo[0, 0, 0], engine.faces.cut_out(photo, window)[0, 0, 0]])
+        change = np.abs(out - self.enlarged(photo)).max(axis=2)
+        self.assertGreater(change[115:135, 150:170].mean(), 0.005)
+        self.assertEqual(change[:60].max(), 0)
+
+        seen.clear()  # out of focus: nothing is drawn again
+        self.fake.fake_forget()
+        self.rgb = np.array(engine.ops.Image.fromarray(self.rgb).resize((20, 15)).resize((160, 120), 3))
+        with mock.patch.object(engine, "face_net", return_value=Net()):
+            self.assert_plain(self.run_upscale(extras=engine.Extras(small_faces=True), step=lambda *s: steps.append(s)))
+        self.assertEqual((len(self.notes()), steps[-1]), (1, (1200, 1200)))
+
+    # ---- tiles
+
+    def test_flash_in_one_pass(self):
+        flash = replace(self.config, transformer=str(self.app / "models" / "model_flash.safetensors"))
+        self.session.ensure(flash)
+        steps = []
+
+        def tilings(**options):
+            steps.clear()
+            self.fake.fake_forget()
+            self.assert_plain(self.run_upscale(step=lambda *s: steps.append(s), **options))
+            return [j["tiling"] for j in self.notes()], steps[-1]
+
+        area, whole = api.TILING_AREA, api.TILING_WHOLE
+        self.assertEqual(tilings(), ([whole], (1, 1)))
+        self.assertEqual(tilings(tiling="area"), ([area], (6, 6)))
+        self.fake.fake_set_whole(0, 0)  # another program holds the memory
+        self.assertEqual(tilings(), ([area], (6, 6)))
+        self.fake.fake_set_whole(1, 1)  # it does not fit after all: in tiles, and the next one at once
+        self.assertEqual(tilings(), ([whole, area], (6, 6)))
+        self.assertEqual(tilings(), ([area], (6, 6)))
+        self.fake.fake_set_whole(1, 0)
+        self.session.begin()
+        self.assertEqual(tilings(), ([whole], (1, 1)))
+
+    def test_grid_and_overlap(self):
+        for tiling, overlap, wanted in (("grid1024", 0.0, (api.TILING_GRID1024, 0.25)), ("fitted", 0.05, (api.TILING_FITTED, 0.05)),
+                                        ("area", 0.05, (api.TILING_AREA, 0.10)), (None, 0.4, (api.TILING_AREA, 0.4))):
+            self.run_upscale(tiling=tiling, extras=engine.Extras(overlap=overlap))
+            self.assertEqual(self.plan(), [wanted, wanted])
+
     def test_order_of_the_steps(self):
         # Steps that do not commute, so another order gives another picture.
         out = self.run_upscale(engine.Post(0.5, 1.0, "unsharp", "adain"), tones=self.tones(),
@@ -441,6 +783,16 @@ class SessionTest(unittest.TestCase):
         self.run_upscale()  # upscale itself never ejects
         self.assertEqual((self.fake.fake_created(ENGINE), self.fake.fake_live(ENGINE)), (loads, 1))
         self.assertEqual(self.fake.fake_attention(), api.ATTENTION["int8"])
+        self.assertEqual(self.fake.fake_pipeline(), 1)
+        lazy = replace(lazy, tile_pipeline=False)  # of the run
+        self.assertFalse(self.session.needs_load(lazy))
+        self.session.ensure(lazy)
+        self.run_upscale()
+        self.assertEqual(self.fake.fake_pipeline(), 0)
+        self.assertTrue(self.session.needs_load(replace(lazy, int8_path="dequantized")))
+        self.session.ensure(replace(lazy, int8_path="dequantized"))
+        self.assertEqual(self.fake.fake_int8(), 2)
+        loads += 1
         fractions = []
         changed = replace(self.config, vae_precision="bf16")
         self.assertTrue(self.session.needs_load(changed))

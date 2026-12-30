@@ -1,12 +1,14 @@
 // Test driver over the app's own ImageOps.cpp, Sizes.cpp, Grey.cpp and Modes.cpp, for test_ops.py. Images are raw
-// files (float32 or uint8, interleaved RGB). measure_stats.inc is MeasureColorStats, cut out of Compose.cpp by the
-// test; the few types it needs are stood in for here.
+// files (float32 or uint8, interleaved RGB). The .inc files are parts of Compose.cpp and TwoPasses.cpp, cut out by the
+// test; the few types they need are stood in for here.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -47,24 +49,31 @@ namespace srup_app
         ::srup_image image;
         srup_grid grid{};
         float const* model;
+        EngineJob const* first = nullptr; // 16x: the first pass
         EngineApi const& Api() const { return api; }
         Holder Image() const { return {&image}; }
         srup_grid const& Grid() const { return grid; }
         bool TileDone(int32_t) const { return true; }
-        EngineJob const* First() const { return nullptr; } // no 16x in the nodes
+        EngineJob const* First() const { return first; }
     };
 
-    struct Blended { bool Ok() const { return true; } };
+    struct EngineError { bool Ok() const { return true; } };
 
-    Blended BlendInto(EngineJob const& job, srup_rect area, int, int, int, float* out, size_t, uint8_t* coverage, void*)
+    // Whole rows only.
+    EngineError BlendInto(EngineJob const& job, srup_rect area, int, int, int, float* out, size_t, uint8_t* coverage, void*)
     {
         size_t const w = size_t(area.width);
         std::memcpy(out, job.model + size_t(area.y) * w * 3, w * area.height * 12);
-        std::memset(coverage, 1, w * area.height);
+        if (coverage) std::memset(coverage, 1, w * area.height);
         return {};
     }
 
-#include "measure_stats.inc"
+#include "clip.inc"          // Clip, Grow
+#include "original_into.inc" // OriginalInto
+#include "reducer.inc"       // Reducer
+#include "measure_stats.inc" // MeasureColorStats
+#include "mirror.inc"        // Mirror
+#include "blur.inc"          // BlurReach, Blur
 }
 
 template <class T>
@@ -91,7 +100,7 @@ int main(int argc, char** argv)
     auto num = [&](int i) { return std::atof(argv[i]); };
     auto integer = [&](int i) { return std::atoi(argv[i]); };
 
-    if (cmd == "post") // w h fix fidelity sharpen method image bicubic|- source|- sw sh out
+    if (cmd == "post") // w h fix fidelity sharpen method image bicubic|- source|- sw sh out levels lightness measured|-
     {
         int const w = integer(2), h = integer(3);
         size_t const n = size_t(w) * h * 3;
@@ -100,13 +109,16 @@ int main(int argc, char** argv)
         post.fidelity = num(5);
         post.sharpen = num(6);
         post.sharpenMethod = static_cast<SharpenMethod>(integer(7));
+        post.waveletLevels = integer(14);
+        post.waveletLightness = integer(15) != 0;
         FloatImage image{w, h, Load<float>(argv[8], n)}, bicubic;
         if (std::strcmp(argv[9], "-")) bicubic = {w, h, Load<float>(argv[9], n)};
         if (post.colorFix == ColorFix::AdaIN)
         {
             int const sw = integer(11), sh = integer(12);
             auto const source = Load<uint8_t>(argv[10], size_t(sw) * sh * 3);
-            EngineJob job{{}, {sw, sh, source.data()}, {}, image.px.data()};
+            auto const measured = std::strcmp(argv[16], "-") ? Load<float>(argv[16], n) : image.px;
+            EngineJob job{{}, {sw, sh, source.data()}, {}, measured.data()};
             job.grid.tile_count = 1;
             job.grid.scale = 1;
             job.grid.output_width = w;
@@ -121,7 +133,38 @@ int main(int argc, char** argv)
         int const w = integer(2), h = integer(3);
         auto const rgb = Load<uint8_t>(argv[4], size_t(w) * h * 3);
         BwMeasure const m = MeasureBlackAndWhite(rgb.data(), w, h, size_t(w) * 3);
-        std::printf("%.17g %.17g\n", m.residue, m.bandResidue);
+        std::printf("%.17g %.17g %d %d %d\n", m.residue, m.bandResidue, m.blackAndWhite, m.colourless, m.neutral);
+    }
+    else if (cmd == "blur") // w h image out: between the passes of 16x
+    {
+        int const w = integer(2), h = integer(3);
+        FloatImage const image{w, h, Load<float>(argv[4], size_t(w) * h * 3)};
+        std::vector<uint8_t> out(size_t(w) * h * 3);
+        Blur([&](int32_t y) { return image.Row(y); }, [](float v) { return std::clamp(v, 0.0f, 1.0f) * 255.0f; }, w, h, 0, h, 1.0, out);
+        Save(argv[5], out);
+    }
+    else if (cmd == "enlarge") // w h image out: the original of 16x, from the first pass's
+    {
+        int const w = integer(2), h = integer(3);
+        auto const small = Load<float>(argv[4], size_t(w) * h * 3);
+        EngineJob first{{}, {}, {}, small.data()}, job{};
+        first.grid.output_width = w;
+        first.grid.output_height = h;
+        job.grid.scale = 4;
+        job.first = &first;
+        FloatImage out;
+        OriginalInto(job, {0, 0, w * 4, h * 4}, SRUP_BLEND_FINAL, out, nullptr);
+        Save(argv[5], out.px);
+    }
+    else if (cmd == "reduce") // w h longest image out
+    {
+        int const w = integer(2), h = integer(3);
+        FloatImage const image{w, h, Load<float>(argv[5], size_t(w) * h * 3)};
+        Reducer reducer(w, h, integer(4));
+        reducer.Band(0, h, [&](int32_t y) { return image.Row(y); });
+        FloatImage const out = reducer.Take();
+        std::printf("%d %d\n", out.w, out.h);
+        Save(argv[6], out.px);
     }
     else if (cmd == "resize") // sw sh mode width height fit condition image out
     {
@@ -136,7 +179,8 @@ int main(int argc, char** argv)
         PixelSize const size{uint32_t(sw), uint32_t(sh)};
         PixelSize const in = PreResize(size, r);
         SourceRect const region = SourceRegion(size, r);
-        std::printf("%u %u\n", in.w, in.h);
+        PixelSize const back = OriginalSize(size, r);
+        std::printf("%u %u %u %u\n", in.w, in.h, back.w, back.h);
         // As MainWindow.Run.cpp: the source itself when nothing changes.
         if (in == size && region.x == 0 && region.y == 0 && region.w == size.w && region.h == size.h) Save(argv[10], rgb);
         else Save(argv[10], ResizeRgb8(rgb.data(), sw, sh, region, int32_t(in.w), int32_t(in.h)));
