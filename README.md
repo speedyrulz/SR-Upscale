@@ -358,7 +358,7 @@ $sr = "D:\SR Upscale"
 
 ## ComfyUI nodes
 
-[ComfyUI-SR-Upscale](https://github.com/speedyrulz/SR-Upscale/tree/main/comfyui/ComfyUI-SR-Upscale) runs SR Upscale in a ComfyUI workflow, with the engine and the models of the app you have installed. Windows only. The signals that color or redraw a photo, Skin tones and the training buckets stay in the app.
+[ComfyUI-SR-Upscale](https://github.com/speedyrulz/SR-Upscale/tree/main/comfyui/ComfyUI-SR-Upscale) runs SR Upscale in a ComfyUI workflow, with the engine and the models of the app you have installed. Windows only. Touch-up with strokes and fills, the training buckets and the rented GPU stay in the app.
 
 ## Troubleshooting
 

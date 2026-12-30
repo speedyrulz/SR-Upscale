@@ -13,7 +13,7 @@ import torch
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from . import api, catalog, engine, ops
+from . import api, catalog, engine, faces, ops
 
 CATEGORY = "SR Upscale"
 NOT_FOUND = ("SR Upscale app folder not found: write its path in sr_upscale_path.txt in this node's folder, "
@@ -21,14 +21,17 @@ NOT_FOUND = ("SR Upscale app folder not found: write its path in sr_upscale_path
 NO_MODEL = "No model found: download one in the SR Upscale app."
 NO_COLOR_MODEL = "No color model installed."
 
-SCALES = ["1x", "2x", "4x", "HD (1280x720)", "Full HD (1920x1080)"]
+SCALES = ["1x", "2x", "4x", "16x", "HD (1280x720)", "Full HD (1920x1080)"]
 VIDEO_MODES = {"HD (1280x720)": "hd", "Full HD (1920x1080)": "fullhd"}
 SHARPEN_METHODS = {"Edge-aware (bilateral)": "bilateral", "Unsharp mask": "unsharp", "Deconvolution": "deconvolution",
                    "High pass": "highpass", "Wavelet / multiscale": "wavelet"}
 COLOR_FIXES = {"None": "none", "Wavelet": "wavelet", "AdaIN": "adain"}
-TILINGS = {"Auto": None, "Area": "area", "Fitted": "fitted"}
+TILINGS = {"Auto": None, "Area": "area", "Fitted": "fitted", "1024 grid": "grid1024"}
+SKIN_TONES = {"Off": "off", "Auto": "auto", "Low": "low", "Medium": "medium", "High": "high"}
+TREAT_AS = {"Auto": "auto", "Black-and-white": "bw", "Color": "color"}
 COLOR_GROUPS = {"restore-adapter": "Restore (Kandinsky)", "restore-fast": "Restore (fast)",
-                "colorize-adapter": "Colorize (Kandinsky)", "colorize-fast": "Colorize (fast)"}
+                "colorize-adapter": "Colorize (Kandinsky)", "colorize-fast": "Colorize (fast)",
+                "paint-signal": "Colors", "paint-style": "Styles"}
 # The groups an engine without the earlier color methods does not run.
 OLD_COLOR_GROUPS = "restore-adapter", "colorize-adapter", "colorize-fast"
 RESIZE_MODES = {"None": "none", "Width": "width", "Height": "height", "Width and height": "width_height",
@@ -156,6 +159,12 @@ class SRUpscaleModelLoader:
             "keep_loaded": ("BOOLEAN", {"default": True, "tooltip": "Off: unload the model after each upscale."}),
             "free_comfy_vram": ("BOOLEAN", {"default": True,
                                 "tooltip": "Unload ComfyUI's own models before upscaling."}),
+        }, "optional": {
+            # New inputs come last in every node: a saved workflow keeps its values by their place.
+            "int8_path": (["fused", "dequantized"], {"default": "fused",
+                          "tooltip": "INT8 models only. fused is faster; dequantized is the older way."}),
+            "overlap_tile_stages": ("BOOLEAN", {"default": True, "tooltip": "Encodes and decodes the neighbouring tiles "
+                                    "while the model works on one. Same result, 0.3 GB more graphics memory."}),
         }}
 
     @classmethod
@@ -179,7 +188,8 @@ class SRUpscaleModelLoader:
     FUNCTION = "load"
     CATEGORY = CATEGORY
 
-    def load(self, model, vae, gpus, attention, vae_precision, keep_loaded, free_comfy_vram):
+    def load(self, model, vae, gpus, attention, vae_precision, keep_loaded, free_comfy_vram, int8_path="fused",
+             overlap_tile_stages=True):
         app = _require_app()
         models, vaes = _models(app), _vaes(app)
         if model not in models:
@@ -198,7 +208,7 @@ class SRUpscaleModelLoader:
         config = engine.ModelConfig(
             app=str(app), transformer=str(models[model]), vae=str(vae_path), official_vae=official,
             devices=engine.parse_devices(dll, gpus), attention=attention, vae_precision=vae_precision,
-            keep_loaded=keep_loaded)
+            keep_loaded=keep_loaded, int8_path=int8_path, tile_pipeline=overlap_tile_stages)
         return (Model(config, free_comfy_vram),)
 
 
@@ -210,8 +220,9 @@ class SRUpscale:
                 "model": ("SRUP_MODEL", {"tooltip": "From SR Upscale: Model."}),
                 "image": ("IMAGE", {"tooltip": "Picture or video frames. Alpha is dropped."}),
                 "scale": (SCALES, {"default": "2x",
-                          "tooltip": "1x restores detail at the same size. HD and Full HD are for video frames; "
-                                     "to match the app's videos, set sharpen to 0 and leave the rest off."}),
+                          "tooltip": "1x restores detail at the same size. 16x is 4x, then 4x again: it needs much time "
+                                     "and memory. HD and Full HD are for video frames; to match the app's videos, set "
+                                     "sharpen to 0 and leave the rest off."}),
                 "creativity": ("INT", {"default": 4, "min": 0, "max": 8, "step": 1, "display": "slider",
                                "tooltip": "How much new detail the model adds. High values also sharpen noise."}),
                 "fidelity": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
@@ -225,10 +236,32 @@ class SRUpscale:
                 "tones": ("SRUP_TONES", {"tooltip": "From SR Upscale: Recover Tones."}),
                 "colors": ("SRUP_COLORS", {"tooltip": "From SR Upscale: Restore Colors."}),
                 "resize": ("SRUP_RESIZE", {"tooltip": "From SR Upscale: Resize Before."}),
-                # Last, so that saved workflows keep their values.
+                # New inputs come last: a saved workflow keeps its values by their place.
                 "tiling": (list(TILINGS), {"default": "Auto",
-                           "tooltip": "How the picture is cut into tiles. Auto: the app's default tiles. Area: needs engine "
-                                      "11 or later. Fitted: the tiles of earlier engines."}),
+                           "tooltip": "How the picture is cut into tiles. Auto: the app's default tiles; with Flash, the "
+                                      "whole picture in one pass where the card has the memory. Area: needs engine 11 or "
+                                      "later. Fitted: the tiles of earlier engines. 1024 grid: square tiles."}),
+                "tile_overlap": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 0.75, "step": 0.05,
+                                 "tooltip": "How far tiles reach over each other. 0: the app's default."}),
+                "passes": ("INT", {"default": 1, "min": 1, "max": engine.PASSES_MAX, "step": 1,
+                           "tooltip": "Upscales the picture this many times, each time from the result before. 2x with 2 "
+                                      "passes makes 4x. Not with 16x, HD and Full HD."}),
+                "resize_between_passes": ("BOOLEAN", {"default": False,
+                                          "tooltip": "Shrinks each pass's result to the size the first pass started from "
+                                                     "before it is upscaled again. The last result keeps its size."}),
+                "resize_back": ("BOOLEAN", {"default": False,
+                                "tooltip": "Gives the finished result the size of the picture that came in. Not with HD "
+                                           "and Full HD."}),
+                "skin_tones": (list(SKIN_TONES), {"default": "Off", "tooltip": "Reduces oversaturated skin colors. Auto: "
+                               "only where needed. In the app this is on Auto."}),
+                "small_face_fix": ("BOOLEAN", {"default": False,
+                                   "tooltip": "Finds faces too small to come out well and draws them again, larger. A "
+                                              "rebuilt face is a guess. Needs the 4B model and 2x or more. In the app "
+                                              "this is on."}),
+                "red_eye_removal": ("BOOLEAN", {"default": False,
+                                    "tooltip": "Makes pupils that the flash has turned red dark again, before the "
+                                               "upscale. Only in faces."}),
+                "touch_up": ("SRUP_TOUCH", {"tooltip": "From SR Upscale: Touch-up."}),
             },
         }
 
@@ -238,16 +271,39 @@ class SRUpscale:
     CATEGORY = CATEGORY
 
     def upscale(self, model, image, scale, creativity, fidelity, sharpen, sharpen_method, color_fix,
-                tones=None, colors=None, resize=None, tiling="Auto"):
+                tones=None, colors=None, resize=None, tiling="Auto", tile_overlap=0.0, passes=1,
+                resize_between_passes=False, resize_back=False, skin_tones="Off", small_face_fix=False,
+                red_eye_removal=False, touch_up=None):
         import comfy.model_management as mm
         from comfy.utils import ProgressBar
 
+        if scale in VIDEO_MODES:
+            for used, name in ((passes > 1, "More than one pass"), (resize_back, "Resize back"),
+                               (small_face_fix, "Small face fix")):
+                if used:
+                    raise RuntimeError(f"{name} is not possible with {scale}. Choose 1x, 2x, 4x or 16x, or turn it off.")
+        twice = scale == "16x"
+        if twice and passes > 1:
+            raise RuntimeError("16x is two passes already: set passes to 1, or choose another scale.")
+        if small_face_fix and scale == "1x":
+            raise RuntimeError("Small face fix needs a scale of 2x or more: turn it off, or choose another scale.")
+        extras = engine.Extras(touch=touch_up, skin=SKIN_TONES[skin_tones], small_faces=small_face_fix, twice=twice,
+                               passes=passes, passes_resize=resize_between_passes, overlap=tile_overlap)
         post = engine.Post(fidelity=fidelity, sharpen=sharpen, sharpen_method=SHARPEN_METHODS[sharpen_method],
                            color_fix=COLOR_FIXES[color_fix])
         session, config = engine.SESSION, model.config
         count = image.shape[0]
-        progress = ProgressBar(count * 1000)
+        progress, shown = ProgressBar(count * 1000), 0
         output = None
+
+        def show(value):
+            # How much there is to do may turn out only later; the bar still never goes back.
+            nonlocal shown
+            shown = max(shown, value)
+            progress.update_absolute(shown)
+
+        eyes = engine.face_net(config.app) if red_eye_removal else None
+        session.begin()
         if model.free_comfy_vram:
             mm.unload_all_models()
             mm.soft_empty_cache()
@@ -256,7 +312,12 @@ class SRUpscale:
                 mm.throw_exception_if_processing_interrupted()
                 frame = image[i, ..., :3].cpu().numpy()
                 rgb8 = np.ascontiguousarray(np.clip(frame * 255.0 + 0.5, 0, 255).astype(np.uint8))
+                original = rgb8.shape[1], rgb8.shape[0]
+                if eyes is not None:  # before all else
+                    rgb8 = faces.remove_red_eyes(eyes, rgb8, check=mm.throw_exception_if_processing_interrupted)
                 if resize is not None:
+                    original = ops.original_size(*original, resize.mode, resize.width, resize.height, resize.fit,
+                                                 resize.condition)
                     rgb8 = ops.pre_resize(rgb8, resize.mode, resize.width, resize.height, resize.fit,
                                           resize.condition)
                 session.ensure(config, interrupted=mm.processing_interrupted)  # no-op when loaded
@@ -270,17 +331,20 @@ class SRUpscale:
                         timestep = ops.video_timestep(ratio, creativity, table["x1"], table["x2"], table["x4"],
                                                       table["baked"])
                 else:
-                    factor = int(scale[0])
+                    factor = 4 if twice else int(scale[0])
 
                 def step(done, total, i=i):
-                    progress.update_absolute(i * 1000 + done * 1000 // max(total, 1))
+                    show(i * 1000 + min(done, total) * 1000 // max(total, 1))
 
                 result = session.upscale(rgb8, factor, creativity, timestep, post, tones, colors, step=step,
-                                         interrupted=mm.processing_interrupted, tiling=TILINGS[tiling])
+                                         interrupted=mm.processing_interrupted, tiling=TILINGS[tiling], extras=extras)
+                if resize_back and original != (result.shape[1], result.shape[0]):
+                    result = ops.resize_to(np.clip(result * 255.0 + 0.5, 0, 255).astype(np.uint8), *original)
+                    result = result.astype(np.float32) / 255.0
                 if output is None:  # one allocation for the whole batch: video batches are large
                     output = torch.empty((count,) + result.shape, dtype=torch.float32)
                 output[i] = torch.from_numpy(np.ascontiguousarray(result, dtype=np.float32))
-                progress.update_absolute((i + 1) * 1000)
+                show((i + 1) * 1000)
         except api.Cancelled:
             mm.throw_exception_if_processing_interrupted()
             raise
@@ -343,7 +407,8 @@ class SRUpscaleRestoreColors:
     def INPUT_TYPES(cls):
         app = catalog.find_app_folder()
         choices = list(_color_choices())
-        options = {"tooltip": "Restore faded colors, or colorize black-and-white. Kandinsky ones need the 4B model."}
+        options = {"tooltip": "Restore faded colors, or colorize black-and-white. Colors and Styles do both, before the "
+                              "upscale. All but the fast ones need the 4B model."}
         if app is None:
             choices = [NOT_FOUND]
         elif not choices:
@@ -356,7 +421,20 @@ class SRUpscaleRestoreColors:
                      "tooltip": "Auto: only pictures that need it. Always: every picture."}),
             "color_model": (choices, options),
             "keep_tone": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
-                          "tooltip": "Keeps some of the original tint, such as a sunset."}),
+                          "tooltip": "Keeps some of the original tint, such as a sunset. Not with Colors and Styles."}),
+        }, "optional": {
+            # New inputs come last: a saved workflow keeps its values by their place.
+            "treat_as": (list(TREAT_AS), {"default": "Auto",
+                         "tooltip": "Colors and Styles: how the model gets the photo. Black-and-white: without its colors "
+                                    "and toning. Color: with them. Auto picks one of the two for each photo."}),
+            "contrast": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05,
+                         "tooltip": "Colors and Styles: 0 original contrast, 1 full contrast suggested by the model."}),
+            "film_grain": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
+                           "tooltip": "Only with a color model that makes black-and-white photos: keeps the photo's own "
+                                      "film grain, without the dust. 0 none, 1 full grain."}),
+            "recolor_strength": ("INT", {"default": 70, "min": 0, "max": 100, "step": 1,
+                                 "tooltip": "Colors and Styles: color strength of photos recolored from their own colors, "
+                                            "such as faded ones. 0 black-and-white, 100 full strength."}),
         }}
 
     @classmethod
@@ -372,14 +450,44 @@ class SRUpscaleRestoreColors:
     FUNCTION = "make"
     CATEGORY = CATEGORY
 
-    def make(self, mode, color_model, keep_tone):
+    def make(self, mode, color_model, keep_tone, treat_as="Auto", contrast=0.5, film_grain=0.0, recolor_strength=70):
         if mode == "Never":
             return (None,)
         _require_app()
         entry = _color_choices().get(color_model)
         if entry is None:
             raise RuntimeError(_color_missing(color_model))
-        return (engine.Colors(mode=mode.lower(), entry=entry, keep_tone=keep_tone),)
+        return (engine.Colors(mode=mode.lower(), entry=entry, keep_tone=keep_tone, treat_as=TREAT_AS[treat_as],
+                              contrast=contrast, grain=film_grain, strength=recolor_strength / 100),)
+
+
+class SRUpscaleTouchUp:
+    @classmethod
+    def INPUT_TYPES(cls):
+        def slider(tooltip):
+            return ("INT", {"default": 0, "min": -100, "max": 100, "step": 1, "display": "slider", "tooltip": tooltip})
+
+        return {"required": {
+            "auto_levels": ("BOOLEAN", {"default": False, "tooltip": "Brings back the contrast of a faded photo."}),
+            "brightness": slider("Darker or lighter, for the whole photo."),
+            "contrast": slider("Less or more contrast."),
+            "highlights": slider("Darker or lighter bright parts."),
+            "shadows": slider("Darker or lighter dark parts."),
+            "saturation": slider("Makes all colors stronger or paler alike. -100: black and white."),
+            "vibrance": slider("Above 0 makes pale colors stronger, skin less so. Below 0 calms the strong ones."),
+            "warmth": slider("Cooler or warmer colors."),
+            "tint": slider("Greener or more magenta."),
+        }}
+
+    RETURN_TYPES = ("SRUP_TOUCH",)
+    RETURN_NAMES = ("touch_up",)
+    FUNCTION = "make"
+    CATEGORY = CATEGORY
+
+    def make(self, auto_levels, **sliders):
+        if not auto_levels and not any(sliders.values()):
+            return (None,)
+        return (engine.Touch(auto_levels=auto_levels, **{name: float(value) for name, value in sliders.items()}),)
 
 
 class SRUpscaleResizeBefore:
@@ -479,6 +587,7 @@ NODE_CLASS_MAPPINGS = {
     "SRUpscale": SRUpscale,
     "SRUpscaleRecoverTones": SRUpscaleRecoverTones,
     "SRUpscaleRestoreColors": SRUpscaleRestoreColors,
+    "SRUpscaleTouchUp": SRUpscaleTouchUp,
     "SRUpscaleResizeBefore": SRUpscaleResizeBefore,
     "SRUpscaleSave": SRUpscaleSave,
 }
@@ -488,6 +597,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "SRUpscale": "SR Upscale",
     "SRUpscaleRecoverTones": "SR Upscale: Recover Tones",
     "SRUpscaleRestoreColors": "SR Upscale: Restore Colors",
+    "SRUpscaleTouchUp": "SR Upscale: Touch-up",
     "SRUpscaleResizeBefore": "SR Upscale: Resize Before",
     "SRUpscaleSave": "SR Upscale: Save",
 }

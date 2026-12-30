@@ -5,8 +5,9 @@ installed, with your downloaded models and adapters.
 
 Status: the original author ran them in ComfyUI 0.50.0 on an RTX 5090, with engine API version 12 and the INT8 4B
 model: a plain 2x upscale and Recover Tones gave the same pixels as the command line. This fork's engine has not been
-tried in ComfyUI: the nodes are tested with stand-ins for it. Not tried yet either: two GPUs, Flash, TAEF1, the
-earlier engines, long videos.
+tried in ComfyUI: the nodes are tested with stand-ins for it, and what they compute themselves is compared with the app's
+own code. That goes for all of version 0.2.0: Colors and Styles, Skin tones, Small face fix, Red eye removal, 16x, passes,
+Touch-up, one pass with Flash. Not tried yet either: two GPUs, Flash, TAEF1, the earlier engines, long videos.
 
 ## Requirements
 
@@ -15,6 +16,9 @@ earlier engines, long videos.
   (SR Upscale 0.4.0), 8, 11 (0.4.1), 12 (0.4.2) and 13 (0.5.0), and with this fork's 9 (its 0.5.0), 1011 and 1013
   (its 0.6.0). They refuse a newer engine until its version is added to `API_VERSIONS` in `api.py`, after the structs
   there got its new fields.
+- For what version 0.2.0 of the nodes added (Colors and Styles, Skin tones, Small face fix, Touch-up): engine API version
+  13 or 1013. With an earlier engine Colors and Styles are not in the list, the others are refused with a message, and all
+  else works as before. Red eye removal and Small face fix also need the face finder that comes with the app (`res/faces`).
 - A GeForce RTX 30-series card or newer.
 
 ## Install
@@ -37,17 +41,27 @@ ComfyUI, then pick your picture and your model.
 | VAE precision | SR Upscale: Model | `vae_precision` |
 | GPUs | SR Upscale: Model | `gpus` |
 | Eject, load on demand | SR Upscale: Model | `keep_loaded` (off: eject after each upscale) |
-| Scale | SR Upscale | `scale` (1x, 2x, 4x) |
+| Fused INT8 kernels | SR Upscale: Model | `int8_path` (dequantized: switched off in the app) |
+| Overlap tile stages | SR Upscale: Model | `overlap_tile_stages` |
+| Scale | SR Upscale | `scale` (1x, 2x, 4x, 16x) |
+| Passes, Resize to original size between passes | SR Upscale | `passes`, `resize_between_passes` |
+| Resize back to original size | SR Upscale | `resize_back` |
 | Videos: HD, Full HD | SR Upscale | `scale` (HD, Full HD) |
 | Creativity | SR Upscale | `creativity` |
 | Fidelity | SR Upscale | `fidelity` |
 | Sharpen, method | SR Upscale | `sharpen`, `sharpen_method` |
 | Color fix | SR Upscale | `color_fix` |
-| Tiles | SR Upscale | `tiling` (Auto is the app's default; its Fitted tiles only is Area here, see [Tiling](#tiling)) |
+| Skin tones | SR Upscale | `skin_tones` |
+| Small face fix | SR Upscale | `small_face_fix` |
+| Red eye removal | SR Upscale | `red_eye_removal` |
+| Tiles, Tile overlap | SR Upscale | `tiling` (Auto is the app's default; its Fitted tiles only is Area here, see [Tiling](#tiling)), `tile_overlap` (0: the tiling's own) |
+| Touch-up, the sliders for the whole photo | SR Upscale: Touch-up | the slider of the same name, `auto_levels` |
 | Recover tones, Highlights, Shadows | SR Upscale: Recover Tones | `enabled`, `highlights`, `shadows`, `adapter` |
 | Restore colors | SR Upscale: Restore Colors | `mode` |
 | Color model | SR Upscale: Restore Colors | `color_model` |
 | Keep tone | SR Upscale: Restore Colors | `keep_tone` |
+| Treat as, Auto contrast, Film grain | SR Upscale: Restore Colors | `treat_as`, `contrast`, `film_grain` |
+| Recolor strength | SR Upscale: Restore Colors | `recolor_strength` |
 | Resize before: mode, size, fit, when | SR Upscale: Resize Before | `mode`, `width`, `height`, `fit`, `when` |
 | Save automatically | SR Upscale: Save | `save_automatically` |
 | File format, JPEG quality | SR Upscale: Save | `format`, `jpeg_quality` |
@@ -57,18 +71,42 @@ ComfyUI, then pick your picture and your model.
 
 - **SR Upscale: Model** picks the model and how it runs. The model loads at the first upscale.
   `free_comfy_vram` unloads ComfyUI's own models first.
-- **SR Upscale** upscales a picture or a batch of frames. Transparency is dropped.
+- **SR Upscale** upscales a picture or a batch of frames. Transparency is dropped. Red eyes are removed first, then
+  Resize Before is done; `resize_back` comes last.
 - **SR Upscale: Recover Tones** recovers blown highlights and clipped shadows. Connect it to `tones`.
 - **SR Upscale: Restore Colors** restores faded colors or colorizes black-and-white pictures. Connect it to `colors`.
+- **SR Upscale: Touch-up** has the app's Touch-up sliders for the whole photo: light, contrast and colors. They change the
+  photo before it is upscaled. Connect it to `touch_up`.
 - **SR Upscale: Resize Before** resizes the picture before it is upscaled. Connect it to `resize`. For longest and
   shortest side, `width` is the size.
 - **SR Upscale: Save** writes PNG, JPEG or lossless WebP into ComfyUI's output folder. With `save_automatically`
   off it only shows a preview. Only PNG stores the workflow. WebP holds at most 16383 pixels a side.
 
+## New in 0.2.0
+
+A workflow saved with 0.1.0 opens with its values as they were. The new inputs are at the end of each node, and what
+changes a result is off. In the app **Skin tones** (Auto) and **Small face fix** are on by default: turn them on here to get
+what the app makes of a photo. One result can change by itself: with Flash and `tiling` on Auto, see [Tiling](#tiling).
+
+- **Colors and Styles** (engine 13 and 1013, 4B model): the signals in the app's `res/signals`, such as Modern colors,
+  Vintage colors, Blurry prints or Black and white, and the styles you have downloaded. They color or redraw the photo
+  before it is upscaled, black-and-white ones too. Pick one as `color_model`. `treat_as`, `contrast`, `film_grain` and
+  `recolor_strength` are for these; `keep_tone` is not. With `color_fix` on Wavelet only the lightness is taken from the
+  original then, as in the app.
+- **Skin tones** tones down oversaturated skin after the colors.
+- **Small face fix** needs the 4B model and a scale of 2x or more.
+- **16x** is 4x, a slight blur, and a weak second 4x, as in the app. With 16x and with several passes the result gets large
+  quickly: a 1024 x 1024 picture at 16x has 16384 x 16384 pixels. ComfyUI keeps pictures as floats, 12 bytes a pixel, so
+  that is 3 GB, and about three times as much while it is made. What cannot fit in this PC's memory is refused first.
+- **Passes** upscales a picture up to 5 times. Color fix is applied to each pass, all else once at the end. Not with 16x.
+- Passes, `resize_back` and Small face fix are for pictures, not for HD and Full HD.
+
 ## Adapters
 
-Download adapters in the app: Settings > Models > Choose adapters (0.4.0: Choose adapters and color models, which has the
-color models too). Then restart ComfyUI or refresh the page. Tone adapters and the Kandinsky color adapters need the 4B model, not Flash.
+The signals come with the app. Styles, new signals and, for a build with the earlier color methods, the adapters are
+downloaded in the app: Settings > Models > Choose adapters (0.4.0: Choose adapters and color models, which has the
+color models too). Then restart ComfyUI or refresh the page. Signals, styles, tone adapters and the Kandinsky color
+adapters need the 4B model, not Flash.
 
 ## Engine 11 and later (SR Upscale 0.4.1 and later, this fork's 0.6.0)
 
@@ -77,8 +115,8 @@ Engine 11 replaced the earlier color methods with signals. The normal builds sin
 
 - **Recover Tones** runs the tone signal that comes with the app (`res/signals`). A workflow that names one of the
   earlier tone adapters is refused: set `adapter` to `latest`.
-- **Restore Colors** offers only the Restore (fast) models, which restore faded colors. The nodes cannot colorize
-  black-and-white pictures with these versions, and they do not run the new color signals: use the app for that.
+- **Restore Colors** offers the Restore (fast) models, which restore faded colors, and with engine 13 and 1013 the color
+  signals and styles. With 11, 12 and 1011 the nodes cannot colorize black-and-white pictures: use the app for that.
 - A workflow that names a color model of an earlier method is refused with a message that says so.
 
 A build of the engine with the earlier color methods (the app's `old-color` build) offers them as before.
@@ -87,7 +125,13 @@ A build of the engine with the earlier color methods (the app's `old-color` buil
 
 `tiling` on SR Upscale is **Auto**, the app's default tiles: fitted by area with engine 11 and later, fitted
 tiles before that. **Area** needs engine 11 or later. **Fitted** cuts the picture as earlier versions did (the original's
-0.4.0, this fork's 0.5.0); pick it to get an earlier result of a workflow again.
+0.4.0, this fork's 0.5.0); pick it to get an earlier result of a workflow again. **1024 grid** cuts square tiles of 1024
+pixels.
+
+With a Flash model and engine 13 or 1013, Auto upscales the whole picture in one pass where the card has the memory, as the
+app does. Pick **Area** for tiles, as 0.1.0 of the nodes made them.
+
+`tile_overlap` is how far the tiles reach over each other. 0 is the tiling's own: 10 % for Area, 25 % for the others.
 
 ## Videos
 
@@ -95,8 +139,8 @@ Load and encode videos with ComfyUI's own nodes: Load Video, Get Video Component
 Video. Connect the audio and fps from Get Video Components to Create Video. Codec and quality are set there.
 
 The app upscales video frames without any of the picture options. To match it at any scale, set `sharpen` and
-`fidelity` to 0 and `color_fix` to None, and connect no tones, colors or resize. The node does apply them to frames if
-you set them, each frame on its own, so tones and colors can flicker.
+`fidelity` to 0 and `color_fix` to None, leave the options for photos off, and connect no tones, colors, touch-up or
+resize. The node does apply them to frames if you set them, each frame on its own, so tones and colors can flicker.
 
 HD and Full HD frames are resampled with Pillow's bicubic filter. The app uses another one, so even then frames differ
 very slightly from the app's.
@@ -126,14 +170,11 @@ workflow runs out of memory, turn it off.
 
 ## Not included
 
-- 16x. Two SR Upscale nodes at 4x in a row come out sharper than the app's 16x, which softens the first result and runs
-  a weaker second pass. To get nearer to it, set `sharpen` of the first node and `creativity` of the second to 0.
+- Touch-up on a part of the photo: Brush, Fill, Dodge, Burn and Redraw. Paint in the app, or in another node before this one.
 - Resize before: Auto (training buckets).
-- Resize back to original size. Use ComfyUI's own image resize node after SR Upscale.
-- The app's parameter record in saved files, so the app cannot restore settings from them.
-- One pass for the whole picture: with a Flash model the app can do that instead of tiles, so its result can differ.
-- Tile overlap (the app's default for the tiling is used), the 1024 grid and the INT8 variants.
-- The color signals and styles and Skin tones (engine 11 and later), the signals that redraw a photo and film grain
-  (engines 12, 13 and 1013).
+- 16-bit files: ComfyUI's pictures reach the engine with 8 bits a color, as in the app's own upscale, but the app takes the
+  film grain from the file itself.
+- The rented GPU.
+- The app's parameter record in saved files, so the app cannot restore settings from them, and its "edited with AI" field.
 - Saving black-and-white pictures as greyscale files, and copying the source file's EXIF data.
 - The app's output folders and file name suffixes. Use `filename_prefix`.

@@ -46,10 +46,16 @@ class AgainstCpp(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.dir = Path(cls.tmp.name)
-        compose = (SRC / "app" / "Compose.cpp").read_text(encoding="utf-8-sig")
-        start = compose.index("    ColorStats MeasureColorStats(")
-        end = compose.index("    SerialWorker::SerialWorker()", start)
-        (cls.dir / "measure_stats.inc").write_text(compose[start:end], encoding="utf-8")
+        for name, source, first, after in (
+                ("clip", "Compose.cpp", "        srup_rect Clip(", "        EngineError BlendInto("),
+                ("original_into", "Compose.cpp", "        EngineError OriginalInto(", "        // `region` of the result with"),
+                ("reducer", "Compose.cpp", "        class Reducer", "    }\n\n    EngineError ComposeResult("),
+                ("measure_stats", "Compose.cpp", "    ColorStats MeasureColorStats(", "    SerialWorker::SerialWorker()"),
+                ("mirror", "TwoPasses.cpp", "        int32_t Mirror(", "        // A row of the first result for the viewer"),
+                ("blur", "TwoPasses.cpp", "    int32_t BlurReach(", "    std::vector<uint8_t> BlurRgb8(")):
+            text = (SRC / "app" / source).read_text(encoding="utf-8-sig")
+            start = text.index(first)
+            (cls.dir / f"{name}.inc").write_text(text[start:text.index(after, start)], encoding="utf-8")
         cls.exe = cls.dir / "ref"
         sources = [HERE / "ops_reference.cpp", SRC / "app" / "ImageOps.cpp", SRC / "app" / "Sizes.cpp",
                    SRC / "app" / "Grey.cpp", SRC / "video" / "Modes.cpp",
@@ -75,12 +81,14 @@ class AgainstCpp(unittest.TestCase):
         return subprocess.run([str(self.exe), *map(str, args)], input=stdin, check=True,
                               capture_output=True, text=True).stdout
 
-    def post(self, image, fix="none", fidelity=0.0, sharpen=0.0, method="bilateral", bicubic=None, source=None):
+    def post(self, image, fix="none", fidelity=0.0, sharpen=0.0, method="bilateral", bicubic=None, source=None,
+             levels=5, lightness=False, measured=None):
         h, w = image.shape[:2]
         sh, sw = source.shape[:2] if source is not None else (0, 0)
         self.run_ref("post", w, h, FIXES.index(fix), repr(fidelity), repr(sharpen), METHODS.index(method),
                      self.file("image", image), self.file("bicubic", bicubic) if bicubic is not None else "-",
-                     self.file("source", source) if source is not None else "-", sw, sh, self.file("out"))
+                     self.file("source", source) if source is not None else "-", sw, sh, self.file("out"), levels,
+                     int(lightness), self.file("measured", measured) if measured is not None else "-")
         return np.fromfile(self.file("out"), np.float32).reshape(h, w, 3)
 
     def close(self, name, got, want):
@@ -111,8 +119,16 @@ class AgainstCpp(unittest.TestCase):
                 keep = image.copy(), bicubic.copy(), source.copy()
                 self.close("color fix wavelet", ops.color_fix_wavelet(image, bicubic),
                            self.post(image, "wavelet", bicubic=bicubic))
+                self.close("color fix wavelet, lightness", ops.color_fix_wavelet(image, bicubic, True),
+                           self.post(image, "wavelet", bicubic=bicubic, lightness=True))
+                for lightness in (False, True):  # of 16x
+                    self.close("color fix wavelet, wide", ops.color_fix_wavelet_wide(image, bicubic, lightness),
+                               self.post(image, "wavelet", bicubic=bicubic, levels=7, lightness=lightness))
                 self.close("color fix adain", ops.color_fix_adain(image, source),
                            self.post(image, "adain", source=source))
+                measured = np.clip(image * 0.8 + 0.1, 0, 1)
+                self.close("color fix adain, measured", ops.color_fix_adain(image, source, measured),
+                           self.post(image, "adain", source=source, measured=measured))
                 for f in (0.0, 0.35, 1.0):
                     self.close("fidelity", ops.fidelity(image, bicubic, f), self.post(image, fidelity=f, bicubic=bicubic))
                 chain = ops.sharpen(ops.fidelity(ops.color_fix_wavelet(image, bicubic), bicubic, 0.4), "bilateral", 0.8)
@@ -131,20 +147,27 @@ class AgainstCpp(unittest.TestCase):
         for w, h in SIZES + [(1000, 800), (1537, 1153), (800, 3000)]:
             noise = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
             grey = np.repeat(noise[:, :, :1], 3, axis=2)
+            toned = np.clip(grey.astype(int) + [2, 0, -2], 0, 255).astype(np.uint8)
             sepia = np.clip(grey * np.array([1.0, 0.86, 0.66]) + rng.normal(0, 2, grey.shape), 0, 255).astype(np.uint8)
-            for rgb in (noise, grey, sepia):
+            for rgb in (noise, grey, toned, sepia):
                 self.assertEqual(ops.bw_residue(rgb), ops.bw_measure(rgb)[0])
-                for got, want in zip(ops.bw_measure(rgb), self.run_ref("bw", w, h, self.file("image", rgb)).split()):
-                    note("bw_measure", abs(got - float(want)))
-                    self.assertAlmostEqual(got, float(want), delta=1e-12)
+                got = ops.bw_measure(rgb)
+                *measures, bw, colourless, neutral = self.run_ref("bw", w, h, self.file("image", rgb)).split()
+                for value, want in zip((got.residue, got.band), measures):
+                    note("bw_measure", abs(value - float(want)))
+                    self.assertAlmostEqual(value, float(want), delta=1e-12)
+                self.assertEqual((got.black_and_white, got.colourless, got.neutral),
+                                 (bw == "1", colourless == "1", neutral == "1"))
 
     def check_resize(self, rgb, mode, width, height, fit, condition):
         h, w = rgb.shape[:2]
         keep = rgb.copy()
         got = ops.pre_resize(rgb, mode, width, height, fit, condition)
-        tw, th = map(int, self.run_ref("resize", w, h, MODES.index(mode), width, height, FITS.index(fit),
-                                       CONDITIONS.index(condition), self.file("image", rgb), self.file("out")).split())
+        tw, th, *back = map(int, self.run_ref("resize", w, h, MODES.index(mode), width, height, FITS.index(fit),
+                                              CONDITIONS.index(condition), self.file("image", rgb),
+                                              self.file("out")).split())
         label = f"{w}x{h} {mode} {width}x{height} {fit} {condition}"
+        self.assertEqual(ops.original_size(w, h, mode, width, height, fit, condition), tuple(back), label)
         self.assertEqual(got.shape, (th, tw, 3), label)
         self.assertEqual(got.dtype, np.uint8)
         self.assertFalse(np.shares_memory(got, rgb))
@@ -172,6 +195,50 @@ class AgainstCpp(unittest.TestCase):
                                       (333, 211)):
                     self.check_resize(rgb, "width_height", width, height, "stretch", "always")
                     self.check_resize(rgb, "width_height", width, height, "crop", "always")
+
+    def test_resize_to(self):
+        rgb = np.random.default_rng(11).integers(0, 256, (37, 61, 3), dtype=np.uint8)
+        self.assertIs(ops.resize_to(rgb, 61, 37), rgb)
+        np.testing.assert_array_equal(ops.resize_to(rgb, 20, 30),
+                                      ops.pre_resize(rgb, "width_height", 20, 30, "stretch", "always"))
+
+    def test_between_the_passes_of_16x(self):
+        rng = np.random.default_rng(12)
+        for w, h in SIZES:
+            for image in pictures(w, h, rng):
+                image = image * 1.2 - 0.1  # the model goes past black and white
+                self.run_ref("blur", w, h, self.file("image", image.astype(np.float32)), self.file("out"))
+                got = ops.blur_between(image.astype(np.float32))
+                want = np.fromfile(self.file("out"), np.uint8).reshape(h, w, 3)
+                self.assertEqual((got.dtype, got.shape), (np.uint8, want.shape))
+                difference = np.abs(got.astype(int) - want)
+                note("blur (8-bit steps)", int(difference.max()))
+                self.assertLessEqual(difference.max(), 1)  # a value on the border of two steps
+                self.assertLess(np.count_nonzero(difference), 1 + difference.size // 1000)
+
+    def test_enlarge(self):
+        rng = np.random.default_rng(13)
+        for w, h in SIZES[:-1]:
+            for image in pictures(w, h, rng):
+                self.run_ref("enlarge", w, h, self.file("image", image), self.file("out"))
+                self.close("enlarge bicubic", ops.enlarge_bicubic(image),
+                           np.fromfile(self.file("out"), np.float32).reshape(h * 4, w * 4, 3))
+
+    def test_reduced_copy(self):
+        rng = np.random.default_rng(14)
+        for w, h in SIZES + [(1300, 90), (90, 1111)]:
+            for image in pictures(w, h, rng):
+                for longest in (1024, 100, 7):
+                    ow, oh = map(int, self.run_ref("reduce", w, h, longest, self.file("image", image),
+                                                   self.file("out")).split())
+                    want = np.fromfile(self.file("out"), np.float32).reshape(oh, ow, 3)
+                    got = ops.reduced_copy(image, longest)
+                    self.assertEqual((got.dtype, got.shape), (np.float32, want.shape))
+                    # The app rounds it to 8 bits next (SkinTones.cpp); a value on the border of two steps may go either way.
+                    difference = np.abs(np.rint(got * 255) - np.floor(np.clip(want, 0, 1) * 255 + 0.5))
+                    note("reduced copy (8-bit steps)", difference.max())
+                    self.assertLessEqual(difference.max(), 1)
+                    self.assertLess(np.count_nonzero(difference), 1 + difference.size // 1000)
 
     def test_video_plan(self):
         r = random.Random(7)
