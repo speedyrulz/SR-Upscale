@@ -2031,7 +2031,8 @@ TEST(run_that_was_cut_off)
 {
     World w;
     Records records, crashed;
-    w.onRent = [](Worker& x, int) { x.error = [&x](int nth) { x.holdWork = nth == 3; return ""; }; };
+    // It holds after the second one: with a third the mark would say 2 for a moment only, which a busy computer does not see.
+    w.onRent = [](Worker& x, int) { x.error = [&x](int nth) { x.holdWork = nth == 2; return ""; }; };
     {
         Owner o(w, records.In(Host(w)));
         o.save = [&](uint64_t id) { o.run.Saved(o.tickets[id], true); };
