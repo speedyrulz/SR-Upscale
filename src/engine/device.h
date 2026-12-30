@@ -208,6 +208,8 @@ DeviceBuffer upload_vec(const std::vector<T>& v) {
 std::vector<uint16_t> to_bf16_host(const std::vector<float>& v);
 // One rounding of each value to FP16 (from double: weights summed exactly, then rounded once).
 std::vector<uint16_t> to_f16_host(const std::vector<float>& v);
+void to_bf16_host(const float* v, size_t n, uint16_t* o);
+void to_f16_host(const float* v, size_t n, uint16_t* o);
 std::vector<float> download_f32(const float* d, size_t n);
 std::vector<uint16_t> download_bf16(const bf16* d, size_t n);
 std::vector<float> download_bf16_as_f32(const bf16* d, size_t n);

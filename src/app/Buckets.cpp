@@ -1,5 +1,6 @@
 #include "Buckets.h"
 
+#include "ImageOps.h" // ParallelFor
 #include "Measures.h"
 
 #include <algorithm>
@@ -430,9 +431,9 @@ namespace srup_app
             return d <= n ? PillowTaps(size, double(start), double(start + n), d, PillowFilter::Box) : MitchellTaps(start, n, d);
         }
 
-        uint8_t Clip8(int64_t ss)
+        uint8_t Clip8(int32_t ss)
         {
-            int64_t const v = ss >> kPrecisionBits;
+            int32_t const v = ss >> kPrecisionBits;
             return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v);
         }
 
@@ -449,26 +450,39 @@ namespace srup_app
             }
             size_t const rowBytes = size_t(outWidth) * size_t(channels);
             std::vector<uint8_t> mid(size_t(std::max(last - first, 0)) * rowBytes);
-            for (int32_t y = first; y < last; ++y)
-            {
-                uint8_t const* row = src + size_t(y) * stride;
-                uint8_t* d = mid.data() + size_t(y - first) * rowBytes;
-                for (int32_t x = 0; x < outWidth; ++x)
-                    for (int32_t c = 0; c < channels; ++c)
-                    {
-                        int64_t ss = int64_t(1) << (kPrecisionBits - 1);
-                        for (size_t i = 0; i < hx[x].k.size(); ++i) ss += int64_t(row[size_t(hx[x].first + int32_t(i)) * channels + c]) * hx[x].k[i];
-                        d[size_t(x) * channels + c] = Clip8(ss);
-                    }
-            }
-            std::vector<uint8_t> out(size_t(outHeight) * rowBytes);
-            for (int32_t y = 0; y < outHeight; ++y)
-                for (size_t x = 0; x < rowBytes; ++x)
+            // (In 32 bits, as Pillow: the weights of a pixel, without their signs, add up to less than two.)
+            constexpr int32_t kHalf = int32_t(1) << (kPrecisionBits - 1);
+            ParallelFor(last - first, [&](int32_t from, int32_t to) {
+                for (int32_t y = from; y < to; ++y)
                 {
-                    int64_t ss = int64_t(1) << (kPrecisionBits - 1);
-                    for (size_t i = 0; i < vy[y].k.size(); ++i) ss += int64_t(mid[size_t(vy[y].first - first + int32_t(i)) * rowBytes + x]) * vy[y].k[i];
-                    out[size_t(y) * rowBytes + x] = Clip8(ss);
+                    uint8_t const* row = src + size_t(first + y) * stride;
+                    uint8_t* d = mid.data() + size_t(y) * rowBytes;
+                    for (int32_t x = 0; x < outWidth; ++x, d += channels)
+                        for (int32_t c = 0; c < channels; ++c)
+                        {
+                            uint8_t const* p = row + size_t(hx[x].first) * channels + c;
+                            int32_t ss = kHalf;
+                            for (int32_t const k : hx[x].k) ss += *p * k, p += channels;
+                            d[c] = Clip8(ss);
+                        }
                 }
+            });
+            std::vector<uint8_t> out(size_t(outHeight) * rowBytes);
+            ParallelFor(outHeight, [&](int32_t from, int32_t to) {
+                std::vector<int32_t> ss(rowBytes); // a row at a time: the rows it is made of lie far apart
+                for (int32_t y = from; y < to; ++y)
+                {
+                    std::fill(ss.begin(), ss.end(), kHalf);
+                    uint8_t const* p = mid.data() + size_t(vy[y].first - first) * rowBytes;
+                    for (int32_t const k : vy[y].k)
+                    {
+                        for (size_t x = 0; x < rowBytes; ++x) ss[x] += p[x] * k;
+                        p += rowBytes;
+                    }
+                    uint8_t* d = out.data() + size_t(y) * rowBytes;
+                    for (size_t x = 0; x < rowBytes; ++x) d[x] = Clip8(ss[x]);
+                }
+            });
             return out;
         }
     }

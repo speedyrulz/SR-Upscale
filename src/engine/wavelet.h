@@ -12,8 +12,9 @@ constexpr int kWaveletReach = 31;
 // sr and ref: planar float [3, h, w], one rectangle of the picture (the blended result and the bicubic
 // enlargement). On return sr = clamp(sr + filtered(ref - sr), 0, 1). The rectangle's edges are padded by
 // replication, which is the reference's padding where they are the picture's edges; elsewhere the values within
-// kWaveletReach of an edge are not the picture's and the caller discards them. Threaded over rows; each 3 x 3 pass
-// is computed as a horizontal then a vertical 3-tap pass (the same filter, float32 throughout).
-void wavelet_correct(float* sr, const float* ref, int w, int h);
+// kWaveletReach of an edge are not the picture's and the caller discards them. Threaded over upright strips; each 3 x 3
+// pass is computed as a horizontal then a vertical 3-tap pass (the same filter, float32 throughout). ref is working
+// memory: it is not what it was afterwards.
+void wavelet_correct(float* sr, float* ref, int w, int h);
 
 }  // namespace srup

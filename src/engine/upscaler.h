@@ -63,9 +63,23 @@ struct CubicTaps {
     float w[4];
 };
 std::vector<CubicTaps> cubic_taps(int in, int out);
-// One row of bicubic_tile, n pixels of it: img at the crop's corner, taps_x from the first pixel on, taps_y the row's
-// (cubic_taps of the crop's sides). dst: planar [3, n], the planes `stride` apart.
-void bicubic_row(const float* img, int Hp, int Wp, const CubicTaps* taps_x, const CubicTaps& taps_y, int n, float* dst, size_t stride);
+// Rows of bicubic_tile, n pixels of each: img at the crop's corner, taps_x from the first pixel on (it must outlive this). What a
+// row of the input gives along x is kept while the next rows still need it, so go down the picture; for one thread.
+class BicubicRows {
+public:
+    BicubicRows(const float* img, int Hp, int Wp, const CubicTaps* taps_x, int n);
+    // The row with these taps (of cubic_taps of the crop's height). dst: planar [3, n], the planes `stride` apart.
+    void row(const CubicTaps& taps_y, float* dst, size_t stride);
+
+private:
+    const float* img_;
+    size_t plane_;
+    int Wp_;
+    const CubicTaps* taps_x_;
+    int n_;
+    int kept_[4] = {-1, -1, -1, -1};  // the rows of the input that lines_ holds
+    std::vector<float> lines_;        // [4, 3, n]
+};
 
 class Upscaler {
 public:

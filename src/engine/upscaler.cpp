@@ -22,6 +22,17 @@ constexpr int kTile = 1024;  // output tile edge (128 x 128 latent)
 float cubic1(float x, float A) { return ((A + 2) * x - (A + 3)) * x * x + 1; }
 float cubic2(float x, float A) { return ((A * x - 5 * A) * x + 8 * A) * x - 4 * A; }
 
+// o = clamp(a w[0] + b w[1] + c w[2] + d w[3], 0, 1), added in this order and written out so that it vectorizes
+void add_rows(const float* __restrict a, const float* __restrict b, const float* __restrict c, const float* __restrict d, const float* w, int n,
+              float* __restrict o) {
+    const float w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3];
+    for (int x = 0; x < n; ++x) {
+        const float v = a[x] * w0 + b[x] * w1 + c[x] * w2 + d[x] * w3;
+        const float low = v < 0.0f ? 0.0f : v;
+        o[x] = 1.0f < low ? 1.0f : low;
+    }
+}
+
 }  // namespace
 
 // PyTorch HelperInterpCubic::compute_indices_weights (align_corners = false, no explicit scale)
@@ -48,10 +59,12 @@ std::vector<CubicTaps> cubic_taps(int in, int out) {
 
 namespace {
 
+// fn(first, last): each thread a block of rows, which lie one below the other
 template <typename F>
 void parallel_rows(int rows, F&& fn) {
-    const int nt = std::max(1, std::min<int>(static_cast<int>(std::thread::hardware_concurrency()), 16));
-    parallel_strided(rows, nt, fn);  // rows k, k + nt, ...; an exception in a worker is rethrown here
+    const int nt = std::max(1, std::min({static_cast<int>(std::thread::hardware_concurrency()), 16, rows}));
+    const auto from = [&](int k) { return static_cast<int>(static_cast<int64_t>(rows) * k / nt); };
+    parallel_strided(nt, nt, [&](int k) { fn(from(k), from(k + 1)); });  // an exception in a worker is rethrown here
 }
 
 }  // namespace
@@ -105,25 +118,36 @@ std::vector<int> pad_places(int before, int length, int total, int reach) {
     return v;
 }
 
-void bicubic_row(const float* img, int Hp, int Wp, const CubicTaps* taps_x, const CubicTaps& ty, int n, float* dst, size_t stride) {
-    auto clamp01 = [](float v) { return std::min(std::max(v, 0.0f), 1.0f); };
-    for (int c = 0; c < 3; ++c) {
-        const float* plane = img + static_cast<size_t>(c) * Hp * Wp;
-        float* drow = dst + c * stride;
-        for (int x = 0; x < n; ++x) {
-            const CubicTaps& tx = taps_x[x];
-            float acc = 0.0f;
-            for (int i = 0; i < 4; ++i) {
-                const float* row = plane + static_cast<size_t>(ty.idx[i]) * Wp;
+BicubicRows::BicubicRows(const float* img, int Hp, int Wp, const CubicTaps* taps_x, int n)
+    : img_(img), plane_(static_cast<size_t>(Hp) * Wp), Wp_(Wp), taps_x_(taps_x), n_(n), lines_(static_cast<size_t>(12) * n) {}
+
+void BicubicRows::row(const CubicTaps& ty, float* dst, size_t stride) {
+    const size_t n = static_cast<size_t>(n_);
+    int slot[4];
+    for (int i = 0; i < 4; ++i) {
+        const int* const has = std::find(kept_, kept_ + 4, ty.idx[i]);
+        slot[i] = static_cast<int>(has - kept_);
+        if (slot[i] < 4) continue;
+        // in place of one that this row does not read
+        slot[i] = static_cast<int>(std::find_if(kept_, kept_ + 4, [&](int r) { return std::find(ty.idx, ty.idx + 4, r) == ty.idx + 4; }) - kept_);
+        kept_[slot[i]] = ty.idx[i];
+        for (int c = 0; c < 3; ++c) {
+            const float* const row = img_ + c * plane_ + static_cast<size_t>(ty.idx[i]) * Wp_;
+            float* const line = lines_.data() + (static_cast<size_t>(3) * slot[i] + c) * n;
+            for (int x = 0; x < n_; ++x) {
+                const CubicTaps& tx = taps_x_[x];
                 float s = row[tx.idx[0]] * tx.w[0];
                 s += row[tx.idx[1]] * tx.w[1];
                 s += row[tx.idx[2]] * tx.w[2];
                 s += row[tx.idx[3]] * tx.w[3];
-                if (i == 0) acc = s * ty.w[0];
-                else acc += s * ty.w[i];
+                line[x] = s;
             }
-            drow[x] = clamp01(acc);
         }
+    }
+    for (int c = 0; c < 3; ++c) {
+        const float* line[4];
+        for (int i = 0; i < 4; ++i) line[i] = lines_.data() + (static_cast<size_t>(3) * slot[i] + c) * n;
+        add_rows(line[0], line[1], line[2], line[3], ty.w, n_, dst + c * stride);
     }
 }
 
@@ -140,8 +164,9 @@ void bicubic_tile(const float* img, int Hp, int Wp, int top, int left, int lq_w,
     }
     const std::vector<CubicTaps> taps_y = cubic_taps(lq_h, out_h);
     const std::vector<CubicTaps> taps_x = out_w == out_h && lq_w == lq_h ? taps_y : cubic_taps(lq_w, out_w);
-    parallel_rows(out_h, [&](int y) {
-        bicubic_row(img + static_cast<size_t>(top) * Wp + left, Hp, Wp, taps_x.data(), taps_y[y], out_w, dst + static_cast<size_t>(y) * out_w, static_cast<size_t>(out_h) * out_w);
+    parallel_rows(out_h, [&](int y0, int y1) {
+        BicubicRows rows(img + static_cast<size_t>(top) * Wp + left, Hp, Wp, taps_x.data(), out_w);
+        for (int y = y0; y < y1; ++y) rows.row(taps_y[y], dst + static_cast<size_t>(y) * out_w, static_cast<size_t>(out_h) * out_w);
     });
 }
 
@@ -159,26 +184,9 @@ void bicubic_region(const float* img, int Hp, int Wp, int H, int W, int scale, i
     // the taps of the whole enlargement (indices within the W x H picture), used for the rectangle's rows and columns
     const std::vector<CubicTaps> all_y = cubic_taps(H, H * scale);
     const std::vector<CubicTaps> all_x = cubic_taps(W, W * scale);
-    parallel_rows(h, [&](int y) {
-        const CubicTaps& ty = all_y[y0 + y];
-        for (int c = 0; c < 3; ++c) {
-            const float* plane = img + static_cast<size_t>(c) * Hp * Wp;
-            float* drow = dst + (static_cast<size_t>(c) * h + y) * w;
-            for (int x = 0; x < w; ++x) {
-                const CubicTaps& tx = all_x[x0 + x];
-                float acc = 0.0f;
-                for (int i = 0; i < 4; ++i) {
-                    const float* row = plane + static_cast<size_t>(ty.idx[i]) * Wp;
-                    float s = row[tx.idx[0]] * tx.w[0];
-                    s += row[tx.idx[1]] * tx.w[1];
-                    s += row[tx.idx[2]] * tx.w[2];
-                    s += row[tx.idx[3]] * tx.w[3];
-                    if (i == 0) acc = s * ty.w[0];
-                    else acc += s * ty.w[i];
-                }
-                drow[x] = clamp01(acc);
-            }
-        }
+    parallel_rows(h, [&](int first, int last) {
+        BicubicRows rows(img, Hp, Wp, all_x.data() + x0, w);
+        for (int y = first; y < last; ++y) rows.row(all_y[y0 + y], dst + static_cast<size_t>(y) * w, static_cast<size_t>(h) * w);
     });
 }
 

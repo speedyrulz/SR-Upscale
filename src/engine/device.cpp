@@ -446,9 +446,13 @@ DeviceBuffer upload(const void* host, size_t bytes) {
     return b;
 }
 
+void to_bf16_host(const float* v, size_t n, uint16_t* o) {
+    for (size_t i = 0; i < n; ++i) o[i] = f32_to_bf16(v[i]);
+}
+
 std::vector<uint16_t> to_bf16_host(const std::vector<float>& v) {
     std::vector<uint16_t> o(v.size());
-    for (size_t i = 0; i < v.size(); ++i) o[i] = f32_to_bf16(v[i]);
+    to_bf16_host(v.data(), v.size(), o.data());
     return o;
 }
 
@@ -468,9 +472,13 @@ uint16_t f32_to_f16_host(float f) {
 }
 }  // namespace
 
+void to_f16_host(const float* v, size_t n, uint16_t* o) {
+    for (size_t i = 0; i < n; ++i) o[i] = f32_to_f16_host(v[i]);
+}
+
 std::vector<uint16_t> to_f16_host(const std::vector<float>& v) {
     std::vector<uint16_t> o(v.size());
-    for (size_t i = 0; i < v.size(); ++i) o[i] = f32_to_f16_host(v[i]);
+    to_f16_host(v.data(), v.size(), o.data());
     return o;
 }
 
