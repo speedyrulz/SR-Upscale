@@ -86,11 +86,7 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::SetupTouchPanel()
     {
-        if (kOldColor) // the comparison with the earlier color methods has no Touch-up
-        {
-            TouchUpHost().Visibility(Visibility::Collapsed);
-            TouchUpSeparator().Visibility(Visibility::Collapsed);
-        }
+        if (kOldColor) TouchUpHost().Visibility(Visibility::Collapsed); // the comparison with the earlier color methods has no Touch-up
         else
         {
             m_touchHost = std::make_shared<TouchHost>(*this);
@@ -119,9 +115,7 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::ShowTouchLook(TouchLook const& look, TouchBlock why)
     {
-        auto const shown = look.button ? Visibility::Visible : Visibility::Collapsed;
-        TouchUpHost().Visibility(shown);
-        TouchUpSeparator().Visibility(shown);
+        TouchUpHost().Visibility(look.button ? Visibility::Visible : Visibility::Collapsed);
         if (!look.button) return;
         if (!look.enabled && TouchUpButton().FocusState() != FocusState::Unfocused) ViewerPanel().Focus(FocusState::Programmatic);
         TouchUpButton().IsEnabled(look.enabled);

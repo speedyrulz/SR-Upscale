@@ -22,6 +22,7 @@ namespace winrt::SRUpscale::implementation
         QueueItem const* const item = m_queue.Find(m_current);
         TouchSituation s;
         s.oldColors = kOldColor;
+        s.simple = !Ctx().settings.advanced;
         s.item = item != nullptr;
         s.video = item && item->kind == ItemKind::Video;
         s.viewOnly = item && item->viewOnly;
@@ -67,30 +68,43 @@ namespace winrt::SRUpscale::implementation
         TouchUp const touch = TouchSeen();
         SettingsStep const now = CurrentStep();
         // Undo takes back a click that waits too, which is a new step: there is nothing to redo then.
-        bool const waits = m_fills.Any() && !m_steps.OtherSince(m_fills.LastStep(), now);
-        StepName const back = waits ? m_fills.LastName() : m_steps.Name(-1, now), again = m_fills.Any() ? StepName::None : m_steps.Name(1, now);
+        bool const waits = m_fills.Any() && !Steps().OtherSince(m_fills.LastStep(), now);
+        StepName const back = waits ? m_fills.LastName() : Steps().Name(-1, now), again = m_fills.Any() ? StepName::None : Steps().Name(1, now);
         state.contents = look.contents;
         state.undo = look.contents && (back != StepName::None || (m_touchMoving && m_touchMoving->item == m_current));
         state.redo = look.contents && again != StepName::None;
         state.reset = look.contents && !touch.Empty();
         state.tones = touch.tones;
-        std::tie(state.redrawOff, state.blurredOff) = RedrawOff();
+        std::tie(state.redrawOff, state.softOff) = RedrawOff();
         ShowTouchState(std::move(state), back, again);
     }
 
-    // The signal for the Restore brush's Blurred, or nullptr.
-    Adapters::Entry const* MainWindow::BlurrySignal() const { return m_adapters && AdaptersRun() ? m_adapters->LatestRedraw() : nullptr; }
-
-    // Why the Restore brush, and why its Blurred alone, can do nothing with the photo shown; empty: it can. Not known yet: nothing is said.
+    // Why the Restore brush, and why its Soft alone, can do nothing with the photo shown; empty: it can. Not known yet: nothing is said.
     std::pair<std::wstring, std::wstring> MainWindow::RedrawOff()
     {
         if (!m_adapters || m_scanPending) return {};
         if (ColorizeDevice() < 0) return {std::wstring(Str(L"RedrawOffGpu")), {}};
         if (!AdaptersRun()) return {std::wstring(Str(L"RedrawOffModel")), {}};
-        Adapters::Entry const* const blurry = BlurrySignal();
-        if (!blurry) return {{}, std::wstring(Str(L"RedrawOffSignal"))};
-        if (PaintPass(m_current) == blurry) return {{}, std::wstring(Str(L"RedrawOffDrawn"))};
+        if (int32_t const scale = ScaleShown(); scale && !SoftAt(scale)) return {{}, std::wstring(Str(L"RedrawOffScale"))};
         return {};
+    }
+
+    // The scale of the job of the photo shown; before there is one for these settings the one that is set. With Auto and
+    // True size each photo gets its own, not known until then: 0.
+    int32_t MainWindow::ScaleShown()
+    {
+        auto const w = m_work.find(m_current);
+        bool const made = w != m_work.end() && w->second.job && w->second.base == JobKeyBase(m_current);
+        if (made) return FirstJob(w->second)->Grid().scale;
+        UpscaleOptions const o = InEffect(m_current);
+        if (o.resize.mode == ResizeMode::Auto) return 0;
+        if (o.resize.mode == ResizeMode::TrueSize) // at 4x if it shrinks the photo, which the measure tells
+        {
+            auto const known = m_sizeById.find(m_current);
+            if (known == m_sizeById.end() || known->second.w == 0 || (!MeasureOf(m_current) && KeepOf(m_current) <= 0)) return 0;
+            return PlanFor(m_current, known->second, o).sized.Active() ? 4 : o.scale;
+        }
+        return Twice(m_current) ? 4 : o.scale;
     }
 
     bool MainWindow::RedrawWorks() { return RedrawOff().first.empty(); }
@@ -106,7 +120,7 @@ namespace winrt::SRUpscale::implementation
     RedrawMethod MainWindow::RedrawMethodNow()
     {
         int32_t const method = Ctx().settings.touch.method;
-        return method == 1 ? RedrawMethod::Clean : method == 2 && RedrawOff().second.empty() ? RedrawMethod::Blurred : RedrawMethod::Faithful;
+        return method == 1 ? RedrawMethod::Clean : method == 2 && RedrawOff().second.empty() ? RedrawMethod::Soft : RedrawMethod::Faithful;
     }
 
     // The tool that works on the photo now; Move wherever they have nothing to do.

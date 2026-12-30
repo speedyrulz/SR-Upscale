@@ -51,7 +51,7 @@ namespace srup_app
         bool fill = true;                // the selection model is there
         bool strength = true;            // of the hint color: not on a photo that is colored from black and white, and there is no Gray there either
         std::wstring redrawOff;          // why Restore can do nothing here; empty: it can
-        std::wstring blurredOff;         // the same of its method for blurred faces alone
+        std::wstring softOff;            // the same of its method Soft alone
         std::wstring flat;               // why the colors of Brush and Fill are laid on as they are; empty: they tell the model what is wanted
         std::shared_ptr<LookPalette const> palette; // of the look that gives the strokes their colors; null: the presets
         std::wstring undoName, redoName; // for screen readers: "Undo: brush stroke"

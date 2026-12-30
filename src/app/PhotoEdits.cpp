@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <iterator>
 #include <limits>
 #include <new>
 
@@ -117,6 +118,18 @@ namespace srup_app
         }
     }
 
+    InputEdits InputEdits::WithoutColors() const
+    {
+        InputEdits out = *this;
+        if (!touch) return out;
+        TouchUp bare = touch->touch;
+        std::erase_if(bare.actions, [](TouchActionPtr const& a) { return HasColor(a->tool); });
+        out.touch = StateOf(std::move(bare));
+        out.strokes = nullptr;
+        out.drawn = {}; // that has them
+        return out;
+    }
+
     FloatImage EditedPhoto(EngineApi const& api, PhotoSource const& from, InputEdits const& edits, EngineError& error, TouchedPicture* touched, StopAsked const& stop)
     {
         error = {};
@@ -166,6 +179,38 @@ namespace srup_app
             if (touched) *touched = std::move(made);
         }
         return photo;
+    }
+
+    namespace
+    {
+        std::vector<TouchActionPtr> NoColors(TouchStatePtr const& touch)
+        {
+            std::vector<TouchActionPtr> list;
+            if (touch) std::copy_if(touch->touch.actions.begin(), touch->touch.actions.end(), std::back_inserter(list), [](TouchActionPtr const& a) { return !HasColor(a->tool); });
+            // (With nothing lighter or darker there is nothing left for the Eraser.)
+            if (std::none_of(list.begin(), list.end(), [](TouchActionPtr const& a) { return a->tool == TouchTool::Dodge || a->tool == TouchTool::Burn; }))
+                std::erase_if(list, [](TouchActionPtr const& a) { return a->tool == TouchTool::Eraser; });
+            return list;
+        }
+    }
+
+    InputEdits WithoutColors(InputEdits const& edits)
+    {
+        InputEdits out = edits;
+        out.strokes = nullptr, out.drawn = {};
+        if (!edits.touch) return out;
+        TouchUp touch = edits.touch->touch;
+        touch.actions = NoColors(edits.touch);
+        out.touch = StateOf(std::move(touch));
+        return out;
+    }
+
+    bool SameButForColors(TouchStatePtr const& a, TouchStatePtr const& b)
+    {
+        TouchKey const was = a ? a->key : TouchKey{}, is = b ? b->key : TouchKey{};
+        if (was.tones != is.tones || was.colors != is.colors) return false;
+        std::vector<TouchActionPtr> const p = NoColors(a), q = NoColors(b);
+        return std::equal(p.begin(), p.end(), q.begin(), q.end(), [](TouchActionPtr const& s, TouchActionPtr const& t) { return s == t || s->hash == t->hash; });
     }
 
     EngineImage EditedInput(EngineApi const& api, PhotoSource const& from, InputEdits const& edits, EngineError& error, TouchedPicture* touched, StopAsked const& stop)

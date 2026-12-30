@@ -83,6 +83,9 @@ add_library(srup_engine STATIC
     api_sky.cpp
     sky_net.cpp
     sky_net_kernels.cu
+    api_card.cpp
+    soft_mix.cpp
+    soft_kernels.cu
     job.cpp
 )
 # Platform code, and what only the Windows build has (image files, metadata, records)

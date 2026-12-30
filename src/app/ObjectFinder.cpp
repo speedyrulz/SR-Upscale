@@ -292,7 +292,7 @@ namespace srup_app
     }
 
     EngineError ObjectFinder::Whole(Where const& where, srup_image const& picture, std::shared_ptr<srup_selection_photo>& seen, std::vector<PiecePoints> const& points,
-                                    std::vector<PieceArea>& areas, StopAsked const& stop)
+                                    std::vector<PieceArea>& areas, StopAsked const& stop, bool sizes)
     {
         areas.clear();
         std::lock_guard<std::mutex> guard(m_lock);
@@ -306,16 +306,20 @@ namespace srup_app
             if (!seen)
             {
                 srup_selection_photo* made = nullptr;
-                e = CaptureError(m_api, m_api.srup_selection_prepare(m_model, m_api.srup_image_rgb8(&picture), m_api.srup_image_width(&picture), m_api.srup_image_height(&picture), 0, 1, &made));
+                uint8_t const* const rgb = m_api.srup_image_rgb8(&picture);
+                int32_t const w = m_api.srup_image_width(&picture), h = m_api.srup_image_height(&picture);
+                int32_t const gray = !sizes || IsBlackAndWhite(rgb, w, h, size_t(w) * 3) ? 1 : 0;
+                e = CaptureError(m_api, m_api.srup_selection_prepare(m_model, rgb, w, h, 0, gray, &made));
                 if (!e.Ok()) return e;
                 seen = {made, m_api.srup_selection_photo_destroy};
             }
             constexpr size_t kArea = size_t(kFillSide) * kFillSide;
             std::vector<float> maps(SRUP_SELECTION_AREAS * kArea);
-            float const* const largest = maps.data() + (SRUP_SELECTION_AREAS - 1) * kArea;
+            size_t const count = sizes ? SRUP_SELECTION_AREAS : 1;
+            float const* const from = maps.data() + (SRUP_SELECTION_AREAS - count) * kArea;
             for (PiecePoints const& of : points)
             {
-                PieceArea said(kArea);
+                PieceArea said(count * kArea);
                 for (size_t k = 0; k < of.size(); ++k)
                 {
                     auto const& at = of[k];
@@ -324,7 +328,7 @@ namespace srup_app
                     m_api.srup_selection_init(&found);
                     e = CaptureError(m_api, m_api.srup_selection_click(m_model, seen.get(), at[0], at[1], &found, maps.data(), maps.size()));
                     if (!e.Ok()) return e;
-                    for (size_t i = 0; i < kArea; ++i) said[i] |= uint16_t((largest[i] > 0) << k);
+                    for (size_t i = 0; i < said.size(); ++i) said[i] |= uint16_t((from[i] > 0) << k);
                 }
                 areas.push_back(std::move(said));
             }

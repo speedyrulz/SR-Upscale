@@ -55,9 +55,9 @@ namespace srup_app
         EngineError Find(Where const& where, std::shared_ptr<ImagePyramid const> const& photo, float x, float y, FoundAreas& out);
         // For each group of points on a black-and-white picture: which of them have each cell in the largest area that the network gives, the whole
         // thing (TouchMerge.h); told to stop or failed, of the groups before that. `seen`: what it has seen of that picture, empty at first; what it has seen of the photo of Look stays. When it was not on
-        // the card before, it goes again. Told to stop: SRUP_CANCELLED.
+        // the card before, it goes again. `sizes`: of a color photo, seen in its colors: all its areas, from the smallest to the largest, one behind the other. Told to stop: SRUP_CANCELLED.
         EngineError Whole(Where const& where, srup_image const& picture, std::shared_ptr<srup_selection_photo>& seen, std::vector<PiecePoints> const& points, std::vector<PieceArea>& areas,
-                          StopAsked const& stop);
+                          StopAsked const& stop, bool sizes = false);
         void Release();
         // Frees it and runs `fn` (the release of the devices), with no click able to load it again meanwhile. `used`: the devices on which it
         // was since the last time.

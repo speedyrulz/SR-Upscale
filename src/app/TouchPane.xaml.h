@@ -27,6 +27,7 @@ namespace winrt::SRUpscale::implementation
         void PickedColor(std::optional<srup_app::Rgb8> color);
         void StepBrush(int32_t by, bool feather); // the keys [ and ], for the chosen tool
         // A number that is being typed counts from now on (a stroke begins, and its box still has the focus). false: none was.
+        static bool TakeTyped(Microsoft::UI::Xaml::Controls::NumberBox const& box); // any number box
         bool TakeTypedValue();
         // A right-click that came as a message of the window, in its coordinates. false: nothing here answers it.
         bool RightClickAt(Windows::Foundation::Point at);
@@ -94,8 +95,8 @@ namespace winrt::SRUpscale::implementation
         void TakeColor(srup_app::PanelColor const& color, bool byPointer);
         void TakeTone(ToneRow const& row, int32_t n, bool atOnce);
         void RemoveOwn(int32_t index);
-        // On a photo that is colored from black and white the preset Gray is dimmed, and a click on it says why: a button that is disabled hears of none.
-        bool GrayOffered() const { return !m_state || m_state->strength; }
+        // Where the preset Gray does nothing it is dimmed, and a click on it says why: a button that is disabled hears of none. (For now that is nowhere.)
+        bool GrayOffered() const { return true; }
         void OpenPicker(srup_app::PanelColor const& from);
         winrt::fire_and_forget ShowPicker();
         void LeaveEyedropper(); // of a picker that waits: it does not come back

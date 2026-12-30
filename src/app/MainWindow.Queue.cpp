@@ -252,7 +252,7 @@ namespace winrt::SRUpscale::implementation
             StopColoring();
             m_work.clear(); // the tiles of the files replaced
             ForgetTouches();
-            m_sizeById.clear();
+            ForgetSizes();
             m_current = 0;
         }
         ProbeVideos(); // the videos added are read; those kept get their frame sources back
@@ -666,7 +666,7 @@ namespace winrt::SRUpscale::implementation
             if (uint64_t const id = *it; std::find(keep.begin(), keep.end(), id) == keep.end() && RemoteLetsGo(id) && m_queue.Remove(id))
             {
                 m_pipeline.Removed(id);
-                m_sizeById.erase(id);
+                ForgetSize(id);
                 if (id == m_previewItem) StopPreview();
                 StopColoringOf(id);
                 m_work.erase(id);
@@ -714,7 +714,7 @@ namespace winrt::SRUpscale::implementation
         if (!RemoteLetsGo(id)) return;   // its result has come from the rented GPU and is being saved
         if (!m_queue.Remove(id)) return; // a file in progress stays until it finishes or is cancelled
         m_pipeline.Removed(id);
-        m_sizeById.erase(id);
+        ForgetSize(id);
         if (id == m_previewItem) StopPreview();
         StopColoringOf(id);
         m_work.erase(id);
@@ -761,6 +761,7 @@ namespace winrt::SRUpscale::implementation
         if (previous != id)
         {
             if (QueueItem const* p = m_queue.Find(previous); p && p->video.probed) m_videoSources.erase(previous); // its files are closed
+            m_unmeasured = 0;
             if (previous == m_previewItem) StopPreview();
             ClearTouchView();
             StopColoring([previous](ColorRun const& c) { return c.item == previous && c.waiters.empty(); }); // as a preview
@@ -808,7 +809,7 @@ namespace winrt::SRUpscale::implementation
                 auto self = weak.get();
                 if (!self) return;
                 self->m_sizeById[id] = size;
-                if (self->m_current == id) self->UpdateSizesText();
+                if (self->m_current == id) self->UpdateSizesText(), self->UpdateSmallFacesUi();
             });
         }(std::move(path), id, weak, dispatcher);
     }
@@ -819,11 +820,12 @@ namespace winrt::SRUpscale::implementation
         UpdateViewerGeometry();
         UpdateSeedUsed();
         QueueItem* item = m_queue.Find(m_current);
-        auto const& o = Ctx().settings.options;
+        UpscaleOptions const o = InEffect(m_current);
         if (!item)
         {
             ViewerSizeText().Text(L"");
             ResizeResultText().Text(o.resize.mode == ResizeMode::None ? L"" : Str(L"ResizeResultNoImage"));
+            ShowTrueSize(nullptr, {});
             return;
         }
         std::wstring const name = FileName(item->path);
@@ -831,6 +833,7 @@ namespace winrt::SRUpscale::implementation
         if (known == m_sizeById.end())
         {
             ViewerSizeText().Text(name);
+            ShowTrueSize(nullptr, {}); // the box is of no other photo
             return;
         }
         PixelSize const src = known->second;
@@ -838,18 +841,20 @@ namespace winrt::SRUpscale::implementation
         {
             // A video that cannot be read says why on its row.
             ViewerSizeText().Text(item->kind == ItemKind::Video ? hstring(name) : StrF(L"ViewerUnreadable", {name}));
+            ShowTrueSize(nullptr, {});
             ResizeResultText().Text(L"");
             return;
         }
         if (item->viewOnly)
         {
             ViewerSizeText().Text(StrF(L"ViewerSizeResult", {name, std::to_wstring(src.w), std::to_wstring(src.h)}));
+            ShowTrueSize(nullptr, {});
             ResizeResultText().Text(L"");
             UpdateRunEstimate();
             return;
         }
         // Auto: once the picture is prepared, its measured plan (the recipe depends on its pixels).
-        InputPlan plan = PlanInput(src, StillOptions(m_current));
+        InputPlan plan = PlanFor(m_current, src, StillOptions(m_current));
         if (auto w = m_work.find(m_current); w != m_work.end() && w->second.automatic && w->second.key == JobKey()) plan = w->second.plan;
         PixelSize const in = plan.automatic ? plan.input : PreResize(src, StillOptions(m_current).resize); // (of the first of several passes)
         PixelSize out = plan.result;
@@ -863,17 +868,19 @@ namespace winrt::SRUpscale::implementation
                                      : StrF(L"ViewerSizes", {name, std::to_wstring(src.w), std::to_wstring(src.h), std::to_wstring(out.w), std::to_wstring(out.h)});
         if (item->kind == ItemKind::Picture && o.resizeBack && !plan.automatic)
         {
-            PixelSize const back = OriginalSize(src, o.resize);
+            PixelSize back = OriginalSize(src, o.resize);
+            if (plan.sized.Active()) back = {std::min(back.w, out.w), std::min(back.h, out.h)};
             sizes = StrF(L"ViewerSizesBack", {std::wstring(sizes), std::to_wstring(back.w), std::to_wstring(back.h)});
         }
-        if (m_shownReduction < 1 && !videoOutput) sizes = StrF(L"ViewerReduced", {sizes, std::to_wstring(std::lround(m_shownReduction * 100))});
+        if (ShownOfResult() < 1 && !videoOutput) sizes = StrF(L"ViewerReduced", {sizes, std::to_wstring(std::lround(ShownOfResult() * 100))});
         // A video whose size cannot be made: no output size to name.
         if (item->kind == ItemKind::Video && !videoOutput && item->video.probed)
             sizes = StrF(L"ViewerSizesVideoUnavailable", {name, std::to_wstring(src.w), std::to_wstring(src.h), std::wstring(VideoModeLabel(item->video.mode))});
         if (item->kind == ItemKind::Video)
             if (std::wstring const model = VideoModelName(item->video); !model.empty()) sizes = StrF(L"ViewerSizesModel", {std::wstring(sizes), model});
         ViewerSizeText().Text(sizes);
-        if (o.resize.mode == ResizeMode::None) ResizeResultText().Text(L"");
+        if (ShowTrueSize(item, plan)) {}
+        else if (o.resize.mode == ResizeMode::None) ResizeResultText().Text(L"");
         else if (plan.automatic)
         {
             // "Crop 1650 x 1100, into the model 896 x 597, result 1152 x 768" (or why it is skipped).

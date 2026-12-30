@@ -30,7 +30,7 @@ extern "C" {
 #define SRUP_API __declspec(dllimport)
 #endif
 
-#define SRUP_API_VERSION 13 /* 2: engines on several devices, colour restoration, image writing (PNG, JPEG, WebP);
+#define SRUP_API_VERSION 14 /* 2: engines on several devices, colour restoration, image writing (PNG, JPEG, WebP);
                               3: whole pictures through Flash (SRUP_TILING_WHOLE, srup_engine_choose_tiling);
                               4: the tile pipeline (srup_run_options.tile_pipeline);
                               5: colour adapters (srup_adapter_identify, srup_engine_colorize);
@@ -58,7 +58,10 @@ extern "C" {
                                  photos with other tones drawn anew (srup_engine_draw_toned_photo);
                                  a change that stays inside a mask (srup_job_keep_outside, srup_engine_draw_touched_photo);
                                  what a result says of the part that AI had in it (srup_image_write_options.ai_use);
-                                 the steps on finished colors no longer cut their results to 0..1 (srup_color_apply) */
+                                 the steps on finished colors no longer cut their results to 0..1 (srup_color_apply);
+                              14: soft parts, on finished pictures and without a model (srup_card_create): how blurred a picture is
+                                 (srup_soft_blur), where a 4x result is much sharper than the 2x one (srup_soft_compare), and the 2x pixels
+                                 laid over it there (srup_soft_apply) */
 /* 1000 to 1999 are reserved for the fork speedyrulz/SR-Upscale (1000 + the number of the interface here that it is built
    on) and never used here. The fork sets its own number below this check. */
 #if SRUP_API_VERSION >= 1000 && SRUP_API_VERSION <= 1999
@@ -70,7 +73,7 @@ extern "C" {
    import; 1011 was upstream's 11.) */
 enum { SRUP_UPSTREAM_API_VERSION = SRUP_API_VERSION };
 #undef SRUP_API_VERSION
-#define SRUP_API_VERSION 1013 /* a plain number, for #if; a unit test compares it with the one above */
+#define SRUP_API_VERSION 1014 /* a plain number, for #if; a unit test compares it with the one above */
 
 /* Most devices one engine can use (srup_engine_options.devices). */
 #define SRUP_MAX_DEVICES 8
@@ -1473,6 +1476,68 @@ SRUP_API void srup_sky_model_destroy(srup_sky_model* m);
    values (count: all of them) like those of srup_selection_click: above 0 is sky. One call at a time per model. */
 SRUP_API srup_status srup_sky_find(srup_sky_model* m, const uint8_t* rgb, int32_t width, int32_t height, int64_t stride, float* map,
                                    size_t count);
+
+/* ---- soft parts (API version 14) --------------------------------------------------------------------------------- */
+
+/* What is out of focus in a photo stays so in a 2x upscale, while a 4x one may draw it sharp. These functions find where that is and lay the
+   enlarged 2x pixels over the 4x result there. They work on finished pictures, RGB floats 0..1, without a model.
+   Units: a cell is 2 x 2 pixels of the photo, 4 x 4 of the 2x result, 8 x 8 of the 4x result; cells begin at the photo's corner. A level is 1/255.
+   Strides count floats, that of cells counts cells; 0: rows without a gap. Nothing is written unless a function returns SRUP_OK. */
+
+/* A device for them; -1: the processor, without CUDA. On a card it holds about 16 MB there and as much pinned memory, and srup_soft_blur and
+   srup_soft_compare take working memory during a call only (compare: 75 bytes a pixel of the 2x part, 100 MB for 1152 x 1152).
+   Any thread, never the one that draws. srup_soft_blur and srup_soft_compare wait for each other, and for an upscaler on this card that is just
+   taking its memory (as srup_card_create does); srup_soft_apply waits for neither, only for other calls of itself. After SRUP_E_DEVICE_LOST every
+   call returns that. Destroy it before srup_device_release. */
+typedef struct srup_card srup_card;
+SRUP_API srup_status srup_card_create(int32_t device, srup_card** out);
+SRUP_API void srup_card_destroy(srup_card* c); /* waits for the calls that have begun; none may begin after it. NULL is fine */
+
+/* How blurred a picture is: for each cell of 2 * unit pixels the sigma of the blur of the edges around it, in pixels of the photo (0.4 / unit to
+   8 / unit). unit: how many pixels of the picture are one of the photo, 1 to 4: 1 the photo, 2 its 2x result. width, height: multiples of 2 * unit.
+   blur: (width / (2 * unit)) * (height / (2 * unit)) values, which is `count`. */
+SRUP_API srup_status srup_soft_blur(srup_card* c, const float* rgb, int32_t width, int32_t height, int64_t stride, int32_t unit, float* blur, size_t count);
+
+/* What srup_soft_compare finds out: (width / 4) * (height / 4) cells, row by row. The caller sets every pointer. */
+typedef struct srup_soft_seen {
+    uint32_t size;
+    float* mask;       /* 0..1: how much of the 2x result is to be laid over the 4x one */
+    float* blur_twice; /* the blur of both, sigma in pixels of the photo */
+    float* blur_large;
+    float* detail;     /* how much their fine detail differs, in levels */
+    float* means;      /* 3 for each cell: the mean of `large` there, 0..1 */
+    float grain;       /* out: the grain that the enlarged 2x pixels need to look like the 4x result, in levels of the middle tones; at most 2.4 */
+} srup_soft_seen;
+SRUP_API void srup_soft_seen_init(srup_soft_seen* s);
+/* twice: a part of the 2x result, width x height, multiples of 4. large: the 4x result there, 2 * width x 2 * height. The same input gives the same
+   bits, on the processor too. */
+SRUP_API srup_status srup_soft_compare(srup_card* c, const float* twice, int64_t twice_stride, const float* large, int64_t large_stride, int32_t width,
+                                       int32_t height, srup_soft_seen* out);
+
+typedef struct srup_soft_layer {
+    uint32_t size;
+    /* Pixels of the 2x result, and where they lie in it. For a piece at X with the width W it takes those from floor(X / 2) - 2 to
+       ceil((X + W) / 2) + 2, cut at the picture, and the same down; there may be more. */
+    const float* twice;
+    int32_t x, y, width, height;
+    int64_t stride;
+    int32_t full_width, full_height; /* of the whole 2x result */
+    /* For each cell the weight, 0..1; the grain, in levels of the middle tones (light and dark pixels get less of it, white almost none); and
+       three numbers to add to the enlarged pixels, 0..1. Between the middles of the cells they are interpolated. The whole picture has
+       ceil(full_width / 4) x ceil(full_height / 4) cells; the layer has at least those that the piece touches and one more on each side, cut at
+       the picture. A row of `tone` has 3 * cell_stride floats. */
+    const float* mask;
+    const float* grain;
+    const float* tone;
+    int32_t cell_x, cell_y, cells_wide, cells_high;
+    int64_t cell_stride;
+    uint32_t seed; /* of the grain, which depends on this and the place of a pixel alone; 0 */
+} srup_soft_layer;
+SRUP_API void srup_soft_layer_init(srup_soft_layer* l);
+/* rgb: a piece of the 4x result, which is twice as large as full_width x full_height, at x, y, in place. Where the weight is below 0.004 not one bit
+   changes, nor where a number that the pixel needs is none (NaN). Any pieces give the pixels of the whole, and every device the same bits. */
+SRUP_API srup_status srup_soft_apply(srup_card* c, const srup_soft_layer* layer, float* rgb, int32_t width, int32_t height, int64_t stride, int32_t x,
+                                     int32_t y);
 
 /* ---- parameter record and PNG ---------------------------------------------------------------------------------- */
 

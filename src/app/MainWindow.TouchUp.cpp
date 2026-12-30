@@ -68,7 +68,11 @@ namespace winrt::SRUpscale::implementation
     }
 
     // The photo's touch-up, or nullptr. Asked many times for each refresh: nothing is computed here.
-    TouchStatePtr MainWindow::TouchOf(uint64_t id) const
+    // A photo that a rented GPU has, or whose paid result is not saved, was sent without one: either it had none, or Advanced was off. Turned on
+    // since, Advanced must not lay the kept one over that result, nor write it into its record.
+    TouchStatePtr MainWindow::TouchOf(uint64_t id) const { return Simple(id) || TouchHeld(id) ? nullptr : TouchKept(id); }
+
+    TouchStatePtr MainWindow::TouchKept(uint64_t id) const
     {
         if (auto const it = m_touchUps.find(id); it != m_touchUps.end()) return it->second;
         if (kOldColor || TestText().empty()) return nullptr;
@@ -167,9 +171,9 @@ namespace winrt::SRUpscale::implementation
                 self->SliderHeld(down == '1');
             }
             auto const now = std::filesystem::last_write_time(TouchTestPath(), error);
-            if (!self || error || now == written || self->EditsOff() || self->TouchHeld(self->m_current)) return;
+            if (!self || error || now == written || self->EditsOff() || !Ctx().settings.advanced || self->TouchHeld(self->m_current)) return;
             written = now;
-            self->m_touchUps.insert_or_assign(self->m_current, self->TouchOf(self->m_current)); // from here on without the file's text
+            self->m_touchUps.insert_or_assign(self->m_current, self->TouchKept(self->m_current)); // from here on without the file's text
             TestText() = ReadTestFile();
             TouchNote("another touch-up");
             TouchStatePtr const touch = self->TestTouch(self->m_current);
@@ -283,7 +287,7 @@ namespace winrt::SRUpscale::implementation
     // (Of a photo that is drawn anew the record does not say whether it was colored from black and white: either will do.)
     Adapters::Entry const* MainWindow::StrokesBy(RecordSettings const& r) const
     {
-        Adapters::Entry const* const painter = PainterIn(Ctx().settings.options);
+        Adapters::Entry const* const painter = PainterIn(InEffect());
         return painter && (r.paintedFromGrey || painter->info.id == r.touch.signal) ? painter : StrokeSignal();
     }
 
@@ -298,7 +302,8 @@ namespace winrt::SRUpscale::implementation
     {
         auto const it = m_work.find(id);
         TouchStatePtr const touch = it != m_work.end() && it->second.job ? it->second.touch : TouchOf(id);
-        return ColorKey(id, signal) + kStrokesKey + std::to_string(touch ? touch->wishes : 0);
+        std::wstring const things = it != m_work.end() && it->second.job ? it->second.things : SelectionModelFile(); // the network says where a thing ends
+        return ColorKey(id, signal) + kStrokesKey + std::to_string(touch ? touch->wishes : 0) + (things.empty() ? std::string() : "|by " + ToUtf8(std::filesystem::path(things).filename().wstring()));
     }
 
     // For the strokes of `touch`, whatever its sliders say: they may be on their way.
@@ -314,7 +319,10 @@ namespace winrt::SRUpscale::implementation
         if (it != m_work.end())
             if (auto const made = it->second.fields.find(key); made != it->second.fields.end()) return made->second;
         auto const written = m_touchResults.find(id);
-        return written != m_touchResults.end() && written->second.answerKey == key ? written->second.answer : nullptr;
+        if (written == m_touchResults.end()) return nullptr;
+        // (A file that is shown as it is has the colors that it was saved with, whatever network is there by now.)
+        auto const bare = [](std::string const& k) { return k.substr(0, std::min(k.size(), k.find("|by ", std::min(k.size(), k.find(kStrokesKey))))); };
+        return written->second.answerKey == key || (!job && bare(written->second.answerKey) == bare(key)) ? written->second.answer : nullptr;
     }
 
     // A photo whose work was given back is shown from its file, and drawn on: what the strokes in it look like has to be known, and the pass for
@@ -349,13 +357,15 @@ namespace winrt::SRUpscale::implementation
     // The job of `w`, whose settings are those of now, is to have the photo's touch-up as it is now. Until HealJob has made it, it waits (JobWaits).
     void MainWindow::TakeTouch(uint64_t id, ItemWork& w)
     {
-        UpscaleOptions const& o = Ctx().settings.options;
+        UpscaleOptions const o = InEffect(id);
         uint64_t const wishes = w.touch ? w.touch->wishes : 0;
         w.touch = TouchOf(id);
         w.strength = StrengthInside(w.touch, o);
         Adapters::Entry const* const signal = StrokeSignal(w.touch);
         w.strokesId = signal ? signal->info.id : "";
-        if (!w.painted || wishes != (w.touch ? w.touch->wishes : 0)) w.things = SelectionModelFile(); // else the colors there are stay those of this photo (ColorKey)
+        bool const colored = w.painted || (w.touched && w.touched->wishes);
+        if (!colored || wishes != (w.touch ? w.touch->wishes : 0)) 
+            w.things = w.touched && w.touched->wishes && w.touch && w.touched->wishes == w.touch->wishes ? w.thingsIn : SelectionModelFile(); // else the colors there are stay those of this photo (ColorKey)
         w.options.recolorStrength = o.recolorStrength; // not of the job's settings, but in its key
         w.key = w.base + TouchPart(id, o);
     }
@@ -364,7 +374,7 @@ namespace winrt::SRUpscale::implementation
     // steps, and from RestoreTouch for a photo that is not shown, without one. Not during a run.
     bool MainWindow::SetTouch(uint64_t id, TouchStatePtr touch)
     {
-        if (kOldColor || EditsOff() || TouchHeld(id)) return false;
+        if (kOldColor || EditsOff() || !Ctx().settings.advanced || TouchHeld(id)) return false;
         bool const same = SameTouch(TouchOf(id), touch);
         m_touchUps.insert_or_assign(id, std::move(touch));
         if (!same) TouchChanged(id);
@@ -373,6 +383,12 @@ namespace winrt::SRUpscale::implementation
 
     // Whether the photo's last result has another touch-up than it has now: then Upscale takes it up again by itself.
     bool MainWindow::TouchToRun(QueueItem const& item) const
+    {
+        // (With Advanced off its touch-up waits: Upscale would make every such photo anew without it.)
+        return Ctx().settings.advanced && TouchDiffers(item);
+    }
+
+    bool MainWindow::TouchDiffers(QueueItem const& item) const
     {
         if (item.kind != ItemKind::Picture || item.viewOnly) return false;
         auto const it = m_touchResults.find(item.id);
@@ -406,13 +422,13 @@ namespace winrt::SRUpscale::implementation
             TakeTouch(id, w);
             if (sliders() != before) w.passDeclined.clear(); // a pass of a new choice
             else std::erase_if(w.passDeclined, [](std::string const& key) { return key.find(kStrokesKey) != std::string::npos || key.find("|lines ") != std::string::npos; });
-            if (wishes != (w.touch ? w.touch->wishes : 0) && !w.paintId.empty())
+            if (wishes != (w.touch ? w.touch->wishes : 0))
             {
-                w.passDeclined.erase(ColorKey(id, w.paintId, false)); // the photo without them is needed again
+                if (!w.paintId.empty()) w.passDeclined.erase(ColorKey(id, w.paintId, false)); // the photo without them is needed again
                 // Colors of strokes that the network could not be asked about are not kept for the time when it can. (Those of the touch-up that this goes
                 // back to are: perhaps it never can.)
-                std::string const now = ColorKey(id, w.paintId);
-                std::erase_if(w.fields, [&](auto const& f) { return f.second && f.second->thingsMissed && f.second != w.painted && f.first != now && w.overlay.erase(f.first) + 1; });
+                std::string const now = w.paintId.empty() ? std::string() : ColorKey(id, w.paintId), nowStrokes = w.strokesId.empty() ? std::string() : StrokeKey(id, w.strokesId);
+                std::erase_if(w.fields, [&](auto const& f) { return f.second && f.second->thingsMissed && f.second != w.painted && f.second != w.strokesOf && f.first != now && f.first != nowStrokes && w.overlay.erase(f.first) + 1; });
             }
             w.healing = nullptr;
             w.healFailed = false;

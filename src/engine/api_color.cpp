@@ -82,37 +82,10 @@ srup_color_transform to_public(const ColorTransform& t) {
     return r;
 }
 
-// Selects `device` for the current thread for the lifetime of the guard, then restores the previous one.
-class DeviceScope {
-public:
-    explicit DeviceScope(int device) {
-        if (device < 0) return;
-        int count = 0;
-        if (cudaGetDeviceCount(&count) != cudaSuccess || device >= count) {
-            cudaGetLastError();
-            throw ApiError(SRUP_E_NO_DEVICE, "no CUDA device " + std::to_string(device));
-        }
-        cudaGetDevice(&prev_);
-        const cudaError_t e = cudaSetDevice(device);
-        if (e != cudaSuccess) {
-            cudaGetLastError();
-            throw ApiError(SRUP_E_NO_DEVICE, std::string("cannot use CUDA device ") + std::to_string(device) + ": " +
-                                                 cudaGetErrorString(e));
-        }
-        active_ = true;
-    }
-    ~DeviceScope() {
-        if (active_) cudaSetDevice(prev_);
-    }
-    DeviceScope(const DeviceScope&) = delete;
-    DeviceScope& operator=(const DeviceScope&) = delete;
-
-private:
-    int prev_ = 0;
-    bool active_ = false;
-};
-
 }  // namespace
+
+// Each call makes its device the thread's current one and leaves it so: to go back to the one before would open a context on a card that
+// this thread has never used. A model on the CPU (device -1) touches no card.
 
 extern "C" {
 
@@ -123,7 +96,10 @@ srup_status srup_color_model_load(const wchar_t* path, int32_t device, srup_colo
         const std::filesystem::path p(path);
         std::error_code ec;
         if (!std::filesystem::is_regular_file(p, ec)) return api_fail(SRUP_E_NOT_FOUND, "colour model not found: " + utf8_from_wide(p.wstring()));
-        DeviceScope scope(device);
+        if (device >= 0) {
+            require_system_commit();
+            select_device(device);
+        }
         auto h = std::make_unique<srup_color_model>();
         try {
             h->model = std::make_unique<ColorModel>(p, device);
@@ -131,9 +107,9 @@ srup_status srup_color_model_load(const wchar_t* path, int32_t device, srup_colo
             throw;
         } catch (const DeviceOutOfMemory&) {
             throw;
-        } catch (const std::bad_alloc&) {
-            throw;
         } catch (const HostOutOfMemory&) {
+            throw;
+        } catch (const std::bad_alloc&) {
             throw;
         } catch (const std::exception& e) {
             return api_fail(SRUP_E_UNSUPPORTED_FILE, std::string("colour model: ") + e.what());
@@ -143,7 +119,17 @@ srup_status srup_color_model_load(const wchar_t* path, int32_t device, srup_colo
     });
 }
 
-void srup_color_model_destroy(srup_color_model* m) { delete m; }
+void srup_color_model_destroy(srup_color_model* m) {
+    if (!m) return;
+    if (m->model && m->model->device() >= 0) {
+        // Whatever they say: on a lost card too the memory must be let go of, and leave the figures.
+        cudaSetDevice(m->model->device());
+        cudaGetLastError();
+        m->model.reset();
+        cudaGetLastError();
+    }
+    delete m;
+}
 
 void srup_color_model_info_init(srup_color_model_info* info) {
     if (info) *info = default_info();
@@ -172,6 +158,7 @@ srup_status srup_color_predict(srup_color_model* m, const srup_image* img, srup_
             return api_fail(SRUP_E_INVALID_ARGUMENT, "srup_color_predict: bad argument");
         if (img->img.width <= 0 || img->img.height <= 0) return api_fail(SRUP_E_INVALID_ARGUMENT, "srup_color_predict: empty image");
         std::lock_guard<std::mutex> lk(m->busy);
+        if (m->model->device() >= 0) select_device(m->model->device());
         const ColorTransform t = m->model->predict(img->img.rgb.data(), img->img.width, img->img.height);
         write_struct(out, to_public(t));
         return SRUP_OK;

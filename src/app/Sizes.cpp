@@ -69,11 +69,6 @@ namespace srup_app
         return {Round(region.w), Round(region.h)};
     }
 
-    int32_t EarlierPasses(UpscaleOptions const& o)
-    {
-        return o.twice || o.resize.mode == ResizeMode::Auto ? 0 : std::clamp(o.passes, 1, kMaxPasses) - 1;
-    }
-
     PixelSize PassInput(PixelSize first, int32_t pass, UpscaleOptions const& o)
     {
         // (65536 pixels, 4x and five passes: 2^24, far within 32 bits)

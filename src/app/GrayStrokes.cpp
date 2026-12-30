@@ -1,0 +1,164 @@
+#include "GrayStrokes.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iterator>
+
+#include "StrokeWishes.h"
+#include "StrokesOnGrey.h"
+#include "TouchPanel.h" // IsGray
+
+namespace srup_app
+{
+    namespace
+    {
+
+        using Ab = std::array<int16_t, 2>;
+        bool Gray(TouchAction const& a) { return IsGray({a.a, a.b}); }
+
+        TouchDrawn Drawn(std::vector<TouchActionPtr> const& actions, TouchPlace const& place, StopAsked const& stop)
+        {
+            TouchLayers layers;
+            layers.Set(actions, place, stop);
+            return layers.Now();
+        }
+        // fn(pixel, a* and b* times the weight, and the weight)
+        template <typename F> void Each(TouchDrawn const& drawn, F const& fn)
+        {
+            size_t const w = drawn.Place().input.w;
+            for (TouchDrawn::Block const& b : drawn.Blocks())
+            {
+                if (!b.color) continue;
+                for (int32_t y = 0; y < b.at.h; ++y)
+                    for (int32_t x = 0; x < b.at.w; ++x) fn((size_t(b.at.y) + y) * w + size_t(b.at.x) + x, b.color + (size_t(y) * b.at.w + x) * 3);
+            }
+        }
+        // The same strokes, each with a* and b* (hundredths) as color(stroke, its index) says.
+        template <typename F> std::vector<TouchActionPtr> Recolored(std::vector<TouchActionPtr> list, F const& color)
+        {
+            for (size_t i = 0; i < list.size(); ++i)
+            {
+                if (!HasColor(list[i]->tool)) continue;
+                Ab const to = color(*list[i], i);
+                if (list[i]->a == to[0] && list[i]->b == to[1]) continue;
+                TouchAction a = *list[i];
+                a.a = to[0], a.b = to[1];
+                list[i] = MakeAction(std::move(a));
+            }
+            return list;
+        }
+
+        bool Like(TouchAction const& a, TouchAction const& b) { return Gray(a) == Gray(b) && (Gray(a) || (a.a == b.a && a.b == b.b)); }
+    }
+
+    SeenStrokes SeenStrokesOf(std::vector<TouchActionPtr> const& actions, TouchPlace const& place, StopAsked const& stop)
+    {
+        constexpr float kSeen = 0.01f, kSeenColor = 0.5f; // CIELAB, as in PaintedColors
+        SeenStrokes out;
+        size_t const n = size_t(place.input.w) * place.input.h;
+        // (By the colors they have: two grays of the user's own are two colors there.)
+        std::vector<TouchActionPtr> list = StrokesOnGrey(actions, place.photo, stop);
+        std::erase_if(list, [](TouchActionPtr const& a) { return !(HasColor(a->tool) && a->strength > 0) && a->tool != TouchTool::Eraser; });
+        // How far gray ones are seen among them.
+        bool seen = false;
+        out.gray.assign(n, 0.0f);
+        if (std::any_of(list.begin(), list.end(), [](TouchActionPtr const& a) { return HasColor(a->tool) && Gray(*a); }))
+            Each(Drawn(Recolored(list, [](TouchAction const& a, size_t) { return Gray(a) ? Ab{int16_t(kGrayMark * 100), 0} : Ab{}; }), place, stop), [&](size_t i, float const* c) {
+                out.gray[i] = std::clamp(c[0] / kGrayMark, 0.0f, 1.0f);
+                seen = seen || out.gray[i] >= kSeen;
+            });
+        if (Stopped(stop)) return {};
+        if (!seen) // the way there always was
+        {
+            out.gray.clear();
+            out.colors = PaintedColors(actions, place, stop);
+            if (Stopped(stop) || out.colors.empty()) return {};
+            out.turns.push_back({false, out.colors});
+            out.list = std::move(list);
+            return out;
+        }
+        // Together on the photo as it is: gray ones cover the others and are no color there.
+        seen = false;
+        out.colors.assign(2 * n, 0.0f);
+        Each(Drawn(Recolored(list, [](TouchAction const& a, size_t) { return Gray(a) ? Ab{} : Ab{a.a, a.b}; }), place, stop), [&](size_t i, float const* c) {
+            out.colors[i] = c[0], out.colors[n + i] = c[1];
+            seen = seen || std::hypot(c[0], c[1]) >= kSeenColor;
+        });
+        if (!seen) out.colors.clear();
+
+        // One that the Eraser has taken away, or that is beside the picture, must not part those before it from those after it.
+        {
+            std::vector<uint8_t> none(list.size());
+            for (size_t i = 0; i < list.size() && !Stopped(stop); ++i)
+            {
+                if (!HasColor(list[i]->tool)) continue;
+                std::vector<TouchActionPtr> alone{list[i]};
+                std::copy_if(list.begin() + i + 1, list.end(), std::back_inserter(alone), [](TouchActionPtr const& a) { return a->tool == TouchTool::Eraser; });
+                none[i] = 1;
+                Each(Drawn(alone, place, stop), [&](size_t, float const* c) { none[i] &= c[2] < kSeen; });
+            }
+            if (Stopped(stop)) return {};
+            size_t i = 0;
+            std::erase_if(list, [&](TouchActionPtr const&) { return none[i++] != 0; });
+        }
+        std::vector<size_t> turn(list.size()); // of each stroke
+        std::vector<bool> grays;               // of each turn
+        for (size_t i = 0; i < list.size(); ++i)
+        {
+            if (!HasColor(list[i]->tool)) continue;
+            if (bool const g = Gray(*list[i]); grays.empty() || grays.back() != g) grays.push_back(g);
+            turn[i] = grays.size() - 1;
+        }
+        // Those of turns [from, to), covered by later ones of other colors. One of its own color takes nothing away from a stroke: what were left of it, its
+        // soft edge or an end on another thing, would be a piece by itself, and that means something else than the stroke did.
+        auto const add = [&](size_t from, size_t to, bool gray) {
+            SeenStrokes::Turn t{gray, std::vector<float>(2 * n)};
+            auto const mine = [&](size_t i) { return HasColor(list[i]->tool) && turn[i] >= from && turn[i] < to && Gray(*list[i]) == gray; };
+            std::vector<TouchAction const*> kinds;
+            for (size_t i = 0; i < list.size(); ++i)
+                if (mine(i) && std::none_of(kinds.begin(), kinds.end(), [&](TouchAction const* k) { return Like(*k, *list[i]); })) kinds.push_back(list[i].get());
+            auto const again = [&](TouchAction const& kind) {
+                for (size_t i = 0; i < list.size(); ++i)
+                    if (HasColor(list[i]->tool) && turn[i] >= to && Like(kind, *list[i])) return true;
+                return false;
+            };
+            // Of the kinds that `picked` names, with all the others over them and nothing by themselves.
+            auto const lay = [&](auto const& picked) {
+                std::vector<TouchActionPtr> some;
+                std::vector<uint8_t> shows;
+                for (size_t i = 0; i < list.size(); ++i)
+                {
+                    if (HasColor(list[i]->tool) && turn[i] >= to && picked(*list[i])) continue;
+                    some.push_back(list[i]), shows.push_back(mine(i) && picked(*list[i]));
+                }
+                auto const color = [&](TouchAction const& a, size_t i) { return !shows[i] ? Ab{} : gray ? Ab{int16_t(kGrayMark * 100), 0} : Ab{a.a, a.b}; };
+                Each(Drawn(Recolored(some, color), place, stop), [&](size_t i, float const* c) { t.planes[i] += c[0], t.planes[n + i] += c[1]; });
+            };
+            if (std::any_of(kinds.begin(), kinds.end(), [&](TouchAction const* k) { return !again(*k); })) lay([&](TouchAction const& a) { return !again(a); });
+            for (TouchAction const* const k : kinds)
+                if (again(*k)) lay([&](TouchAction const& a) { return Like(*k, a); });
+            out.turns.push_back(std::move(t));
+        };
+        size_t const first = grays.size() > kMostTurns ? grays.size() - (kMostTurns - 2) : 0;
+        if (first) add(0, first, false), add(0, first, true);
+        for (size_t t = first; t < grays.size() && !Stopped(stop); ++t) add(t, t + 1, grays[t]);
+        std::erase_if(out.turns, [&](SeenStrokes::Turn const& t) { return (t.gray ? out.gray : out.colors).empty(); }); // the model is not asked about those
+        if (Stopped(stop) || !out.Any()) return {};
+        out.list = std::move(list);
+        return out;
+    }
+
+    std::vector<float> TonedPlanes(std::vector<float> const& gray, size_t n, float shown)
+    {
+        float const share = shown > 0 ? shown : 1; // as the engine has it
+        std::vector<float> planes(2 * n);
+        for (size_t i = 0; i < n; ++i)
+        {
+            float const left = gray.empty() ? 1.0f : 1 - gray[i];
+            planes[i] = kToneA * left / share;
+            planes[n + i] = kToneB * left / share;
+        }
+        return planes;
+    }
+}

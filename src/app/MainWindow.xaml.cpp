@@ -11,6 +11,7 @@
 #include "SettingsDialog.xaml.h"
 
 #include <microsoft.ui.xaml.window.h>
+#include <winrt/Windows.UI.ViewManagement.h>
 
 #include <filesystem>
 #include <limits>
@@ -241,6 +242,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::LoadOptionsToUi()
     {
         m_loading = true;
+        ShowAdvanced();
         auto const& s = Ctx().settings;
         auto const& o = s.options;
         SeedBox().Value(static_cast<double>(o.seed));
@@ -300,8 +302,16 @@ namespace winrt::SRUpscale::implementation
         LoadSkinFinder();
         m_objects = std::make_shared<ObjectFinder>(Ctx().engine);
         if (m_engine)
-            m_engine->SetReleaseGuard([colorizers, finder = m_skinFinder, objects = m_objects](std::function<void(std::vector<int32_t> const&)> const& release) {
-                colorizers->ReleaseAround([&] { finder->ReleaseAround([&] { objects->ReleaseAround(release); }); });
+            m_engine->SetReleaseGuard([colorizers, finder = m_skinFinder, objects = m_objects, soft = m_softCard](std::function<void(std::vector<int32_t> const&)> const& release) {
+                auto const both = [&](std::vector<int32_t> const& used) {
+                    soft->ReleaseAround([&](std::vector<int32_t> const& also) {
+                        std::vector<int32_t> all = used;
+                        for (int32_t const d : also)
+                            if (std::find(all.begin(), all.end(), d) == all.end()) all.push_back(d);
+                        release(all);
+                    });
+                };
+                colorizers->ReleaseAround([&] { finder->ReleaseAround([&] { objects->ReleaseAround(both); }); });
             });
         SyncFill();
         RenewColorChoice();
@@ -314,10 +324,11 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::RenewColorChoice()
     {
         SettleSteps();
+        SettleHidden();
         struct Renewed // nobody chose it: no step
         {
             MainWindow& w;
-            ~Renewed() { w.m_steps.Renew(w.CurrentStep()); }
+            ~Renewed() { w.RenewSteps(); }
         } const renewed{*this};
         auto& o = Ctx().settings.options;
         o.colorModel = InstalledVersion(m_adapters->Entries(), o.colorModel);
@@ -459,33 +470,38 @@ namespace winrt::SRUpscale::implementation
         ColorInputRow().Visibility(kind == ColorKind::Painter && !greyOnly ? Visibility::Visible : Visibility::Collapsed);
         ColorInputCombo().IsEnabled(on);
         UpdateTreatAs();
-        // One line on the look, on what the entry is for, and why it is off; or that the colour step is off for want of the file.
-        std::wstring note;
-        auto const add = [&note](hstring const& text) {
-            if (!note.empty() && !text.empty()) note += L" ";
-            note += text;
+        // The line below is for what is the matter alone: why the entry is off, or that its file is missing. What the entry is, its tooltip says.
+        std::wstring note, tip;
+        auto const add = [](std::wstring& to, hstring const& text) {
+            if (!to.empty() && !text.empty()) to += L" ";
+            to += text;
         };
-        if (on && kind == ColorKind::Painter)
+        if (kind == ColorKind::Painter)
         {
-            add(to_hstring(adapter->info.description));
-            if (greyOnly) add(Str(L"StyleNoteGrey"));
-            if (!gpu) add(Str(L"ToneNoteNoGpu"));
-            else if (adapter->info.variant != model) add(Str(L"AdapterNoteFlash"));
+            add(tip, to_hstring(adapter->info.description));
+            if (greyOnly) add(tip, Str(L"StyleNoteGrey"));
+            if (on && !gpu) add(note, Str(L"ToneNoteNoGpu"));
+            else if (on && adapter->info.variant != model) add(note, Str(L"AdapterNoteFlash"));
         }
-        else if (on && kind == ColorKind::Adapter)
+        else if (kind == ColorKind::Adapter)
         {
-            add(to_hstring(adapter->info.description));
-            add(Str(flash ? L"AdapterNoteFlash" : L"AdapterNote"));
+            add(tip, to_hstring(adapter->info.description));
+            if (on && flash) add(note, Str(L"AdapterNoteFlash"));
         }
-        else if (on && kind == ColorKind::Restorer) add(Str(flash ? L"RestorerNoteFlash" : L"AdapterNote"));
-        else if (on && kind == ColorKind::Colorizer)
+        else if (on && kind == ColorKind::Restorer && flash) add(note, Str(L"RestorerNoteFlash"));
+        else if (kind == ColorKind::Colorizer)
         {
             ColorizerText const* const text = FindColorizerText(o.colorModel);
-            add(text ? Str(text->look) : to_hstring(m_colorizers->Find(o.colorModel)->description));
+            add(tip, text ? Str(text->look) : to_hstring(m_colorizers->Find(o.colorModel)->description));
         }
-        else if (on && kind == ColorKind::Missing) add(StrF(L"ColorModelMissingNote", {MissingColorName(o.colorModel)}));
+        else if (on && kind == ColorKind::Missing) add(note, StrF(L"ColorModelMissingNote", {MissingColorName(o.colorModel)}));
         ColorModelNote().Text(note);
         ColorModelNote().Visibility(note.empty() ? Visibility::Collapsed : Visibility::Visible);
+        if (tip != m_colorModelTip) // (without one that of the row shows)
+        {
+            m_colorModelTip = tip;
+            ToolTipService::SetToolTip(ColorModelCombo(), tip.empty() ? nullptr : box_value(hstring(tip)));
+        }
         m_loading = was;
         UpdateToneUi();
     }
@@ -547,17 +563,13 @@ namespace winrt::SRUpscale::implementation
     {
         StopColoring([this](ColorRun const& c) { return c.waiters.empty() && !StepWanted(c); });
         std::vector<std::wstring> wanted;
-        if (Ctx().settings.options.colorRestore != ColorRestoreMode::Never)
-            for (Adapters::Entry const* a : {SelectedAdapter(), SelectedRestorer(), PainterIn(Ctx().settings.options)})
+        UpscaleOptions const now = InEffect();
+        if (now.colorRestore != ColorRestoreMode::Never)
+            for (Adapters::Entry const* a : {SelectedAdapter(), SelectedRestorer(), PainterIn(now)})
                 if (a) wanted.push_back(a->path);
         if (Adapters::Entry const* const kept = m_running && m_runItem ? AdapterFor(m_runItem) : nullptr) wanted.push_back(kept->path); // of the file under way
-        if (Adapters::Entry const* const tone = ToneAdapter()) wanted.push_back(tone->path);
-        if (Adapters::Entry const* const strokes = StrokeSignal()) wanted.push_back(strokes->path); // at every stroke
-        if (TouchStatePtr const touch = TouchOf(m_current); touch && touch->key.redraw && BlurrySignal() &&
-                                                            std::any_of(touch->touch.actions.begin(), touch->touch.actions.end(), [](TouchActionPtr const& a) {
-                                                                return a->tool == TouchTool::Redraw && a->method == RedrawMethod::Blurred;
-                                                            }))
-            wanted.push_back(BlurrySignal()->path);
+        if (Adapters::Entry const* const tone = ToneAdapter(now)) wanted.push_back(tone->path);
+        if (Adapters::Entry const* const strokes = Ctx().settings.advanced ? StrokeSignal() : nullptr) wanted.push_back(strokes->path); // at every stroke
         if (m_engine) m_engine->KeepAdapters(std::move(wanted));
         if (auto w = m_work.find(m_current); w != m_work.end())
         {
@@ -579,8 +591,8 @@ namespace winrt::SRUpscale::implementation
         bool const was = m_loading;
         m_loading = true;
         auto const& o = Ctx().settings.options;
-        // Auto (training buckets): the mode's own Creativity, and Sharpen off (shown as 0, greyed out).
-        bool const automatic = o.resize.mode == ResizeMode::Auto;
+        // Auto (training buckets): the mode's own Creativity, and Sharpen off (shown as 0, greyed out). Not with Advanced off, when it is hidden.
+        bool const automatic = InEffect().resize.mode == ResizeMode::Auto;
         int32_t const creativity = automatic ? o.buckets.creativity : o.creativity;
         CreativitySlider().Value(creativity);
         CreativityValueBox().Value(creativity);
@@ -612,7 +624,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::UpdateScaleButtons()
     {
         auto const& o = Ctx().settings.options;
-        bool const automatic = o.resize.mode == ResizeMode::Auto;
+        bool const automatic = InEffect().resize.mode == ResizeMode::Auto;
         int32_t const sc = o.twice ? 0 : o.scale;
         ModelFile const* m = SelectedModel();
         Scale1Button().IsChecked(!automatic && sc == 1);
@@ -686,7 +698,7 @@ namespace winrt::SRUpscale::implementation
             return OnPassesChanged();
         }
         if (slider == CreativitySlider())
-            (o.resize.mode == ResizeMode::Auto ? o.buckets.creativity : o.creativity) = std::clamp(static_cast<int32_t>(std::lround(v)), 0, 8);
+            (InEffect().resize.mode == ResizeMode::Auto ? o.buckets.creativity : o.creativity) = std::clamp(static_cast<int32_t>(std::lround(v)), 0, 8);
         else if (slider == FidelitySlider()) o.fidelity = SnapToStep(v, 0, 1, 0.05);
         else if (slider == SharpenSlider() && o.resize.mode != ResizeMode::Auto) o.sharpen = SnapToStep(v, 0, 2, 0.05);
         else if (slider == KeepTintSlider()) o.keepTint = SnapToStep(v, 0, 1, 0.05);
@@ -724,7 +736,7 @@ namespace winrt::SRUpscale::implementation
         if (std::isfinite(v))
         {
             if (box == CreativityValueBox())
-                (o.resize.mode == ResizeMode::Auto ? o.buckets.creativity : o.creativity) = std::clamp(static_cast<int32_t>(std::lround(v)), 0, 8);
+                (InEffect().resize.mode == ResizeMode::Auto ? o.buckets.creativity : o.creativity) = std::clamp(static_cast<int32_t>(std::lround(v)), 0, 8);
             else if (box == FidelityValueBox()) o.fidelity = SnapToStep(v, 0, 1, 0.05);
             else if (box == SharpenValueBox() && o.resize.mode != ResizeMode::Auto) o.sharpen = SnapToStep(v, 0, 2, 0.05);
             else if (box == KeepTintValueBox()) o.keepTint = SnapToStep(v, 0, 1, 0.05);
@@ -814,9 +826,12 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::OnBodySizeChanged(IInspectable const&, SizeChangedEventArgs const&)
     {
         for (auto const& splitter : {PaneSplitter(), TouchSplitter()}) ApplyPaneWidth(PaneOf(splitter));
-        // The buttons above just fit into the narrowest window since Touch-up is among them: the longest of their texts
-        // gives way there (its name and its tooltip have it).
-        DownloadModelsText().Visibility(!kOldColor && BodyGrid().ActualWidth() < kLeastWindow ? Visibility::Collapsed : Visibility::Visible);
+        // Not all the texts of the buttons above fit into a narrow window: the longest gives way there, then another (their names and tooltips have them).
+        double const text = Windows::UI::ViewManagement::UISettings().TextScaleFactor();
+        auto const give = [&](UIElement const& of, double width) { of.Visibility(BodyGrid().ActualWidth() < ToolbarWidth(width, text) ? Visibility::Collapsed : Visibility::Visible); };
+        give(DownloadModelsText(), kFullToolbar);
+        give(TouchUpText(), kShortToolbar);
+        give(AdvancedText(), kLeastToolbar);
     }
 
     void MainWindow::OnSplitterPressed(IInspectable const& sender, Input::PointerRoutedEventArgs const& e)
@@ -1018,7 +1033,7 @@ namespace winrt::SRUpscale::implementation
         auto const& r = Ctx().settings.options.resize;
         auto const& b = Ctx().settings.options.buckets;
         bool const automatic = r.mode == ResizeMode::Auto;
-        bool none = r.mode == ResizeMode::None || automatic; // Auto: the width, height, fit and condition do not apply
+        bool none = r.mode == ResizeMode::None || automatic || r.mode == ResizeMode::TrueSize; // Auto: the width, height, fit and condition do not apply
         bool side = r.mode == ResizeMode::LongestSide || r.mode == ResizeMode::ShortestSide;
         // Fields that do not apply are hidden (UI design 3.3).
         ResizeWidthBox().Visibility(r.mode == ResizeMode::Width || r.mode == ResizeMode::WidthAndHeight || side ? Visibility::Visible : Visibility::Collapsed);
@@ -1027,6 +1042,7 @@ namespace winrt::SRUpscale::implementation
         ResizeFitCombo().Visibility(r.mode == ResizeMode::WidthAndHeight ? Visibility::Visible : Visibility::Collapsed);
         ResizeBackSwitch().IsEnabled(!automatic); // Auto: the result is exactly its bucket
         ResizeBackAutoNote().Visibility(automatic ? Visibility::Visible : Visibility::Collapsed);
+        TrueSizeKeepBox().Visibility(r.mode == ResizeMode::TrueSize ? Visibility::Visible : Visibility::Collapsed);
         ResizeConditionCombo().Visibility(none ? Visibility::Collapsed : Visibility::Visible);
 
         std::wstring state;
@@ -1040,6 +1056,7 @@ namespace winrt::SRUpscale::implementation
         case ResizeMode::ShortestSide: state = StrF(L"ResizeStateShortest", {std::to_wstring(r.width)}); break;
         case ResizeMode::Auto: state = StrF(L"ResizeStateAuto", {std::to_wstring(b.resolution)}); break;
         }
+        if (r.mode == ResizeMode::TrueSize) state = Str(L"ResizeStateTrueSize");
         ResizeStateText().Text(state);
         ResizeAutoSummary().Visibility(automatic ? Visibility::Visible : Visibility::Collapsed);
         if (automatic)
@@ -1187,6 +1204,7 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::ShowMessage(hstring const& text, InfoBarSeverity severity)
     {
+        m_restoreShown = false;
         MessageBar().Severity(severity);
         MessageBar().Message(text);
         MessageBar().Content(nullptr);
