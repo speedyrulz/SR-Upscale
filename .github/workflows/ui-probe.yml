@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [after]
+        app: [before, after]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
       - name: Engine from an earlier probe
         id: engine
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ci/bin
           key: ui-probe-engine-${{ hashFiles('src/engine/**', 'src/dll/**', 'include/**', 'src/video/**') }}
@@ -55,24 +55,35 @@ jobs:
         run: |
           set "SRUP_KERNEL_CACHE_DIR=%RUNNER_TEMP%\srup-kernel-cache"
           .\build.cmd ci
+      - name: Keep the engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ci/bin
+          key: ${{ steps.engine.outputs.cache-primary-key }}
       - name: The app of main
         if: matrix.app == 'before'
         shell: pwsh
         run: |
           git fetch --depth 1 origin main
-          git rm -rq --cached src/app
-          Remove-Item -Recurse -Force src/app
-          git checkout FETCH_HEAD -- src/app
+          git rm -rq --cached src/app src/worker
+          Remove-Item -Recurse -Force src/app, src/worker
+          git checkout FETCH_HEAD -- src/app src/worker
       - name: App from an earlier probe
         id: app
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: RELEASE
-          key: ui-probe-app-${{ hashFiles('src/app/**', 'src/launcher/**', 'include/**', 'src/video/**') }}
+          key: ui-probe-app-pdb-${{ hashFiles('src/app/**', 'src/worker/**', 'src/launcher/**', 'include/**', 'src/video/**') }}
       - name: Build the app
         if: steps.app.outputs.cache-hit != 'true'
         shell: cmd
-        run: .\src\app\build-app.cmd Release
+        run: |
+          call .\src\app\build-app.cmd Release
+          if errorlevel 1 exit /b 1
+          md RELEASE\pdb
+          copy /y build\app\Release\SRUpscale.App.pdb RELEASE\pdb
       - name: Keep the app
         if: steps.app.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -94,7 +105,23 @@ jobs:
         shell: pwsh
         run: |
           pip install --quiet uiautomation pillow numpy comtypes
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\SRUpscale.App.exe'
+          New-Item -Force $k | Out-Null
+          New-ItemProperty $k DumpFolder -PropertyType ExpandString -Value "$PWD\dumps" -Force | Out-Null
+          New-ItemProperty $k DumpType -PropertyType DWord -Value 1 -Force | Out-Null
+          New-ItemProperty $k DumpCount -PropertyType DWord -Value 8 -Force | Out-Null
           python -X utf8 .github/ui-probe/probe.py "$PWD/RELEASE" "$PWD/probe-out"
+      - name: Stacks of the crashes
+        if: always()
+        shell: pwsh
+        run: |
+          $dumps = Get-ChildItem dumps -Filter *.dmp -ErrorAction SilentlyContinue
+          if (!$dumps) { 'no dumps'; exit 0 }
+          Copy-Item $dumps probe-out
+          Copy-Item RELEASE\pdb\*.pdb, RELEASE\res\SRUpscale.App.exe probe-out
+          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+          if (!(Test-Path $cdb)) { 'no cdb'; exit 0 }
+          foreach ($d in $dumps) { & $cdb -z $d.FullName -y "$PWD\RELEASE\pdb;srv*$PWD\symbols*https://msdl.microsoft.com/download/symbols" -c '.lines;.ecxr;kc 60;!analyze -v;~*kc 25;q' | Tee-Object "probe-out\$($d.BaseName).txt" | Select-Object -First 250 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

@@ -123,6 +123,7 @@ class App:
         self.n += 1
         r = ctypes.wintypes.RECT(); u32.GetWindowRect(self.h, ctypes.byref(r))
         f = f'{self.name}-{self.n:02d}-{tag}.png'
+        if r.right <= r.left: log('no window for', f); return
         ImageGrab.grab((max(r.left, 0), max(r.top, 0), r.right, r.bottom)).save(os.path.join(OUT, f))
         log('shot', f)
 
