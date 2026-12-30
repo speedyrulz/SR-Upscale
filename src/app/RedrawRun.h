@@ -24,20 +24,12 @@ namespace srup_app
             RedrawMethod method = RedrawMethod::Faithful;
             bool found = false; // a window with small faces: where the photo is out of focus it is not drawn (OutOfFocus), or not a second time (RedrawnCut::haze)
         };
-        struct Signal // the one for blurry prints, for RedrawMethod::Blurred; without a file such a place is an error
-        {
-            std::wstring file, officialVae;
-            srup_adapter_info info{};
-            bool grey = false; // the photo is black-and-white or toned
-            std::function<std::string()> sha256;
-        };
         struct Request
         {
             std::shared_ptr<EngineJob> job; // the upscale the drawings are for: its picture, its scale and its settings
             std::wstring settings;          // JobKeyBase: with the pixels, what a drawing is known again by
             bool tilePipeline = true;
-            std::vector<Place> places;      // in this order
-            Signal signal;
+            std::vector<Place> places;      // in this order. One with Soft is an error: there is nothing to draw
         };
         struct Callbacks // on the UI thread
         {
@@ -78,5 +70,5 @@ namespace srup_app
     };
 
     // What the drawing of a place is known again by, with all that its method uses: the one that everybody goes by.
-    RedrawKey KeyOf(EngineJob const& job, Redrawer::Place const& place, std::wstring const& settings, Redrawer::Signal const& signal);
+    RedrawKey KeyOf(EngineJob const& job, Redrawer::Place const& place, std::wstring const& settings);
 }

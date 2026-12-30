@@ -1,7 +1,7 @@
 # Restoration
 
 > [!NOTE]
-> Everything described here is in SR Upscale 0.6.0 and later. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases). Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.5.0.
+> Everything described here is in SR Upscale 0.6.0 and later. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases), and turn on **Advanced** in the top row to see the controls. Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.5.0.
 
 SR Upscale can repair four things in old photos besides their resolution: tones that were lost to clipping, colors that faded or took on a tint, prints that are blurred, and faces that are too small. All of it is done by the upscaler itself, Kandinsky ImageSR 2.0, mostly with a small adapter to tell it what to do. This page is about how that works, and about what I tried before. If your photo is black and white and you want it in color, that's [the other page](COLORIZE.md).
 
@@ -149,14 +149,13 @@ So enlarge the small ones first:
 
 ![How Small face fix works: a small network finds the small faces in a group photo; windows with these faces are cut out, enlarged and drawn again; only the heads are laid back into the normal upscale; below, faces before and after](img/restore-10.jpg)
 
-It's called Small face fix, and it's on by default for photos, at 2x and 4x, with the 4B model. A crowd of 73 took twelve windows and about three seconds. If there are no small faces, all it costs is the search, and you won't notice. Faces that are out of focus stay as they are.
+**Crowds are different.** In a blurred crowd, the finder sees one person in five. Draw only those again, and you get a patchwork: a few good faces among the potatoes. So where many people stand close together, the app takes the finder's weakest guesses, too, and draws the crowd again as a whole: heads, shoulders, and what's between them. If the crowd is out of focus, it comes out softer than before. That's how it was in the photo.
+
+It's called Small face fix, and it's on by default for photos at 2x, with the 4B model. A few faces take less than a second, a group a second or two, and a dense crowd five or more. If there are no small faces, all it costs is the search, and you won't notice. Faces that are out of focus stay as they are: a sharp face on a soft body looks like a sticker.
+
+Why not at 4x? I tried. At 4x, the model gets every head twice as large to begin with, and most of them come out as well as they ever will. Drawn again, they were different, but hardly ever better. So the fix leaves 4x alone.
 
 A new face is a guess, of course. Under a dozen pixels, there's nothing left to go by, and the best it can do is a face that doesn't scare anybody.
-
-> [!NOTE]
-> The **Restore** brush is coming soon. It's not in the app yet.
-
-And if it has missed one, or you don't like what you got, you will be able to do it by hand. That's what the **Restore** brush is for, and it's still in the works. Once it's good enough, it goes into [Touch-up](README.md#touch-up). Paint over a face, and it goes the same way. There are three kinds. *Faithful* is what Small face fix does. *Clean* gives you clearer eyes and skin, and may lose the glasses. *Blurred* is for faces out of focus, and mostly fiction. Don't like it? Paint again, and you get another try.
 
 ## Where it gives up
 

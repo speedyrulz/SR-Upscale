@@ -11,6 +11,7 @@
 
 #include "Settings.h"
 #include "Sizes.h"
+#include "TrueSize.h"
 
 namespace srup_app
 {
@@ -133,15 +134,18 @@ namespace srup_app
         PixelSize input;         // what goes into the model; with several passes (EarlierPasses) into the last one
         int32_t scale = 2;
         bool twice = false;      // 16x: `scale` (4) twice
+        int32_t second = 0;      // the scale of a second pass: 4 for 16x, 2 or 4 with True size; 0: there is none
         PixelSize modelOutput;   // input times scale, or times 16
-        PixelSize result;        // the saved size: the bucket in Auto, else the model's output
+        PixelSize result;        // the saved size: the bucket in Auto, what was asked for with True size, else the model's output
+        TrueSizePlan sized;      // True size, once the photo is measured
         // Auto only.
         Placement placement;
         RecipeChoice choice;
         RecipeGeometry geometry;
     };
 
-    InputPlan PlanInput(PixelSize source, UpscaleOptions const& options, PictureMeasures const& measures = {});
+    // `sized`: what the measure of the photo says with True size; without it the photo is taken as it is.
+    InputPlan PlanInput(PixelSize source, UpscaleOptions const& options, PictureMeasures const& measures = {}, TrueSizePlan const* sized = nullptr);
 
     // "1152 x 768, faithful" or "832 x 1024 at tier 768, cheap" (English; the window has its own texts).
     std::string RecipeLabel(Recipe r);

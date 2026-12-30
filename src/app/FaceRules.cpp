@@ -88,6 +88,48 @@ namespace srup_app
         return {cx - 0.95 * w, cy - h, cx + 0.95 * w, cy + 0.68 * h};
     }
 
+    HeadBox CrowdBox(HeadBox const& head)
+    {
+        double const h = head.Height(), cx = (head.x0 + head.x1) / 2, cy = (head.y0 + head.y1) / 2 + 0.15 * h;
+        return {cx - 0.62 * h, cy - 0.7 * h, cx + 0.62 * h, cy + 0.7 * h};
+    }
+
+    std::vector<bool> InCrowd(std::vector<FaceBox> const& finds)
+    {
+        constexpr double kLargest = 60, kLike = 2, kSelf = 0.35, kNear = 2, kFar = 5, kCertain = 0.8; // of a head's height; nearer than kSelf it is the same head
+        constexpr int kNeighbors = 5, kSure = 3;
+        struct Head
+        {
+            double x, y, h, score;
+            size_t of;
+        };
+        std::vector<Head> heads;
+        for (size_t i = 0; i < finds.size(); ++i)
+        {
+            HeadBox const b = HeadOf(finds[i]);
+            if (b.Height() > 0 && b.Height() <= kLargest) heads.push_back({(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, b.Height(), finds[i].score, i});
+        }
+        std::sort(heads.begin(), heads.end(), [](Head const& a, Head const& b) { return a.y != b.y ? a.y < b.y : a.x != b.x ? a.x < b.x : a.of < b.of; });
+        std::vector<bool> out(finds.size(), false);
+        for (Head const& a : heads)
+        {
+            int around = 0, sure = 0;
+            int64_t certain = 0; // in millionths: no sum depends on its order
+            double const reach = kFar * kLike * a.h; // none about as large counts from farther away
+            for (auto b = std::lower_bound(heads.begin(), heads.end(), a.y - reach, [](Head const& h, double y) { return h.y < y; }); b != heads.end() && b->y <= a.y + reach; ++b)
+            {
+                double const dx = b->x - a.x, dy = b->y - a.y, large = std::max(a.h, b->h);
+                if (std::abs(dx) > reach || !(a.h < kLike * b->h && b->h < kLike * a.h)) continue;
+                double const d2 = (dx * dx + dy * dy) / (large * large);
+                if (!(d2 > kSelf * kSelf)) continue;
+                if (d2 < kNear * kNear) ++around, certain += std::llround(std::min(b->score, double(kSureFace)) * 1e6);
+                if (d2 < kFar * kFar && b->score >= kSureFace) ++sure;
+            }
+            out[a.of] = around >= kNeighbors && certain >= std::llround(kCertain * 1e6) && sure >= kSure;
+        }
+        return out;
+    }
+
     void RemoveDoubles(std::vector<FaceBox>& boxes, float overlap)
     {
         // Always in the same order, whatever order they came in
@@ -137,8 +179,9 @@ namespace srup_app
                 cells.resize(size_t(cw) * ch);
                 for (HeadBox const& q : heads)
                 {
+                    double const margin = own.size() < rule.close ? 0 : rule.margin;
                     Need const o{std::clamp(q.x0, 0.0, double(W)), std::clamp(q.y0, 0.0, double(H)), std::clamp(q.x1, 0.0, double(W)), std::clamp(q.y1, 0.0, double(H))};
-                    double const mx = std::max(rule.margin, kPastHead * q.Width()), my = std::max(rule.margin, kPastHead * q.Height());
+                    double const mx = std::max(margin, kPastHead * q.Width()), my = std::max(margin, kPastHead * q.Height());
                     Need const n{std::max(o.x0 - mx, 0.0), std::max(o.y0 - my, 0.0), std::min(o.x1 + mx, double(W)), std::min(o.y1 + my, double(H))};
                     uint32_t const i = uint32_t(own.size());
                     own.push_back(o), needs.push_back(n);
@@ -328,6 +371,13 @@ namespace srup_app
         return out;
     }
 
+    double HeadSigma(std::vector<double> heights)
+    {
+        std::sort(heights.begin(), heights.end());
+        size_t const n = heights.size();
+        return n ? (n % 2 ? heights[n / 2] : (heights[n / 2 - 1] + heights[n / 2]) / 2) / 5 : 0;
+    }
+
     size_t LayHeads(FaceWindow const& window, std::vector<HeadBox> const& heads, PixelSize photo, double scale, std::shared_ptr<FloatImage const> const& redrawn,
                     std::shared_ptr<FloatImage const> const& plain, bool whole, std::vector<LayWindow>& out)
     {
@@ -336,9 +386,8 @@ namespace srup_app
         sharp.at = {int32_t(std::lround(window.at.x * scale)), int32_t(std::lround(window.at.y * scale)), redrawn->w, redrawn->h};
         std::vector<double> heights;
         for (uint32_t i : window.heads) heights.push_back(heads[i].Height() * scale);
-        std::sort(heights.begin(), heights.end());
-        size_t const n = heights.size();
-        sharp.sigma = (n % 2 ? heights[n / 2] : (heights[n / 2 - 1] + heights[n / 2]) / 2) / 5;
+        sharp.sigma = HeadSigma(std::move(heights));
+        sharp.color = sharp.sigma * kColorOfSigma;
         LayWindow soft = sharp;
         sharp.redrawn = redrawn, soft.redrawn = plain;
         sharp.whole = whole;

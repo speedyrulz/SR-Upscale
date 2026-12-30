@@ -26,36 +26,12 @@ namespace {
 
 [[noreturn]] void bad(const char* msg) { throw ApiError(SRUP_E_INVALID_ARGUMENT, msg); }
 
-// Selects `device` for the current thread for the lifetime of the guard, then restores the previous one.
-class DeviceScope {
-public:
-    explicit DeviceScope(int device) {
-        int count = 0;
-        if (cudaGetDeviceCount(&count) != cudaSuccess || device >= count) {
-            cudaGetLastError();
-            throw ApiError(SRUP_E_NO_DEVICE, "no CUDA device " + std::to_string(device));
-        }
-        cudaGetDevice(&prev_);
-        if (const cudaError_t e = cudaSetDevice(device); e != cudaSuccess) {
-            cudaGetLastError();
-            throw ApiError(SRUP_E_NO_DEVICE, "cannot use CUDA device " + std::to_string(device) + ": " + cudaGetErrorString(e));
-        }
-        active_ = true;
-    }
-    ~DeviceScope() {
-        if (active_) cudaSetDevice(prev_);
-    }
-    DeviceScope(const DeviceScope&) = delete;
-    DeviceScope& operator=(const DeviceScope&) = delete;
-
-private:
-    int prev_ = 0;
-    bool active_ = false;
-};
-
 bool good_level(int32_t level) { return level >= SRUP_SKIN_OFF && level <= SRUP_SKIN_HIGH; }
 
 }  // namespace
+
+// Each call makes its device the thread's current one and leaves it so: to go back to the one before would open a context on a card that
+// this thread has never used.
 
 extern "C" {
 
@@ -67,7 +43,8 @@ srup_status srup_skin_model_load(const wchar_t* path, int32_t device, srup_skin_
         const std::filesystem::path p(path);
         std::error_code ec;
         if (!std::filesystem::is_regular_file(p, ec)) return api_fail(SRUP_E_NOT_FOUND, "skin finder not found: " + utf8_from_wide(p.wstring()));
-        DeviceScope scope(device);
+        require_system_commit();
+        select_device(device);
         auto h = std::make_unique<srup_skin_model>();
         try {
             h->finder = std::make_unique<SkinFinder>(p, device);
@@ -75,9 +52,9 @@ srup_status srup_skin_model_load(const wchar_t* path, int32_t device, srup_skin_
             throw;
         } catch (const DeviceOutOfMemory&) {
             throw;
-        } catch (const std::bad_alloc&) {
-            throw;
         } catch (const HostOutOfMemory&) {
+            throw;
+        } catch (const std::bad_alloc&) {
             throw;
         } catch (const std::exception& e) {
             return api_fail(SRUP_E_UNSUPPORTED_FILE, std::string("skin finder: ") + e.what());
@@ -92,8 +69,11 @@ void srup_skin_model_destroy(srup_skin_model* m) {
     api_guard([&] {
         {
             std::lock_guard<std::mutex> lock(m->busy);
-            DeviceScope scope(m->finder->device());
+            // Whatever they say: on a lost card too the memory must be let go of, and leave the figures.
+            cudaSetDevice(m->finder->device());
+            cudaGetLastError();
             m->finder.reset();
+            cudaGetLastError();
         }
         delete m;
         return SRUP_OK;
@@ -111,7 +91,7 @@ srup_status srup_skin_find(srup_skin_model* m, const float* rgb, int32_t width, 
         if (out) *out = nullptr;
         if (!m || !rgb || !out || width < 1 || height < 1) bad("srup_skin_find: bad argument");
         std::lock_guard<std::mutex> lock(m->busy);
-        DeviceScope scope(m->finder->device());
+        select_device(m->finder->device());
         auto r = std::make_unique<srup_skin_map>();
         r->map = m->finder->find(rgb, width, height);
         const SkinFinder::LastRun& last = m->finder->last();

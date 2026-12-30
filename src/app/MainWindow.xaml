@@ -51,12 +51,19 @@
                 </Button>
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+                <!-- Its tooltip says what a click would do (MainWindow.Advanced.cpp) -->
+                <ToggleButton x:Name="AdvancedButton" x:Uid="AdvancedButton" Click="OnAdvancedClick" AccessKey="A">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE9E9;" FontSize="16" />
+                        <TextBlock x:Name="AdvancedText" x:Uid="AdvancedButtonText" />
+                    </StackPanel>
+                </ToggleButton>
                 <!-- A disabled button shows no tooltip: its host has it (MainWindow.TouchPanel.cpp) -->
                 <Grid x:Name="TouchUpHost" Background="Transparent">
                     <ToggleButton x:Name="TouchUpButton" x:Uid="TouchUpButton" Click="OnTouchUpClick" AccessKey="H">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE790;" FontSize="16" />
-                            <TextBlock x:Uid="TouchUpButtonText" />
+                            <TextBlock x:Name="TouchUpText" x:Uid="TouchUpButtonText" />
                         </StackPanel>
                     </ToggleButton>
                 </Grid>
@@ -231,328 +238,332 @@
                                 <TextBlock x:Name="ScaleAutoNote" x:Uid="ScaleAutoNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                                            Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
 
-                                <Grid x:Uid="PassesRow" ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="64" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="PassesLabel" VerticalAlignment="Center" />
-                                    <Slider x:Name="PassesSlider" x:Uid="PassesSlider" Grid.Column="1" Minimum="1" Maximum="5" StepFrequency="1"
-                                            SmallChange="1" LargeChange="1" TickFrequency="1" TickPlacement="Outside" SnapsTo="StepValues"
-                                            ValueChanged="OnSliderChanged" />
-                                    <NumberBox x:Name="PassesValueBox" x:Uid="PassesValueBox" Grid.Column="2" Minimum="1" Maximum="5" SmallChange="1" LargeChange="1"
-                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
-                                               ValueChanged="OnValueBoxChanged" />
-                                </Grid>
-                                <Grid x:Uid="PassesResizeRow" ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="PassesResizeLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <ToggleSwitch x:Name="PassesResizeSwitch" x:Uid="PassesResizeSwitch" Grid.Column="1" MinWidth="0" Toggled="OnPassesResizeToggled" />
-                                </Grid>
-                                <TextBlock x:Name="PassesNote" x:Uid="PassesNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
-                                           Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <!-- What the Advanced button hides, all together: each row has reasons of its own to be there or not -->
+                                <StackPanel x:Name="AdvancedRows" Spacing="6">
+                                    <Grid x:Uid="PassesRow" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="PassesLabel" VerticalAlignment="Center" />
+                                        <Slider x:Name="PassesSlider" x:Uid="PassesSlider" Grid.Column="1" Minimum="1" Maximum="5" StepFrequency="1"
+                                                SmallChange="1" LargeChange="1" TickFrequency="1" TickPlacement="Outside" SnapsTo="StepValues"
+                                                ValueChanged="OnSliderChanged" />
+                                        <NumberBox x:Name="PassesValueBox" x:Uid="PassesValueBox" Grid.Column="2" Minimum="1" Maximum="5" SmallChange="1" LargeChange="1"
+                                                   SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                                   ValueChanged="OnValueBoxChanged" />
+                                    </Grid>
+                                    <Grid x:Uid="PassesResizeRow" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="PassesResizeLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <ToggleSwitch x:Name="PassesResizeSwitch" x:Uid="PassesResizeSwitch" Grid.Column="1" MinWidth="0" Toggled="OnPassesResizeToggled" />
+                                    </Grid>
+                                    <TextBlock x:Name="PassesNote" x:Uid="PassesNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                               Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
-                                <Grid x:Name="SeedRow" ColumnSpacing="8" Visibility="Collapsed">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="SeedLabel" VerticalAlignment="Center" />
-                                    <NumberBox x:Name="SeedBox" x:Uid="SeedBox" Grid.Column="1" Minimum="-1" Maximum="9007199254740991" SmallChange="1"
-                                               SpinButtonPlacementMode="Hidden" ValueChanged="OnSeedChanged" />
-                                    <Button x:Name="DiceButton" x:Uid="DiceButton" Grid.Column="2" Click="OnDiceClick" Width="36" Height="32" Padding="0">
-                                        <PathIcon Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                  Data="F1 M3,1 L13,1 C14.1,1 15,1.9 15,3 L15,13 C15,14.1 14.1,15 13,15 L3,15 C1.9,15 1,14.1 1,13 L1,3 C1,1.9 1.9,1 3,1 Z M3,2.5 C2.7,2.5 2.5,2.7 2.5,3 L2.5,13 C2.5,13.3 2.7,13.5 3,13.5 L13,13.5 C13.3,13.5 13.5,13.3 13.5,13 L13.5,3 C13.5,2.7 13.3,2.5 13,2.5 Z M5,3.8 A1.2,1.2 0 1 1 4.99,3.8 Z M11,3.8 A1.2,1.2 0 1 1 10.99,3.8 Z M8,6.8 A1.2,1.2 0 1 1 7.99,6.8 Z M5,9.8 A1.2,1.2 0 1 1 4.99,9.8 Z M11,9.8 A1.2,1.2 0 1 1 10.99,9.8 Z" />
-                                    </Button>
-                                </Grid>
-                                <TextBlock x:Name="SeedUsedText" Style="{StaticResource CaptionTextBlockStyle}" Visibility="Collapsed"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,0,0,0" />
+                                    <Grid x:Name="SeedRow" ColumnSpacing="8" Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="SeedLabel" VerticalAlignment="Center" />
+                                        <NumberBox x:Name="SeedBox" x:Uid="SeedBox" Grid.Column="1" Minimum="-1" Maximum="9007199254740991" SmallChange="1"
+                                                   SpinButtonPlacementMode="Hidden" ValueChanged="OnSeedChanged" />
+                                        <Button x:Name="DiceButton" x:Uid="DiceButton" Grid.Column="2" Click="OnDiceClick" Width="36" Height="32" Padding="0">
+                                            <PathIcon Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Data="F1 M3,1 L13,1 C14.1,1 15,1.9 15,3 L15,13 C15,14.1 14.1,15 13,15 L3,15 C1.9,15 1,14.1 1,13 L1,3 C1,1.9 1.9,1 3,1 Z M3,2.5 C2.7,2.5 2.5,2.7 2.5,3 L2.5,13 C2.5,13.3 2.7,13.5 3,13.5 L13,13.5 C13.3,13.5 13.5,13.3 13.5,13 L13.5,3 C13.5,2.7 13.3,2.5 13,2.5 Z M5,3.8 A1.2,1.2 0 1 1 4.99,3.8 Z M11,3.8 A1.2,1.2 0 1 1 10.99,3.8 Z M8,6.8 A1.2,1.2 0 1 1 7.99,6.8 Z M5,9.8 A1.2,1.2 0 1 1 4.99,9.8 Z M11,9.8 A1.2,1.2 0 1 1 10.99,9.8 Z" />
+                                        </Button>
+                                    </Grid>
+                                    <TextBlock x:Name="SeedUsedText" Style="{StaticResource CaptionTextBlockStyle}" Visibility="Collapsed"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,0,0,0" />
 
-                                <Grid x:Name="FidelityRow" x:Uid="FidelityRow" ColumnSpacing="8" Visibility="Collapsed">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="64" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="FidelityLabel" VerticalAlignment="Center" />
-                                    <Slider x:Name="FidelitySlider" x:Uid="FidelitySlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
-                                            SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
-                                    <NumberBox x:Name="FidelityValueBox" x:Uid="FidelityValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
-                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
-                                               ValueChanged="OnValueBoxChanged" />
-                                </Grid>
+                                    <Grid x:Name="FidelityRow" x:Uid="FidelityRow" ColumnSpacing="8" Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="FidelityLabel" VerticalAlignment="Center" />
+                                        <Slider x:Name="FidelitySlider" x:Uid="FidelitySlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
+                                                SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
+                                        <NumberBox x:Name="FidelityValueBox" x:Uid="FidelityValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
+                                                   SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                                   ValueChanged="OnValueBoxChanged" />
+                                    </Grid>
 
-                                <Grid x:Name="SmallFacesRow" x:Uid="SmallFacesRow" ColumnSpacing="8" Background="Transparent">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="SmallFacesLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <ToggleSwitch x:Name="SmallFacesSwitch" x:Uid="SmallFacesSwitch" Grid.Column="1" MinWidth="0" Toggled="OnSmallFacesToggled" />
-                                </Grid>
-                                <TextBlock x:Name="SmallFacesNote" Visibility="Collapsed" Style="{StaticResource CaptionTextBlockStyle}"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,0,0,0" />
+                                    <Grid x:Name="SmallFacesRow" ColumnSpacing="8" Background="Transparent">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="SmallFacesLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <ToggleSwitch x:Name="SmallFacesSwitch" x:Uid="SmallFacesSwitch" Grid.Column="1" MinWidth="0" Toggled="OnSmallFacesToggled" />
+                                    </Grid>
 
-                                <Grid x:Name="RedEyeRow" x:Uid="RedEyeRow" ColumnSpacing="8" Background="Transparent">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="RedEyeLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <ToggleSwitch x:Name="RedEyeSwitch" x:Uid="RedEyeSwitch" Grid.Column="1" MinWidth="0" Toggled="OnRedEyeToggled" />
-                                </Grid>
+                                    <Grid x:Name="RedEyeRow" x:Uid="RedEyeRow" ColumnSpacing="8" Background="Transparent">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="RedEyeLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <ToggleSwitch x:Name="RedEyeSwitch" x:Uid="RedEyeSwitch" Grid.Column="1" MinWidth="0" Toggled="OnRedEyeToggled" />
+                                    </Grid>
 
-                                <!-- Recover tones (Adapters.h) and Restore colors (ColorRestore.h): applied after Fidelity and before Sharpen, in this order. -->
-                                <Grid x:Name="ToneRow" ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="ToneLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <ToggleSwitch x:Name="ToneSwitch" x:Uid="ToneSwitch" Grid.Column="1" MinWidth="0" Toggled="OnToneToggled" />
-                                </Grid>
-                                <Grid x:Name="ToneHighlightsRow" x:Uid="ToneHighlightsRow" ColumnSpacing="8" Visibility="Collapsed">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="64" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="ToneHighlightsLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <Slider x:Name="ToneHighlightsSlider" x:Uid="ToneHighlightsSlider" Grid.Column="1" Minimum="0" Maximum="1.5" StepFrequency="0.05"
-                                            SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
-                                    <NumberBox x:Name="ToneHighlightsValueBox" x:Uid="ToneHighlightsValueBox" Grid.Column="2" Minimum="0" Maximum="1.5" SmallChange="0.05" LargeChange="0.05"
-                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
-                                               ValueChanged="OnValueBoxChanged" />
-                                </Grid>
-                                <Grid x:Name="ToneShadowsRow" x:Uid="ToneShadowsRow" ColumnSpacing="8" Visibility="Collapsed">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="64" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="ToneShadowsLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <Slider x:Name="ToneShadowsSlider" x:Uid="ToneShadowsSlider" Grid.Column="1" Minimum="0" Maximum="1.5" StepFrequency="0.05"
-                                            SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
-                                    <NumberBox x:Name="ToneShadowsValueBox" x:Uid="ToneShadowsValueBox" Grid.Column="2" Minimum="0" Maximum="1.5" SmallChange="0.05" LargeChange="0.05"
-                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
-                                               ValueChanged="OnValueBoxChanged" />
-                                </Grid>
-                                <TextBlock x:Name="ToneNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
-                                           Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
-                                <HyperlinkButton x:Name="ToneDownloadLink" Visibility="Collapsed" Margin="112,-6,0,0" Padding="4,2"
-                                                 Click="OnToneDownloadClick" />
-                                <Grid x:Uid="ColorRestoreRow" ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="ColorRestoreLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <ComboBox x:Name="ColorRestoreCombo" x:Uid="ColorRestoreCombo" Grid.Column="1" HorizontalAlignment="Stretch"
-                                              SelectionChanged="OnComboChanged">
-                                        <ComboBoxItem x:Uid="ColorRestoreAuto" />
-                                        <ComboBoxItem x:Uid="ColorRestoreAlways" />
-                                        <ComboBoxItem x:Uid="ColorRestoreNever" />
-                                    </ComboBox>
-                                </Grid>
-                                <Grid x:Name="ColorModelRow" x:Uid="ColorModelRow" ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="ColorModelLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <ComboBox x:Name="ColorModelCombo" x:Uid="ColorModelCombo" Grid.Column="1" HorizontalAlignment="Stretch"
-                                              SelectionChanged="OnComboChanged" DropDownOpened="OnColorModelListOpened" DropDownClosed="OnColorModelListClosed" />
-                                </Grid>
-                                <TextBlock x:Name="ColorModelNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
-                                           Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
-                                <Grid x:Name="KeepTintRow" x:Uid="KeepTintRow" ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="64" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="KeepTintLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <Slider x:Name="KeepTintSlider" x:Uid="KeepTintSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
-                                            SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
-                                    <NumberBox x:Name="KeepTintValueBox" x:Uid="KeepTintValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
-                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
-                                               ValueChanged="OnValueBoxChanged" />
-                                </Grid>
-                                <Grid x:Name="ColorInputRow" x:Uid="ColorInputRow" ColumnSpacing="8" Visibility="Collapsed">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="ColorInputLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <ComboBox x:Name="ColorInputCombo" x:Uid="ColorInputCombo" Grid.Column="1" HorizontalAlignment="Stretch"
-                                              SelectionChanged="OnComboChanged">
-                                        <ComboBoxItem x:Name="TreatAutoItem" x:Uid="ColorInputAuto">
-                                            <TextBlock x:Name="TreatAutoText" TextTrimming="CharacterEllipsis" />
-                                        </ComboBoxItem>
-                                        <ComboBoxItem x:Uid="ColorInputGrey" />
-                                        <ComboBoxItem x:Uid="ColorInputAsIs" />
-                                    </ComboBox>
-                                </Grid>
-                                <Grid x:Name="ContrastRow" x:Uid="ContrastRow" ColumnSpacing="8" Visibility="Collapsed">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="64" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="ContrastLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <Slider x:Name="ContrastSlider" x:Uid="ContrastSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
-                                            SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
-                                    <NumberBox x:Name="ContrastValueBox" x:Uid="ContrastValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
-                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
-                                               ValueChanged="OnValueBoxChanged" />
-                                </Grid>
-                                <Grid x:Name="GrainRow" x:Uid="GrainRow" ColumnSpacing="8" Visibility="Collapsed">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="64" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="GrainLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <Slider x:Name="GrainSlider" x:Uid="GrainSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
-                                            SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
-                                    <NumberBox x:Name="GrainValueBox" x:Uid="GrainValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
-                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
-                                               ValueChanged="OnValueBoxChanged" />
-                                </Grid>
+                                    <!-- Recover tones (Adapters.h) and Restore colors (ColorRestore.h): applied after Fidelity and before Sharpen, in this order. -->
+                                    <Grid x:Name="ToneRow" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="ToneLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <ToggleSwitch x:Name="ToneSwitch" x:Uid="ToneSwitch" Grid.Column="1" MinWidth="0" Toggled="OnToneToggled" />
+                                    </Grid>
+                                    <Grid x:Name="ToneHighlightsRow" x:Uid="ToneHighlightsRow" ColumnSpacing="8" Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="ToneHighlightsLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <Slider x:Name="ToneHighlightsSlider" x:Uid="ToneHighlightsSlider" Grid.Column="1" Minimum="0" Maximum="1.5" StepFrequency="0.05"
+                                                SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
+                                        <NumberBox x:Name="ToneHighlightsValueBox" x:Uid="ToneHighlightsValueBox" Grid.Column="2" Minimum="0" Maximum="1.5" SmallChange="0.05" LargeChange="0.05"
+                                                   SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                                   ValueChanged="OnValueBoxChanged" />
+                                    </Grid>
+                                    <Grid x:Name="ToneShadowsRow" x:Uid="ToneShadowsRow" ColumnSpacing="8" Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="ToneShadowsLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <Slider x:Name="ToneShadowsSlider" x:Uid="ToneShadowsSlider" Grid.Column="1" Minimum="0" Maximum="1.5" StepFrequency="0.05"
+                                                SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
+                                        <NumberBox x:Name="ToneShadowsValueBox" x:Uid="ToneShadowsValueBox" Grid.Column="2" Minimum="0" Maximum="1.5" SmallChange="0.05" LargeChange="0.05"
+                                                   SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                                   ValueChanged="OnValueBoxChanged" />
+                                    </Grid>
+                                    <TextBlock x:Name="ToneNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                               Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
+                                    <HyperlinkButton x:Name="ToneDownloadLink" Visibility="Collapsed" Margin="112,-6,0,0" Padding="4,2"
+                                                     Click="OnToneDownloadClick" />
+                                    <Grid x:Uid="ColorRestoreRow" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="ColorRestoreLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <ComboBox x:Name="ColorRestoreCombo" x:Uid="ColorRestoreCombo" Grid.Column="1" HorizontalAlignment="Stretch"
+                                                  SelectionChanged="OnComboChanged">
+                                            <ComboBoxItem x:Uid="ColorRestoreAuto" />
+                                            <ComboBoxItem x:Uid="ColorRestoreAlways" />
+                                            <ComboBoxItem x:Uid="ColorRestoreNever" />
+                                        </ComboBox>
+                                    </Grid>
+                                    <Grid x:Name="ColorModelRow" x:Uid="ColorModelRow" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="ColorModelLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <ComboBox x:Name="ColorModelCombo" x:Uid="ColorModelCombo" Grid.Column="1" HorizontalAlignment="Stretch"
+                                                  SelectionChanged="OnComboChanged" DropDownOpened="OnColorModelListOpened" DropDownClosed="OnColorModelListClosed" />
+                                    </Grid>
+                                    <TextBlock x:Name="ColorModelNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                               Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
+                                    <Grid x:Name="KeepTintRow" x:Uid="KeepTintRow" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="KeepTintLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <Slider x:Name="KeepTintSlider" x:Uid="KeepTintSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
+                                                SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
+                                        <NumberBox x:Name="KeepTintValueBox" x:Uid="KeepTintValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
+                                                   SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                                   ValueChanged="OnValueBoxChanged" />
+                                    </Grid>
+                                    <Grid x:Name="ColorInputRow" x:Uid="ColorInputRow" ColumnSpacing="8" Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="ColorInputLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <ComboBox x:Name="ColorInputCombo" x:Uid="ColorInputCombo" Grid.Column="1" HorizontalAlignment="Stretch"
+                                                  SelectionChanged="OnComboChanged">
+                                            <ComboBoxItem x:Name="TreatAutoItem" x:Uid="ColorInputAuto">
+                                                <TextBlock x:Name="TreatAutoText" TextTrimming="CharacterEllipsis" />
+                                            </ComboBoxItem>
+                                            <ComboBoxItem x:Uid="ColorInputGrey" />
+                                            <ComboBoxItem x:Uid="ColorInputAsIs" />
+                                        </ComboBox>
+                                    </Grid>
+                                    <Grid x:Name="ContrastRow" x:Uid="ContrastRow" ColumnSpacing="8" Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="ContrastLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <Slider x:Name="ContrastSlider" x:Uid="ContrastSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
+                                                SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
+                                        <NumberBox x:Name="ContrastValueBox" x:Uid="ContrastValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
+                                                   SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                                   ValueChanged="OnValueBoxChanged" />
+                                    </Grid>
+                                    <Grid x:Name="GrainRow" x:Uid="GrainRow" ColumnSpacing="8" Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="GrainLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <Slider x:Name="GrainSlider" x:Uid="GrainSlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05"
+                                                SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
+                                        <NumberBox x:Name="GrainValueBox" x:Uid="GrainValueBox" Grid.Column="2" Minimum="0" Maximum="1" SmallChange="0.05" LargeChange="0.05"
+                                                   SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                                   ValueChanged="OnValueBoxChanged" />
+                                    </Grid>
 
-                                <Grid x:Uid="SkinTonesRow" ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="SkinTonesLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <ComboBox x:Name="SkinTonesCombo" x:Uid="SkinTonesCombo" Grid.Column="1" HorizontalAlignment="Stretch"
-                                              SelectionChanged="OnComboChanged">
-                                        <ComboBoxItem x:Uid="SkinTonesOff" />
-                                        <ComboBoxItem x:Uid="SkinTonesAuto" />
-                                        <ComboBoxItem x:Uid="SkinTonesLow" />
-                                        <ComboBoxItem x:Uid="SkinTonesMedium" />
-                                        <ComboBoxItem x:Uid="SkinTonesHigh" />
-                                    </ComboBox>
-                                </Grid>
-                                <TextBlock x:Name="SkinTonesNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
-                                           Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
+                                    <Grid x:Uid="SkinTonesRow" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="SkinTonesLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <ComboBox x:Name="SkinTonesCombo" x:Uid="SkinTonesCombo" Grid.Column="1" HorizontalAlignment="Stretch"
+                                                  SelectionChanged="OnComboChanged">
+                                            <ComboBoxItem x:Uid="SkinTonesOff" />
+                                            <ComboBoxItem x:Uid="SkinTonesAuto" />
+                                            <ComboBoxItem x:Uid="SkinTonesLow" />
+                                            <ComboBoxItem x:Uid="SkinTonesMedium" />
+                                            <ComboBoxItem x:Uid="SkinTonesHigh" />
+                                        </ComboBox>
+                                    </Grid>
+                                    <TextBlock x:Name="SkinTonesNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                               Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
 
-                                <Grid x:Uid="SharpenRow" ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="64" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="SharpenLabel" VerticalAlignment="Center" />
-                                    <Slider x:Name="SharpenSlider" x:Uid="SharpenSlider" Grid.Column="1" Minimum="0" Maximum="2" StepFrequency="0.05"
-                                            SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
-                                    <NumberBox x:Name="SharpenValueBox" x:Uid="SharpenValueBox" Grid.Column="2" Minimum="0" Maximum="2" SmallChange="0.05" LargeChange="0.05"
-                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
-                                               ValueChanged="OnValueBoxChanged" />
-                                </Grid>
-                                <!-- Open item (UI design 3.3): the method drop-down sits directly under the Sharpen slider, the owner's lean. -->
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="SharpenMethodLabel" VerticalAlignment="Center" />
-                                    <ComboBox x:Name="SharpenMethodCombo" x:Uid="SharpenMethodCombo" Grid.Column="1" HorizontalAlignment="Stretch"
-                                              SelectionChanged="OnComboChanged">
-                                        <ComboBoxItem x:Uid="SharpenBilateral" />
-                                        <ComboBoxItem x:Uid="SharpenUnsharp" />
-                                        <ComboBoxItem x:Uid="SharpenDeconvolution" />
-                                        <ComboBoxItem x:Uid="SharpenHighPass" />
-                                        <ComboBoxItem x:Uid="SharpenWavelet" />
-                                    </ComboBox>
-                                </Grid>
-                                <TextBlock x:Name="SharpenAutoNote" x:Uid="SharpenAutoNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
-                                           Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
+                                    <Grid x:Uid="SharpenRow" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="64" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="SharpenLabel" VerticalAlignment="Center" />
+                                        <Slider x:Name="SharpenSlider" x:Uid="SharpenSlider" Grid.Column="1" Minimum="0" Maximum="2" StepFrequency="0.05"
+                                                SmallChange="0.05" LargeChange="0.25" ValueChanged="OnSliderChanged" />
+                                        <NumberBox x:Name="SharpenValueBox" x:Uid="SharpenValueBox" Grid.Column="2" Minimum="0" Maximum="2" SmallChange="0.05" LargeChange="0.05"
+                                                   SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
+                                                   ValueChanged="OnValueBoxChanged" />
+                                    </Grid>
+                                    <!-- Open item (UI design 3.3): the method drop-down sits directly under the Sharpen slider, the owner's lean. -->
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="SharpenMethodLabel" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="SharpenMethodCombo" x:Uid="SharpenMethodCombo" Grid.Column="1" HorizontalAlignment="Stretch"
+                                                  SelectionChanged="OnComboChanged">
+                                            <ComboBoxItem x:Uid="SharpenBilateral" />
+                                            <ComboBoxItem x:Uid="SharpenUnsharp" />
+                                            <ComboBoxItem x:Uid="SharpenDeconvolution" />
+                                            <ComboBoxItem x:Uid="SharpenHighPass" />
+                                            <ComboBoxItem x:Uid="SharpenWavelet" />
+                                        </ComboBox>
+                                    </Grid>
+                                    <TextBlock x:Name="SharpenAutoNote" x:Uid="SharpenAutoNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                               Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
 
-                                <Grid x:Uid="ColorFixRow" ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="108" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="ColorFixLabel" VerticalAlignment="Center" />
-                                    <ComboBox x:Name="ColorFixCombo" x:Uid="ColorFixCombo" Grid.Column="1" HorizontalAlignment="Stretch"
-                                              SelectionChanged="OnComboChanged">
-                                        <ComboBoxItem x:Uid="ColorFixNone" />
-                                        <ComboBoxItem x:Uid="ColorFixWavelet" />
-                                        <ComboBoxItem x:Uid="ColorFixAdaIN" />
-                                    </ComboBox>
-                                </Grid>
+                                    <Grid x:Uid="ColorFixRow" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="ColorFixLabel" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="ColorFixCombo" x:Uid="ColorFixCombo" Grid.Column="1" HorizontalAlignment="Stretch"
+                                                  SelectionChanged="OnComboChanged">
+                                            <ComboBoxItem x:Uid="ColorFixNone" />
+                                            <ComboBoxItem x:Uid="ColorFixWavelet" />
+                                            <ComboBoxItem x:Uid="ColorFixAdaIN" />
+                                        </ComboBox>
+                                    </Grid>
 
-                                <Expander x:Name="ResizeExpander" x:Uid="ResizeExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                          Margin="0,6,0,0" Expanding="OnResizeExpanding" Collapsed="OnResizeCollapsed">
-                                    <Expander.Header>
-                                        <Grid ColumnSpacing="8">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock x:Uid="ResizeHeader" VerticalAlignment="Center" />
-                                            <TextBlock x:Name="ResizeStateText" Grid.Column="1" VerticalAlignment="Center"
+                                    <Expander x:Name="ResizeExpander" x:Uid="ResizeExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                              Margin="0,6,0,0" Expanding="OnResizeExpanding" Collapsed="OnResizeCollapsed">
+                                        <Expander.Header>
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Uid="ResizeHeader" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="ResizeStateText" Grid.Column="1" VerticalAlignment="Center"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </Grid>
+                                        </Expander.Header>
+                                        <StackPanel Spacing="8">
+                                            <ComboBox x:Name="ResizeModeCombo" x:Uid="ResizeModeCombo" HorizontalAlignment="Stretch" SelectionChanged="OnComboChanged">
+                                                <ComboBoxItem x:Uid="ResizeNone" />
+                                                <ComboBoxItem x:Uid="ResizeWidth" />
+                                                <ComboBoxItem x:Uid="ResizeHeight" />
+                                                <ComboBoxItem x:Uid="ResizeWidthAndHeight" />
+                                                <ComboBoxItem x:Uid="ResizeLongestSide" />
+                                                <ComboBoxItem x:Uid="ResizeShortestSide" />
+                                                <ComboBoxItem x:Uid="ResizeAuto" />
+                                                <ComboBoxItem x:Uid="ResizeTrueSize" />
+                                            </ComboBox>
+                                            <TextBlock x:Name="ResizeAutoSummary" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Visibility="Collapsed"
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        </Grid>
-                                    </Expander.Header>
-                                    <StackPanel Spacing="8">
-                                        <ComboBox x:Name="ResizeModeCombo" x:Uid="ResizeModeCombo" HorizontalAlignment="Stretch" SelectionChanged="OnComboChanged">
-                                            <ComboBoxItem x:Uid="ResizeNone" />
-                                            <ComboBoxItem x:Uid="ResizeWidth" />
-                                            <ComboBoxItem x:Uid="ResizeHeight" />
-                                            <ComboBoxItem x:Uid="ResizeWidthAndHeight" />
-                                            <ComboBoxItem x:Uid="ResizeLongestSide" />
-                                            <ComboBoxItem x:Uid="ResizeShortestSide" />
-                                            <ComboBoxItem x:Uid="ResizeAuto" />
-                                        </ComboBox>
-                                        <TextBlock x:Name="ResizeAutoSummary" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Visibility="Collapsed"
-                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        <NumberBox x:Name="ResizeWidthBox" x:Uid="ResizeWidthBox" Minimum="16" Maximum="65536" SmallChange="1" LargeChange="64"
-                                                   SpinButtonPlacementMode="Compact" ValueChanged="OnResizeNumberChanged" />
-                                        <NumberBox x:Name="ResizeHeightBox" x:Uid="ResizeHeightBox" Minimum="16" Maximum="65536" SmallChange="1" LargeChange="64"
-                                                   SpinButtonPlacementMode="Compact" ValueChanged="OnResizeNumberChanged" />
-                                        <ComboBox x:Name="ResizeFitCombo" x:Uid="ResizeFitCombo" HorizontalAlignment="Stretch" SelectionChanged="OnComboChanged">
-                                            <ComboBoxItem x:Uid="FitProportional" />
-                                            <ComboBoxItem x:Uid="FitStretch" />
-                                            <ComboBoxItem x:Uid="FitCrop" />
-                                        </ComboBox>
-                                        <ComboBox x:Name="ResizeConditionCombo" x:Uid="ResizeConditionCombo" HorizontalAlignment="Stretch" SelectionChanged="OnComboChanged">
-                                            <ComboBoxItem x:Uid="ConditionAlways" />
-                                            <ComboBoxItem x:Uid="ConditionOnlyIfLarger" />
-                                            <ComboBoxItem x:Uid="ConditionOnlyIfSmaller" />
-                                        </ComboBox>
-                                        <TextBlock x:Name="ResizeResultText" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
-                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                </Expander>
+                                            <NumberBox x:Name="ResizeWidthBox" x:Uid="ResizeWidthBox" Minimum="16" Maximum="65536" SmallChange="1" LargeChange="64"
+                                                       SpinButtonPlacementMode="Compact" ValueChanged="OnResizeNumberChanged" />
+                                            <NumberBox x:Name="ResizeHeightBox" x:Uid="ResizeHeightBox" Minimum="16" Maximum="65536" SmallChange="1" LargeChange="64"
+                                                       SpinButtonPlacementMode="Compact" ValueChanged="OnResizeNumberChanged" />
+                                            <NumberBox x:Name="TrueSizeKeepBox" x:Uid="TrueSizeKeepBox" Minimum="5" Maximum="100" SmallChange="1" LargeChange="5" Visibility="Collapsed"
+                                                       SpinButtonPlacementMode="Compact" ValueChanged="OnTrueSizeKeepChanged" />
+                                            <ComboBox x:Name="ResizeFitCombo" x:Uid="ResizeFitCombo" HorizontalAlignment="Stretch" SelectionChanged="OnComboChanged">
+                                                <ComboBoxItem x:Uid="FitProportional" />
+                                                <ComboBoxItem x:Uid="FitStretch" />
+                                                <ComboBoxItem x:Uid="FitCrop" />
+                                            </ComboBox>
+                                            <ComboBox x:Name="ResizeConditionCombo" x:Uid="ResizeConditionCombo" HorizontalAlignment="Stretch" SelectionChanged="OnComboChanged">
+                                                <ComboBoxItem x:Uid="ConditionAlways" />
+                                                <ComboBoxItem x:Uid="ConditionOnlyIfLarger" />
+                                                <ComboBoxItem x:Uid="ConditionOnlyIfSmaller" />
+                                            </ComboBox>
+                                            <TextBlock x:Name="ResizeResultText" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </StackPanel>
+                                    </Expander>
 
-                                <Grid x:Uid="ResizeBackRow" ColumnSpacing="8" Margin="0,6,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="ResizeBackLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                    <ToggleSwitch x:Name="ResizeBackSwitch" x:Uid="ResizeBackSwitch" Grid.Column="1" MinWidth="0" Toggled="OnResizeBackToggled" />
-                                </Grid>
-                                <TextBlock x:Name="ResizeBackAutoNote" x:Uid="ResizeBackAutoNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
-                                           Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <Grid x:Uid="ResizeBackRow" ColumnSpacing="8" Margin="0,6,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="ResizeBackLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <ToggleSwitch x:Name="ResizeBackSwitch" x:Uid="ResizeBackSwitch" Grid.Column="1" MinWidth="0" Toggled="OnResizeBackToggled" />
+                                    </Grid>
+                                    <TextBlock x:Name="ResizeBackAutoNote" x:Uid="ResizeBackAutoNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                               Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
-                                <Grid x:Uid="ParallelRow" ColumnSpacing="8" Margin="0,6,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Uid="FilesInParallelLabel" VerticalAlignment="Center" />
-                                    <NumberBox x:Name="ParallelBox" x:Uid="ParallelBox" Grid.Column="1" Minimum="1" Maximum="8" SmallChange="1" Width="110"
-                                               SpinButtonPlacementMode="Inline" ValueChanged="OnParallelChanged" />
-                                </Grid>
+                                    <Grid x:Uid="ParallelRow" ColumnSpacing="8" Margin="0,6,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="FilesInParallelLabel" VerticalAlignment="Center" />
+                                        <NumberBox x:Name="ParallelBox" x:Uid="ParallelBox" Grid.Column="1" Minimum="1" Maximum="8" SmallChange="1" Width="110"
+                                                   SpinButtonPlacementMode="Inline" ValueChanged="OnParallelChanged" />
+                                    </Grid>
+                                </StackPanel>
                                 <Grid x:Uid="SaveAutoRow" ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />

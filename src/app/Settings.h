@@ -20,7 +20,7 @@ namespace srup_app
     enum class ColorFix { None = 0, Wavelet = 1, AdaIN = 2 };
     enum class SharpenMethod { Bilateral = 0, Unsharp = 1, Deconvolution = 2, HighPass = 3, Wavelet = 4 };
     // Auto: "Auto (training buckets)", each picture cropped and sized for its training bucket (Buckets.h).
-    enum class ResizeMode { None = 0, Width = 1, Height = 2, WidthAndHeight = 3, LongestSide = 4, ShortestSide = 5, Auto = 6 };
+    enum class ResizeMode { None = 0, Width = 1, Height = 2, WidthAndHeight = 3, LongestSide = 4, ShortestSide = 5, Auto = 6, TrueSize = 7 };
     enum class FitMode { Proportional = 0, Stretch = 1, Crop = 2 };
     enum class ResizeCondition { Always = 0, OnlyIfLarger = 1, OnlyIfSmaller = 2 };
     enum class OutputLocation { BesideImage = 0, Folder = 1, TreeCopy = 2 }; // TreeCopy: TreeCopy.h
@@ -57,6 +57,7 @@ namespace srup_app
         int32_t height = 1024;
         FitMode fit = FitMode::Proportional;
         ResizeCondition condition = ResizeCondition::OnlyIfLarger;
+        double keep = 0; // True size: percent of the side length, set by hand; 0: as measured. Each photo's own (MainWindow::m_trueKeep), never saved
         bool operator==(ResizeSettings const&) const = default;
     };
 
@@ -124,6 +125,11 @@ namespace srup_app
         BucketSettings buckets; // with resize.mode Auto
         bool operator==(UpscaleOptions const&) const = default;
     };
+    // The same without what the Advanced button hides: an upscale by model, scale and Creativity alone. What only says how one of these steps is
+    // done stays as it is, for with the step off it does nothing; so this is what switching each of them off by hand gives.
+    UpscaleOptions SimpleOptions(UpscaleOptions o);
+    // The ones that are on screen then, for the steps of undo: scale, 16x, Creativity, and the seed.
+    void TakeSimpleOptions(UpscaleOptions& to, UpscaleOptions const& from);
 
     // Settings > Video (video plan, section 5, work package V5). How an upscaled video is encoded; the output mode (HD,
     // Full HD, 2x, 4x) belongs to each job: `mode` here is only the one a new video starts with, the last one chosen in
@@ -243,19 +249,23 @@ namespace srup_app
         bool afterOnLeft = false; // the sides swapped: "after" left of the divider, "before" right of it
         double optionsPaneWidth = 0.0; // width of the options pane in effective pixels; 0 = the default (fits its contents)
         TouchPanel touch; // the Touch-up panel's
+        // The Advanced button. Off: `options` stay the user's own, and what is computed goes by SimpleOptions of them (MainWindow::InEffect); no
+        // touch-up is applied. A file without the key was written by a version that had everything on screen: on.
+        bool advanced = true;
         std::map<std::wstring, double> secondsPerTile; // per 1024 x 1024 tile; key: model fingerprint + "|x" + scale
 
         // Clamps every value into its documented range; called after loading.
         void Normalize();
     };
 
+    inline constexpr bool kAdvancedAtFirstStart = false; // `advanced` when there is no settings file at all
     inline constexpr std::string_view kTouchLossQuestion = "lose_touch_ups"; // before touch-ups that are in no saved picture are gone
 
     // Serialisation. Unknown keys and malformed lines are ignored; missing keys keep their defaults.
     std::string SerializeSettings(Settings const& s);
     Settings ParseSettings(std::string_view text);
 
-    // File access. Load returns defaults if the file does not exist or cannot be read. Save writes a temporary file
+    // File access. Load returns defaults if the file does not exist (a first start: kAdvancedAtFirstStart) or cannot be read. Save writes a temporary file
     // in the same folder and renames it over the old one; returns false on failure.
     Settings LoadSettings(std::wstring const& path);
     bool SaveSettings(std::wstring const& path, Settings const& s);

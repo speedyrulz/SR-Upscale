@@ -39,6 +39,45 @@ namespace srup_app
     std::vector<float> MergeMask(float const* before, float const* after, int32_t w, int32_t h, std::vector<PaintedPiece> const& pieces,
                                  std::vector<PieceArea> const& areas, StopAsked const& stop = {});
 
+    // The same with gray strokes among them (GrayStrokes.h). `plain`, `colored`: without strokes and with those of a color, as above; null: there is none of a
+    // color. `without`, `with`: what the model gave for the photo in a tone, without strokes and with the gray ones; `with` null: there is no gray one;
+    // `without` null: from a signal that leaves all in the tone that is not painted (FindsGray), so that the tone itself is there instead. They only show
+    // which pixels a gray one means, and these lose the color they have. A later stroke wins wherever it takes anything; but between a gray one and one of a
+    // color only if it lies on what the earlier one took: painting one thing must not undo its neighbor, onto which the model lets a color spill.
+    //   What is meant with a gray one: there not all goes one way, a red part of the thing loses its red, a blue one its blue. How far a pixel changed,
+    // measured by what is under the stroke, says how much of it is taken; only inside the network's area, or without one if it changed much, and only what
+    // hangs together with the stroke.
+    struct LaidPiece
+    {
+        PaintedPiece covers;
+        bool gray = false;
+        int32_t turn = 0; // the later, the higher
+    };
+    struct LaidInOrder
+    {
+        std::vector<float> planes; // a*, then b*. Told to stop: empty
+        std::vector<float> mask;   // where they are not `plain`, 0..1
+        std::vector<float> gray;   // where a gray stroke has the last word, 0..1
+    };
+    LaidInOrder LayInOrder(float const* plain, float const* colored, float const* without, float const* with, int32_t w, int32_t h,
+                           std::vector<LaidPiece> const& pieces, std::vector<PieceArea> const& areas, StopAsked const& stop = {});
+
+    // A color photo, where a signal answers with a layer over the photo's own colors (StrokesOnWorker): the layer ends where the thing does that each piece
+    // is on. `layer`: a* and b*, each times the weight, and the weight, planes of w x h. `areas`: for each piece all three of the network's, from the
+    // smallest to the largest, one behind the other; or empty, then what hangs together with the piece in the layer. A color photo has things on things
+    // that are to keep their colors, a bag before a coat: so it is the middle area, unless only the smallest one is clear, and the largest only where the middle
+    // one misses much of the piece and it does not. `filled`: the piece is the whole thing already, a Fill's. Told to stop: false.
+    struct LayerPiece
+    {
+        PaintedPiece covers;
+        bool filled = false;
+    };
+    // The pieces of one that is in several places, each of which is about a thing of its own; those past `most` stay one.
+    std::vector<PaintedPiece> ApartPieces(PaintedPiece const& piece, int32_t w, int32_t h, size_t most);
+    // `photo`: its red, green and blue, 0..1, pixel by pixel, w x h: the outlines follow its edges; without it they are the network's, a little wider.
+    bool LimitLayer(std::vector<float>& layer, int32_t w, int32_t h, std::vector<LayerPiece> const& pieces, std::vector<PieceArea> const& areas, StopAsked const& stop = {},
+                    std::vector<float> const& photo = {});
+
     // The mask for what is drawn with the merged planes: 1 wherever that mask is above 0, and fading outside of it.
     std::vector<float> AroundMask(std::vector<float> const& mask, int32_t w, int32_t h);
 
@@ -46,4 +85,6 @@ namespace srup_app
     void MergePlanes(float const* before, float* after, std::vector<float> const& mask);
     // The same for pictures of w x h, interleaved RGB of 8 bits, on which the mask of mw x mh is stretched.
     void MergePictures(uint8_t const* before, uint8_t* after, int32_t w, int32_t h, std::vector<float> const& mask, int32_t mw, int32_t mh);
+    // Such a picture loses its color as far as the mask says; how light it is stays. A look that draws the photo anew gives a gray thing colors again.
+    void TakeColorOut(uint8_t* picture, int32_t w, int32_t h, std::vector<float> const& mask, int32_t mw, int32_t mh);
 }

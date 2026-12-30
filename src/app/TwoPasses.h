@@ -7,6 +7,7 @@
 // Plain C++ over the engine's thread-safe calls; runs on worker threads.
 #pragma once
 
+#include "Blur.h"
 #include "Engine.h"
 #include "ImageDecode.h"
 
@@ -19,22 +20,23 @@ namespace srup_app
 {
     constexpr double kBetweenBlur = 1.0;      // sigma in pixels of the first result
     constexpr float kSecondTimestep = 0.134f; // of the second pass, whatever Creativity says: a little below 0's (0.17)
-
-    // A Gaussian blur of an 8-bit RGB picture, mirrored at its edges.
-    std::vector<uint8_t> BlurRgb8(std::vector<uint8_t> const& rgb, int32_t width, int32_t height, double sigma);
-    // The same of a float picture `height` rows high, rounded only here: its rows y0..y1, for which `image`, whose first row is `top`,
-    // has BlurReach more above and below where there are any. `out`: the whole blurred picture's.
-    int32_t BlurReach(double sigma);
-    void BlurRows(FloatImage const& image, int32_t top, int32_t height, int32_t y0, int32_t y1, double sigma, std::vector<uint8_t>& out);
+    // The second pass, and the blur before it. As it stands: that of 16x. True size has its own (TrueSizeTuning).
+    struct SecondPass
+    {
+        int32_t scale = 4;
+        double blur = kBetweenBlur;
+        float timestep = kSecondTimestep;
+    };
 
     // The second pass's job, for a first pass that has every tile. `transformer`: the model's file; one without
-    // kSecondTimestep takes Creativity 0. `view`, when given, gets the first result as the viewer shows it. Of an edited photo
+    // the timestep takes Creativity 0. `view`, when given, gets the first result as the viewer shows it. Of an edited photo
     // (EngineJob::Edited) the first result stays in float until the second pass's input is made of it. `like`: the second pass before a change
     // of the photo's touch-up; it keeps that one's tiling, so that it can have its tiles (TileStore.h). `redrawn`: what lies on the first result.
     std::shared_ptr<EngineJob> MakeSecondPass(std::shared_ptr<EngineJob> const& first, std::wstring const& transformer,
                                               std::shared_ptr<ImagePyramid>* view, EngineError& error, EngineJob const* like = nullptr,
-                                              std::shared_ptr<RedrawLayer const> redrawn = nullptr);
+                                              std::shared_ptr<RedrawLayer const> redrawn = nullptr, SecondPass const& pass = {});
     // Where the first pass keeps the tiles of the photo without what is painted on it (EngineJob::KeepOutside), the second one does, too, when there is a second
-    // pass of that: `before`, the one before this change of the touch-up, or the one that `before` has for this. Else its tiles are its own.
-    void KeepSecondOutside(EngineJob& second, EngineJob const& first, std::shared_ptr<EngineJob> const& before);
+    // pass of that: `before`, the one before this change of the touch-up, or the one that `before` has for this. Else its tiles are its own; or with `painted`
+    // it keeps those of a second pass that was itself made of a painted photo, outside of what is painted on either: a file that was opened again has no other.
+    void KeepSecondOutside(EngineJob& second, EngineJob const& first, std::shared_ptr<EngineJob> const& before, bool painted = false);
 }

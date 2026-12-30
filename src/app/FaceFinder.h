@@ -74,4 +74,9 @@ namespace srup_app
         std::map<std::string, Unit> m_units;
         struct Run;
     };
+
+    // The extra look at a photo, after the first search: at its own size, and a little easier to please. The first one, at three times that size, misses most
+    // blurred faces of a black-and-white, brown or grainy photo. Only for the soft parts at 4x (FacesOf in SmallFaces.h): these finds are never rebuilt, nor counted.
+    // `how`: its threads and `stop` count. false: stopped. Without the memory for it `blurred` is empty: the small faces do not depend on this.
+    bool FindBlurred(FaceNet const& net, FacePhoto const& photo, FaceSearch how, std::vector<FaceBox>& blurred);
 }

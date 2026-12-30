@@ -20,10 +20,20 @@ void field_row(const ToneField& f, int y, int x0, int n, float* out) {
     float fy, fx;
     hold::bilinear_at(y, f.h, f.h * kToneCell, i0, i1, fy);
     const float *a = f.v.data() + static_cast<size_t>(i0) * f.w, *b = f.v.data() + static_cast<size_t>(i1) * f.w;
-    for (int x = 0; x < n; ++x) {
+    static_assert(kToneCell == 8);
+    for (int x = 0; x < n;) {
         hold::bilinear_at(x0 + x, f.w, f.w * kToneCell, j0, j1, fx);
-        const float top = a[j0] + (a[j1] - a[j0]) * fx, bottom = b[j0] + (b[j1] - b[j0]) * fx;
-        out[x] = top + (bottom - top) * fy;
+        const float a0 = a[j0], da = a[j1] - a0, b0 = b[j0], db = b[j1] - b0;
+        // From the middle of a cell to that of the next one these stay the same, and fx goes up by 1/8: exactly, in float too.
+        const int m = (x0 + x) % kToneCell == kToneCell / 2 && n - x >= kToneCell ? kToneCell : 1;
+        float line[kToneCell];
+        for (int k = 0; k < kToneCell; ++k) {
+            const float fk = fx + static_cast<float>(k) * 0.125f;
+            const float top = a0 + da * fk, bottom = b0 + db * fk;
+            line[k] = top + (bottom - top) * fy;
+        }
+        std::copy_n(line, m, out + x);
+        x += m;
     }
 }
 

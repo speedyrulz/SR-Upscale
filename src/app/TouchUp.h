@@ -38,7 +38,7 @@ namespace srup_app
     {
         Faithful = 1, // enlarged 2x plainly, then upscaled 4x: the closest to the photo; keeps glasses and mustaches
         Clean = 2,    // upscaled 4x, halved, upscaled 4x again: the clearest eyes and skin; it draws the first pass's mistakes well
-        Blurred = 3,  // drawn anew by the signal for blurry prints, then upscaled 4x; only its lightness is used
+        Soft = 3,     // nothing is drawn: the place gets the lightness of the 2x upscale (SoftParts.h), at 4x and 16x. Up to 0.5.0 the number of another way
     };
 
     struct TouchPoint // in quarters of a pixel of the original photo: 0, 0 is the outer corner of its first pixel

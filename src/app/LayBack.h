@@ -3,9 +3,9 @@
 //
 //   result = normal + W x (fit - normal),  fit = redrawn + blur(normal - redrawn)
 //
-// So broad tones and colors stay those of the normal result, and where the weight W is 0 not one bit changes. The normal result is read once, and
-// the outcome does not depend on the order of the windows or of their masks. Where masks overlap, it is their weighted mean; what is laid back as
-// whole windows has only the place that the masks leave.
+// (the colors through a finer blur, when a window says so). So broad tones and colors stay those of the normal result, and where the weight W is 0 not one bit changes. The normal result is read once, and
+// the outcome does not depend on the order of the windows or of their masks. Where masks overlap, it is their weighted mean, but of windows of a crowd
+// (`deep`) mostly the one whose border is far; what is laid back as whole windows has only the place that the masks leave.
 #pragma once
 
 #include <cstddef>
@@ -36,7 +36,11 @@ namespace srup_app
         PixelRect at;                              // where it lies; what is outside the result does not count
         std::shared_ptr<FloatImage const> redrawn; // at.w x at.h
         double sigma = 0;                          // of the blur, in pixels of the result; 0: none, the redrawn tones as they are
+        double color = 0;                          // of the blur for the colors, less than `sigma`; 0: as the tones. In one as wide as for the tones, a
+                                                   // small face gives away some of its color to what is around it, and comes out pale.
         std::vector<LayMask> masks;                // cut to the window: keep them inside
+        bool deep = false;                         // where its masks meet those of others, the window counts whose border is far: two drawings of one face,
+                                                   // half and half, would be a double exposure
         bool whole = false;                        // all of it, below its masks and those of others: the whole windows together are one place, soft
                                                    // only at the edge of them all
     };
@@ -48,7 +52,7 @@ namespace srup_app
         PixelRect at;
         std::shared_ptr<FloatImage const> redrawn;
         std::vector<LayMask> masks;
-        bool whole = false;
+        bool deep = false, whole = false;
         // The broad part of (normal - redrawn), one value for each `step` pixels, with one more on each side
         int32_t step = 0, w = 0, h = 0;
         std::vector<float> tones; // w * h * 3; empty: none
@@ -67,6 +71,9 @@ namespace srup_app
     // `size`. Any piece gives the same pixels as the whole. `fits`: all of the picture's, also those that do not touch the piece.
     void LayOn(float* rgb, size_t stride, PixelRect const& piece, PixelSize size, std::vector<LayFit> const& fits, LayOptions const& options = {});
 
+    // Step 1 for all windows of a whole picture in memory, one fit for each: for a caller that changes the picture before step 2 (soft parts). Past the edge
+    // of the picture the outermost difference goes on. Stopped: some are missing, and the caller asks `stop` again.
+    std::vector<LayFit> FitAll(FloatImage const& normal, std::vector<LayWindow> const& windows, LayOptions const& options = {});
     // Both steps for a whole result in memory. false: stopped, and the picture is as it was.
     bool LayBack(FloatImage& result, std::vector<LayWindow> const& windows, LayOptions const& options = {});
 

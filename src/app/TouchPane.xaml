@@ -263,7 +263,7 @@
                                       HorizontalAlignment="Stretch" MinWidth="0" Padding="0,5,0,6" CornerRadius="4,0,0,4" />
                         <ToggleButton x:Name="TouchMethodCleanButton" x:Uid="TouchMethodCleanButton" Grid.Column="1" Tag="1" Click="OnMethodClick"
                                       HorizontalAlignment="Stretch" MinWidth="0" Padding="0,5,0,6" CornerRadius="0" />
-                        <ToggleButton x:Name="TouchMethodBlurredButton" x:Uid="TouchMethodBlurredButton" Grid.Column="2" Tag="2" Click="OnMethodClick"
+                        <ToggleButton x:Name="TouchMethodSoftButton" x:Uid="TouchMethodSoftButton" Grid.Column="2" Tag="2" Click="OnMethodClick"
                                       HorizontalAlignment="Stretch" MinWidth="0" Padding="0,5,0,6" CornerRadius="0,4,4,0" />
                     </Grid>
                 </Grid>

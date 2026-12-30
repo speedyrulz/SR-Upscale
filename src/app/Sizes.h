@@ -2,6 +2,7 @@
 // the upscaled size. Plain C++, testable on its own.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 #include "Settings.h"
@@ -37,7 +38,11 @@ namespace srup_app
 
     // Passes: how many upscales come before the last one, whose result is the picture's. None in Auto (training buckets), whose results
     // are exactly their bucket, and with 16x, which has two passes of its own (TwoPasses.h).
-    int32_t EarlierPasses(UpscaleOptions const& o);
+    // Here whole: the worker's tests take RemotePlan.cpp without Sizes.cpp.
+    inline int32_t EarlierPasses(UpscaleOptions const& o)
+    {
+        return o.twice || o.resize.mode == ResizeMode::Auto ? 0 : std::clamp(o.passes, 1, kMaxPasses) - 1;
+    }
 
     // What pass `pass` (0: the first) upscales, when the first one gets `first`: the result before it, or that brought back to `first`.
     PixelSize PassInput(PixelSize first, int32_t pass, UpscaleOptions const& o);

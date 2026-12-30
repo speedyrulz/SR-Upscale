@@ -299,7 +299,7 @@ namespace winrt::SRUpscale::implementation
         m_slider.held = true;
         m_slider.mouse = mouse;
         if (mouse && m_touchMoving && !m_touchMoving->down) SettleMoving();
-        m_steps.Settle(CurrentStep()); // what the keys did just before is a step of its own
+        Steps().Settle(CurrentStep()); // what the keys did just before is a step of its own
         m_renderer->PrepareMove();
         RequestRender(); // nothing new: it wakes the graphics card up before the first move
         if (m_touchMoving) SliderMoves(); // (a press beside the thumb has moved it already)
@@ -339,7 +339,7 @@ namespace winrt::SRUpscale::implementation
             return PlaceOf(api, SourceOf(api, w.source, w.input, w.options, w.measures, w.alpha));
         }
         PixelSize const photo = SizeOf(*m_image);
-        InputPlan const plan = PlanInput(photo, StillOptions(m_current));
+        InputPlan const plan = PlanFor(m_current, photo, StillOptions(m_current));
         if (plan.input.w && plan.input.h) return {plan.region, photo, plan.input};
         return {AllOf(*m_image), photo, photo}; // too small for Auto: it is only looked at
     }
@@ -603,7 +603,7 @@ namespace winrt::SRUpscale::implementation
         {
             s.style.points = thinned->points;
             if (!waits) next = WithAction(TouchSeen(), std::move(s.style));
-            else if (m_steps.Settle(CurrentStep()); m_fills.Stroke(std::move(s.style), m_steps.Last())) next = TouchWithFills();
+            else if (Steps().Settle(CurrentStep()); m_fills.Stroke(std::move(s.style), Steps().Last())) next = TouchWithFills();
         }
         m_touchShow.StrokeEnds(); // it stays on top until it is drawn exactly
         m_veil.StrokeEnds();
