@@ -119,7 +119,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # cutlass, flash-attention, comfy-kitchen and libwebp at their pinned commits; not recursive (see release.yml)
+          # cutlass, flash-attention, comfy-kitchen, libwebp and libjpeg-turbo at their pinned commits; not recursive (see release.yml)
           submodules: true
           fetch-depth: 1
           persist-credentials: false

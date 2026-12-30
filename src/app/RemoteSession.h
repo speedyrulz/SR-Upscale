@@ -47,6 +47,8 @@ namespace srup_app
         bool tilePipeline = true;
         int lowBits = 4; // of the result: 0, 4, 8
         bool webpInput = true, webpResult = true; // lossless WebP, or raw pixels for a line faster than the processor
+        int jpegQuality = 0; // 1 to 100: the result comes as JPEG of that quality, with lowBits 0, from a machine that knows it; from an
+                             // older one without loss, by webpResult. 0: always without loss
         // Called when the picture's turn to be sent comes, on a thread of the session that does nothing else, and again if the
         // machine loses the picture: it must then give the same pixels. Null, or an exception: the picture fails. The session
         // holds the pixels only until the machine has them all, and of two pictures at most.

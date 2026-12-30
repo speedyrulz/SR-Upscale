@@ -461,6 +461,53 @@ for these implementations of WebM shall terminate as of the date such
 litigation is filed.
 ```
 
+## libjpeg-turbo
+
+Source: https://github.com/libjpeg-turbo/libjpeg-turbo (submodule `third_party/libjpeg-turbo`, release 3.2.2). Used for the results that a rented machine sends as JPEG; its libjpeg library is built from the submodule unmodified, without the TurboJPEG library, the programs and the SIMD code, and linked statically into the application (`SRUpscale.App.exe`) and the worker (`srup-worker`).
+
+This software is based in part on the work of the Independent JPEG Group.
+
+From its `README.ijg`:
+
+```
+In legalese:
+
+The authors make NO WARRANTY or representation, either express or implied,
+with respect to this software, its quality, accuracy, merchantability, or
+fitness for a particular purpose.  This software is provided "AS IS", and you,
+its user, assume the entire risk as to its quality and accuracy.
+
+This software is copyright (C) 1991-2020, Thomas G. Lane, Guido Vollbeding.
+All Rights Reserved except as specified below.
+
+Permission is hereby granted to use, copy, modify, and distribute this
+software (or portions thereof) for any purpose, without fee, subject to these
+conditions:
+(1) If any part of the source code for this software is distributed, then this
+README file must be included, with this copyright and no-warranty notice
+unaltered; and any additions, deletions, or changes to the original files
+must be clearly indicated in accompanying documentation.
+(2) If only executable code is distributed, then the accompanying
+documentation must state that "this software is based in part on the work of
+the Independent JPEG Group".
+(3) Permission for use of this software is granted only if the user accepts
+full responsibility for any undesirable consequences; the authors accept
+NO LIABILITY for damages of any kind.
+
+These conditions apply to any software derived from or based on the IJG code,
+not just to the unmodified library.  If you use our work, you ought to
+acknowledge us.
+
+Permission is NOT granted for the use of any IJG author's name or company name
+in advertising or publicity relating to this software or products derived from
+it.  This software may be referred to only as "the Independent JPEG Group's
+software".
+
+We specifically permit and encourage the use of this software as the basis of
+commercial products, provided that all warranty or liability claims are
+assumed by the product vendor.
+```
+
 ## FFmpeg
 
 Source: https://ffmpeg.org ; the code these files were built from is https://github.com/FFmpeg/FFmpeg/tree/945159fc5ba05803b630b64bfe62ace6d50b85ad (n8.1.3-1018-g945159fc5b, release branch 8.1). Used by the video functions only: reading a video (demuxing, decoding, deinterlacing), encoding the result with the NVIDIA or the Windows encoder, and writing MP4 and MKV files. SR Upscale does not compile any FFmpeg source into its own programs: it links FFmpeg dynamically and ships it unmodified, as `avcodec-62.dll`, `avfilter-11.dll`, `avformat-62.dll`, `avutil-60.dll`, `swresample-6.dll` and `swscale-9.dll` in `res\`. They are loaded when the first video is opened.

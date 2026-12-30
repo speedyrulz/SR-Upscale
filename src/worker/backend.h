@@ -38,6 +38,7 @@ struct PictureSettings {
     bool tile_pipeline = false;
     int low_bits = 0;
     wire::Codec codec = wire::Codec::Raw;
+    int quality = 0;  // with Jpeg, else 0
     bool operator==(const PictureSettings&) const = default;
 };
 

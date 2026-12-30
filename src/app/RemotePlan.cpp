@@ -99,6 +99,8 @@ namespace srup_app
         return after ? 8 : 0;
     }
 
+    int FetchQuality(int quality) { return (quality + 101) / 2; }
+
     char const* WireTiling(srup_tiling tiling)
     {
         return tiling == SRUP_TILING_AREA       ? "area"
@@ -126,6 +128,7 @@ namespace srup_app
         picture.tiling = tiling ? tiling : ""; // refused before it comes to this; the worker would refuse it too
         picture.tilePipeline = c.tilePipeline;
         picture.lowBits = LowBitsFor(o, c.format);
+        picture.jpegQuality = c.format == OutputFormat::Jpeg && c.jpegQuality > 0 ? FetchQuality(c.jpegQuality) : 0;
         return picture;
     }
 

@@ -269,6 +269,7 @@ struct TestPicture {
     std::string id;
     int w, h, scale, low_bits;
     std::string codec = "raw";
+    int quality = 0;  // with `jpeg`
     std::vector<uint8_t> rgb = {};
     TestPicture(std::string id_, int w_, int h_, int scale_ = 1, int low = 0)
         : id(std::move(id_)), w(w_), h(h_), scale(scale_), low_bits(low) {
@@ -283,22 +284,24 @@ struct TestPicture {
 
     wire::PartGrid grid() const { return {w, h}; }
     Json header() const {
-        return obj({{"type", "picture"},
-                    {"id", id},
-                    {"width", w},
-                    {"height", h},
-                    {"sha256", wire::sha256_hex(rgb.data(), rgb.size())},
-                    {"scale", scale},
-                    {"creativity", 4},
-                    {"timestep", 0},
-                    {"overlap", 0.25},
-                    {"attention", "default"},
-                    {"exact_input", false},
-                    {"seed", 1},
-                    {"tiling", "fitted"},
-                    {"tile_pipeline", true},
-                    {"low_bits", low_bits},
+        Json j = obj({{"type", "picture"},
+                      {"id", id},
+                      {"width", w},
+                      {"height", h},
+                      {"sha256", wire::sha256_hex(rgb.data(), rgb.size())},
+                      {"scale", scale},
+                      {"creativity", 4},
+                      {"timestep", 0},
+                      {"overlap", 0.25},
+                      {"attention", "default"},
+                      {"exact_input", false},
+                      {"seed", 1},
+                      {"tiling", "fitted"},
+                      {"tile_pipeline", true},
+                      {"low_bits", low_bits},
                     {"codec", codec}});
+        if (quality) j.set("quality", quality);
+        return j;
     }
     std::vector<uint8_t> part(int i) const {
         const wire::PartRect r = grid().rect(i);
@@ -343,6 +346,12 @@ struct TestPicture {
                         (static_cast<float>(rgb[static_cast<size_t>(3 * (y / scale * w + x / scale) + c)]) + 0.25f) /
                         255.0f);
         wire::to_fixed(v.data(), n, low_bits, want_hi.data(), want_lo.data());
+        if (used == wire::Codec::Jpeg) {  // the same JPEG, made here
+            const std::vector<uint8_t> packed = *wire::encode_jpeg(want_hi.data(), r.w, r.h, quality);
+            if (!wire::decode_part(*used, packed.data(), packed.size(), r.w, r.h, want_hi.data(),
+                                   static_cast<size_t>(3 * r.w)))
+                return false;
+        }
         return hi == want_hi &&
                std::equal(want_lo.begin(), want_lo.end(), f.data.begin() + static_cast<ptrdiff_t>(hi_bytes));
     }
@@ -413,6 +422,59 @@ TEST(session_happy_path) {
     CHECK(c.settled().empty());
     Client again(s.path);
     CHECK(length(again.hello(), "pictures") == 0);
+}
+
+TEST(session_jpeg_results) {
+    TestServer s;
+    Client c(s.path);
+    // what a client looks at before it asks for one
+    CHECK(c.hello().find("codecs")->dump() == "[\"raw\",\"webp\",\"jpeg\"]");
+    c.send(load_json());
+    c.until("loaded");
+    int64_t bytes[2] = {};
+    for (const int quality : {60, 98}) {
+        TestPicture p("p-" + std::to_string(quality), 1100, 77, 2);
+        p.codec = "jpeg", p.quality = quality;
+        p.send(c);
+        const Json r = c.until("result").header;
+        CHECK(number(r, "low_bits") == 0 && number(r, "parts") == 2);
+        CHECK(p.receive(c));
+        c.send(get(p.id, {0}));
+        const wire::Frame again = c.until("result_part");
+        CHECK(p.right(again) && number(again.header, "hi_bytes") == static_cast<int64_t>(again.data.size()));
+        bytes[quality == 98] = static_cast<int64_t>(again.data.size());
+        // the same picture: nothing changes; in another quality it is another one
+        c.send(p.header());
+        CHECK(text(c.until("state").header, "state") == "done");
+        p.quality = 97;
+        c.send(p.header());
+        CHECK(text(c.until("error").header, "code") == "id_in_use");
+        c.send(about("ack", p.id));
+    }
+    CHECK(bytes[0] > 0 && bytes[0] < bytes[1]);
+
+    // what does not go together
+    TestPicture bad("bad", 8, 8);
+    bad.codec = "jpeg";
+    for (const auto& [quality, low] : {std::pair{95, 4}, {95, 8}, {-1, 0}, {101, 0}}) {
+        bad.quality = quality, bad.low_bits = low;
+        c.send(bad.header());
+        CHECK(text(c.until("error").header, "code") == "invalid");
+    }
+    // a picture goes there without loss
+    const TestPicture in("in", 64, 64);
+    c.send(in.header());
+    c.until("state");
+    const std::vector<uint8_t> packed = *wire::encode_jpeg(in.rgb.data(), 64, 64, 100);
+    c.send(obj({{"type", "picture_part"}, {"id", "in"}, {"index", 0}, {"codec", "jpeg"},
+                {"sha256", wire::sha256_hex(packed.data(), packed.size())}}), packed);
+    CHECK(text(c.until("error").header, "code") == "bad_part");
+    in.send_part(c, 0);
+    CHECK(c.until("result").type == "result" && in.receive(c));
+    // the quality is no field to leave out
+    bad.quality = 0, bad.low_bits = 0;
+    c.send(bad.header());
+    CHECK(text(c.until("error").header, "code") == "protocol" && c.ends());
 }
 
 TEST(session_pictures_run_in_the_order_completed) {

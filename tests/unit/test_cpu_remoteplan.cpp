@@ -361,12 +361,28 @@ TEST(plan_no_low_bits_for_a_jpeg)
     CHECK(PictureFor(Planned(10, 10, 2, 1, 1.0), choices, o).lowBits == 8);
 }
 
+// The file is made here, of what was fetched, so both lose something: the machine's JPEG is halfway from the file's quality to 100.
+TEST(plan_jpeg_from_the_machine)
+{
+    CHECK(FetchQuality(95) == 98 && FetchQuality(85) == 93 && FetchQuality(98) == 99 && FetchQuality(1) == 51 && FetchQuality(100) == 100);
+    UpscaleOptions const o;
+    PictureChoices choices{0.1, SRUP_ATTENTION_FLASH2, SRUP_TILING_AREA, true, 0, OutputFormat::Jpeg, 95};
+    RemotePicture p = PictureFor(Planned(10, 10, 2, 1, 1.0), choices, o);
+    CHECK(p.jpegQuality == 98 && p.lowBits == 0);
+    choices.jpegQuality = 0; // it is not only for that file
+    p = PictureFor(Planned(10, 10, 2, 1, 1.0), choices, o);
+    CHECK(p.jpegQuality == 0 && p.lowBits == 0);
+    choices.format = OutputFormat::Png, choices.jpegQuality = 95;
+    p = PictureFor(Planned(10, 10, 2, 1, 1.0), choices, o);
+    CHECK(p.jpegQuality == 0 && p.lowBits == 8);
+}
+
 TEST(plan_tiles_by_their_name)
 {
     auto const name = [](srup_tiling t) { return std::string(WireTiling(t) ? WireTiling(t) : "none"); };
     CHECK(name(SRUP_TILING_AREA) == "area" && name(SRUP_TILING_FITTED) == "fitted" && name(SRUP_TILING_GRID1024) == "grid1024");
     CHECK(name(SRUP_TILING_WHOLE) == "none" && name(static_cast<srup_tiling>(99)) == "none");
-    CHECK(PictureFor(Planned(10, 10, 2, 1, 1.0), {0.1, SRUP_ATTENTION_FLASH2, SRUP_TILING_WHOLE, true, 0}, UpscaleOptions{}).tiling.empty()); // not others instead
+    CHECK(PictureFor(Planned(10, 10, 2, 1, 1.0), {0.1, SRUP_ATTENTION_FLASH2, SRUP_TILING_WHOLE, true, 0, OutputFormat::Png}, UpscaleOptions{}).tiling.empty()); // not others instead
 }
 
 TEST(plan_rents_only_for_tiles_the_worker_knows)

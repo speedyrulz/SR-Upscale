@@ -14,6 +14,7 @@
 !third_party/flash-attention/csrc
 !third_party/comfy-kitchen/comfy_kitchen
 !third_party/libwebp
+!third_party/libjpeg-turbo/src
 src/worker/testclient
 src/worker/container/test_*
 **/__pycache__

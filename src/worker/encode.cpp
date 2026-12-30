@@ -43,6 +43,11 @@ Status encode_result(Rendered& r, const PictureSettings& s, Cancel& cancel, cons
             if (!w) throw std::bad_alloc();  // nothing else can go wrong with a picture of this size
             hi = std::move(*w);
         }
+        if (s.codec == wire::Codec::Jpeg) {
+            std::optional<std::vector<uint8_t>> j = wire::encode_jpeg(hi.data(), rect.w, rect.h, s.quality);
+            if (!j) throw std::bad_alloc();  // as above
+            hi = std::move(*j);
+        }
         p.hi_bytes = hi.size();
         p.data = std::move(hi);
         p.data.insert(p.data.end(), lo.begin(), lo.end());

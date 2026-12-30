@@ -31,8 +31,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Check out libwebp # the only submodule these tests compile; the others are large
-        run: git submodule update --init --depth 1 third_party/libwebp
+      - name: Check out libwebp and libjpeg-turbo # the only submodules these tests compile; the others are large
+        run: git submodule update --init --depth 1 third_party/libwebp third_party/libjpeg-turbo
 
       - name: Build and run the unit tests
         shell: cmd

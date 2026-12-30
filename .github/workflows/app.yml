@@ -17,7 +17,9 @@ on:
       - 'src/engine/area_plan.cpp' # and the plan of the tiles
       - 'src/engine/area_plan.h'
       - 'src/worker/wire_*'
+      - 'src/worker/libjpeg/**'
       - 'third_party/libwebp'
+      - 'third_party/libjpeg-turbo'
       - 'assets/**'
       - '.github/workflows/app.yml'
   push:
@@ -33,7 +35,9 @@ on:
       - 'src/engine/area_plan.cpp' # and the plan of the tiles
       - 'src/engine/area_plan.h'
       - 'src/worker/wire_*'
+      - 'src/worker/libjpeg/**'
       - 'third_party/libwebp'
+      - 'third_party/libjpeg-turbo'
       - 'assets/**'
       - '.github/workflows/app.yml'
   workflow_dispatch:
@@ -57,8 +61,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Check out libwebp # the only submodule the application compiles; the others are large
-        run: git submodule update --init --depth 1 third_party/libwebp
+      - name: Check out libwebp and libjpeg-turbo # the only submodules the application compiles; the others are large
+        run: git submodule update --init --depth 1 third_party/libwebp third_party/libjpeg-turbo
 
       - name: Build the desktop application and its launcher
         shell: cmd

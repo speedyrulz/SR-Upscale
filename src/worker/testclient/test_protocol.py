@@ -417,6 +417,7 @@ class Session(Base):
         for key in ("pictures", "pixels_in", "pixels_out", "result_bytes"):
             self.assertIsInstance(welcome["limits"][key], int, key)
             self.assertGreater(welcome["limits"][key], 0, key)
+        self.assertEqual(welcome["codecs"], ["raw", "webp", "jpeg"])
         self.assertIsNone(welcome["loaded"])
         self.assertEqual(welcome["pictures"], [])
 
@@ -630,6 +631,36 @@ class Pictures(Base):
             with self.subTest(size=(width, height), scale=scale):
                 pic = Pic(width, height, "large%d" % n, scale=scale, low_bits=low_bits, codec=codec)
                 self.roundtrip(conn, pic, "webp" if n % 2 else "raw")
+
+    def test_a_result_as_jpeg(self):
+        conn = self.hello()
+        pic = Pic(1100, 40, "jpeg", scale=2, low_bits=0, codec="jpeg", quality=95)
+        pic.rgb = bytes(v for y in range(40) for x in range(1100) for v in (x // 8, 255 - y * 4, 30 + (x + y) // 12))
+        conn.upload(pic)
+        header, _ = conn.until("result", id=pic.id)
+        conn.check_result_header(header, pic)
+        for index, (box, (expected, _)) in enumerate(zip(boxes(2200, 80), pic.expected())):
+            header, data = conn.until("result_part", id=pic.id, index=index)
+            self.assertEqual((header["codec"], header["hi_bytes"]), ("jpeg", len(data)))
+            self.assertEqual(header["sha256"], hashlib.sha256(data).hexdigest())
+            self.assertLess(len(data), len(expected) // 8)
+            with Image.open(io.BytesIO(data)) as image:  # a decoder that is not ours
+                self.assertEqual((image.format, image.mode), ("JPEG", "RGB"))
+                self.assertEqual(image.size, (box[2] - box[0], box[3] - box[1]))
+                self.assertEqual([layer[1:3] for layer in image.layer], [(1, 1)] * 3)  # 4:4:4
+                self.assertNotIn("progressive", image.info)
+                got = image.tobytes()
+            worst = max(abs(a - b) for a, b in zip(got, expected))
+            self.assertLessEqual(worst, 6, "part %d" % index)
+        conn.send({"type": "ack", "id": pic.id})
+        for change in ({"low_bits": 8}, {"quality": 0}, {"quality": 101}):
+            with self.subTest(change):
+                conn.send(pic.header(**change))
+                conn.error("invalid")
+        without = pic.header()
+        del without["quality"]
+        conn.send(without)
+        self.assertEqual([h["code"] for h in conn.closed()], ["protocol"])
 
     def test_states(self):
         pic = Pic(2049, 1)

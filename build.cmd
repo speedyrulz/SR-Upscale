@@ -49,6 +49,9 @@ if not exist "%~dp0third_party\cutlass\include\cutlass\cutlass.h" (
 if not exist "%~dp0third_party\libwebp\src\webp\encode.h" (
   git -C "%~dp0." submodule update --init third_party/libwebp || exit /b 1
 )
+if not exist "%~dp0third_party\libjpeg-turbo\src\jpeglib.h" (
+  git -C "%~dp0." submodule update --init third_party/libjpeg-turbo || exit /b 1
+)
 rem The script returns at once when build\ffmpeg holds the package it names, and replaces an older one.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0cmake\fetch-ffmpeg.ps1" || exit /b 1
 pushd "%~dp0"

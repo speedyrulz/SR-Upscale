@@ -85,6 +85,9 @@ namespace srup_app
     // Of the result: 8 when anything is done to it here, else 0. None for a JPEG either: it does not keep what they hold, and they are
     // three of the about four bytes a pixel that are fetched.
     int LowBitsFor(UpscaleOptions const& o, OutputFormat format);
+    // For a result that becomes a JPEG file of `quality`: the quality of the JPEG in which a machine sends it (RemotePicture::jpegQuality).
+    // Halfway from that to 100: the file is made here, after what is still done to the result, so that both lose something.
+    int FetchQuality(int quality);
 
     // The tiles by their name in PROTOCOL.md; null: a machine is not asked for them.
     char const* WireTiling(srup_tiling tiling);
@@ -99,6 +102,7 @@ namespace srup_app
         bool tilePipeline;
         int64_t seed;
         OutputFormat format; // of the saved result
+        int jpegQuality = 0; // of a JPEG file that is all that becomes of the result; else 0, and it comes without loss
     };
     RemotePicture PictureFor(PlannedPicture const& p, PictureChoices const& c, UpscaleOptions const& o); // without `pixels`
 

@@ -11,7 +11,7 @@
 cmake_minimum_required(VERSION 3.26)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(srup_unit LANGUAGES C CXX) # C: libwebp
+    project(srup_unit LANGUAGES C CXX) # C: libwebp, libjpeg-turbo
     set(CMAKE_CXX_STANDARD 20)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -23,6 +23,7 @@ if(NOT TARGET webp) # the main build has it already
     set(SRUP_THIRD_PARTY ${SRUP_ROOT}/third_party)
     include(${SRUP_ROOT}/cmake/libwebp.cmake)
 endif()
+include(${SRUP_ROOT}/cmake/libjpeg.cmake)
 
 file(GLOB SRUP_CPU_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test_cpu_*.cpp)
 add_executable(srup_unit_cpu
@@ -40,6 +41,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/worker/wire_json.cpp
     ${SRUP_ROOT}/src/worker/wire_frame.cpp
     ${SRUP_ROOT}/src/worker/wire_parts.cpp
+    ${SRUP_ROOT}/src/worker/wire_jpeg.cpp
     # app sources that need no WinRT (compiled the way SRUpscale.vcxproj compiles them)
     ${SRUP_ROOT}/src/app/Settings.cpp
     ${SRUP_ROOT}/src/app/Engine.cpp
@@ -103,7 +105,7 @@ file(TO_CMAKE_PATH "${SRUP_ROOT}/src/app/Strings/en-US/Resources.resw" SRUP_RESO
 target_compile_definitions(srup_unit_cpu PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE
                                                  SRUP_RESOURCES_RESW="${SRUP_RESOURCES_RESW}")
 target_compile_options(srup_unit_cpu PRIVATE /utf-8 /permissive- /W3)
-target_link_libraries(srup_unit_cpu PRIVATE webp bcrypt shlwapi winhttp advapi32 ws2_32 ole32 windowscodecs propsys)
+target_link_libraries(srup_unit_cpu PRIVATE webp srup_jpeg bcrypt shlwapi winhttp advapi32 ws2_32 ole32 windowscodecs propsys)
 add_test(NAME srup_unit_cpu COMMAND srup_unit_cpu)
 
 # The app's side of the video module, compiled only: without FFmpeg and the module's library, the App workflow builds

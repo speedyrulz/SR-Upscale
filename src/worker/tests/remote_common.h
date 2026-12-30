@@ -47,6 +47,8 @@ private:
 struct Sample {
     int w = 0, h = 0, scale = 1, low_bits = 4, number = 0;
     bool webp = true;
+    int jpeg = 0;           // the quality asked for; 0: without loss
+    bool gets_jpeg = true;  // else the machine does not know it
 
     std::vector<uint8_t> rgb() const {
         std::vector<uint8_t> v(static_cast<size_t>(3) * static_cast<size_t>(w) * static_cast<size_t>(h));
@@ -62,7 +64,7 @@ struct Sample {
     RemotePicture picture(std::atomic<int>* fetched = nullptr) const {
         RemotePicture p;
         p.width = w, p.height = h, p.scale = scale, p.lowBits = low_bits;
-        p.timestep = 0.25, p.webpInput = p.webpResult = webp;
+        p.timestep = 0.25, p.webpInput = p.webpResult = webp, p.jpegQuality = jpeg;
         p.pixels = [s = *this, fetched] {
             if (fetched) ++*fetched;
             const std::vector<uint8_t> v = s.rgb();
@@ -84,6 +86,7 @@ struct Sample {
             value[b] = static_cast<uint16_t>(hi << 8 | (low_bits == 4 ? lo << 4 : lo));
         }
         const std::vector<uint8_t> in = rgb();
+        if (jpeg && gets_jpeg) return right_jpeg(r, value, in);
         const uint16_t* p = r.pixels.get();
         for (int y = 0; y < r.height; ++y)
             for (int x = 0; x < r.width; ++x)
@@ -92,6 +95,33 @@ struct Sample {
                                                                static_cast<size_t>(x / scale)) + static_cast<size_t>(c);
                     if (*p++ != value[in[at]]) return false;
                 }
+        return true;
+    }
+    // The same through a JPEG of each part, made here.
+    bool right_jpeg(const RemoteResult& r, const uint16_t* value, const std::vector<uint8_t>& in) const {
+        const srup::wire::PartGrid grid{r.width, r.height};
+        for (int i = 0; i < grid.count(); ++i) {
+            const srup::wire::PartRect part = grid.rect(i);
+            std::vector<uint8_t> v;
+            for (int y = part.y; y < part.y + part.h; ++y)
+                for (int x = part.x; x < part.x + part.w; ++x)
+                    for (int c = 0; c < 3; ++c) {
+                        const size_t at = static_cast<size_t>(3 * (y / scale * w + x / scale) + c);
+                        v.push_back(static_cast<uint8_t>(value[in[at]] >> 8));
+                    }
+            const size_t row = static_cast<size_t>(3 * part.w);
+            const std::vector<uint8_t> packed = *srup::wire::encode_jpeg(v.data(), part.w, part.h, jpeg);
+            if (!srup::wire::decode_part(srup::wire::Codec::Jpeg, packed.data(), packed.size(), part.w, part.h,
+                                         v.data(), row))
+                return false;
+            const uint8_t* want = v.data();
+            for (int y = part.y; y < part.y + part.h; ++y) {
+                const uint16_t* got = r.pixels.get() + static_cast<size_t>(3) * (static_cast<size_t>(y) *
+                                      static_cast<size_t>(r.width) + static_cast<size_t>(part.x));
+                for (size_t i = 0; i < row; ++i)
+                    if (*got++ != *want++ << 8) return false;
+            }
+        }
         return true;
     }
 };

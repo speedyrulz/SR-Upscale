@@ -24,7 +24,7 @@ find_package(CUDAToolkit 12.8 REQUIRED)
 set(SRUP_THIRD_PARTY ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 set(CUTLASS_DIR ${SRUP_THIRD_PARTY}/cutlass)
 if(NOT EXISTS ${CUTLASS_DIR}/include/cutlass/cutlass.h)
-    message(FATAL_ERROR "CUTLASS not found. Run: git submodule update --init third_party/cutlass third_party/flash-attention third_party/comfy-kitchen third_party/libwebp")
+    message(FATAL_ERROR "CUTLASS not found. Run: git submodule update --init third_party/cutlass third_party/flash-attention third_party/comfy-kitchen third_party/libwebp third_party/libjpeg-turbo")
 endif()
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
