@@ -1,8 +1,10 @@
 // The application's own picture steps (ImageOps.cpp) against a plain version of the same sums.
+#include "Buckets.h"
 #include "ImageOps.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <new>
 #include <vector>
@@ -102,6 +104,27 @@ TEST(imageops_wavelet_color_fix_swaps_the_low_frequencies)
 }
 
 // The rows' buffers are made on the threads: without memory for one the caller is told, and the program goes on.
+// The expected values are those of Pillow 13.0's Image.resize on the same bytes.
+TEST(imageops_resampling_to_8_bits_gives_pillows_bytes)
+{
+    auto const pattern = [](size_t bytes, bool extremes) {
+        std::vector<uint8_t> p;
+        for (uint32_t s = 1; p.size() < bytes;) s = s * 1664525u + 1013904223u, p.push_back(uint8_t(extremes ? (s >> 31) * 255 : s >> 24));
+        return p;
+    };
+    auto const hash = [](std::vector<uint8_t> const& v) {
+        uint64_t h = 14695981039346656037ull;
+        for (uint8_t b : v) h = (h ^ b) * 1099511628211ull;
+        return h;
+    };
+    std::vector<uint8_t> const rgb = pattern(300 * 200 * 3, false), hard = pattern(150 * 100, true);
+    CHECK(hash(PillowResize(rgb.data(), 300, 200, 900, 3, {0, 0, 300, 200}, 97, 71, PillowFilter::Box)) == 5770015873273199600ull);
+    CHECK(hash(PillowResize(rgb.data(), 300, 200, 900, 3, {10, 20, 250, 190}, 97, 71, PillowFilter::Box)) == 15767189904318361924ull);
+    CHECK(hash(ResampleBox8(rgb.data(), 300, 200, 900, 3, {10, 20, 240, 170}, 97, 71)) == 15767189904318361924ull);
+    CHECK(hash(PillowResize(hard.data(), 150, 100, 150, 1, {0, 0, 150, 100}, 300, 200, PillowFilter::Bicubic)) == 13026280489455257084ull);
+    CHECK(hash(PillowResize(rgb.data(), 300, 200, 900, 3, {0, 0, 300, 200}, 451, 333, PillowFilter::Bicubic)) == 346278777327709285ull);
+}
+
 TEST(imageops_parallel_for_hands_an_exception_to_the_caller)
 {
     std::vector<char> done(1000);

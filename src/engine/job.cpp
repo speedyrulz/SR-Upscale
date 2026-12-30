@@ -1,5 +1,7 @@
 #include "job.h"
 
+#include <emmintrin.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -95,6 +97,65 @@ inline float tile_value(uint16_t b, bool f16) {
     return (v + 1.0f) * 0.5f;
 }
 
+// tile_value of n elements that lie one after the other: the same steps, four at a time
+void tile_values(const uint16_t* s, bool f16, int n, float* out) {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128 one = _mm_set1_ps(1.0f), half = _mm_set1_ps(0.5f);
+    // f16_to_f32 of four 16-bit values, each in the lower half of 32 bits
+    const auto widen = [](__m128i h) {
+        const __m128i sign = _mm_slli_epi32(_mm_and_si128(h, _mm_set1_epi32(0x8000)), 16), exp = _mm_and_si128(h, _mm_set1_epi32(0x7c00));
+        const __m128i bits = _mm_slli_epi32(_mm_and_si128(h, _mm_set1_epi32(0x7fff)), 13);
+        // the exponent counted from 127 in place of 15; the largest one (infinity, NaN) becomes the largest there is
+        const __m128i top = _mm_and_si128(_mm_cmpeq_epi32(exp, _mm_set1_epi32(0x7c00)), _mm_set1_epi32(112 << 23));
+        const __m128i normal = _mm_add_epi32(_mm_add_epi32(bits, _mm_set1_epi32(112 << 23)), top);
+        // zero and the smallest: the fraction put behind a 1, which is then taken off again (exact)
+        const __m128i first = _mm_set1_epi32(113 << 23);
+        const __m128i small = _mm_castps_si128(_mm_sub_ps(_mm_castsi128_ps(_mm_add_epi32(bits, first)), _mm_castsi128_ps(first)));
+        const __m128i is_small = _mm_cmpeq_epi32(exp, _mm_setzero_si128());
+        return _mm_castsi128_ps(_mm_or_si128(sign, _mm_or_si128(_mm_and_si128(is_small, small), _mm_andnot_si128(is_small, normal))));
+    };
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m128i h = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + i));
+        __m128 a, b;
+        if (f16) a = widen(_mm_unpacklo_epi16(h, zero)), b = widen(_mm_unpackhi_epi16(h, zero));
+        else a = _mm_castsi128_ps(_mm_unpacklo_epi16(zero, h)), b = _mm_castsi128_ps(_mm_unpackhi_epi16(zero, h));
+        _mm_storeu_ps(out + i, _mm_mul_ps(_mm_add_ps(a, one), half));
+        _mm_storeu_ps(out + i + 4, _mm_mul_ps(_mm_add_ps(b, one), half));
+    }
+    for (; i < n; ++i) out[i] = tile_value(s[i], f16);
+}
+
+// to_u8 of n values
+void to_bytes(const float* v, size_t n, uint8_t* out) {
+    size_t i = 0;
+    const auto four = [](const float* p) {
+        return _mm_cvttps_epi32(_mm_min_ps(_mm_max_ps(_mm_mul_ps(_mm_loadu_ps(p), _mm_set1_ps(255.0f)), _mm_setzero_ps()), _mm_set1_ps(255.0f)));
+    };
+    for (; i + 16 <= n; i += 16)
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i),
+                         _mm_packus_epi16(_mm_packs_epi32(four(v + i), four(v + i + 4)), _mm_packs_epi32(four(v + i + 8), four(v + i + 12))));
+    for (; i < n; ++i) out[i] = to_u8(v[i]);
+}
+
+// v[x] = clamp(v[x] + light[x], 0, 1), written out so that it vectorizes
+void add_light(const float* __restrict light, int n, float* __restrict v) {
+    for (int x = 0; x < n; ++x) {
+        const float u = v[x] + light[x];
+        const float low = u < 0.0f ? 0.0f : u;
+        v[x] = 1.0f < low ? 1.0f : low;
+    }
+}
+
+// sum[x] += v[x] * (hy * hx[x]), in float32 at every step
+void add_weighted(const float* __restrict v, const float* __restrict hx, float hy, int n, float* __restrict sum) {
+    for (int x = 0; x < n; ++x) {
+        const float wgt = hy * hx[x];
+        const float prod = v[x] * wgt;
+        sum[x] = sum[x] + prod;
+    }
+}
+
 int thread_count(int n) { return std::max(1, std::min<int>({static_cast<int>(std::thread::hardware_concurrency()), 16, n})); }
 
 template <typename F>
@@ -114,6 +175,18 @@ void put_pixel(srup_pixel_format fmt, uint8_t* row, int x, float r, float g, flo
             float* f = reinterpret_cast<float*>(row) + 3 * x;
             f[0] = r, f[1] = g, f[2] = b;
         }
+    }
+}
+
+// put_pixel of n pixels from x on; v: their interleaved RGB
+void put_pixels(srup_pixel_format fmt, uint8_t* row, int x, const float* v, int n) {
+    const size_t values = static_cast<size_t>(3) * n;
+    if (fmt == SRUP_FORMAT_RGB_F32) {
+        std::memcpy(reinterpret_cast<float*>(row) + 3 * static_cast<size_t>(x), v, values * sizeof(float));
+    } else if (fmt == SRUP_FORMAT_RGB8) {
+        to_bytes(v, values, row + 3 * static_cast<size_t>(x));
+    } else {
+        for (int j = 0; j < n; ++j, v += 3) put_pixel(fmt, row, x + j, v[0], v[1], v[2]);
     }
 }
 
@@ -475,13 +548,11 @@ void Job::blend_out(const srup_blend_options& o, const Rect& r, bool wavelet, Ca
         }
         uint8_t* row = static_cast<uint8_t*>(o.pixels) + static_cast<size_t>(y - r.y) * o.stride;
         uint8_t* cov = o.coverage ? o.coverage + static_cast<size_t>(y - r.y) * o.coverage_stride : nullptr;
-        for (int j = 0; j < r.w; ++j) {
-            if (!any[j]) {
-                if (cov) cov[j] = 0;
-                continue;
-            }
-            put_pixel(o.format, row, j, v[3 * j], v[3 * j + 1], v[3 * j + 2]);
-            if (cov) cov[j] = 1;
+        for (int j = 0, end; j < r.w; j = end) {  // the pixels that are covered, and those that are not, run by run
+            const void* const other = std::memchr(any + j, !any[j], static_cast<size_t>(r.w - j));
+            end = other ? static_cast<int>(static_cast<const uint8_t*>(other) - any) : r.w;
+            if (any[j]) put_pixels(o.format, row, j, v + 3 * static_cast<size_t>(j), end - j);
+            if (cov) std::memset(cov + j, any[j], static_cast<size_t>(end - j));
         }
     };
     if (wavelet) blend_wavelet(r, false, cancel, out);
@@ -555,17 +626,13 @@ void Job::blend_seam(const Rect& r, const std::vector<int>& tiles, const std::ve
         for (int c = 0; c < 3; ++c)
             for (int y = p.at.y; y < p.at.y + p.at.h; ++y) {
                 const uint16_t* s = stored[idx] + c * n + static_cast<size_t>(y - t.y) * t.w + (p.at.x - t.x);
-                float* d = p.row(c, y);
-                for (int x = 0; x < p.at.w; ++x) d[x] = tile_value(s[x], f16);
+                tile_values(s, f16, p.at.w, p.row(c, y));
             }
         if (!tones.empty()) {
             light.resize(p.at.w);
             for (int y = p.at.y; y < p.at.y + p.at.h; ++y) {
                 tones[idx]->row(y - t.y, p.at.x - t.x, p.at.w, light.data());
-                for (int c = 0; c < 3; ++c) {
-                    float* d = p.row(c, y);
-                    for (int x = 0; x < p.at.w; ++x) d[x] = std::clamp(d[x] + light[x], 0.0f, 1.0f);
-                }
+                for (int c = 0; c < 3; ++c) add_light(light.data(), p.at.w, p.row(c, y));
             }
         }
         for (int c = 0; c < 3; ++c)
@@ -658,13 +725,20 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
             for (const auto& side : {std::pair(in.w, out.w), std::pair(in.h, out.h)})
                 if (taps[side].empty()) taps[side] = cubic_taps(side.first, side.second);
         }
-    // One output row: the tiles of its band, then the pieces of the seams that lie in it.
-    auto blend_row = [&](int y, const std::vector<int>& here, const std::vector<Raised>& raised) {
+    // One output row: the tiles of its band, then the pieces of the seams that lie in it. `Row`: a thread's working memory.
+    struct Row {
+        std::vector<float> acc, ws, first, part, light, rgb;  // acc, first and part: planar
+        std::vector<uint8_t> any, complete;
+        std::map<int, BicubicRows> enlarged;  // of the bicubic tiles, by index
+    };
+    auto blend_row = [&](int y, const std::vector<int>& here, const std::vector<Raised>& raised, Row& m) {
         const int w = r.w;
-        std::vector<float> acc(3 * static_cast<size_t>(w), 0.0f), ws(w, 0.0f), first(3 * static_cast<size_t>(w));
-        std::vector<uint8_t> any(w, 0), complete(w, 1);
-        std::vector<float> bt(bicubic ? 3 * static_cast<size_t>(w) : 0);  // a bicubic tile's part of the row (planar)
-        std::vector<float> light;
+        const size_t plane = static_cast<size_t>(w);
+        m.acc.assign(3 * plane, 0.0f), m.any.assign(plane, 0);
+        m.part.resize(3 * plane), m.rgb.resize(3 * plane);
+        if (partial) m.first.resize(3 * plane), m.complete.assign(plane, 1);
+        if (partial || !area) m.ws.assign(plane, 0.0f);
+        bool gaps = false;  // a tile that weighs something in the row is not there
         for (const int idx : here) {
             const Rect& t = g.output_rect(idx);
             const Profile &px = profiles_[weights_[idx].x], &py = profiles_[weights_[idx].y];
@@ -676,48 +750,56 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
                 if (hy == 0.0f) continue;
                 xa = std::max(xa, t.x + px.lo), xb = std::min(xb, t.x + px.hi);
             }
-            if (!there) {
-                for (int x = xa; x < xb; ++x) complete[x - r.x] = 0;
+            if (xb <= xa) continue;
+            const int n = xb - xa, j0 = xa - r.x;
+            if (!there) {  // (partial, or the final blend would have ended above)
+                std::fill_n(m.complete.begin() + j0, n, uint8_t(0));
+                gaps = true;
                 continue;
             }
-            if (xb <= xa) continue;
-            const size_t n = g.pixels(idx), row_off = static_cast<size_t>(ty) * t.w;
-            const uint16_t* st = bicubic ? nullptr : stored[idx];
+            // the tile's part of the row
             if (bicubic) {
-                const Rect in = g.input_rect(idx);
-                bicubic_row(padded_.data() + static_cast<size_t>(in.y) * g.Wp + in.x, g.Hp, g.Wp, taps.at({in.w, t.w}).data() + (xa - t.x), taps.at({in.h, t.h})[ty], xb - xa, bt.data(), w);
-            }
-            if (!even.empty()) light.resize(std::max(0, xb - xa)), even[idx]->row(ty, xa - t.x, xb - xa, light.data());
-            for (int x = xa; x < xb; ++x) {
-                const int tx = x - t.x;
-                const float hx = px.w[tx];
-                const float wgt = hy * hx;
-                const size_t e = row_off + tx;
-                float v[3];
-                for (int c = 0; c < 3; ++c) v[c] = bicubic ? bt[c * static_cast<size_t>(w) + x - xa] : tile_value(st[c * n + e], f16);
-                if (!even.empty())
-                    for (float& u : v) u = std::clamp(u + light[x - xa], 0.0f, 1.0f);
-                const int j = x - r.x;
-                if (!any[j]) {
-                    any[j] = 1;
-                    first[3 * j] = v[0], first[3 * j + 1] = v[1], first[3 * j + 2] = v[2];
+                auto it = m.enlarged.find(idx);
+                if (it == m.enlarged.end()) {
+                    const Rect in = g.input_rect(idx);
+                    it = m.enlarged.try_emplace(idx, padded_.data() + static_cast<size_t>(in.y) * g.Wp + in.x, g.Hp, g.Wp, taps.at({in.w, t.w}).data() + (xa - t.x), n).first;
                 }
-                for (int c = 0; c < 3; ++c) {
-                    const float prod = v[c] * wgt;
-                    acc[3 * j + c] = acc[3 * j + c] + prod;
-                }
-                ws[j] = ws[j] + wgt;
+                it->second.row(taps.at({g.input_rect(idx).h, t.h})[ty], m.part.data(), plane);
+            } else {
+                const uint16_t* st = stored[idx] + static_cast<size_t>(ty) * t.w + (xa - t.x);
+                for (int c = 0; c < 3; ++c) tile_values(st + c * g.pixels(idx), f16, n, m.part.data() + c * plane);
             }
+            if (!even.empty()) {
+                m.light.resize(plane);
+                even[idx]->row(ty, xa - t.x, n, m.light.data());
+                for (int c = 0; c < 3; ++c) add_light(m.light.data(), n, m.part.data() + c * plane);
+            }
+            if (partial) {  // the first tile's own value, which a pixel may need below
+                for (int x = 0; x < n; ++x)
+                    if (!m.any[j0 + x])
+                        for (int c = 0; c < 3; ++c) m.first[c * plane + j0 + x] = m.part[c * plane + x];
+            }
+            std::fill_n(m.any.begin() + j0, n, uint8_t(1));
+            const float* const hx = px.w.data() + (xa - t.x);
+            for (int c = 0; c < 3; ++c) add_weighted(m.part.data() + c * plane, hx, hy, n, m.acc.data() + c * plane + j0);
+            if (partial || !area)
+                for (int x = 0; x < n; ++x) {
+                    const float wgt = hy * hx[x];
+                    m.ws[j0 + x] = m.ws[j0 + x] + wgt;
+                }
         }
-        // the blended row, in place of the sums (interleaved RGB; `any` marks the pixels a present tile covers)
-        for (int j = 0; j < w; ++j) {
-            if (!any[j]) continue;
-            if (partial && ws[j] == 0.0f && !complete[j]) {
+        // the blended row (interleaved RGB; `any` marks the pixels a present tile covers)
+        const float *red = m.acc.data(), *green = red + plane, *blue = green + plane;
+        float* const acc = m.rgb.data();
+        for (int j = 0; j < w; ++j) acc[3 * j] = red[j], acc[3 * j + 1] = green[j], acc[3 * j + 2] = blue[j];
+        for (int j = 0; (gaps || !area) && j < w; ++j) {
+            if (!m.any[j]) continue;
+            if (partial && m.ws[j] == 0.0f && !m.complete[j]) {
                 // next to a missing neighbour, where a tile weighs nothing: the tile's own value
-                for (int c = 0; c < 3; ++c) acc[3 * j + c] = first[3 * j + c];
-            } else if (!area || !complete[j]) {
+                for (int c = 0; c < 3; ++c) acc[3 * j + c] = m.first[c * plane + j];
+            } else if (!area || !m.complete[j]) {
                 // (the GPU blend and the reference divide by at least 1e-6, which darkens the pixels that weigh less)
-                const float d = ws[j] > 0.0f ? ws[j] : 1e-6f;
+                const float d = m.ws[j] > 0.0f ? m.ws[j] : 1e-6f;
                 for (int c = 0; c < 3; ++c) acc[3 * j + c] = acc[3 * j + c] / d;
             }
         }
@@ -725,14 +807,14 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
             if (y < p.at.y || y >= p.at.y + p.at.h) continue;
             const float* v = p.rgb.data() + static_cast<size_t>(3) * (y - p.at.y) * p.at.w;
             if (unknown.empty()) {
-                std::copy(v, v + static_cast<size_t>(3) * p.at.w, acc.data() + static_cast<size_t>(3) * (p.at.x - r.x));
+                std::copy(v, v + static_cast<size_t>(3) * p.at.w, acc + static_cast<size_t>(3) * (p.at.x - r.x));
                 continue;
             }
             for (int x = p.at.x; x < p.at.x + p.at.w; ++x, v += 3)
                 if (std::none_of(unknown.begin(), unknown.end(), [&](const Rect& u) { return x >= u.x && x < u.x + u.w && y >= u.y && y < u.y + u.h; }))
-                    std::copy(v, v + 3, acc.data() + static_cast<size_t>(3) * (x - r.x));
+                    std::copy(v, v + 3, acc + static_cast<size_t>(3) * (x - r.x));
         }
-        sink(y, acc.data(), any.data());
+        sink(y, acc, m.any.data());
     };
 
     std::vector<std::vector<int>> bands(cuts.size() - 1);  // the tiles of each
@@ -752,18 +834,22 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
                     raised.push_back({{c.x + x, c.y + y, std::min(kPiece, c.w - x), std::min(kPiece, c.h - y)}, {}});
         }
         const int nt = thread_count(y1 - y0);
+        const int block = std::clamp((y1 - y0) / (4 * nt), 1, 64);  // rows that a thread takes at once: neighbours share work (BicubicRows)
         std::atomic<size_t> next{0};
-        parallel_team(nt, [&](int k, auto& sync) {
+        std::atomic<int> next_row{y0};
+        parallel_team(nt, [&](int, auto& sync) {
             for (size_t i; (i = next.fetch_add(1)) < raised.size() && !cancel_requested(cancel);) {
                 raised[i].rgb.resize(static_cast<size_t>(3) * raised[i].at.w * raised[i].at.h);
                 blend_seam(raised[i].at, covering, stored, f16, even, raised[i].rgb.data());
             }
             if (!sync()) return;
             size_t b = 0;
-            for (int y = y0 + k; y < y1 && !cancel_requested(cancel); y += nt) {
-                while (y >= cuts[b + 1]) ++b;
-                blend_row(y, bands[b], raised);
-            }
+            Row memory;
+            for (int from; (from = next_row.fetch_add(block)) < y1;)
+                for (int y = from; y < std::min(y1, from + block) && !cancel_requested(cancel); ++y) {
+                    while (y >= cuts[b + 1]) ++b;
+                    blend_row(y, bands[b], raised, memory);
+                }
         });
         check_cancel(cancel);
     }
