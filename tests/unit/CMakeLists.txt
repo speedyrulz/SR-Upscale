@@ -64,6 +64,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/RedrawRun.cpp
     ${SRUP_ROOT}/src/app/SelectionModel.cpp
     ${SRUP_ROOT}/src/app/SmallFaces.cpp
+    ${SRUP_ROOT}/src/app/RedEyes.cpp
     ${SRUP_ROOT}/src/app/StrokesOnGrey.cpp
     ${SRUP_ROOT}/src/app/StrokeWishes.cpp
     ${SRUP_ROOT}/src/app/TouchMerge.cpp

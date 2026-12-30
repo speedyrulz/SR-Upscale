@@ -19,6 +19,7 @@
 #include "MemoryCheck.h"
 #include "RemoteHost.h"
 #include "PhotoEdits.h"
+#include "RedEyes.h"
 #include "Report.h"
 #include "TwoPasses.h"
 #include "AiUse.h"
@@ -108,7 +109,7 @@ namespace winrt::SRUpscale::implementation
         // The application's options in the record (engine API section 5: its own JSON object, stored as given).
         std::string OptionsJson(UpscaleOptions const& o, PixelSize input, InputPlan const* plan, std::string const& toneJson,
                                 std::string const& colorJson, std::string const& colorizeJson, PixelSize back, EngineJob const* first, std::string const& touchJson,
-                                std::string const& facesJson)
+                                std::string const& facesJson, std::string const& eyesJson)
         {
             bool const automatic = o.resize.mode == ResizeMode::Auto && plan && plan->automatic;
             std::string j = "{\"fidelity\": " + Number(o.fidelity) + ", \"sharpen\": {\"amount\": " +
@@ -116,6 +117,7 @@ namespace winrt::SRUpscale::implementation
                             (o.colorFix == ColorFix::Wavelet ? "wavelet" : o.colorFix == ColorFix::AdaIN ? "adain" : "none") + "\"" +
                             (touchJson.empty() ? std::string() : ", \"touch_up\": " + touchJson) +
                             (facesJson.empty() ? std::string() : ", \"small_faces\": " + facesJson) +
+                            (eyesJson.empty() ? std::string() : ", \"red_eye\": " + eyesJson) +
                             (toneJson.empty() ? std::string() : ", \"tone\": " + toneJson) + ", \"color_restore\": " +
                             colorJson + (colorizeJson.empty() ? std::string() : ", \"colorize\": " + colorizeJson) +
                             (back.w == 0 ? std::string()
@@ -239,6 +241,7 @@ namespace winrt::SRUpscale::implementation
         else if (r.mode != ResizeMode::None)
             k += L"," + std::to_wstring(r.width) + L"," + std::to_wstring(r.height) + L"," + std::to_wstring(int(r.fit)) + L"," +
                  std::to_wstring(int(r.condition));
+        if (o.redEye && !video) k += L"|eyes"; // the photo without its red eyes
         // Recover tones: the upscale is of the photo healed as far as the sliders say. Not for videos (VideoFrameOptions).
         if (Adapters::Entry const* const tone = ToneAdapter(); tone && !video)
             k += L"|t" + std::wstring(to_hstring(tone->info.id)) + L"," + std::to_wstring(o.toneHighlights) + L"," + std::to_wstring(o.toneShadows);
@@ -355,7 +358,7 @@ namespace winrt::SRUpscale::implementation
         if (item->kind == ItemKind::Video) js.tiling = SRUP_TILING_AREA;
         js.own_tones = item->kind == ItemKind::Video && item->video.jobOwnTones;
         std::shared_ptr<TileChooser const> const chooser = s.tiling == Tiling::Fitted && item->kind == ItemKind::Picture ? m_engine->Chooser() : nullptr;
-        EngineImage source = w.source;
+        EngineImage source = item->kind == ItemKind::Picture ? w.file : w.source;
         // A still of a video: the engine's input, scale and timestep as the video's job has them (VideoBackend::PrepareStill).
         std::shared_ptr<StillRequest> still;
         if (item->kind == ItemKind::Video && m_videoBackend && id == m_playerItem && m_stillPts != kNoPts && m_imageId == id && m_image &&
@@ -427,6 +430,23 @@ namespace winrt::SRUpscale::implementation
         EngineApi const& api = Ctx().engine;
         EngineError error;
         if (!source) source = LoadEngineImage(api, path, error);
+        EngineImage const file = source;
+        // Red eye removal comes before all else: what is resized, edited and upscaled is a photo without them.
+        int32_t redEyes = -1;
+        if (source && options.redEye && !request.still && request.videoStillFailed.empty())
+        {
+            int32_t const w = api.srup_image_width(source.get()), h = api.srup_image_height(source.get());
+            uint8_t const* const rgb = api.srup_image_rgb8(source.get());
+            std::vector<RedEye> eyes;
+            auto const net = Faces()->Net();
+            redEyes = net && FindRedEyes(*net, rgb, w, h, eyes) ? int32_t(eyes.size()) : -2;
+            if (!eyes.empty())
+            {
+                std::vector<uint8_t> pixels(rgb, rgb + size_t(w) * h * 3);
+                FixRedEyes(pixels.data(), w, h, eyes);
+                source = EngineImageFromPixels(api, w, h, SRUP_FORMAT_RGB8, pixels.data(), size_t(w) * 3, error);
+            }
+        }
         EngineImage input;
         std::shared_ptr<EngineJob> job;
         std::shared_ptr<AutoPrepared> automatic;
@@ -575,7 +595,7 @@ namespace winrt::SRUpscale::implementation
             job = EngineJob::Planned(first, error);
         }
         return Prepared{std::move(source), std::move(input), std::move(job), std::move(first), js, std::move(error), std::move(automatic), std::move(colors),
-                        std::move(colorize)};
+                        std::move(colorize), file, redEyes};
     }
 
     // What was made of a picture, into its work: the job, or in Auto why there is none.
@@ -659,6 +679,7 @@ namespace winrt::SRUpscale::implementation
             w.bwResidue = p.colorize ? p.colorize->residue : -1.0;
             w.measured = p.colorize ? p.colorize->measured : std::nullopt;
             w.rented = rented;
+            w.redEyes = p.redEyes;
             w.colorLeftOut.clear(); // the import of a remote result sets these after this
             w.leftOut = {};
         }
@@ -672,7 +693,7 @@ namespace winrt::SRUpscale::implementation
         if (it == m_work.end() || !item) return; // removed meanwhile
         ItemWork& w = it->second;
         // A still of a video was given its source by the player: one made for another frame is not kept.
-        if (made.source && (item->kind == ItemKind::Picture || w.preparingKey == key)) w.source = made.source;
+        if (made.source && (item->kind == ItemKind::Picture || w.preparingKey == key)) w.source = made.source, w.file = made.file;
         if (!w.preparing || w.preparingKey != key) return; // settings changed meanwhile: another preparation runs
         w.preparing = false;
         auto waiters = std::move(w.waiters);
@@ -2105,7 +2126,8 @@ namespace winrt::SRUpscale::implementation
                             : spt > 0 ? std::wstring(StrF(L"RunEstimate", {count, Duration(spt * left * TileAreaFactor(grid) + write)}))
                                       : count;
         if (auto it = m_work.find(m_current); left <= 0 && it != m_work.end())
-            if (std::wstring const note = RedrawNote(m_current, it->second); !note.empty()) text += L". " + note;
+            for (std::wstring const& note : {RedEyeNote(it->second), RedrawNote(m_current, it->second)})
+                if (!note.empty()) text += (text.ends_with(L'.') ? L" " : L". ") + note;
         // The file's tile cache against the RAM available (advisory, UI design 9 and 10).
         srup_memory_estimate estimate;
         if (left > 0 && SelectedModel() && !m_catalog.vae.path.empty() &&
@@ -2385,7 +2407,8 @@ namespace winrt::SRUpscale::implementation
         Adapters::Entry const* const lines = LinesBy(id);
         std::string const options = OptionsJson(o, inputSize, automatic ? &w.plan : nullptr, toneJson, colorJson, colorizeJson, back, w.first.get(),
                                                 w.touch ? TouchRecordJson(w.touch->touch, sourceSize, !w.touch->wishes ? std::string() : lines ? std::string(lines->info.id) : w.strokesId) : std::string(),
-                                                SmallFacesEntry(o.smallFaces && !w.rented && item->kind == ItemKind::Picture, smallFaces, lies ? lies->FacesRebuilt() : 0));
+                                                SmallFacesEntry(o.smallFaces && !w.rented && item->kind == ItemKind::Picture, smallFaces, lies ? lies->FacesRebuilt() : 0),
+                                                w.redEyes >= 0 ? RedEyeJson(size_t(w.redEyes)) : std::string());
         // Its other metadata says what AI did to it. Strokes: only those that are in the picture (TouchedPicture). A photo that no look colors is
         // black-and-white when it has no color of its own.
         AiParts ai;
@@ -2527,7 +2550,7 @@ namespace winrt::SRUpscale::implementation
             written->done = true;
             --*writers;
             TellWindow(dispatcher, over);
-        }(DispatcherQueue(), over, written, path, w.job, w.source, post, options, name, sourceSize, format, jpegQuality,
+        }(DispatcherQueue(), over, written, path, w.job, w.file ? w.file : w.source, post, options, name, sourceSize, format, jpegQuality,
           greyAsGrey, std::move(sidecars), saveAs, bucket, back, knownBw, SkinFor(id), aiUse, m_writers);
         if (written->noThread) throw std::bad_alloc();
         pending.handedOver = true;

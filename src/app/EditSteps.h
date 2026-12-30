@@ -37,7 +37,7 @@ namespace srup_app
         Reset,
         Touch,                               // any other change of the touch-up
         Model, Scale, Creativity, Fidelity, Sharpen, SharpenMethod, ColorFix, RestoreColors, ColorModel, Colors, KeepTone,
-        AutoContrast, FilmGrain, SkinTones, SmallFaces, RecoverTones, ToneHighlights, ToneShadows, Resize, Seed,
+        AutoContrast, FilmGrain, SkinTones, SmallFaces, RedEye, RecoverTones, ToneHighlights, ToneShadows, Resize, Seed,
         Settings,                            // several of these, or something that has no row in the left pane
         Count
     };

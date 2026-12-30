@@ -1548,7 +1548,7 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         ItemWork& w = m_work[id]; // TakePrepared has filled it
-        if (made.source) w.source = made.source;
+        if (made.source) w.source = made.source, w.file = made.file;
         w.preparing = false; // a preview's, for the job this one replaces
         w.waiters.clear();
         w.error.clear();

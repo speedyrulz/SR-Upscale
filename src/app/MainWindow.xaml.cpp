@@ -262,6 +262,7 @@ namespace winrt::SRUpscale::implementation
         VideoQualityCombo().SelectedIndex(static_cast<int32_t>(s.video.quality));
         ParallelBox().Value(s.filesInParallel);
         ResizeBackSwitch().IsOn(o.resizeBack);
+        RedEyeSwitch().IsOn(o.redEye);
         SaveAutoSwitch().IsOn(s.saveAutomatically);
         UpscaleOnCombo().SelectedIndex(s.remote.upscaleOn == UpscaleOn::RentedGpu ? 1 : 0);
         m_loading = false;
