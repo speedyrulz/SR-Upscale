@@ -134,18 +134,18 @@ TEST(split_pace_goes_by_the_estimate_until_it_is_measured)
     pace.Begin(400, 100, 2); // 200 s until it works, then 2 s for each tile
     CHECK(!pace.Working());
     CHECK(Near(pace.PerWork(), 2));
-    CHECK(Near(pace.Left(100, 0), 400));
-    CHECK(Near(pace.Left(100, 50), 350));
-    CHECK(Near(pace.Left(100, 1000), 260)); // late: it will not begin this second either
-    CHECK(Near(pace.Left(-1, 0), 200));
+    CHECK(Near(pace.Left(100, 100, 0), 400));
+    CHECK(Near(pace.Left(100, 100, 50), 350));
+    CHECK(Near(pace.Left(100, 100, 1000), 260)); // late: it will not begin this second either
+    CHECK(Near(pace.Left(-1, -1, 0), 200));
 
     pace.Progress(1, 1, 300); // the first tile: its time is not known
     CHECK(pace.Working());
-    CHECK(Near(pace.PerWork(), 2) && Near(pace.Left(99, 300), 198));
+    CHECK(Near(pace.PerWork(), 2) && Near(pace.Left(99, 99, 300), 198));
     pace.Progress(1, 2, 301);
     CHECK(Near(pace.PerWork(), 2)); // too little to go by
     pace.Progress(1, 5, 302);
-    CHECK(Near(pace.PerWork(), 0.5) && Near(pace.Left(95, 302), 47.5));
+    CHECK(Near(pace.PerWork(), 0.5) && Near(pace.Left(95, 95, 302), 47.5));
 }
 
 TEST(split_pace_counts_each_tile_once)
@@ -168,7 +168,7 @@ TEST(split_pace_takes_an_estimate_that_does_not_add_up)
 {
     SplitPace pace;
     pace.Begin(10, 100, 2);
-    CHECK(Near(pace.Left(0, 0), 60) && Near(pace.Left(100, 0), 260));
+    CHECK(Near(pace.Left(0, 0, 0), 60) && Near(pace.Left(100, 100, 0), 260));
     pace.Begin(0, 0, -1);
     CHECK(Near(pace.PerWork(), 0));
 }
@@ -205,23 +205,95 @@ TEST(split_takes_one_at_a_time_while_the_speed_here_is_not_known)
     CHECK(SplitTake({{1, 10}}, {true, 0, 500, 1}) == 1); // known, and sooner done here: the rental ends without having begun
 }
 
+TEST(split_pace_counts_the_way_of_the_results)
+{
+    SplitPace pace;
+    pace.Begin(10, 100, 2);
+    pace.Progress(1, 1, 100);
+    pace.Progress(1, 11, 110); // 1 s for each tile
+    CHECK(!pace.Arriving());
+    CHECK(Near(pace.Left(10, 40, 110), 10)); // how long they take to come is not known
+    pace.Arrived(1, 1, 110, true);
+    pace.Arrived(1, 2, 113, true);
+    CHECK(!pace.Arriving()); // too little to go by
+    pace.Arrived(1, 5, 122, true); // 3 s for each
+    CHECK(pace.Arriving());
+    CHECK(Near(pace.Left(10, 40, 122), 120)); // the line is what takes the time
+    CHECK(Near(pace.Left(10, 3, 122), 10));   // or the rented GPU
+    CHECK(Near(pace.Left(0, -1, 122), 0));
+    pace.Begin(10, 100, 2); // another run
+    CHECK(!pace.Arriving());
+}
+
+TEST(split_pace_leaves_out_that_no_result_was_there_to_come)
+{
+    SplitPace pace;
+    pace.Begin(10, 100, 2);
+    pace.Progress(1, 1, 5);
+    for (int picture = 0; picture < 4; ++picture) // made in 14 s, and here 1 s after that, in four parts
+        for (int part = 1; part <= 4; ++part) pace.Arrived(uint64_t(picture + 1), part, picture * 15 + 14 + part * 0.25, part < 4);
+    CHECK(pace.Arriving() && Near(pace.Left(0, 8, 60), 2)); // not 30
+}
+
+TEST(split_pace_leaves_out_what_this_pc_did_not_do_for_the_batch)
+{
+    SplitPace pace;
+    pace.Begin(10, 100, 2);
+    for (int tile = 0; tile <= 4; ++tile) pace.Here(1, tile, 10 + tile);
+    pace.HereIdle(); // it had none left; or did one of its own, which is not counted in tiles
+    pace.Here(2, 1, 500);
+    pace.Here(2, 3, 502);
+    CHECK(Near(pace.PerWorkHere(9), 1));
+}
+
+TEST(split_pace_measures_this_pc_with_the_time_between_two_pictures)
+{
+    SplitPace pace;
+    pace.Begin(10, 100, 2);
+    CHECK(Near(pace.PerWorkHere(1.5), 1.5));
+    for (int picture = 0; picture < 4; ++picture) // 1 s for a tile, and 2 s more before the first of a picture
+        for (int tile = 1; tile <= 4; ++tile) pace.Here(uint64_t(picture + 1), tile, 100 + picture * 6 + tile);
+    CHECK(Near(pace.PerWorkHere(1.5), 21.0 / 15)); // from the first tile to the last
+    CHECK(!pace.Working() && !pace.Arriving() && Near(pace.PerWork(), 2)); // it says nothing about the rented GPU
+    pace.Begin(10, 100, 2);
+    CHECK(Near(pace.PerWorkHere(0), 0));
+}
+
+TEST(split_takes_all_that_is_left)
+{
+    std::vector<SplitPicture> const waiting{{1, 10}, {2, 20}};
+    SplitNow now{false, 5, 500, 6};
+    CHECK(!SplitTakesAll(waiting, now)); // it is not known when the next result would come
+    now.thereNext = 35;
+    CHECK(SplitTakesAll(waiting, now));
+    now.thereNext = 34; // the rented GPU has the first of them sooner
+    CHECK(!SplitTakesAll(waiting, now));
+    now.thereNext = 1000;
+    CHECK(!SplitTakesAll({}, now));
+    CHECK(!SplitTakesAll({{1, 10}, {2, 0}}, now)); // the speed here is not known for one of them
+    now.hereBusy = -1;
+    CHECK(!SplitTakesAll(waiting, now));
+}
+
 // The whole of a run, second by second: every picture is made once, and neither side is idle for longer than one picture takes.
 TEST(split_shares_a_batch_and_both_end_together)
 {
     struct Case
     {
-        double here, there, starts; // seconds for a picture, and until the rented GPU works
+        double here, there, line, starts; // seconds for a picture, for its result to come, and until the rented GPU works
         size_t pictures;
     };
-    for (Case const c : {Case{10, 2, 100, 200}, Case{2, 10, 100, 200}, Case{30, 1, 60, 50}, Case{5, 5, 300, 40}, Case{5, 5, 300, 3}})
+    constexpr size_t kAhead = 5; // the rented GPU has so many at most, with those whose results are to come
+    for (Case const c : {Case{10, 2, 0.5, 100, 200}, Case{2, 10, 0.5, 100, 200}, Case{30, 1, 0.5, 60, 50}, Case{5, 5, 0.5, 300, 40}, Case{5, 5, 0.5, 300, 3},
+                         Case{12.5, 14, 32, 300, 64}, Case{8, 8, 9, 300, 64}, Case{12, 5, 60, 200, 60}, Case{10, 2, 20, 100, 200}, Case{30, 1, 3, 60, 50}})
     {
-        std::vector<uint64_t> there;
+        std::vector<uint64_t> there, line, here; // not begun, made and to come, and this PC's
         for (uint64_t id = 1; id <= c.pictures; ++id) there.push_back(id);
         std::set<uint64_t> made;
         SplitPace pace;
         pace.Begin(c.starts + double(c.pictures) * 4, double(c.pictures) * 4, 1); // four tiles each; the estimate knows nothing of `there`
-        double hereUntil = 0, thereUntil = 0, hereEnd = 0, thereEnd = 0;
-        uint64_t hereHas = 0, thereHas = 0;
+        double hereUntil = 0, thereUntil = 0, lineUntil = 0, hereEnd = 0, thereEnd = 0;
+        uint64_t hereHas = 0, thereHas = 0, comes = 0;
         for (double now = 0; now < 5000; now += 0.5)
         {
             if (hereHas && now >= hereUntil)
@@ -229,33 +301,60 @@ TEST(split_shares_a_batch_and_both_end_together)
                 CHECK(made.insert(hereHas).second);
                 hereHas = 0, hereEnd = now;
             }
+            if (comes && now >= lineUntil)
+            {
+                CHECK(made.insert(comes).second);
+                pace.Arrived(comes, 4, now, !line.empty());
+                comes = 0, thereEnd = now;
+            }
             if (thereHas && now >= thereUntil)
             {
-                CHECK(made.insert(thereHas).second);
                 pace.Progress(thereHas, 4, now);
-                thereHas = 0, thereEnd = now;
+                line.push_back(thereHas);
+                thereHas = 0;
             }
-            if (!thereHas && !there.empty() && now >= c.starts)
+            if (!comes && !line.empty())
+            {
+                comes = line.front(), lineUntil = now + c.line;
+                line.erase(line.begin());
+            }
+            size_t const coming = line.size() + (comes ? 1 : 0);
+            if (!thereHas && !there.empty() && now >= c.starts && coming < kAhead)
             {
                 thereHas = there.front(), thereUntil = now + c.there;
                 there.erase(there.begin());
             }
-            if (hereHas) continue;
-            std::vector<SplitPicture> waiting;
-            for (uint64_t id : there) waiting.push_back({id, c.here});
-            size_t const has = there.size() + (thereHas ? 1 : 0);
-            if (uint64_t const id = SplitTake(waiting, {true, 0, pace.Left(double(has) * 4, now), has}))
+            if (!hereHas && here.empty())
             {
-                hereHas = id, hereUntil = now + c.here;
-                CHECK(there.back() == id); // all are of one size
-                there.pop_back();
+                std::vector<SplitPicture> waiting;
+                for (uint64_t id : there) waiting.push_back({id, c.here});
+                double const begun = thereHas ? 4 : 0, work = begun + double(there.size()) * 4, comingWork = double(coming) * 4;
+                SplitNow state{true, 0, pace.Left(work, comingWork + work, now), there.size() + (thereHas ? 1 : 0)};
+                if (pace.Arriving()) state.thereNext = pace.Left(begun + 4, comingWork + begun + 4, now);
+                if (SplitTakesAll(waiting, state))
+                {
+                    here.assign(there.rbegin(), there.rend());
+                    there.clear();
+                }
+                else if (uint64_t const id = SplitTake(waiting, state))
+                {
+                    CHECK(there.back() == id); // all are of one size
+                    here.push_back(id);
+                    there.pop_back();
+                }
+            }
+            if (!hereHas && !here.empty())
+            {
+                hereHas = here.front(), hereUntil = now + c.here;
+                here.erase(here.begin());
             }
         }
         CHECK(made.size() == c.pictures);
-        double const longest = std::max(c.here, c.there) + 1;
+        double const longest = std::max({c.here, c.there, c.line}) + 1;
         if (thereEnd > 0 && hereEnd > 0) CHECK(std::fabs(thereEnd - hereEnd) <= 2 * longest);
         // Sooner than either of the two alone, or as soon.
-        double const end = std::max(hereEnd, thereEnd), alone = std::min(c.here * double(c.pictures), c.starts + c.there * double(c.pictures));
+        double const end = std::max(hereEnd, thereEnd),
+                     alone = std::min(c.here * double(c.pictures), c.starts + std::max(c.there, c.line) * double(c.pictures) + std::min(c.there, c.line));
         CHECK(end <= alone + longest);
     }
 }

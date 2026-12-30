@@ -39,6 +39,7 @@ namespace srup_app
         constexpr int64_t kAwayMs = 5000;            // after `cut`
         constexpr int64_t kCallMs = 100;             // of vast.ai
         constexpr int kSlowTileMs = 3000;
+        constexpr int64_t kSlowLineMs = 8000;        // for all parts of a result
         constexpr int kLoadSteps = 20;               // of 100 ms, for the download of the model
         constexpr size_t kWireBytes = 1 << 20;       // that wait on the line, each way
         constexpr size_t kPiece = 64 << 10;
@@ -218,7 +219,7 @@ namespace srup_app
             struct Plan
             {
                 int64_t tileMs = 150;
-                bool cut = false, failSecond = false, noModel = false, noKey = false, silent = false, dead = false, published = false;
+                bool cut = false, failSecond = false, noModel = false, noKey = false, silent = false, dead = false, published = false, slowLine = false;
                 std::string gpu;
                 int64_t memory = 0;
             };
@@ -543,6 +544,7 @@ namespace srup_app
                             std::tie(picture, index) = std::move(line.parts.front());
                             line.parts.pop_front();
                             if (!Has(picture)) continue; // cancelled meanwhile
+                            if (m_plan.slowLine && !Pause(lock, kSlowLineMs / picture->out.count(), [&] { return !line.over && Has(picture); })) continue;
                         }
                     }
                     if (picture) frame = PartOf(*picture, index, data);
@@ -905,7 +907,7 @@ namespace srup_app
             bool const first = m_rented == 0;
             m.exited = m_script.nostart && first;
             plan.noModel = m_script.nomodel && first, plan.dead = m_script.dead && first, plan.noKey = m_script.nowatchdog;
-            plan.silent = m_script.mutewatchdog, plan.published = m_script.published;
+            plan.silent = m_script.mutewatchdog, plan.published = m_script.published, plan.slowLine = m_script.slowline;
             plan.gpu = c->name, plan.memory = int64_t{c->ram} << 20;
             m.worker = std::make_shared<Worker>(m_clock, std::move(plan));
             int64_t const id = m_nextId++;
@@ -1015,6 +1017,7 @@ namespace srup_app
             s.mutewatchdog = s.mutewatchdog || word == "mutewatchdog";
             s.nomemory = s.nomemory || word == "nomemory";
             s.published = s.published || word == "published";
+            s.slowline = s.slowline || word == "slowline";
         }
         return s;
     }

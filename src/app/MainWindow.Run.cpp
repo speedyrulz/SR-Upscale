@@ -1846,6 +1846,7 @@ namespace winrt::SRUpscale::implementation
         if (item && it != m_work.end() && it->second.job)
         {
             item->tileDone = TilesHeld(it->second);
+            if (fullRun && m_split) SplitProgressHere(*item);
             if (fullRun) RefreshRow(id);
         }
         if (fullRun) UpdateRunProgress();
