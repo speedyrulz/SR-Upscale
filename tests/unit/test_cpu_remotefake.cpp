@@ -367,7 +367,8 @@ TEST(fake_reads_its_script)
         {"taken", &Script::taken}, {"cut", &Script::cut}, {"nodestroy", &Script::nodestroy}, {"leftover", &Script::leftover},
         {"slow", &Script::slow}, {"failpicture", &Script::failpicture}, {"nostart", &Script::nostart}, {"nomodel", &Script::nomodel},
         {"nowatchdog", &Script::nowatchdog}, {"nocredit", &Script::nocredit}, {"unclear", &Script::unclear}, {"dead", &Script::dead},
-        {"otherkey", &Script::otherkey}, {"mutewatchdog", &Script::mutewatchdog}, {"nomemory", &Script::nomemory}, {"published", &Script::published}};
+        {"otherkey", &Script::otherkey}, {"mutewatchdog", &Script::mutewatchdog}, {"nomemory", &Script::nomemory}, {"published", &Script::published},
+        {"slowline", &Script::slowline}};
     for (auto const& [word, flag] : words)
     {
         Script const one = RemoteFake::ReadScript(word);
@@ -500,6 +501,15 @@ TEST(fake_slow)
     Owner o(RemoteFake::ReadScript("slow"), 150, 50);
     CHECK(o.Start({{1000, 30}}, o.Offers()) && o.Finish() && o.Count(Kind::Done) == 1 && o.Clean()); // 2000 pixels: two tiles
     CHECK(o.seconds >= 6 && o.seconds < 60);
+}
+
+// The results are made long before they are here.
+TEST(fake_slowline)
+{
+    Owner o(RemoteFake::ReadScript("slowline"), 150, 50);
+    int64_t const begun = o.clock.NowMs();
+    CHECK(o.Start({{20, 20}, {30, 20}, {40, 20}}, o.Offers()) && o.Finish() && o.Count(Kind::Done) == 3 && o.Clean());
+    CHECK(o.clock.NowMs() - begun >= 3 * 8000 && o.seconds < 8);
 }
 
 TEST(fake_leftover)

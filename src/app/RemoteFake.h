@@ -25,6 +25,7 @@ namespace srup_app
             bool nodestroy = false;   // a machine cannot be destroyed for 7 minutes from the first try
             bool leftover = false;    // a machine of an earlier start is there
             bool slow = false;        // a tile takes 3 seconds
+            bool slowline = false;    // each result takes 8 seconds more to come
             bool failpicture = false; // the second picture of each machine fails
             bool nostart = false;     // the first machine reports that it has exited: another one is rented
             bool nomodel = false;     // the first machine cannot load the model: another one is rented
