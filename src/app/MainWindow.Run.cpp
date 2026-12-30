@@ -860,6 +860,7 @@ namespace winrt::SRUpscale::implementation
             w.redEyes = p.redEyes;
             w.colorLeftOut.clear(); // the import of a remote result sets these after this
             w.leftOut = {};
+            w.fileOfRun = {};
         }
     }
 
@@ -937,6 +938,7 @@ namespace winrt::SRUpscale::implementation
         w.rented = false;
         w.colorLeftOut.clear();
         w.leftOut = {};
+        w.fileOfRun = {};
     }
 
     // Drops the jobs that no longer match the settings, except a file in progress: their tiles cannot be used again. The
@@ -2889,7 +2891,7 @@ namespace winrt::SRUpscale::implementation
         auto const report = [&](char const* status) {
             if (ofRun || !ofRemote) AppendReport(id, status, item->error); // of a cancelled run too
             if (!ofRemote || !m_remoteNow) return;
-            WithOptions const its(Ctx().settings, m_remoteNow->options, RemoteBackend() == RemoteMode::Test);
+            WithOptions const its(Ctx().settings, m_remoteNow->options, m_remoteNow->file, RemoteBackend() == RemoteMode::Test);
             AppendReport(id, status, item->error);
         };
         if (e.Ok())
@@ -2972,7 +2974,7 @@ namespace winrt::SRUpscale::implementation
         std::wstring automatic;
         if (m_work.at(m_current).rented) // a result of the stand-in for vast.ai says so in its name, as when it is saved by itself
         {
-            WithOptions const its(s, s.options, RemoteBackend() == RemoteMode::Test);
+            WithOptions const its(s, s.options, FileChoiceOf(s), RemoteBackend() == RemoteMode::Test);
             automatic = ResultPathFor(*item, none);
         }
         else automatic = ResultPathFor(*item, none);

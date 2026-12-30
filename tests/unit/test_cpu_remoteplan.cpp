@@ -413,6 +413,35 @@ TEST(plan_paid_result_stays_whatever_the_colors)
     CHECK(SameButColors(toned + L"|paint signal-vintage-3,signal-upscale-3", toned) && !SameButColors(toned + L"|paint signal-vintage-3,signal-upscale-3", key));
 }
 
+// The run was for JPEG and the user has gone on to PNG meanwhile, or the other way round: its results are fetched for the one it was
+// started with, and saved as that.
+TEST(plan_result_is_saved_as_its_run_was_started)
+{
+    Settings s;
+    s.outputFormat = OutputFormat::Jpeg;
+    s.jpegQuality = 80;
+    s.options.sharpen = 0.5;
+    FileChoice const ofRun = FileChoiceOf(s);
+    UpscaleOptions const options = s.options;
+    CHECK((ofRun == FileChoice{OutputFormat::Jpeg, 80}));
+
+    s.outputFormat = OutputFormat::Png;
+    s.jpegQuality = 95;
+    s.options.sharpen = 0.1;
+    s.outputLocation = OutputLocation::TreeCopy;
+    for (bool test : {false, true})
+    {
+        {
+            WithOptions const its(s, options, ofRun, test);
+            CHECK(FileChoiceOf(s) == ofRun && s.options.sharpen == 0.5);
+            CHECK(s.suffix == (test ? L"upscaled_TEST" : L"upscaled"));
+            CHECK(s.outputLocation == (test ? OutputLocation::BesideImage : OutputLocation::TreeCopy));
+        }
+        CHECK((FileChoiceOf(s) == FileChoice{OutputFormat::Png, 95}) && s.options.sharpen == 0.1); // the user's again
+        CHECK(s.suffix == L"upscaled" && s.outputLocation == OutputLocation::TreeCopy);
+    }
+}
+
 // ---- paid results that are not saved ---------------------------------------------------------------------------
 
 TEST(plan_import_that_failed_for_memory_is_kept)
