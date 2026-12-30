@@ -54,3 +54,13 @@ def saved_as():
         a = App('rented-' + f, DARK + f'upscale_on = rented_gpu\noutput_format = {f}\n', IN(0, 1), wait=8)
         a.click('UpscaleButton', 6); a.shot('ask'); a.click_name('Start the test', 25); a.shot('done')
         log(f, 'rented:', a.text('RunStatusText'), a.rows(), results()); a.close()
+
+
+@scene
+def changed_meanwhile():  # a rented run keeps the format it was started with; one started after it has the new one
+    for f, downs in (('jpeg', 0), ('png', 1)):
+        a = App('change-' + f, DARK + f'upscale_on = rented_gpu\noutput_format = {f}\njpeg_quality = 60\n', IN(0, 1), wait=8)
+        if not a.find('FileFormatCombo', 1): log('no file format in the main window'); a.close(); return
+        a.click('UpscaleButton', 6); a.click_name('Start the test', 2); log('at the change:', a.rows())
+        pick(a, 'FileFormatCombo', downs); log('main window:', chosen(a), '| file:', saved_format()); a.shot('changed'); time.sleep(22); a.shot('done')
+        log(f, 'at the start:', a.text('RunStatusText'), a.rows(), results(), '| after it:', chosen(a), saved_format()); a.close()
