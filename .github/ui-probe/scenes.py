@@ -37,10 +37,10 @@ def ended(a):  # says how, when it did
     return True
 
 
-def during(name, f, before, change, press, where='rented'):
+def during(name, f, before, change, press, where='rented', files=None, env=None):
     rented = where == 'rented'
-    a = App(name, DARK + f'advanced = {before}\noutput_format = {f}\njpeg_quality = 60\n' + ('upscale_on = rented_gpu\n' if rented else ''), IN(0, 1),
-            env=None if rented else {'SRUP_REMOTE_BACKEND': '', 'STANDIN_MS': '3000'}, wait=8)
+    a = App(name, DARK + f'advanced = {before}\noutput_format = {f}\njpeg_quality = 60\n' + ('upscale_on = rented_gpu\n' if rented else ''), files or IN(0, 1),
+            env=env if rented else {'SRUP_REMOTE_BACKEND': '', 'STANDIN_MS': '3000'}, wait=8)
     a.click('UpscaleButton', 6 if rented else 1.5)
     if rented: a.click_name('Start the test', 2)
     log('at the change:', a.rows())
@@ -53,6 +53,12 @@ def during(name, f, before, change, press, where='rented'):
     if ended(a): log(f'  {time.time() - t:.0f} s after the change'); log(results()); return
     log(f, 'at the start, advanced', before, ':', a.text('RunStatusText'), a.rows(), results(), '| after it:', chosen(a), saved_format()); a.close()
     log('  advanced in the file:', [l for l in open(INI, encoding='utf-8') if l.startswith(('advanced', 'suffix'))])
+
+
+def rainbow():  # a picture that nothing takes for black-and-white
+    d = os.path.dirname(PICS[0]); p = os.path.join(d, 'colors.png')
+    im = Image.merge('HSV', (Image.linear_gradient('L').resize((320, 240)), Image.new('L', (320, 240), 220), Image.linear_gradient('L').rotate(90).resize((320, 240)).point(lambda v: 90 + v // 2)))
+    im.convert('RGB').save(p); return [p]
 
 
 @scene
@@ -75,3 +81,7 @@ def png_on(): during('png-on', 'png', 'false', True, True)
 def here_off(): during('here-off', 'png', 'true', False, True, 'here')
 @scene
 def here_on(): during('here-on', 'png', 'false', False, True, 'here')
+@scene
+def colors(): during('colors', 'png', 'true', False, False, files=rainbow())
+@scene
+def colors_real_skin(): during('colors-real-skin', 'png', 'true', False, False, files=rainbow(), env={'STANDIN_SKIN': '1'})

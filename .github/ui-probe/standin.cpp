@@ -25,6 +25,11 @@ srup_status srup_engine_load(const srup_engine_options* o, srup_cancel* c, srup_
 }
 srup_status srup_engine_destroy(srup_engine* e) { delete e; return SRUP_OK; }
 srup_status srup_device_release(int32_t) { return SRUP_OK; }
+srup_status srup_skin_model_load(const wchar_t* path, int32_t device, srup_skin_model** out) { // it needs a card: an error, as on one that fails
+    char b[8]{};
+    if (GetEnvironmentVariableA("STANDIN_SKIN", b, 8)) return REAL(srup_skin_model_load)(path, device, out);
+    *out = nullptr; return SRUP_E_NO_DEVICE;
+}
 srup_status srup_engine_trim(srup_engine*) { return SRUP_OK; }
 srup_status srup_engine_reset_peak(srup_engine*) { return SRUP_OK; }
 srup_status srup_engine_get_file_info(const srup_engine* e, srup_file_info* t, srup_file_info* v) {

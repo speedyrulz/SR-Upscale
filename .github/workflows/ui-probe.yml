@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [before, after]
+        app: [before, step1, after]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,10 +63,10 @@ jobs:
           path: build/ci/bin
           key: ${{ steps.engine.outputs.cache-primary-key }}
       - name: The app of main
-        if: matrix.app == 'before'
+        if: matrix.app != 'after'
         shell: pwsh
         run: |
-          git fetch --depth 1 origin main
+          git fetch --depth 1 origin ${{ matrix.app == 'before' && 'main' || 'claude/project-thread-5ejwis' }}
           git rm -rq --cached src/app src/worker
           Remove-Item -Recurse -Force src/app, src/worker
           git checkout FETCH_HEAD -- src/app src/worker
@@ -100,6 +100,10 @@ jobs:
           cl /nologo /std:c++20 /EHsc /MT /LD /Iinclude .github\ui-probe\standin.cpp real.lib /Fe:standin.dll /link /DEF:standin.def
           if errorlevel 1 exit /b 1
           copy /y standin.dll RELEASE\res\srupengine.dll
+      - name: The real engine without a driver
+        continue-on-error: true
+        shell: pwsh
+        run: python -X utf8 .github/ui-probe/nodriver.py "$PWD/RELEASE/res"
       - name: Drive the app
         timeout-minutes: 25
         shell: pwsh
