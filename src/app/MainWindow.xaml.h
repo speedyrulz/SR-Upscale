@@ -912,7 +912,7 @@ namespace winrt::SRUpscale::implementation
         bool SplitCanGoBack(uint64_t id);
         void SplitGoesBack();
         void SplitPump();
-        void SplitProgressHere(QueueItem const& item);
+        void SplitProgressHere(srup_app::QueueItem const& item);
         void SplitProgress(uint64_t id, RemoteItem const& r);
         static double SplitMade(RemoteItem const& r);
         static double SplitArrived(RemoteItem const& r);
