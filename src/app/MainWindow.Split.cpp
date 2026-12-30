@@ -100,7 +100,7 @@ namespace winrt::SRUpscale::implementation
         if (QueueItem const* const item = const_cast<Queue&>(m_queue).Find(id); item && item->tileCount > 0)
             left = 1 - std::clamp(double(item->tileDone) / item->tileCount, 0.0, 1.0);
         PlannedPicture const& plan = picture->second.plan;
-        double const all = SecondsPerTile(plan.scale) * WorkOf(plan);
+        double const all = m_split->pace.PerWorkHere(SecondsPerTile(plan.scale)) * WorkOf(plan);
         return all > 0 ? std::max(all * left, 0.001) : 0;
     }
 
@@ -237,6 +237,12 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::SplitPump()
     {
         if (SplitHere() && m_split->loaded) PumpRun();
+    }
+
+    void MainWindow::SplitProgressHere(QueueItem const& item)
+    {
+        if (auto const picture = m_split->pictures.find(item.id); picture != m_split->pictures.end() && item.tileCount > 0)
+            m_split->pace.Here(item.id, WorkOf(picture->second.plan) * std::clamp(double(item.tileDone) / item.tileCount, 0.0, 1.0), m_split->Seconds());
     }
 
     void MainWindow::SplitProgress(uint64_t id, RemoteItem const& r)

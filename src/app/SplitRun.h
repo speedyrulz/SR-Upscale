@@ -27,9 +27,13 @@ namespace srup_app
         void Progress(uint64_t id, double work, double now) { m_made.Progress(id, work, now); }
         // So much of this picture's result has come.
         void Arrived(uint64_t id, double work, double now) { m_come.Progress(id, work, now); }
+        // So much of this picture is done on this PC.
+        void Here(uint64_t id, double work, double now) { m_here.Progress(id, work, now); }
         bool Working() const { return m_made.begun; }
         bool Arriving() const { return m_come.PerWork(0) > 0; } // it is known how fast
         double PerWork() const { return m_made.PerWork(m_perWork); } // seconds for one unit
+        // The same on this PC, with what lies between two pictures; `otherwise`: until it is measured.
+        double PerWorkHere(double otherwise) const { return m_here.PerWork(otherwise); }
         // Until it has done `work` that is not done yet, begun or not, and the results of `coming` are here: that work, and what is made.
         double Left(double work, double coming, double now) const;
 
@@ -44,7 +48,7 @@ namespace srup_app
             double PerWork(double otherwise) const; // `otherwise`: until enough is done to go by
         };
         double m_start = 0, m_perWork = 0; // estimated: until it works, and then
-        Speed m_made, m_come;
+        Speed m_made, m_come, m_here;
     };
 
     // A picture that the rented GPU has not begun.

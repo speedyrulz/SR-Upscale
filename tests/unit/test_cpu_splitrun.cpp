@@ -225,6 +225,19 @@ TEST(split_pace_counts_the_way_of_the_results)
     CHECK(!pace.Arriving());
 }
 
+TEST(split_pace_measures_this_pc_with_the_time_between_two_pictures)
+{
+    SplitPace pace;
+    pace.Begin(10, 100, 2);
+    CHECK(Near(pace.PerWorkHere(1.5), 1.5));
+    for (int picture = 0; picture < 4; ++picture) // 1 s for a tile, and 2 s more before the first of a picture
+        for (int tile = 1; tile <= 4; ++tile) pace.Here(uint64_t(picture + 1), tile, 100 + picture * 6 + tile);
+    CHECK(Near(pace.PerWorkHere(1.5), 21.0 / 15)); // from the first tile to the last
+    CHECK(!pace.Working() && !pace.Arriving() && Near(pace.PerWork(), 2)); // it says nothing about the rented GPU
+    pace.Begin(10, 100, 2);
+    CHECK(Near(pace.PerWorkHere(0), 0));
+}
+
 TEST(split_takes_all_that_is_left)
 {
     std::vector<SplitPicture> const waiting{{1, 10}, {2, 20}};
