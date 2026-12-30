@@ -3413,7 +3413,7 @@ void usage() {
         "      the XMP packet) unless --no-record. Each also says in its XMP that AI was used on it (IPTC Digital Source Type):\n"
         "      this one field stays with --no-record, and without --metadata, too.\n"
         "      --tile-pipeline: on (the default) runs the transformer on one tile while the VAE decodes the tile before\n"
-        "      and encodes the tile after it: the same result, faster, for about 0.3 GiB more GPU memory (one stage at a\n"
+        "      and encodes the tile after it: the same result, faster, for about 0.2 GiB more GPU memory (one stage at a\n"
         "      time where that memory is not free); off runs one stage at a time.\n"
         "      --tiling: area cuts the picture into the tiles that suit its shape best (--overlap 0.10 or more); auto (the\n"
         "      default) does too, but with the Flash model a picture that needs two tiles or more is upscaled whole, at\n"
