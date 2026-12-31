@@ -1,5 +1,8 @@
 """faces.py against the app's own C++ (compiled with g++; skipped without it), and by itself."""
 
+import importlib.machinery
+import importlib.util
+import math
 import platform
 import random
 import subprocess
@@ -18,6 +21,12 @@ sys.path.insert(0, str(HERE))
 import cpp  # noqa: E402
 import facefit  # noqa: E402
 import faces  # noqa: E402
+
+# As a part of the package, which ComfyUI's folder name and __init__.py are left out of
+_spec = importlib.machinery.ModuleSpec("sr_upscale_faces_test", None, is_package=True)
+_spec.submodule_search_locations = [str(HERE.parent)]
+sys.modules[_spec.name] = importlib.util.module_from_spec(_spec)
+soft = importlib.import_module(f"{_spec.name}.soft")
 
 REPO = HERE.parents[2]
 NET = REPO / "assets" / "faces" / "faces-1.safetensors"
@@ -272,6 +281,69 @@ class AgainstCpp(unittest.TestCase):
     @staticmethod
     def part(result, at, scale):
         return result[at.y * scale:(at.y + at.h) * scale, at.x * scale:(at.x + at.w) * scale]
+
+    def test_soft_parts(self):
+        """Which tiles are asked for, which heads are flagged, and the map, with what the engine could have measured."""
+        for w, h, seed, growing in ((901, 703, 1, False), (640, 480, 2, False), (1201, 640, 3, True), (300, 260, 4, False)):
+            with self.subTest(w=w, h=h):
+                rng = np.random.default_rng(seed)
+                grid_w, grid_h = (w + 1) // 2, (h + 1) // 2
+
+                def field(low, high, cells=30):
+                    small = rng.uniform(low, high, (grid_h // cells + 3, grid_w // cells + 3)).astype(np.float32)
+                    return np.array(Image.fromarray(small).resize((grid_w, grid_h), Image.Resampling.BICUBIC))
+
+                def starts(side):  # tiles of about 280 pixels that share some
+                    if side <= 280:
+                        return [(0, side)]
+                    count = math.ceil((side - 30) / 250)
+                    return [(round(i * (side - 280) / (count - 1)), 280) for i in range(count)]
+                tiles = [(x, y, tw, th) for y, th in starts(h) for x, tw in starts(w)]
+                blur, mask = field(0.4, 2.2), np.clip(field(-0.2, 1.4), 0, 1)
+                if growing:  # one soft area from side to side
+                    mask[100:180], blur[80:200] = 0.95, 1.5
+                heads = [faces.Box(x, y, x + 40, y + 50, 1.0) for x, y in rng.integers(0, (w - 40, h - 50), (9, 2)) / 1]
+                if growing:
+                    heads = [faces.Box(30, 250, 70, 300, 1.0)]
+                folder = self.dir / f"soft{seed}"
+                folder.mkdir()
+                finder = soft.Finder(w, h, heads, [(x, y, x + tw, y + th) for x, y, tw, th in tiles])
+                blurs, seens, given = [], [], [str(len(heads)), text(b[:4] for b in heads).strip(), str(len(tiles))]
+                for i, (tile, c) in enumerate(zip(tiles, finder.whole)):
+                    here = np.s_[c[1]:c[3], c[0]:c[2]]
+                    blurs.append(blur[here])
+                    m = np.clip(mask[here] + rng.uniform(-0.1, 0.1, mask[here].shape), 0, 1).astype(np.float32)
+                    means = rng.uniform(0, 1, (*m.shape, 3)).astype(np.float32)
+                    seens.append(soft.Seen(m, blur[here] * 0.9, blur[here] * rng.uniform(0.3, 0.8 if len(tiles) > 6 and not growing else 0.55), 4 * m, means, float(rng.uniform(0, 2.4))))
+                    blurs[-1].tofile(folder / f"{i}blur.f32")
+                    np.concatenate([np.float32(a).ravel() for a in seens[-1][:5]]).tofile(folder / f"{i}seen.f32")
+                    given.append(" ".join(map(str, tile)) + f" {seens[-1].grain!r}")
+                small = rng.uniform(0, 1, (h // 2, w // 2, 3)).astype(np.float32)
+                small.tofile(folder / "means.f32")
+                lines = self.run_ref("soft", w, h, folder, given="\n".join(given))
+                asked = []
+                while True:
+                    photo, wanted = finder.next()
+                    asked.append(f"wants {len(photo)} {len(wanted)}" + "".join(f" {t}" for t in photo + wanted))
+                    if not photo and not wanted:
+                        break
+                    for t in photo:
+                        finder.know_photo(t, blurs[t])
+                    for t in wanted:
+                        finder.know_seen(t, soft.Seen(*map(np.float32, seens[t][:5]), seens[t].grain))
+                self.assertEqual(asked, [line for line in lines if line.startswith("wants")])
+                self.assertEqual([list(f[:4]) for f in finder.flagged], self.rows(lines, "flagged").tolist())
+                self.assertEqual(finder.laid, self.rows(lines, "laid").ravel().tolist())
+                self.assertTrue(finder.laid)
+                print(asked, len(finder.flagged), len(tiles), finder.laid)
+                if growing:  # further than the tiles around the heads
+                    self.assertGreater(len(asked), 4)
+                c = finder.means_cells()
+                made, at = finder.map(small[c[1]:c[3], c[0]:c[2]]), self.rows(lines, "map")[0]
+                self.assertEqual(list(made.cells), at.tolist())
+                for name, a in (("map", made.mask), ("grain", made.grain), ("tone", made.tone)):
+                    np.testing.assert_allclose(a, np.fromfile(folder / f"{name}.f32", np.float32).reshape(a.shape), atol=2e-5)
+                self.assertTrue(0.01 < (made.mask > 0.5).mean() < 1)
 
     def test_the_source_of_a_window(self):
         four = np.random.default_rng(6).integers(0, 256, (600, 560, 3)).astype(np.uint8)

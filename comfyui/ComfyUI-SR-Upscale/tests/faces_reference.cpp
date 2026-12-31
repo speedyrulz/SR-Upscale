@@ -13,6 +13,7 @@
 
 #include "FaceFinder.h"
 #include "FaceFinish.h"
+#include "SoftParts.h"
 #include "RedEyes.h"
 #include "Restore.h"
 #include "SmallFaces.h"
@@ -166,6 +167,63 @@ int main(int argc, char** argv)
         }
         LayOn(result.data(), stride, {0, 0, w * scale, h * scale}, whole, fits);
         write(argv[5], result);
+    }
+    else if (what == "soft")
+    {
+        // The folder of what would be measured of each tile (blur.f32, seen.f32: mask, both blurs, detail and means of its whole cells, one after the
+        // other) and of means.f32, those of the 2x upscale for all cells of the photo; and on standard input the heads, the tiles and their grain
+        std::string const folder = std::string(argv[4]) + "/";
+        SoftWish wish;
+        wish.input = {uint32_t(w), uint32_t(h)};
+        int n = 0;
+        std::cin >> n;
+        for (int i = 0; i < n; ++i)
+        {
+            HeadBox head;
+            std::cin >> head.x0 >> head.y0 >> head.x1 >> head.y1;
+            wish.heads.push_back(head);
+        }
+        std::cin >> n;
+        std::vector<SoftTile> tiles;
+        std::vector<float> grain;
+        for (int i = 0; i < n; ++i)
+        {
+            SoftTile t;
+            float g = 0;
+            std::cin >> t.at.x >> t.at.y >> t.at.w >> t.at.h >> g;
+            t.ready = true, tiles.push_back(t), grain.push_back(g);
+        }
+        SoftKnown known;
+        SoftState state;
+        for (;;)
+        {
+            state = SoftNext(wish, tiles, known);
+            std::printf("wants %zu %zu", state.wantPhoto.size(), state.wantTiles.size());
+            for (int32_t const t : state.wantPhoto) std::printf(" %d", t);
+            for (int32_t const t : state.wantTiles) std::printf(" %d", t);
+            std::printf("\n");
+            if (state.wantPhoto.empty() && state.wantTiles.empty()) break;
+            for (int32_t const t : state.wantPhoto)
+                known.photo[t] = std::make_shared<SoftBlur const>(SoftBlurOf(tiles[size_t(t)].at, wish.input, read<float>(folder + std::to_string(t) + "blur.f32")));
+            for (int32_t const t : state.wantTiles)
+            {
+                std::vector<float> const all = read<float>(folder + std::to_string(t) + "seen.f32");
+                size_t const count = all.size() / 7;
+                auto const part = [&](size_t from, size_t to) { return std::vector<float>(all.begin() + ptrdiff_t(from * count), all.begin() + ptrdiff_t(to * count)); };
+                SoftSeen m;
+                m.mask = part(0, 1), m.blurTwice = part(1, 2), m.blurLarge = part(2, 3), m.detail = part(3, 4), m.means = part(4, 7), m.grain = grain[size_t(t)];
+                known.tiles[t] = std::make_shared<SoftSeen const>(SoftSeenOf(tiles[size_t(t)].at, wish.input, m));
+            }
+        }
+        for (HeadBox const& f : state.flagged) std::printf("flagged %.9g %.9g %.9g %.9g\n", f.x0, f.y0, f.x1, f.y1);
+        for (int32_t const t : state.laid) std::printf("laid %d\n", t);
+        for (SoftSheet const& sheet : SoftSheetsOf(state))
+        {
+            SoftMeans const means{{0, 0, w / 2, h / 2}, read<float>(folder + "means.f32")};
+            SoftMap const map = SoftMapOf(wish, tiles, known, state, sheet, means);
+            std::printf("map %d %d %d %d\n", map.cells.x, map.cells.y, map.cells.x + map.cells.w, map.cells.y + map.cells.h);
+            write(folder + "map.f32", map.mask), write(folder + "grain.f32", map.grain), write(folder + "tone.f32", map.tone);
+        }
     }
     else if (what == "tiles") // x, y, w, h of a window, and on standard input the tiles: those that its source depends on; the engine is not there
     {
