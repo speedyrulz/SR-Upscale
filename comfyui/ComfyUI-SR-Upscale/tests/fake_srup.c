@@ -8,7 +8,7 @@
 
 #include "srup.h"
 
-enum { LIVE_ENGINE, LIVE_CANCEL, LIVE_IMAGE, LIVE_JOB, LIVE_COLOR, LIVE_COLORIZE, LIVE_LIGHT, LIVE_SKIN, LIVE_MAP, KINDS };
+enum { LIVE_ENGINE, LIVE_CANCEL, LIVE_IMAGE, LIVE_JOB, LIVE_COLOR, LIVE_COLORIZE, LIVE_LIGHT, LIVE_SKIN, LIVE_MAP, LIVE_CARD, LIVE_TILE, KINDS };
 static int live[KINDS], created[KINDS];
 static int delay_ms, lost, seen_grey = -1;
 static int version = SRUP_API_VERSION, old_color = 1;
@@ -17,9 +17,15 @@ static double grid_overlap, job_overlap;
 static float seen_values[8];
 static int whole_fits = 1, whole_fails, pipeline = -1, int8_path;
 /* every job since fake_forget, as the engine reads it */
-typedef struct { double w, h, scale, creativity, timestep, tiling, overlap, gentle, adapter, first, hold, sigma, gain; } job_note;
+typedef struct { double w, h, scale, creativity, timestep, tiling, overlap, gentle, adapter, first, hold, sigma, gain, shrink, tiles; } job_note;
 static job_note notes[64];
 static int noted;
+/* the last blur between two passes: 0 on which device, 1 whether of floats, 2 and 3 the first value of the photo and, in 8 bits, of the picture */
+static int between_seen[4], card_fails;
+/* how blurred every photo is, for srup_soft_blur; and how many pixels srup_soft_apply has changed */
+static float photo_blur = 0.4f;
+static long soft_laid;
+static int soft_fails;
 static __thread char message[256];
 static __thread uint64_t need_bytes, free_bytes;
 
@@ -31,6 +37,11 @@ void fake_set_version(int v) { version = v; }
 void fake_set_old_color(int on) { old_color = on; }
 /* Flash in one pass: whether its memory is free, and whether it runs out all the same */
 void fake_set_whole(int fits, int fails) { whole_fits = fits, whole_fails = fails; }
+int fake_between(int which) { return between_seen[which]; }
+void fake_set_card_fails(int on) { card_fails = on; }
+void fake_set_soft_fails(int on) { soft_fails = on; }
+void fake_set_blur(double sigma) { photo_blur = (float)sigma; }
+long fake_soft_laid(void) { const long n = soft_laid; soft_laid = 0; return n; }
 void fake_forget(void) { noted = 0; }
 int fake_jobs(void) { return noted; }
 double fake_note(int job, int field) { return ((double*)&notes[job])[field]; }
@@ -58,7 +69,10 @@ static srup_status fail(srup_status s, const char* text) { snprintf(message, siz
 struct srup_cancel { volatile int requested; };
 struct srup_engine { srup_variant variant; char adapter[512], tiles[512]; };
 struct srup_image { int w, h; uint8_t* px; };
-struct srup_job { int w, h, scale, tiling, note; char adapter[64]; uint8_t* px; };
+/* `result`: of srup_job_create_finer, with the size w x h that it has */
+struct srup_job { int w, h, scale, tiling, note, tiles; float* result; char adapter[64], *done; uint8_t* px; };
+struct srup_card { int device; };
+struct srup_tile { int index, w, h, scale; };
 struct srup_adapter_progress { int unused; };
 struct srup_color_model { int unused; };
 struct srup_colorize_model { int unused; };
@@ -118,6 +132,24 @@ srup_status srup_grid_compute_ex(int32_t w, int32_t h, int32_t scale, double ove
     g->tile_count = g->cols * g->rows;
     return SRUP_OK;
 }
+/* tiles of 4 x 4 pixels of the picture that is upscaled */
+srup_status srup_grid_tile(const srup_grid* g, int32_t index, int64_t seed, srup_tile_info* t) {
+    (void)seed;
+    if (t->size != sizeof *t || index < 0 || index >= g->tile_count) return fail(SRUP_E_INVALID_ARGUMENT, "tile");
+    const int side = 4 * g->scale, x = index % g->cols * side, y = index / g->cols * side;
+    t->index = index, t->row = index / g->cols, t->col = index % g->cols;
+    t->visible = (srup_rect){x, y, g->output_width - x < side ? g->output_width - x : side, g->output_height - y < side ? g->output_height - y : side};
+    t->output = t->visible;
+    return SRUP_OK;
+}
+/* tiles of 8 x 8 pixels of the result */
+srup_status srup_grid_compute_finer(int32_t w, int32_t h, int32_t shrink, double overlap, srup_grid* g) {
+    if (shrink != 2 && shrink != 4 && shrink != 8) return fail(SRUP_E_INVALID_ARGUMENT, "shrink is 2, 4 or 8");
+    grid_tiling = SRUP_TILING_AREA, grid_overlap = overlap;
+    g->width = g->output_width = w, g->height = g->output_height = h, g->scale = 1, g->shrink = shrink;
+    g->cols = (w + 7) / 8, g->rows = (h + 7) / 8, g->tile_count = g->cols * g->rows;
+    return SRUP_OK;
+}
 /* three cards, the second too old */
 srup_status srup_device_count(int32_t* c) { *c = 3; return SRUP_OK; }
 srup_status srup_device_get_info(int32_t i, srup_device_info* d) { d->index = i, d->supported = i != 1; return SRUP_OK; }
@@ -154,6 +186,7 @@ srup_status srup_job_create(const srup_image* i, const srup_job_settings* s, sru
     j->w = i->w, j->h = i->h, j->scale = s->scale, j->tiling = s->tiling, j->px = malloc((size_t)i->w * i->h * 3);
     if (newest()) memcpy(j->adapter, s->upscale_adapter, sizeof j->adapter);
     j->note = noted < 63 ? noted++ : noted;
+    j->tiles = s->tiling == SRUP_TILING_WHOLE ? 1 : ((i->w + 3) / 4) * ((i->h + 3) / 4), j->done = calloc(1, j->tiles);
     notes[j->note] = (job_note){.w = i->w, .h = i->h, .scale = s->scale, .creativity = s->creativity, .timestep = s->timestep,
                                 .tiling = s->tiling, .overlap = s->overlap, .gentle = job_fields[1], .adapter = j->adapter[0] != 0,
                                 .first = i->px[0]};
@@ -161,17 +194,43 @@ srup_status srup_job_create(const srup_image* i, const srup_job_settings* s, sru
     *out = j, born(LIVE_JOB);
     return SRUP_OK;
 }
-srup_status srup_job_destroy(srup_job* j) { free(j->px), free(j), died(LIVE_JOB); return SRUP_OK; }
+/* the picture made smaller by the nearest pixel, and 0.05 lighter */
+srup_status srup_job_create_finer(const srup_image* i, const srup_job_settings* s, int32_t w, int32_t h, int32_t shrink, srup_job** out) {
+    if (s->scale != 1 || !(s->timestep > 0) || s->tiling != SRUP_TILING_AREA || s->upscale_adapter[0] || s->gentle)
+        return fail(SRUP_E_INVALID_ARGUMENT, "settings of the last pass");
+    if (i->w != w * shrink / 2 || i->h != h * shrink / 2) return fail(SRUP_E_INVALID_ARGUMENT, "the picture's size");
+    srup_job* j = calloc(1, sizeof *j);
+    j->w = w, j->h = h, j->scale = 1, j->tiling = s->tiling, j->result = malloc(sizeof(float) * w * h * 3);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w * 3; ++x) j->result[y * w * 3 + x] = i->px[(y * shrink / 2 * i->w + x / 3 * shrink / 2) * 3 + x % 3] / 255.0f + 0.05f;
+    j->tiles = ((w + 7) / 8) * ((h + 7) / 8), j->done = calloc(1, j->tiles);
+    j->note = noted < 63 ? noted++ : noted;
+    notes[j->note] = (job_note){.w = i->w, .h = i->h, .scale = 1, .creativity = s->creativity, .timestep = s->timestep, .tiling = s->tiling,
+                                .overlap = s->overlap, .first = i->px[0], .shrink = shrink};
+    *out = j, born(LIVE_JOB);
+    return SRUP_OK;
+}
+srup_status srup_job_destroy(srup_job* j) { free(j->px), free(j->result), free(j->done), free(j), died(LIVE_JOB); return SRUP_OK; }
 void srup_blend_options_init(srup_blend_options* o) { memset(o, 0, sizeof *o); o->size = sizeof *o; }
-/* model layer: the input enlarged by repeating pixels; bicubic layer: half of it */
+/* model layer: the input enlarged by repeating pixels; bicubic layer: half of it; grain: 0.01 in every second column */
 srup_status srup_job_blend(const srup_job* j, const srup_blend_options* o, srup_cancel* c) {
     (void)c;
-    for (int y = 0; y < j->h * j->scale; ++y) {
-        float* row = (float*)((char*)o->pixels + o->stride * y);
-        for (int x = 0; x < j->w * j->scale; ++x)
+    const int W = j->w * j->scale, H = j->h * j->scale, all = !o->region.width || !o->region.height, side = j->result ? 8 : 4 * j->scale;
+    const srup_rect r = all ? (srup_rect){0, 0, W, H} : o->region;
+    if (r.x < 0 || r.y < 0 || r.x + r.width > W || r.y + r.height > H) return fail(SRUP_E_INVALID_ARGUMENT, "region");
+    if ((o->layer == SRUP_LAYER_GRAIN) != (j->result && o->layer != SRUP_LAYER_MODEL)) return fail(SRUP_E_INVALID_ARGUMENT, "layer");
+    for (int y = r.y; y < r.y + r.height; ++y) {
+        float* row = (float*)((char*)o->pixels + o->stride * (y - r.y)) - r.x * 3;
+        for (int x = r.x; x < r.x + r.width; ++x) {
+            if (!j->done[j->tiles == 1 ? 0 : y / side * ((W + side - 1) / side) + x / side]) {
+                if (o->mode == SRUP_BLEND_FINAL) return fail(SRUP_E_TILES_MISSING, "a tile is missing");
+                continue;
+            }
             for (int k = 0; k < 3; ++k)
-                row[x * 3 + k] = j->px[((y / j->scale) * j->w + x / j->scale) * 3 + k] / 255.0f *
-                                 (o->layer == SRUP_LAYER_BICUBIC ? 0.5f : 1.0f);
+                row[x * 3 + k] = o->layer == SRUP_LAYER_GRAIN ? 0.01f * (x % 2)
+                                 : j->result ? j->result[(y * W + x) * 3 + k]
+                                 : j->px[((y / j->scale) * j->w + x / j->scale) * 3 + k] / 255.0f * (o->layer == SRUP_LAYER_BICUBIC ? 0.5f : 1.0f);
+        }
     }
     return SRUP_OK;
 }
@@ -209,12 +268,17 @@ srup_status srup_engine_run(srup_engine* e, srup_job* j, const srup_run_options*
     const int whole = j->tiling == SRUP_TILING_WHOLE;
     if (whole && whole_fails) return fail(SRUP_E_DEVICE_OUT_OF_MEMORY, "not enough video memory");
     pipeline = o->tile_pipeline;
-    const int tiles = whole ? 1 : ((j->w + 3) / 4) * ((j->h + 3) / 4);
-    for (int i = 0; i < tiles; ++i) {
+    if (j->result && e->variant != SRUP_VARIANT_4B) return fail(SRUP_E_MISMATCH, "not the 4B model");
+    const int tiles = o->tiles ? o->tile_count : j->tiles;
+    notes[j->note].tiles += tiles;
+    for (int k = 0; k < tiles; ++k) {
+        const int i = o->tiles ? o->tiles[k] : k;
+        if (i < 0 || i >= j->tiles) return fail(SRUP_E_INVALID_ARGUMENT, "tile");
         if (delay_ms) usleep(1000 * delay_ms);
         if (c && c->requested) return SRUP_CANCELLED;
         srup_tile_result r = {0};
         r.index = i;
+        j->done[i] = 1;
         if (o->on_tile) o->on_tile(o->user, j, &r);
     }
     return SRUP_OK;
@@ -537,5 +601,92 @@ srup_status srup_skin_apply(const srup_skin_map* m, const srup_skin_correction* 
     (void)m, (void)x, (void)y, (void)fw, (void)fh;
     if (c->state != SRUP_SKIN_CORRECTED) return SRUP_OK;
     for (int k = 0; k < w * h; ++k) rgb[k * 3] -= 0.01f * c->level;
+    return SRUP_OK;
+}
+
+/* ---- versions 14 and 15 ---- */
+srup_status srup_card_create(int32_t device, srup_card** out) {
+    *out = calloc(1, sizeof **out), (*out)->device = device, born(LIVE_CARD);
+    return SRUP_OK;
+}
+void srup_card_destroy(srup_card* c) { free(c), died(LIVE_CARD); }
+
+void srup_between_init(srup_between* b) { memset(b, 0, sizeof *b); b->size = sizeof *b; }
+/* 0.1 darker */
+srup_status srup_between_blur(srup_card* card, const srup_between* b, srup_cancel* cancel) {
+    (void)cancel;
+    if (card_fails && card->device >= 0) return fail(SRUP_E_DEVICE_OUT_OF_MEMORY, "no room");
+    if (b->top || b->y || b->rows != 4 * b->height || b->count != b->rows) return fail(SRUP_E_INVALID_ARGUMENT, "rows");
+    const int bytes = b->format == SRUP_FORMAT_RGB8;
+    if (!bytes && b->format != SRUP_FORMAT_RGB_F32) return fail(SRUP_E_INVALID_ARGUMENT, "format");
+    for (size_t k = 0; k < (size_t)b->width * b->height * 48; ++k) {
+        const float v = bytes ? ((const uint8_t*)b->first)[k] / 255.0f : ((const float*)b->first)[k];
+        b->out[k] = (uint8_t)((v < 0.1f ? 0 : v - 0.1f) * 255 + 0.5f);
+    }
+    between_seen[0] = card->device, between_seen[1] = !bytes, between_seen[2] = b->photo[0];
+    between_seen[3] = bytes ? ((const uint8_t*)b->first)[0] : (int)(((const float*)b->first)[0] * 255 + 0.5f);
+    return SRUP_OK;
+}
+
+srup_status srup_job_tile_pixels(const srup_job* j, int32_t index, srup_pixel_format f, void* pixels, size_t stride) {
+    if (index < 0 || index >= j->tiles || !j->done[index]) return fail(SRUP_E_TILES_MISSING, "a tile is missing");
+    if (f != SRUP_FORMAT_RGB_F32) return fail(SRUP_E_INVALID_ARGUMENT, "format");
+    srup_grid g = {.size = sizeof g};
+    srup_grid_compute_ex(j->w, j->h, j->scale, 0.1, j->tiling, &g);
+    srup_tile_info t = {.size = sizeof t};
+    srup_grid_tile(&g, index, 0, &t);
+    srup_blend_options o = {.size = sizeof o, .region = t.output, .mode = SRUP_BLEND_PARTIAL, .format = f, .pixels = pixels, .stride = stride};
+    return srup_job_blend(j, &o, NULL);
+}
+srup_status srup_job_share_tile(const srup_job* j, int32_t index, srup_tile** out) {
+    if (index < 0 || index >= j->tiles || !j->done[index]) return fail(SRUP_E_TILES_MISSING, "a tile is missing");
+    *out = calloc(1, sizeof **out), born(LIVE_TILE);
+    **out = (srup_tile){index, j->w, j->h, j->scale};
+    return SRUP_OK;
+}
+srup_status srup_job_take_tile(srup_job* j, int32_t index, const srup_tile* t) {
+    if (t->index != index || t->w != j->w || t->h != j->h || t->scale != j->scale) return fail(SRUP_E_MISMATCH, "another tile");
+    j->done[index] = 1;
+    return SRUP_OK;
+}
+srup_status srup_tile_destroy(srup_tile* t) { free(t), died(LIVE_TILE); return SRUP_OK; }
+
+srup_status srup_soft_blur(srup_card* c, const float* rgb, int32_t w, int32_t h, int64_t stride, int32_t unit, float* blur, size_t count) {
+    (void)c, (void)rgb, (void)stride;
+    if (w % (2 * unit) || h % (2 * unit) || count != (size_t)(w / (2 * unit)) * (h / (2 * unit))) return fail(SRUP_E_INVALID_ARGUMENT, "cells");
+    for (size_t k = 0; k < count; ++k) blur[k] = photo_blur;
+    return SRUP_OK;
+}
+void srup_soft_seen_init(srup_soft_seen* s) { memset(s, 0, sizeof *s); s->size = sizeof *s; }
+/* the 4x result is twice as sharp everywhere */
+srup_status srup_soft_compare(srup_card* c, const float* twice, int64_t twice_stride, const float* large, int64_t large_stride, int32_t w, int32_t h,
+                              srup_soft_seen* out) {
+    (void)c, (void)twice, (void)twice_stride;
+    if (w % 4 || h % 4) return fail(SRUP_E_INVALID_ARGUMENT, "cells");
+    for (int k = 0; k < w / 4 * (h / 4); ++k) {
+        out->mask[k] = 1, out->blur_twice[k] = 1.0f, out->blur_large[k] = 0.5f, out->detail[k] = 3;
+        const float* p = large + (int64_t)(k / (w / 4)) * 8 * (large_stride ? large_stride : 6 * w) + k % (w / 4) * 24;
+        for (int i = 0; i < 3; ++i) out->means[k * 3 + i] = p[i];
+    }
+    out->grain = 1;
+    return SRUP_OK;
+}
+void srup_soft_layer_init(srup_soft_layer* l) { memset(l, 0, sizeof *l); l->size = sizeof *l; }
+/* the nearest pixel of the 2x result, a tenth darker, so far as the cell says */
+srup_status srup_soft_apply(srup_card* c, const srup_soft_layer* l, float* rgb, int32_t w, int32_t h, int64_t stride, int32_t x, int32_t y) {
+    (void)c;
+    if (soft_fails) return fail(SRUP_E_DEVICE_OUT_OF_MEMORY, "no room for it");
+    for (int v = y; v < y + h; ++v)
+        for (int u = x; u < x + w; ++u) {
+            const int cx = u / 8 - l->cell_x, cy = v / 8 - l->cell_y, px = u / 2 - l->x, py = v / 2 - l->y;
+            if (cx < 0 || cy < 0 || cx >= l->cells_wide || cy >= l->cells_high || px < 0 || py < 0 || px >= l->width || py >= l->height)
+                return fail(SRUP_E_INVALID_ARGUMENT, "the layer does not cover the piece");
+            const float m = l->mask[cy * (l->cell_stride ? l->cell_stride : l->cells_wide) + cx];
+            if (m < 0.004f) continue;
+            float* p = rgb + (v - y) * (stride ? stride : 3 * w) + (u - x) * 3;
+            const float* q = l->twice + py * (l->stride ? l->stride : 3 * l->width) + px * 3;
+            for (int k = 0; k < 3; ++k) p[k] += m * (q[k] * 0.9f - p[k]);
+            ++soft_laid;
+        }
     return SRUP_OK;
 }

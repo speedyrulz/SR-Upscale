@@ -14,6 +14,8 @@ import threading
 API_VERSIONS = 7, 8, 9, 11, 12, 13, 14, 15, 1011, 1013, 1014, 1015
 AREA_VERSION = 11  # from here on tiles fitted by area are the default, with _OVERLAP_AREA (engine.py)
 NEW_VERSION = 13  # from here on there are the functions of _NEW_FUNCTIONS
+SOFT_VERSION = 14  # and those of _SOFT_FUNCTIONS
+FINER_VERSION = 15  # and those of _FINER_FUNCTIONS
 
 OK, CANCELLED, E_DEVICE_OUT_OF_MEMORY, E_DEVICE_LOST = 0, 1, 14, 16
 FILE_TRANSFORMER, FILE_VAE = 1, 2
@@ -29,7 +31,8 @@ INT8_PATH = {"fused": 0, "dequantized": 2}  # 0 is the default: fused
 TILING_FITTED, TILING_GRID1024, TILING_WHOLE, TILING_AREA = 0, 1, 2, 3
 SKIN_LEVEL = {"off": 0, "auto": 1, "low": 2, "medium": 3, "high": 4}
 BLEND_FINAL = 0
-LAYER_MODEL, LAYER_BICUBIC = 0, 1
+LAYER_MODEL, LAYER_BICUBIC, LAYER_GRAIN = 0, 1, 2
+BLEND_PARTIAL = 1
 
 
 class SRUpError(RuntimeError):
@@ -134,6 +137,21 @@ srup_touch_colors = _struct(
 srup_skin_correction = _struct(
     "srup_skin_correction", ("size", u32), ("level", i32), ("state", i32), ("pixels", i32), ("lightness", f32),
     ("hue", f32), ("chroma", f32), ("factor", f32))
+srup_tile_info = _struct(
+    "srup_tile_info", ("size", u32), ("index", i32), ("row", i32), ("col", i32), ("input", srup_rect), ("output", srup_rect),
+    ("visible", srup_rect), ("border", u32), ("seed", u64))
+# Of interface 14 (SOFT_VERSION):
+srup_soft_seen = _struct(
+    "srup_soft_seen", ("size", u32), ("mask", FP), ("blur_twice", FP), ("blur_large", FP), ("detail", FP), ("means", FP),
+    ("grain", f32))
+srup_soft_layer = _struct(
+    "srup_soft_layer", ("size", u32), ("twice", FP), ("x", i32), ("y", i32), ("width", i32), ("height", i32), ("stride", i64),
+    ("full_width", i32), ("full_height", i32), ("mask", FP), ("grain", FP), ("tone", FP), ("cell_x", i32), ("cell_y", i32),
+    ("cells_wide", i32), ("cells_high", i32), ("cell_stride", i64), ("seed", u32))
+# And of 15 (FINER_VERSION):
+srup_between = _struct(
+    "srup_between", ("size", u32), ("photo", ptr), ("width", i32), ("height", i32), ("first", ptr), ("format", i32),
+    ("top", i32), ("rows", i32), ("y", i32), ("count", i32), ("out", ptr), ("map", FP), ("most_bytes", u64))
 
 STRUCTS = [v for k, v in list(globals().items()) if k.startswith("srup_")]
 
@@ -203,6 +221,7 @@ _FUNCTIONS = {
 # Only bound for engines that have them (NEW_VERSION).
 _INFO, _CURVE = P(srup_adapter_info), P(srup_restore_curve)
 _NEW_FUNCTIONS = {
+    "srup_grid_tile": (i32, [P(srup_grid), i32, i64, P(srup_tile_info)]),
     "srup_color_hold_init": (None, [P(srup_color_hold)]),
     "srup_job_hold_colors": (i32, [ptr, P(srup_color_hold)]),
     "srup_engine_choose_tiling": (i32, [ptr, i32, i32, i32, i32, P(i32)]),
@@ -232,6 +251,26 @@ _NEW_FUNCTIONS = {
     "srup_skin_apply": (i32, [ptr, P(srup_skin_correction), FP, i32, i32, i32, i32, i32, i32]),
 }
 
+_SOFT_FUNCTIONS = {
+    "srup_job_tile_pixels": (i32, [ptr, i32, i32, ptr, size_t]),
+    "srup_job_share_tile": (i32, [ptr, i32, _OUT]),
+    "srup_job_take_tile": (i32, [ptr, i32, ptr]),
+    "srup_tile_destroy": (None, [ptr]),
+    "srup_card_create": (i32, [i32, _OUT]),
+    "srup_card_destroy": (None, [ptr]),
+    "srup_soft_blur": (i32, [ptr, FP, i32, i32, i64, i32, FP, size_t]),
+    "srup_soft_seen_init": (None, [P(srup_soft_seen)]),
+    "srup_soft_compare": (i32, [ptr, FP, i64, FP, i64, i32, i32, P(srup_soft_seen)]),
+    "srup_soft_layer_init": (None, [P(srup_soft_layer)]),
+    "srup_soft_apply": (i32, [ptr, P(srup_soft_layer), FP, i32, i32, i64, i32, i32]),
+}
+_FINER_FUNCTIONS = {
+    "srup_job_create_finer": (i32, [ptr, P(srup_job_settings), i32, i32, i32, _OUT]),
+    "srup_grid_compute_finer": (i32, [i32, i32, i32, f64, P(srup_grid)]),
+    "srup_between_init": (None, [P(srup_between)]),
+    "srup_between_blur": (i32, [ptr, P(srup_between), ptr]),
+}
+
 
 def interface_of(version):
     """The original author's interface that an API version has: 13 of 1013. This fork's 9 has the structs of 8."""
@@ -247,8 +286,11 @@ class Api:
         if version not in API_VERSIONS:
             raise SRUpError(f"{path} has engine API version {version}; these nodes need version "
                             f"{' or '.join(map(str, API_VERSIONS))}. Update SR Upscale or the nodes.")
-        self.new = interface_of(version) >= NEW_VERSION
-        functions = {**_FUNCTIONS, **_NEW_FUNCTIONS} if self.new else _FUNCTIONS
+        interface = interface_of(version)
+        self.new, self.soft, self.finer = (interface >= v for v in (NEW_VERSION, SOFT_VERSION, FINER_VERSION))
+        functions = dict(_FUNCTIONS)
+        for there, more in ((self.new, _NEW_FUNCTIONS), (self.soft, _SOFT_FUNCTIONS), (self.finer, _FINER_FUNCTIONS)):
+            functions.update(more if there else {})
         for name, (restype, argtypes) in functions.items():
             function = getattr(dll, name)
             function.restype, function.argtypes = restype, argtypes
@@ -265,6 +307,11 @@ class Api:
         if not self.new:
             raise SRUpError(f"{what} needs a newer SR Upscale: an engine of API version {NEW_VERSION} or later "
                             "(this fork's 0.6.0, the original author's 0.5.0).")
+
+    def need_finer(self, what):
+        if not self.finer:
+            raise SRUpError(f"{what} needs a newer SR Upscale: an engine of API version {FINER_VERSION} or later "
+                            "(the original author's 0.5.2, or this fork's version with it).")
 
     def check(self, status, what):
         """Call directly after the engine call, on its thread: the message is per thread and short-lived."""
