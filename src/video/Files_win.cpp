@@ -119,4 +119,6 @@ namespace srup_video::detail
     }
 
     bool SamePath(std::wstring const& a, std::wstring const& b) { return Lower(a) == Lower(b); }
+
+    std::string MissingDriverLibrary() { return {}; }
 }

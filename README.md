@@ -355,7 +355,7 @@ The command-line tool also runs on Linux (x86-64), the app does not. There is no
 
 - It opens PNG, JPEG, WebP and TIFF. Windows opens more, such as HEIC, BMP and camera raw files.
 - A JPEG photo can come out a shade different here and there (one level of 255), because another decoder reads it.
-- `video` needs the NVIDIA encoder; `--encoder windows` is not there.
+- `video` needs the NVIDIA encoder; `--encoder windows` is not there. The encoder is in the driver's library `libnvidia-encode.so.1`, which some distributions have in a package of its own. A container needs `video` in `NVIDIA_DRIVER_CAPABILITIES`, and some hosts leave the library out.
 - Names of files count upper and lower case, and must be in UTF-8.
 
 ## ComfyUI nodes

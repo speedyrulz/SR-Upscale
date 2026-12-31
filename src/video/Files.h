@@ -66,4 +66,8 @@ namespace srup_video::detail
     FileError Rename(std::wstring const& from, std::wstring const& to, bool replace);
     // Whether two spellings of a path are the same name: on Windows without regard to case.
     bool SamePath(std::wstring const& a, std::wstring const& b);
+
+    // The library of the NVIDIA driver that its video encoder needs and that is not here; empty when they all are. Always empty on Windows, where they
+    // come with every driver. On Linux they are packages of their own, and a container gets only those its settings name.
+    std::string MissingDriverLibrary();
 }

@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <system_error>
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -187,4 +188,15 @@ namespace srup_video::detail
     }
 
     bool SamePath(std::wstring const& a, std::wstring const& b) { return a == b; }
+
+    std::string MissingDriverLibrary()
+    {
+        for (char const* name : {"libcuda.so.1", "libnvidia-encode.so.1"}) // the names FFmpeg opens
+        {
+            void* const library = ::dlopen(name, RTLD_LAZY | RTLD_LOCAL);
+            if (!library) return name;
+            ::dlclose(library);
+        }
+        return {};
+    }
 }

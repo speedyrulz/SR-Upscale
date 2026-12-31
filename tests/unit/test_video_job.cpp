@@ -377,3 +377,26 @@ TEST(video_encoder_for_a_large_picture) {
     CHECK(s.code == Code::FrameSizeUnsupported && !out.windowsForSize && s.message.find("Windows") == std::string::npos);
 #endif
 }
+
+#ifndef _WIN32
+// Without the driver's encoder the message names what is missing. With it there is nothing to see, and the card stays alone.
+TEST(video_encoder_without_the_driver) {
+    const std::string missing = detail::MissingDriverLibrary();
+    if (missing.empty()) return;
+    const Folder dir("video_no_encoder");
+    const std::wstring in = dir / L"clip.mp4", out = dir / L"out.mp4";
+    CHECK(make_clip(in, 5));
+    JobSpec spec = spec_for(in, out);
+    spec.encoderNameOverride.clear();
+    Bicubic frames;
+    std::unique_ptr<Job> job;
+    const Status s = Job::Create(spec, frames, job);
+    CHECK(s.code == Code::EncoderMissing);
+    CHECK(s.message.find(missing + " is missing") != std::string::npos && s.message.find("permitted") == std::string::npos);
+    CHECK(!detail::Exists(out));
+    // nor is a smaller picture advised
+    SizedEncoding sized;
+    const Status large = ResolveEncodingForSize(spec.encode, 5120, 2880, SizePolicy{}, sized);
+    CHECK(large.code == Code::EncoderMissing && large.message.find(missing) != std::string::npos);
+}
+#endif

@@ -236,7 +236,9 @@ namespace srup_video
             int r = avcodec_open2(c, codec, nullptr);
             if (r < 0)
             {
-                why = name + ": " + AvErrorText(r);
+                // FFmpeg's error for a library it cannot open reads "Operation not permitted".
+                std::string const missing = IsNvenc(name) ? detail::MissingDriverLibrary() : std::string();
+                why = name + ": " + (missing.empty() ? AvErrorText(r) : missing + " is missing, a part of the NVIDIA driver");
                 avcodec_free_context(&c);
                 return nullptr;
             }
@@ -1513,6 +1515,9 @@ namespace srup_video
         }
         out.limit = out.askedLimit = own;
         if (own.Fits(width, height)) return Status::Success();
+        // Without Windows' encoder a smaller size is no way out when NVIDIA's cannot be opened.
+        if (!kWindowsEncoder && !nvAvailable && policy.askEncoders)
+            if (Status const missing = QueryFrameSizeLimit(asked.codec, depth, used, own); !missing.Ok()) return missing;
 
         std::string const size = SizeText(width, height);
         bool h265Available = false;
