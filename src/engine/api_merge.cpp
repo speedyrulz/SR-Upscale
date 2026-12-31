@@ -73,6 +73,8 @@ bool Job::same_plan(const Job& other) const {
 
 void Job::keep_outside(std::shared_ptr<Job> before, std::vector<float> mask, int w, int h) {
     if (done() > 0 || outside_) throw ApiError(SRUP_E_INVALID_ARGUMENT, "srup_job_keep_outside: the job has tiles or was given another already");
+    if (before->imported())
+        throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "srup_job_keep_outside: the job before has an imported layer: there are no single tiles to keep");
     const Grid& a = grid_;
     if (before->outside_ || !same_plan(*before)) throw ApiError(SRUP_E_MISMATCH, "srup_job_keep_outside: the other job has another plan or other settings");
     auto o = std::make_unique<Outside>();
@@ -123,7 +125,7 @@ srup_status srup_job_tile_share(const srup_job* job, int32_t index, double* shar
     return api_guard([&] {
         if (!job || !share || index < 0 || index >= job->job->grid().count()) throw ApiError(SRUP_E_INVALID_ARGUMENT, "srup_job_tile_share: bad argument");
         const Job::Outside* const o = job->job->outside();
-        *share = !o ? 1.0 : job->job->grid().tiling == Tiling::Area ? [&] { const AreaParts a = job->job->area_parts(0, false); return a.any() && a.tiles[index] ? a.share : 1.0; }() : o->from && o->parts.empty() ? 0.0 : parts_share(job->job->grid(), o->parts);
+        *share = !o || o->before->imported() ? 1.0 : job->job->grid().tiling == Tiling::Area ? [&] { const AreaParts a = job->job->area_parts(0, false); return a.any() && a.tiles[index] ? a.share : 1.0; }() : o->from && o->parts.empty() ? 0.0 : parts_share(job->job->grid(), o->parts);
         return SRUP_OK;
     });
 }

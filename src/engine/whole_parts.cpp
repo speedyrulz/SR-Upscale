@@ -154,6 +154,7 @@ int Job::go_on(const Job& earlier) {
     if (!outside_ || !earlier.outside_ || finer_ || earlier.finer_ || imported() || earlier.imported() || grid_.scale < 1) return 0;
     const Outside& is = *outside_;
     const Outside& was = *earlier.outside_;
+    if (is.before->imported() || was.before->imported()) return 0;  // no tiles to compare (Job::check_before)
     const bool same_photo = is.before == was.before || is.before->padded_ == was.before->padded_;
     if (!same_plan(earlier) || !same_photo || is.w != was.w || is.h != was.h || padded_.size() != earlier.padded_.size()) return 0;
     bool any = false;

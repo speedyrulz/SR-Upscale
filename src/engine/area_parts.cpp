@@ -27,6 +27,7 @@ AreaParts Job::area_parts(int variant, bool make) const {
     AreaParts a;
     if (!outside_ || finer_ || grid_.tiling != Tiling::Area || grid_.count() < 2 || grid_.shrink != 1) return a;
     const Job& below = *outside_->before;
+    if (below.imported()) return a;  // it has no tiles, whatever has() says
     std::vector<char> tiles(grid_.count());
     uint64_t whole = 0;
     bool ring = false;
