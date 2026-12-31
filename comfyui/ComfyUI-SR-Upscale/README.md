@@ -3,16 +3,19 @@
 These nodes put the options of the SR Upscale app into a ComfyUI workflow. They run the engine of the app you have
 installed, with your downloaded models and adapters.
 
-Status: the original author ran them in ComfyUI 0.50.0 on an RTX 5090, with engine API version 12 and the INT8 4B
-model: a plain 2x upscale and Recover Tones gave the same pixels as the command line. Version 0.2.0 of this fork's nodes
-ran in ComfyUI 0.50.0 on Windows with SR Upscale 0.6.0 and one card. Compared with the command line and the app, it gave
-the same pixels for the tile choices, Flash, Recover Tones, the color signals, Skin tones, Red eye removal, Touch-up,
-16x and `resize_back`.
+Status: the original author ran them in ComfyUI 0.50.0 on an RTX 5090, with engine API version 12 and the INT8 4B model:
+a plain 2x upscale and Recover Tones gave the same pixels as the command line.
 
-**What version 0.3.0 adds or changes has not run on a card yet**: Output size, Auto scale, True size, Ultra upscale, the
-new Small face fix, and 16x with the blur of engine 15. The sizes, the measuring, the finding and the blending of faces
-and the parts that stay soft were compared with the app's own code, without a graphics card. Not tried on a card before
-either: styles, several pictures at once, videos, two GPUs, TAEF1, engine versions 15 and 1015 and the earlier engines.
+Version 0.3.0 of this fork's nodes was compared with the command line on Windows, with engine API version 1015, the INT8
+4B model and one card. It gave the same pixels for plain upscales, Recover Tones, the color signals, 16x, Output size,
+Auto scale, Ultra upscale, a Flash model and Small face fix without soft faces; elsewhere with Small face fix, at most
+11 values in a picture differed by 1 of 255. With True size, results that are reduced at the end differ by 1, rarely 2,
+of 255: the nodes cut the fractions off first, as the app does, and the command line does not. Several pictures at once
+gave the same as one by one. Eight of these pictures were also made in ComfyUI 0.50.0, and were the same.
+
+Skin tones, Red eye removal, Touch-up and `resize_back` were compared with version 0.2.0 and SR Upscale 0.6.0, and gave
+the same pixels as the app. Not tried on a card: styles, videos, two GPUs, TAEF1, large photos with the new features,
+and the other engine versions with version 0.3.0.
 
 ## Requirements
 
