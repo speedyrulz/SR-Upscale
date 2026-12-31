@@ -2,18 +2,19 @@
 
 ComfyUI's own modules (comfy, folder_paths) are imported inside functions, so this file also loads without ComfyUI.
 """
+import functools
 import json
 import os
 import random
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from . import api, catalog, engine, faces, ops
+from . import api, catalog, engine, faces, ops, sizes
 
 CATEGORY = "SR Upscale"
 NOT_FOUND = ("SR Upscale app folder not found: write its path in sr_upscale_path.txt in this node's folder, "
@@ -21,7 +22,7 @@ NOT_FOUND = ("SR Upscale app folder not found: write its path in sr_upscale_path
 NO_MODEL = "No model found: download one in the SR Upscale app."
 NO_COLOR_MODEL = "No color model installed."
 
-SCALES = ["1x", "2x", "4x", "16x", "HD (1280x720)", "Full HD (1920x1080)"]
+SCALES = {"1x": 1, "2x": 2, "4x": 4, "16x": 16, "Auto": 0, "HD (1280x720)": None, "Full HD (1920x1080)": None}
 VIDEO_MODES = {"HD (1280x720)": "hd", "Full HD (1920x1080)": "fullhd"}
 SHARPEN_METHODS = {"Edge-aware (bilateral)": "bilateral", "Unsharp mask": "unsharp", "Deconvolution": "deconvolution",
                    "High pass": "highpass", "Wavelet / multiscale": "wavelet"}
@@ -34,6 +35,8 @@ COLOR_GROUPS = {"restore-adapter": "Restore (Kandinsky)", "restore-fast": "Resto
                 "paint-signal": "Colors", "paint-style": "Styles"}
 # The groups an engine without the earlier color methods does not run.
 OLD_COLOR_GROUPS = "restore-adapter", "colorize-adapter", "colorize-fast"
+OUTPUT_SIZES = {"As upscaled": "upscaled", "Same as original": "original", "Longest side": "longest",
+                "Shortest side": "shortest", "Width": "width", "Height": "height", "Area": "area"}
 RESIZE_MODES = {"None": "none", "Width": "width", "Height": "height", "Width and height": "width_height",
                 "Longest side": "longest", "Shortest side": "shortest"}
 RESIZE_FITS = {"Proportional": "proportional", "Stretch": "stretch", "Crop": "crop"}
@@ -56,6 +59,48 @@ class Resize:
     height: int
     fit: str
     condition: str
+
+
+def _refuse_passes(passes, prompt, unique_id):
+    """Passes were an input until 0.2.0. web/passes.js takes them out of a workflow that is opened; one that is sent to
+    ComfyUI as a prompt can still ask for them, and ComfyUI by itself would leave them out without a word."""
+    node = (prompt or {}).get(str(unique_id)) or {}
+    for value in (passes, node.get("inputs", {}).get("passes")):
+        if isinstance(value, (int, float)) and value > 1:
+            raise RuntimeError(f"This workflow asks for {value:g} passes, which SR Upscale no longer has. Choose a larger "
+                               "scale, up to 16x, or ultra_upscale, and take 'passes' out of the workflow.")
+
+
+def _asked_size(scale, resize, resize_back, output_size, output_pixels, true_size, ultra_upscale, small_face_fix):
+    """The output size that is asked for. What cannot work is told here, before the work."""
+    used = ((true_size, "True size", "1x, 2x, 4x"), (ultra_upscale, "Ultra upscale", "1x, 2x, 4x"),
+            (small_face_fix, "Small face fix", "2x, 4x, 16x"), (resize_back, "Resize back", "1x, 2x, 4x, 16x"),
+            (OUTPUT_SIZES[output_size] != "upscaled", "Output size", "1x, 2x, 4x, 16x"))
+    for on, name, scales in used:
+        if on and (scale in VIDEO_MODES or scale == "16x" and "16x" not in scales):
+            raise RuntimeError(f"{name} is not possible with {scale}. Choose {scales} or Auto, or turn it off.")
+    if small_face_fix and scale == "1x" and not true_size and not ultra_upscale:
+        raise RuntimeError("Small face fix works at 2x, 4x and 16x: turn it off, or choose another scale.")
+    if true_size and resize is not None:
+        raise RuntimeError("True size and Resize Before both set the size before the upscale: disconnect resize, or turn "
+                           "true_size off.")
+    out = sizes.Output(OUTPUT_SIZES[output_size], output_pixels)
+    if resize_back:
+        if out.numbered:
+            raise RuntimeError("resize_back and output_size both set the size of the result: turn resize_back off, or set "
+                               "output_size to As upscaled.")
+        out = sizes.Output("original")
+    if scale == "Auto" and not out.numbered:
+        raise RuntimeError("With scale on Auto, output_size has to say how large the result should be: choose Longest side, "
+                           "Shortest side, Width, Height or Area there, or another scale.")
+    return out
+
+
+def _at_size(result, size):
+    """The finished picture at the size it is handed on at. The fractions are cut off, not rounded, as in the app."""
+    if size == (result.shape[1], result.shape[0]):
+        return result
+    return ops.resize_to(np.clip(result * 255.0, 0, 255).astype(np.uint8), *size).astype(np.float32) / 255.0
 
 
 def _require_app():
@@ -219,10 +264,11 @@ class SRUpscale:
             "required": {
                 "model": ("SRUP_MODEL", {"tooltip": "From SR Upscale: Model."}),
                 "image": ("IMAGE", {"tooltip": "Picture or video frames. Alpha is dropped."}),
-                "scale": (SCALES, {"default": "2x",
+                "scale": (list(SCALES), {"default": "2x",
                           "tooltip": "1x restores detail at the same size. 16x is 4x, then 4x again: it needs much time "
-                                     "and memory. HD and Full HD are for video frames; to match the app's videos, set "
-                                     "sharpen to 0 and leave the rest off."}),
+                                     "and memory. Auto: the smallest of 1x, 2x and 4x that reaches output_size. HD and "
+                                     "Full HD are for video frames; to match the app's videos, set sharpen to 0 and leave "
+                                     "the rest off."}),
                 "creativity": ("INT", {"default": 4, "min": 0, "max": 8, "step": 1, "display": "slider",
                                "tooltip": "How much new detail the model adds. High values also sharpen noise."}),
                 "fidelity": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
@@ -243,26 +289,35 @@ class SRUpscale:
                                       "later. Fitted: the tiles of earlier engines. 1024 grid: square tiles."}),
                 "tile_overlap": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 0.75, "step": 0.05,
                                  "tooltip": "How far tiles reach over each other. 0: the app's default."}),
-                "passes": ("INT", {"default": 1, "min": 1, "max": engine.PASSES_MAX, "step": 1,
-                           "tooltip": "Upscales the picture this many times, each time from the result before. 2x with 2 "
-                                      "passes makes 4x. Not with 16x, HD and Full HD."}),
-                "resize_between_passes": ("BOOLEAN", {"default": False,
-                                          "tooltip": "Shrinks each pass's result to the size the first pass started from "
-                                                     "before it is upscaled again. The last result keeps its size."}),
                 "resize_back": ("BOOLEAN", {"default": False,
-                                "tooltip": "Gives the finished result the size of the picture that came in. Not with HD "
-                                           "and Full HD."}),
+                                "tooltip": "Gives the finished result the size of the picture that came in: the same as "
+                                           "output_size on Same as original."}),
                 "skin_tones": (list(SKIN_TONES), {"default": "Off", "tooltip": "Reduces oversaturated skin colors. Auto: "
                                "only where needed. In the app this is on Auto."}),
                 "small_face_fix": ("BOOLEAN", {"default": False,
                                    "tooltip": "Finds faces too small to come out well and draws them again, larger. A "
-                                              "rebuilt face is a guess. At 2x only, with the 4B model. In the app this "
-                                              "is on."}),
+                                              "rebuilt face is a guess. At 2x, 4x and 16x, with the 4B model. In the "
+                                              "app this is on."}),
                 "red_eye_removal": ("BOOLEAN", {"default": False,
                                     "tooltip": "Makes pupils that the flash has turned red dark again, before the "
                                                "upscale. Only in faces."}),
                 "touch_up": ("SRUP_TOUCH", {"tooltip": "From SR Upscale: Touch-up."}),
+                "output_size": (list(OUTPUT_SIZES), {"default": "As upscaled",
+                                "tooltip": "Size of the finished picture. Those with output_pixels only make it smaller, "
+                                           "never larger than the upscale. Area: as many pixels as a square of that side."}),
+                "output_pixels": ("INT", {"default": 1920, "min": 16, "max": 65536, "step": 1,
+                                  "tooltip": "For output_size on Longest side, Shortest side, Width, Height or Area."}),
+                "true_size": ("BOOLEAN", {"default": False,
+                              "tooltip": "For soft scans: shrinks the photo to its real detail, then upscales it. A photo "
+                                         "that is sharp already stays as it is. Not at 16x. Needs the 4B model."}),
+                "shrink_to": ("INT", {"default": 0, "min": 0, "max": 100, "step": 1,
+                              "tooltip": "For true_size: what the photo is shrunk to, in percent of its width, 5 to 100. "
+                                         "0: as measured."}),
+                "ultra_upscale": ("BOOLEAN", {"default": False,
+                                  "tooltip": "Upscales, then redraws the whole photo for cleaner detail and small faces. "
+                                             "Slow. Not at 16x. Needs the 4B model."}),
             },
+            "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("IMAGE",)
@@ -271,24 +326,18 @@ class SRUpscale:
     CATEGORY = CATEGORY
 
     def upscale(self, model, image, scale, creativity, fidelity, sharpen, sharpen_method, color_fix,
-                tones=None, colors=None, resize=None, tiling="Auto", tile_overlap=0.0, passes=1,
-                resize_between_passes=False, resize_back=False, skin_tones="Off", small_face_fix=False,
-                red_eye_removal=False, touch_up=None):
+                tones=None, colors=None, resize=None, tiling="Auto", tile_overlap=0.0, resize_back=False,
+                skin_tones="Off", small_face_fix=False, red_eye_removal=False, touch_up=None,
+                output_size="As upscaled", output_pixels=1920, true_size=False, shrink_to=0, ultra_upscale=False,
+                prompt=None, unique_id=None, passes=1, resize_between_passes=False):
+        # The last two come only from an old workflow in which another node is still linked to them.
         import comfy.model_management as mm
         from comfy.utils import ProgressBar
 
-        if scale in VIDEO_MODES:
-            for used, name in ((passes > 1, "More than one pass"), (resize_back, "Resize back"),
-                               (small_face_fix, "Small face fix")):
-                if used:
-                    raise RuntimeError(f"{name} is not possible with {scale}. Choose 1x, 2x, 4x or 16x, or turn it off.")
-        twice = scale == "16x"
-        if twice and passes > 1:
-            raise RuntimeError("16x is two passes already: set passes to 1, or choose another scale.")
-        if small_face_fix and scale != "2x":
-            raise RuntimeError("Small face fix works at 2x only: turn it off, or choose 2x.")
-        extras = engine.Extras(touch=touch_up, skin=SKIN_TONES[skin_tones], small_faces=small_face_fix, twice=twice,
-                               passes=passes, passes_resize=resize_between_passes, overlap=tile_overlap)
+        _refuse_passes(passes, prompt, unique_id)
+        out = _asked_size(scale, resize, resize_back, output_size, output_pixels, true_size, ultra_upscale, small_face_fix)
+        shrink = max(shrink_to, 5) / 100 if shrink_to else 0.0
+        extras = engine.Extras(touch=touch_up, skin=SKIN_TONES[skin_tones], twice=scale == "16x", overlap=tile_overlap)
         post = engine.Post(fidelity=fidelity, sharpen=sharpen, sharpen_method=SHARPEN_METHODS[sharpen_method],
                            color_fix=COLOR_FIXES[color_fix])
         session, config = engine.SESSION, model.config
@@ -303,25 +352,44 @@ class SRUpscale:
             progress.update_absolute(shown)
 
         eyes = engine.face_net(config.app) if red_eye_removal else None
+
+        def photo_of(i):
+            mm.throw_exception_if_processing_interrupted()
+            frame = image[i, ..., :3].cpu().numpy()
+            rgb8 = np.ascontiguousarray(np.clip(frame * 255.0 + 0.5, 0, 255).astype(np.uint8))
+            if eyes is not None:  # before all else
+                rgb8 = faces.remove_red_eyes(eyes, rgb8, check=mm.throw_exception_if_processing_interrupted)
+            return rgb8
+
+        def resized(rgb8, exact=False):
+            if resize is None:
+                return rgb8
+            return ops.pre_resize(rgb8, resize.mode, resize.width, resize.height, resize.fit, resize.condition, exact=exact)
+
+        def plan_for(photo, rgb8):
+            measure = None
+            if true_size:
+                measure = sizes.Measure() if shrink else sizes.measure_true_size(photo)
+            return sizes.plan((photo.shape[1], photo.shape[0]), (rgb8.shape[1], rgb8.shape[0]), resize, SCALES[scale], out,
+                              measure, shrink, ultra_upscale, session.scales)
+
         session.begin()
         if model.free_comfy_vram:
             mm.unload_all_models()
             mm.soft_empty_cache()
         try:
+            photos = plans = size = None
+            if true_size:
+                # It can give each picture another size, but those of a batch need the same: that of the smallest.
+                session.ensure(config, interrupted=mm.processing_interrupted)
+                photos = [photo_of(i) for i in range(count)]
+                plans = [plan_for(photo, photo) for photo in photos]
+                size = functools.reduce(sizes.least, (plan.result for plan in plans))
             for i in range(count):
-                mm.throw_exception_if_processing_interrupted()
-                frame = image[i, ..., :3].cpu().numpy()
-                rgb8 = np.ascontiguousarray(np.clip(frame * 255.0 + 0.5, 0, 255).astype(np.uint8))
-                original = rgb8.shape[1], rgb8.shape[0]
-                if eyes is not None:  # before all else
-                    rgb8 = faces.remove_red_eyes(eyes, rgb8, check=mm.throw_exception_if_processing_interrupted)
-                if resize is not None:
-                    original = ops.original_size(*original, resize.mode, resize.width, resize.height, resize.fit,
-                                                 resize.condition)
-                    rgb8 = ops.pre_resize(rgb8, resize.mode, resize.width, resize.height, resize.fit,
-                                          resize.condition)
+                photo = photos[i] if true_size else photo_of(i)
+                rgb8 = resized(photo)
                 session.ensure(config, interrupted=mm.processing_interrupted)  # no-op when loaded
-                timestep = None
+                timestep, exact, todo = None, None, extras
                 if scale in VIDEO_MODES:
                     height, width = rgb8.shape[:2]
                     factor, w, h, ratio = ops.video_plan(width, height, VIDEO_MODES[scale])
@@ -331,17 +399,25 @@ class SRUpscale:
                         timestep = ops.video_timestep(ratio, creativity, table["x1"], table["x2"], table["x4"],
                                                       table["baked"])
                 else:
-                    factor = 4 if twice else int(scale[0])
+                    plan = plans[i] if true_size else plan_for(photo, rgb8)
+                    factor = plan.first
+                    if plan.sized:
+                        rgb8 = ops.resize_to(photo, *plan.sized.input)
+                        exact = functools.partial(ops.resize_to, photo, *plan.sized.input, exact=True)
+                    elif resize is not None:
+                        exact = functools.partial(resized, photo, exact=True)
+                    # Ultra upscale draws small faces by itself, and at 1x there is nothing to draw them into.
+                    todo = replace(extras, sized=plan.sized, ultra=plan.ultra,
+                                   small_faces=small_face_fix and not ultra_upscale and factor > 1)
 
                 def step(done, total, i=i):
                     show(i * 1000 + min(done, total) * 1000 // max(total, 1))
 
                 result = session.upscale(rgb8, factor, creativity, timestep, post, tones, colors, step=step,
-                                         interrupted=mm.processing_interrupted, tiling=TILINGS[tiling], extras=extras)
-                if resize_back and original != (result.shape[1], result.shape[0]):
-                    # The fractions are cut off, not rounded, as in the app.
-                    result = ops.resize_to(np.clip(result * 255.0, 0, 255).astype(np.uint8), *original)
-                    result = result.astype(np.float32) / 255.0
+                                         interrupted=mm.processing_interrupted, tiling=TILINGS[tiling], extras=todo,
+                                         exact=exact)
+                if scale not in VIDEO_MODES:
+                    result = _at_size(result, size or plan.result)
                 if output is None:  # one allocation for the whole batch: video batches are large
                     output = torch.empty((count,) + result.shape, dtype=torch.float32)
                 output[i] = torch.from_numpy(np.ascontiguousarray(result, dtype=np.float32))

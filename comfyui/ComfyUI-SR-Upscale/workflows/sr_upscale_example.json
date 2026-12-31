@@ -239,7 +239,7 @@
    ],
    "size": [
     320,
-    520
+    592
    ],
    "flags": {},
    "order": 6,
@@ -298,11 +298,14 @@
     "Wavelet",
     "Auto",
     0.0,
-    1,
-    false,
     false,
     "Off",
     false,
+    false,
+    "As upscaled",
+    1920,
+    false,
+    0,
     false
    ]
   },

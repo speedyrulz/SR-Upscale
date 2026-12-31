@@ -364,6 +364,7 @@ class Session:
         self._engine = None
         self._config = None
         self._variant = None
+        self.scales = 1, 2, 4  # those that the loaded model has
         self._colorizer = None  # (path, handle) of the small colorizer: kept, or a video would load it per frame
         self._skin = None  # and the network that finds skin
         self._tiles_adapter = None  # the adapter that the engine holds for tiles
@@ -409,6 +410,7 @@ class Session:
                     library.srup_file_info_init(C.byref(info))
                     library.check(library.srup_engine_get_file_info(engine, C.byref(info), None), "read the model")
                     self._variant = info.variant
+                    self.scales = tuple(s for s in (1, 2, 4) if info.scales & s) or (1, 2, 4)
                 except BaseException:
                     self.eject()
                     raise

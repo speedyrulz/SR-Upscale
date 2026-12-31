@@ -1,6 +1,6 @@
 """At which size a picture is worked on and handed on: Output size and Auto scale, True size, Ultra upscale.
 
-Ported from src/app/OutputSize.cpp, TrueSize.cpp and Ultra.cpp. Sizes are (width, height).
+Ported from src/app/OutputSize.cpp, TrueSize.cpp and Ultra.cpp, and SavedSize of MainWindow.OutputSize.cpp. Sizes are (width, height).
 """
 import math
 from dataclasses import dataclass
@@ -13,6 +13,10 @@ from . import ops
 
 def _round(v):
     return int(max(1.0, math.floor(v + 0.5)))
+
+
+def _settings(resize):
+    return resize.mode, resize.width, resize.height, resize.fit, resize.condition
 
 
 def upscaled(size, scale):
@@ -54,7 +58,7 @@ def output_target(source, resize, out):
         return None
     if resize is None:
         return _shaped(*map(float, source), out)
-    how = resize.mode, resize.width, resize.height, resize.fit, resize.condition
+    how = _settings(resize)
     if resize.mode == "width_height" and resize.fit == "stretch":  # the photo has another shape then
         size = ops.target_size(*source, *how)
         if size != source:
@@ -170,6 +174,42 @@ def plan_ultra(photo, scale, sized=None):
         while smaller > 1 and (made[0] // smaller < asked[0] or made[1] // smaller < asked[1]):
             smaller //= 2
     return Ultra((made[0] // smaller, made[1] // smaller), 2 * smaller)
+
+
+# ---- all of it together ------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Plan:
+    """What is done to one photo."""
+    scale: int  # as asked for, 16 too; that of Auto is picked
+    result: tuple  # the size of the finished picture
+    sized: TrueSize | None = None
+    ultra: Ultra | None = None
+
+    @property
+    def first(self):
+        """The scale of the first pass."""
+        return 4 if self.scale == 16 or self.sized or self.ultra else self.scale
+
+
+def plan(source, size, resize, scale, out, measure=None, share=0.0, ultra=False, can=(1, 2, 4)):
+    """source: the size of the photo as it came in; size: after Resize Before, whose settings `resize` is, or None. scale: 0 is
+    Auto, which picks one of those in `can`. measure: with True size, which takes the place of Resize Before; share: see
+    plan_true_size(). Nothing is ever enlarged to reach a size."""
+    if not scale:
+        scale = pick_scale(size, out, can)
+    sized = None
+    if measure is not None:  # before the last pass of Ultra upscale all is as for 4x, whatever is asked for
+        sized = plan_true_size(size, 4, measure, share) if ultra else plan_true_size(size, scale, measure, share, out)
+    last = plan_ultra(size, scale, sized) if ultra else None
+    made = last.result if last else sized.made if sized else upscaled(size, scale)
+    if sized:
+        result = least(true_size_result(sized, scale, out), made)
+    elif out.mode == "original":
+        result = source if resize is None else ops.original_size(*source, *_settings(resize))
+    else:
+        result = output_of(source, resize, out, size, scale)
+    return Plan(scale, result, sized, last)
 
 
 # ---- True size: how much detail a photo has ----------------------------------------------------------------------
