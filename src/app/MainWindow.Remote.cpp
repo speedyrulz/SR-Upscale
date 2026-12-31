@@ -517,13 +517,13 @@ namespace winrt::SRUpscale::implementation
         return steps;
     }
 
-    // 16x is made of a finished 4x result, several passes of one another's, and True size of a second look at the photo, on this PC only. Whether
+    // 16x is made of a finished 4x result, and True size of a second look at the photo, on this PC only. Whether
     // the settings ask for one of them; then it is said. True size that is chosen but off (TrueSizeOff) is no reason: a run here does without it too.
     bool MainWindow::SixteenHere()
     {
         LocalOnly const only = LocalOnlyOf(InEffect());
         if (only == LocalOnly::None) return false;
-        ShowMessage(Str(only == LocalOnly::Passes ? L"RemotePassesHere" : only == LocalOnly::TrueSize ? L"RemoteTrueSizeHere" : L"Remote16xHere"), InfoBarSeverity::Informational);
+        ShowMessage(Str(only == LocalOnly::TrueSize ? L"RemoteTrueSizeHere" : L"Remote16xHere"), InfoBarSeverity::Informational);
         return true;
     }
 
@@ -560,7 +560,6 @@ namespace winrt::SRUpscale::implementation
         setup->split = s.remote.upscaleOn == UpscaleOn::Both;
         setup->options.trueSize = false; // chosen but off (SixteenHere): it is to stay so, whatever model is chosen when a result is saved
         setup->options.twice = false; // of Auto, which does not use it (SixteenHere)
-        setup->options.passes = 1;    // nor this
         setup->scales = ScalesHere();
         setup->skinLeftOut = WithoutSkin(setup->options, ColorizeDevice());
         setup->steps = GpuStepsNow();

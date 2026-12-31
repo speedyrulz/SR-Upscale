@@ -309,8 +309,6 @@ namespace winrt::SRUpscale::implementation
         {
         case ItemState::Waiting: return Str(L"QueueStateWaiting");
         case ItemState::Decoding:
-            if (auto const w = m_work.find(item.id); w != m_work.end() && w->second.earlier && w->second.earlier->pass > 0)
-                return StrF(L"QueueStatePass", {std::to_wstring(w->second.earlier->pass), std::to_wstring(w->second.earlier->passes)});
             return Str(L"QueueStateDecoding");
         case ItemState::Decoded: return Str(L"QueueStateDecoded");
         case ItemState::Running:
@@ -867,7 +865,7 @@ namespace winrt::SRUpscale::implementation
         // Auto: once the picture is prepared, its measured plan (the recipe depends on its pixels).
         InputPlan plan = PlanFor(m_current, src, StillOptions(m_current));
         if (auto w = m_work.find(m_current); w != m_work.end() && w->second.automatic && w->second.key == JobKey()) plan = w->second.plan;
-        PixelSize const in = plan.automatic ? plan.input : PreResize(src, StillOptions(m_current).resize); // (of the first of several passes)
+        PixelSize const in = plan.input;
         PixelSize out = plan.result;
         // A video with processed frames: the output's size, at which its stills are shown too (MainWindow.Player.cpp).
         bool const videoOutput = item->kind == ItemKind::Video && (item->video.outWidth > 0 || (m_player && m_playerItem == m_current && m_player->AfterInfo()));

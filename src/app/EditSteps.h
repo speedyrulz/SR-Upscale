@@ -36,7 +36,7 @@ namespace srup_app
         AutoLevels, Brightness, Contrast, Highlights, Shadows, Saturation, Vibrance, Warmth, Tint,
         Reset,
         Touch,                               // any other change of the touch-up
-        Model, Scale, Passes, Creativity, Fidelity, Sharpen, SharpenMethod, ColorFix, RestoreColors, ColorModel, Colors, KeepTone,
+        Model, Scale, Creativity, Fidelity, Sharpen, SharpenMethod, ColorFix, RestoreColors, ColorModel, Colors, KeepTone,
         AutoContrast, FilmGrain, SkinTones, SmallFaces, RedEye, RecoverTones, ToneHighlights, ToneShadows, Resize, OutputSize, TrueSize, Seed,
         Settings,                            // several of these, or something that has no row in the left pane
         Count

@@ -172,7 +172,6 @@ namespace winrt::SRUpscale::implementation
     {
         if (id != 0 && IsVideo(id)) return Str(L"TrueSizeOffVideo");
         if (o.twice) return Str(L"TrueSizeOff16x");
-        if (EarlierPasses(o) > 0) return Str(L"TrueSizeOffPasses"); // each has a size of its own (PassInput)
         ModelFile const* const model = SelectedModel();
         if (model && (model->info.variant == SRUP_VARIANT_FLASH || !SupportsScale(model->info, 4) || !SupportsScale(model->info, 2))) return Str(L"TrueSizeOffFlash");
         if (Adapters::Entry const* const painter = PainterIn(o); painter && RedrawsPhoto(painter->info)) return StrF(L"TrueSizeOffRedraws", {to_hstring(painter->info.name)});

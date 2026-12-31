@@ -291,13 +291,8 @@ namespace srup_app
             o.evenBlur = !(follows && follows->type == JsonValue::Type::Bool && follows->boolean);
             o.creativity = int32_t(IntIn(NumberOr(first->Find("creativity"), o.creativity), INT32_MIN, INT32_MAX));
         }
-        // Several passes: "upscale" tells of the last one, and all have its settings.
-        if (JsonValue const* passes = root.Path({"options", "passes"}); passes && passes->type == JsonValue::Type::Object)
-        {
-            o.passes = int32_t(IntIn(NumberOr(passes->Find("count"), o.passes), INT32_MIN, INT32_MAX));
-            JsonValue const* const between = passes->Find("resize_between");
-            o.passesResize = between && between->type == JsonValue::Type::Bool && between->boolean;
-        }
+        // Several passes, of an earlier version: "upscale" tells of the last one, and all had its settings.
+        r.passes = int32_t(IntIn(NumberOr(root.Path({"options", "passes", "count"}), 1), 1, 5));
         o.seed = IntIn(NumberOr(root.Path({"upscale", "seed"}), double(o.seed)), -1, INT64_MAX);
         if (JsonValue const* ov = root.Path({"upscale", "overlap"}); ov && ov->type == JsonValue::Type::Number)
         {
@@ -500,7 +495,7 @@ namespace srup_app
         UpscaleOptions const& o = r.options;
         bool const sharpened = o.sharpen > 0 && std::abs(o.sharpen - UpscaleOptions{}.sharpen) > 1e-6;
         return r.automatic || o.resize.mode != ResizeMode::None || o.resize.keep > 0 || o.fidelity > 0 || sharpened || o.colorFix != ColorFix::None ||
-               EarlierPasses(o) > 0 || r.redEyesFixed || (o.skinTones != SkinTones::Off && (o.skinTones != SkinTones::Auto || r.skinCorrected)) ||
+               r.redEyesFixed || (o.skinTones != SkinTones::Off && (o.skinTones != SkinTones::Auto || r.skinCorrected)) ||
                (o.colorRestore != ColorRestoreMode::Never && r.colorWeight != 0) || (o.tone && (o.toneHighlights > 0 || o.toneShadows > 0)) ||
                r.touch.unread || !r.touch.touch.Empty() || (r.smallFaces && (!r.smallFaces->heads.empty() || !r.smallFaces->soft.heads.empty()));
     }

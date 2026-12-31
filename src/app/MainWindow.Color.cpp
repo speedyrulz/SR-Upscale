@@ -643,7 +643,7 @@ namespace winrt::SRUpscale::implementation
                 request.finder = m_objects;
                 request.things = w.job ? w.things : SelectionModelFile();
             }
-            if (QueueItem const* const item = m_queue.Find(id); item && item->kind == ItemKind::Picture && w.source && w.source != w.input && !EarlierPasses(w.options))
+            if (QueueItem const* const item = m_queue.Find(id); item && item->kind == ItemKind::Picture && w.source && w.source != w.input)
             {
                 EngineApi const& api = Ctx().engine;
                 SourceRect const region =

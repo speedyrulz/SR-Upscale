@@ -20,7 +20,7 @@ namespace winrt::SRUpscale::implementation
     UpscaleOptions MainWindow::Asked(bool simple) const
     {
         UpscaleOptions o = simple ? SimpleOptions(Ctx().settings.options) : Ctx().settings.options;
-        o.scaleAuto = o.scaleAuto && !o.twice && o.output.Numbered() && o.resize.mode != ResizeMode::Auto && EarlierPasses(o) == 0; // (16x: until it is pressed again; several passes: each has the scale of the button)
+        o.scaleAuto = o.scaleAuto && !o.twice && o.output.Numbered() && o.resize.mode != ResizeMode::Auto; // (16x: until it is pressed again)
         return o;
     }
 
@@ -110,7 +110,7 @@ namespace winrt::SRUpscale::implementation
         Automation::AutomationProperties::SetHelpText(OutputModeCombo(), tip);
         OutputNumberRow().Visibility(o.output.Numbered() ? Visibility::Visible : Visibility::Collapsed);
         OutputNumberCombo().IsEnabled(!buckets);
-        ScaleAutoButton().IsEnabled(!buckets && EarlierPasses(Asked(!s.advanced)) == 0);
+        ScaleAutoButton().IsEnabled(!buckets);
         ScaleAutoButton().IsChecked(Asked(!s.advanced).scaleAuto);
 
         static constexpr int32_t kSides[] = {1920, 2560, 3840, 7680}, kAreas[] = {1024, 1536, 2048, 4096};
@@ -156,7 +156,7 @@ namespace winrt::SRUpscale::implementation
         OutputText().Text(text);
         OutputText().Visibility(text.empty() ? Visibility::Collapsed : Visibility::Visible);
         ToolTipService::SetToolTip(OutputText(), more.empty() ? nullptr : box_value(more));
-        hstring const tip = o.scaleAuto && sized && o.scale > 0 ? StrF(L"ScaleAutoTipHere", {std::to_wstring(o.scale)}) : EarlierPasses(o) > 0 ? Str(L"TrueSizeOffPasses") : Str(L"ScaleAutoTip");
+        hstring const tip = o.scaleAuto && sized && o.scale > 0 ? StrF(L"ScaleAutoTipHere", {std::to_wstring(o.scale)}) : Str(L"ScaleAutoTip");
         ToolTipService::SetToolTip(ScaleAutoButton(), box_value(tip));
         Automation::AutomationProperties::SetName(ScaleAutoButton(), tip);
     }

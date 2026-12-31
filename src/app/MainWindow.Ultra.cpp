@@ -66,7 +66,6 @@ namespace winrt::SRUpscale::implementation
         UpscaleOptions const o = InEffect(id);
         if (o.resize.mode == ResizeMode::Auto) return Str(L"UltraOffAuto");
         if (o.twice) return Str(L"TrueSizeOff16x");
-        if (EarlierPasses(o) > 0) return Str(L"TrueSizeOffPasses");
         return {};
     }
 
