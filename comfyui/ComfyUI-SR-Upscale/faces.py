@@ -1,7 +1,7 @@
-"""Faces: the network that finds them, red eye removal, and which small faces are drawn again and how they are laid back.
+"""Faces: the network that finds them, red eye removal, and which small faces are drawn again.
 
-Ported from src/app/FaceFinder.cpp, RedEyes.cpp, FaceRules.cpp, SmallFaces.cpp, Redraw.cpp and LayBack.cpp. On the CPU,
-as in the app. Pictures are H x W x 3 numpy arrays. Boxes are in pixels, where the first pixel covers 0..1.
+Ported from src/app/FaceFinder.cpp, RedEyes.cpp, FaceRules.cpp and SmallFaces.cpp. How they are drawn and laid back is in
+facefit.py. On the CPU, as in the app. Pictures are H x W x 3 numpy arrays. Boxes are in pixels, where the first pixel covers 0..1.
 """
 import functools
 import heapq
@@ -601,10 +601,32 @@ def cover_heads(heads, width, height, close=0):
     return sorted(out, key=lambda w: (w.y, w.x, w.heads))
 
 
-class SmallFaces:
-    """Which heads of one photo are drawn again, in which windows. found: the first search's, from WEAK_FACE on."""
+def _new_faces(known, more):
+    """Adds to `known` those of `more` that are not there yet, and returns them. Heads are compared, not faces."""
+    there, out = [head_of(f) for f in known if _usable(f)], []
+    for f in remove_doubles(more):
+        head = head_of(f)
+        if not _doubled(head, there, 0.4):
+            there.append(head)
+            out.append(f)
+    known += out
+    return out
 
-    def __init__(self, found, width, height, scale):
+
+class Place(NamedTuple):
+    """What of a window is laid back."""
+    window: Window
+    heads: list  # those that lie wholly in it
+    crowd: list  # whether each of them is of a crowd
+    height: float  # the middle one of all the window's heads
+    count: int  # how many heads are drawn again with it; 0: it does not need to be drawn
+
+
+class SmallFaces:
+    """Which heads of one photo are drawn again, in which windows. found: the first search's, from WEAK_FACE on. blurred: what
+    FaceNet.find_blurred() has found; those add to `soft` alone."""
+
+    def __init__(self, found, width, height, scale, blurred=()):
         self.width, self.height, self.scale = width, height, scale
         found = [Box(*map(float, f)) for f in found]
         self.known = [f for f in found if f.score >= SURE_FACE]
@@ -624,6 +646,14 @@ class SmallFaces:
         self.heads = sorted(group, key=self._place) + sorted(heads, key=self._place)
         self.first = len(self.heads)  # so many are of the first search: these alone have chosen the windows
         self.windows = cover_heads(self.heads, width, height, self.crowd)
+        # Heads that may lie in a part of the photo that is out of focus (softparts.py)
+        soft = self.known + _new_faces(list(self.known), list(blurred))
+        self.soft = sorted(filter(self._can_be_soft, (_rounded(head_of(f)) for f in soft)), key=self._place)
+
+    def _can_be_soft(self, head):
+        """Smaller ones are a matter of drawing them again alone, and larger ones come out well."""
+        return (14 <= head.height <= 110 and head.width > 0 and head.x1 > 0 and head.y1 > 0 and head.x0 < self.width
+                and head.y0 < self.height)
 
     def _small(self, head):
         return head.height * self.scale < small_head(self.scale)
@@ -670,15 +700,8 @@ class SmallFaces:
                 f = Box(float(f.x0) + w.x, float(f.y0) + w.y, float(f.x1) + w.x, float(f.y1) + w.y, float(f.score))
                 if self.lies_in(_rounded(head_of(f)), w):  # half a face at the border is what a neighbor has whole
                     more.append(f)
-        there, heads = [head_of(f) for f in self.known if _usable(f)], []
-        for f in remove_doubles(more):
-            head = head_of(f)
-            if _doubled(head, there, 0.4):  # heads are compared, not faces
-                continue
-            there.append(head)
-            self.known.append(f)
-            if self._small(_rounded(head)) and not self._drawn_with_crowd(_rounded(head)):
-                heads.append(_rounded(head))
+        heads = [_rounded(head_of(f)) for f in _new_faces(self.known, more)]
+        heads = [h for h in heads if self._small(h) and not self._drawn_with_crowd(h)]
         for head in sorted(heads, key=self._place):
             window = self._deepest(head, self.windows)
             if window is not None:
@@ -697,184 +720,15 @@ class SmallFaces:
                     window.heads.remove(i)
                     best.heads = sorted(best.heads + [i])
 
-
-# ---- small faces: the pixels -------------------------------------------------------------------------------------------
-
-_BLURRED, _HAZE = 0.65, 0.7  # so little fine detail: the photo is out of focus there, or the drawing came out as haze
-
-
-def cut_out(rgb8, window):
-    """The window, enlarged 2 times: across, then down. In one call it is up to Pillow which comes first."""
-    top, bottom = max(0, window.y - 4), min(rgb8.shape[0], window.y + window.h + 4)  # two rows more count
-    image = Image.fromarray(np.ascontiguousarray(rgb8[top:bottom]))
-    w, h, y = window.w * 2, window.h * 2, window.y - top
-    image = image.resize((w, bottom - top), Image.Resampling.BICUBIC, box=(window.x, 0, window.x + window.w, bottom - top))
-    return np.array(image.resize((w, h), Image.Resampling.BICUBIC, box=(0, y, w, y + window.h)))
-
-
-def _reduce_matrix(size, by):
-    out = np.zeros((size // by, size), np.float32)
-    for i in range(size // by):
-        middle, reach = (i + 0.5) * by, 3.0 * by
-        first, last = max(0, math.floor(middle - reach + 0.5)), min(size, math.floor(middle + reach + 0.5))
-        x = math.pi * (np.arange(first, last) + 0.5 - middle) / by
-        safe = np.where(np.abs(x) < 1e-9, 1.0, x)
-        w = np.where(np.abs(x) < 1e-9, 1.0, 3 * np.sin(safe) * np.sin(safe / 3) / (safe * safe))
-        out[i, first:last] = w / w.sum()
-    return out
-
-
-def _both_ways(down, image, across):
-    """down @ image @ across.T for each channel."""
-    planes = torch.from_numpy(np.ascontiguousarray(image)).permute(2, 0, 1)
-    return (torch.from_numpy(down) @ planes @ torch.from_numpy(across).t()).permute(1, 2, 0).contiguous().numpy()
-
-
-def reduced(image, by):
-    """A small float picture made smaller by a whole number (Lanczos)."""
-    if by <= 1:
-        return image
-    h, w = image.shape[:2]
-    return np.clip(_both_ways(_reduce_matrix(h, by), np.clip(image, 0, 1), _reduce_matrix(w, by)), 0, 1)
-
-
-def _blur_matrix(size, sigma):
-    """A Gauss filter, mirrored at the edges with the edge pixel twice."""
-    reach = math.ceil(4 * sigma)
-    k = np.exp(-0.5 * np.arange(-reach, reach + 1) ** 2 / (sigma * sigma))
-    k /= k.sum()
-    out = np.zeros((size, size), np.float32)
-    rows = np.arange(size)
-    for i, v in zip(range(-reach, reach + 1), k):
-        at = (rows + i) % (2 * size)
-        out[rows, np.where(at < size, at, 2 * size - 1 - at)] += np.float32(v)
-    return out
-
-
-def fine_share(image):
-    """How strong the finest detail of a picture (2x of the photo) is against the broader: Redraw.cpp FineShare."""
-    h, w = image.shape[:2]
-    light = image.mean(axis=2, dtype=np.float32)[..., None]
-
-    def blurred(x, sigma):
-        return _both_ways(_blur_matrix(h, sigma), x, _blur_matrix(w, sigma))
-
-    def strength(a, b):
-        return float(np.std(a.astype(np.float64) - b))
-
-    fine = blurred(light, 1.5)
-    broad = blurred(fine, math.sqrt(9 - 2.25))
-    of = strength(broad, blurred(broad, math.sqrt(36.0 - 9)))
-    return strength(light, fine) / of if of > 1e-4 else 1.0  # an empty wall is not out of focus
-
-
-def out_of_focus(normal, scale):
-    return fine_share(reduced(normal, scale // 2)) < _BLURRED
-
-
-def is_haze(drawn):
-    """drawn: the window redrawn at 8 times the photo's size."""
-    return fine_share(reduced(drawn, 4)) < _HAZE
-
-
-def _cells(size, sigma):
-    """For FitWindow (LayBack.cpp): how many pixels a cell has, and the matrix from the pixels to the cells' means, with one
-    more on each side, blurred. The edge goes on."""
-    step = max(1, int(sigma / 3))
-    at = (np.arange(step) + 0.5) / step + 0.5
-    share = at - np.floor(at)
-    own = sigma * sigma - (step * step - 1) / 12 - float(np.sum(share * (1 - share)) * step)
-    small_sigma = math.sqrt(max(own, 0.0)) / step
-    reach = max(1, int(4 * small_sigma + 0.5))
-    k = np.exp(-0.5 * np.arange(-reach, reach + 1) ** 2 / (small_sigma * small_sigma)) if small_sigma > 0 \
-        else (np.arange(-reach, reach + 1) == 0).astype(np.float64)
-    k = k / k.sum()
-    cells = (size + step - 1) // step + 2
-    pixels = np.clip((np.arange(cells)[:, None] - 1) * step + np.arange(step), 0, size - 1)
-    mean = np.zeros((cells, size))
-    np.add.at(mean, (np.arange(cells)[:, None], pixels), 1.0 / step)
-    blur = np.zeros((cells, cells))
-    for i, v in zip(range(-reach, reach + 1), k):
-        np.add.at(blur, (np.arange(cells), np.clip(np.arange(cells) + i, 0, cells - 1)), v)
-    return step, blur @ mean
-
-
-def _between(place, cells):
-    """The matrix that reads values between the middles of the cells."""
-    cell = np.minimum(place.astype(np.int64), cells - 2)
-    out = np.zeros((len(place), cells))
-    out[np.arange(len(place)), cell] = 1 - (place - cell)
-    out[np.arange(len(place)), cell + 1] = place - cell
-    return out
-
-
-def _tones(change, sigma):
-    """The broad part of `change`: its lightness blurred by sigma, its colors by a third of that. In a blur as wide as for
-    the tones a small face gives away some of its color to what is around it, and comes out pale."""
-    def matrices(size):
-        wide, tones = _cells(size, sigma)
-        fine, colors = _cells(size, sigma / 3)
-        back = _between((np.arange(size) + 0.5) / fine + 0.5, len(colors))
-        # Both in one: the tones, at the middles of the finer cells
-        middles = np.clip((np.arange(len(colors)) - 0.5) * fine / wide + 0.5, 0, len(tones) - 1)
-        return (back @ _between(middles, len(tones)) @ tones).astype(np.float32), (back @ colors).astype(np.float32)
-
-    light = (change @ np.array([0.299, 0.587, 0.114], np.float32))[..., None]
-    (down, down_colors), (across, across_colors) = matrices(change.shape[0]), matrices(change.shape[1])
-    return _both_ways(down, light, across) + _both_ways(down_colors, change - light, across_colors)
-
-
-def lay_back(result, faces, drawn):
-    """Lays the redrawn windows (at the result's size; None: nothing) on the result, in place: the heads, as ellipses with a
-    soft edge and the result's broad tones. Returns how many heads."""
-    scale, pieces, count = faces.scale, [], 0
-    for window, picture in zip(faces.windows, drawn):
-        if picture is None or not window.heads:
-            continue
-        count += len(window.heads)
-        x, y = window.x * scale, window.y * scale
-        h, w = picture.shape[:2]
-        heads = [faces.heads[i] for i in window.heads]
-        sigma = float(np.median([head.height * scale for head in heads])) / 5
-        weight = np.zeros((h, w), np.float32)
-        for head in heads:
-            if not faces.lies_in(head, window):
-                continue
-            rx, ry = 0.62 * head.width * scale, 0.62 * head.height * scale
-            dx = (np.arange(w) + x + 0.5 - (head.x0 + head.x1) * scale / 2) / rx
-            dy = (np.arange(h) + y + 0.5 - (head.y0 + head.y1) * scale / 2) / ry
-            v = np.clip((1.15 - np.sqrt(dx * dx + (dy * dy)[:, None])) / (1.15 - 0.8), 0, 1)
-            weight += (np.rint(v * 65536) / 65536).astype(np.float32)
-        rows, cols = np.flatnonzero(weight.any(axis=1)), np.flatnonzero(weight.any(axis=0))
-        if not len(rows):
-            continue
-        change = picture - result[y:y + h, x:x + w]
-        change -= _tones(change, sigma)
-        part = slice(rows[0], rows[-1] + 1), slice(cols[0], cols[-1] + 1)
-        share = weight
-        if faces.of_crowd(window):
-            # Where it meets others, the window counts whose border is far: two drawings of one face, half and half, would
-            # be a double exposure. The edge of the picture is no border.
-            def far(at, side, end):
-                middle, none = np.arange(side) + 0.5, np.full(side, 1024.0)
-                return np.minimum(middle if at > 0 else none, side - middle if at + side < end else none)
-
-            near = np.minimum(far(x, w, result.shape[1]), far(y, h, result.shape[0])[:, None])
-            share = weight * (near.astype(np.float32) / 64) ** 8
-        pieces.append((y + int(rows[0]), x + int(cols[0]), weight[part], share[part], change[part]))
-    laid = []
-    for i, (y, x, weight, share, change) in enumerate(pieces):
-        total, shares = weight.copy(), share.copy()
-        for j, (v, u, other, others, _) in enumerate(pieces):
-            top, left = max(y, v), max(x, u)
-            bottom, right = min(y + weight.shape[0], v + other.shape[0]), min(x + weight.shape[1], u + other.shape[1])
-            if i != j and top < bottom and left < right:
-                here = slice(top - y, bottom - y), slice(left - x, right - x)
-                there = slice(top - v, bottom - v), slice(left - u, right - u)
-                total[here] += other[there]
-                shares[here] += others[there]
-        # Of the place that all have together, its share
-        laid.append((y, x, change * (np.minimum(1, total) * share / np.where(shares > 0, shares, 1))[..., None]))
-    for y, x, change in laid:
-        result[y:y + change.shape[0], x:x + change.shape[1]] += change
-    return count
+    def places(self, covered=lambda head: False):
+        """For each window what is laid back of it: not the heads that lie in soft parts, for a sharp face in a soft picture
+        would show. covered: whether a head does."""
+        out = []
+        for w in self.windows:
+            left = [i for i in w.heads if not covered(self.heads[i])]
+            if not any(i < self.first for i in left):  # it was not chosen for the later finds, which a window beside has, too
+                left = []
+            here = [i for i in left if self.lies_in(self.heads[i], w)]
+            out.append(Place(w, [self.heads[i] for i in here], [i < self.crowd for i in here],
+                             float(np.median([self.heads[i].height for i in w.heads])), len(left)))
+        return out
