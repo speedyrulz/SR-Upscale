@@ -26,7 +26,7 @@ import faces  # noqa: E402
 _spec = importlib.machinery.ModuleSpec("sr_upscale_faces_test", None, is_package=True)
 _spec.submodule_search_locations = [str(HERE.parent)]
 sys.modules[_spec.name] = importlib.util.module_from_spec(_spec)
-soft = importlib.import_module(f"{_spec.name}.soft")
+soft_parts = importlib.import_module(f"{_spec.name}.soft")
 
 REPO = HERE.parents[2]
 NET = REPO / "assets" / "faces" / "faces-1.safetensors"
@@ -239,10 +239,7 @@ class AgainstCpp(unittest.TestCase):
                     mask = np.zeros((60, 50), np.float32)
                     mask[5:55, 5:45] = 0.9
                     extra = [self.file("mask", mask), left, top, 50, 60]
-
-                    def covered(head):
-                        x, y = int((head.x0 + head.x1) // 4) - left, int((head.y0 + head.y1) // 4) - top
-                        return 0 <= x < 50 and 0 <= y < 60 and mask[y, x] > 0.5
+                    covered = soft_parts.Map((left, top, left + 50, top + 60), mask, None, None, (0, 0, w // 2, h // 2)).covers
                 lines = self.run_ref("fit", w, h, scale, path, folder, *extra, given=text(boxes))
                 shares, wanted, fits, places = self.rows(lines, "shares"), [], [], plan.places(covered)
                 evened, softer = [], []
@@ -307,14 +304,14 @@ class AgainstCpp(unittest.TestCase):
                     heads = [faces.Box(30, 250, 70, 300, 1.0)]
                 folder = self.dir / f"soft{seed}"
                 folder.mkdir()
-                finder = soft.Finder(w, h, heads, [(x, y, x + tw, y + th) for x, y, tw, th in tiles])
+                finder = soft_parts.Finder(w, h, heads, [(x, y, x + tw, y + th) for x, y, tw, th in tiles])
                 blurs, seens, given = [], [], [str(len(heads)), text(b[:4] for b in heads).strip(), str(len(tiles))]
                 for i, (tile, c) in enumerate(zip(tiles, finder.whole)):
                     here = np.s_[c[1]:c[3], c[0]:c[2]]
                     blurs.append(blur[here])
                     m = np.clip(mask[here] + rng.uniform(-0.1, 0.1, mask[here].shape), 0, 1).astype(np.float32)
                     means = rng.uniform(0, 1, (*m.shape, 3)).astype(np.float32)
-                    seens.append(soft.Seen(m, blur[here] * 0.9, blur[here] * rng.uniform(0.3, 0.8 if len(tiles) > 6 and not growing else 0.55), 4 * m, means, float(rng.uniform(0, 2.4))))
+                    seens.append(soft_parts.Seen(m, blur[here] * 0.9, blur[here] * rng.uniform(0.3, 0.8 if len(tiles) > 6 and not growing else 0.55), 4 * m, means, float(rng.uniform(0, 2.4))))
                     blurs[-1].tofile(folder / f"{i}blur.f32")
                     np.concatenate([np.float32(a).ravel() for a in seens[-1][:5]]).tofile(folder / f"{i}seen.f32")
                     given.append(" ".join(map(str, tile)) + f" {seens[-1].grain!r}")
@@ -330,12 +327,11 @@ class AgainstCpp(unittest.TestCase):
                     for t in photo:
                         finder.know_photo(t, blurs[t])
                     for t in wanted:
-                        finder.know_seen(t, soft.Seen(*map(np.float32, seens[t][:5]), seens[t].grain))
+                        finder.know_seen(t, soft_parts.Seen(*map(np.float32, seens[t][:5]), seens[t].grain))
                 self.assertEqual(asked, [line for line in lines if line.startswith("wants")])
                 self.assertEqual([list(f[:4]) for f in finder.flagged], self.rows(lines, "flagged").tolist())
                 self.assertEqual(finder.laid, self.rows(lines, "laid").ravel().tolist())
                 self.assertTrue(finder.laid)
-                print(asked, len(finder.flagged), len(tiles), finder.laid)
                 if growing:  # further than the tiles around the heads
                     self.assertGreater(len(asked), 4)
                 c = finder.means_cells()

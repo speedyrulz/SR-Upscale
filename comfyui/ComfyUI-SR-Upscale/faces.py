@@ -367,6 +367,7 @@ def remove_red_eyes(net, rgb8, check=None):
 
 SCALES = 2, 4
 SURE_FACE, WEAK_FACE = 0.5, 0.05  # the least score of a face, and of a find that is one only among others
+BLURRED_FACE = 0.42  # in the photo as it is, for `soft`: below it a coat, mittens and the back of a head were among the finds
 WINDOW, _MARGIN = 128, 14  # a window's side in pixels of the photo, and what a head has around it
 _PAST_HEAD = 0.62 * 1.15 - 0.5  # how far the ellipse of a head reaches past its box, for each pixel of it
 
@@ -624,7 +625,7 @@ class Place(NamedTuple):
 
 class SmallFaces:
     """Which heads of one photo are drawn again, in which windows. found: the first search's, from WEAK_FACE on. blurred: what
-    FaceNet.find_blurred() has found; those add to `soft` alone."""
+    was found in the photo as it is, from BLURRED_FACE on; those add to `soft` alone."""
 
     def __init__(self, found, width, height, scale, blurred=()):
         self.width, self.height, self.scale = width, height, scale

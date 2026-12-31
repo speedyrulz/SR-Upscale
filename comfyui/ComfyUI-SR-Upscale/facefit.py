@@ -590,7 +590,8 @@ def _depth(at, size, box):
     border."""
     def far(first, last, end, a, b):
         middle = np.arange(a, b) + 0.5
-        return np.minimum(np.minimum(middle - first if first > 0 else 1024, last - middle if last < end else 1024), 1024)
+        far_enough = np.full_like(middle, 1024)
+        return np.minimum(middle - first if first > 0 else far_enough, np.minimum(last - middle if last < end else far_enough, far_enough))
 
     d = np.minimum(far(at[0], at[2], size[0], box[0], box[2]), far(at[1], at[3], size[1], box[1], box[3])[:, None])
     return (d.astype(np.float32) / 64) ** 8

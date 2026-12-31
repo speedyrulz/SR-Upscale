@@ -157,6 +157,7 @@ class SessionTest(unittest.TestCase):
         self.fake.fake_set_lost(0)
         self.fake.fake_set_whole(1, 0)
         self.fake.fake_set_card_fails(0)
+        self.fake.fake_set_soft_fails(0)
         self.set_blur(0.4)
         self.session.eject()
         for kind in KINDS:
@@ -718,42 +719,60 @@ class SessionTest(unittest.TestCase):
 
     # ---- small faces
 
+    def with_faces(self, *found, **kw):
+        """An upscale with Small face fix, and what the network is given and finds: once for each search, then nothing."""
+        net = mock.Mock(**{"find.side_effect": [*found, *[[]] * 20]})
+        with mock.patch.object(engine, "face_net", return_value=net):
+            out = self.run_upscale(kw.pop("post", None), extras=engine.Extras(small_faces=True, **kw.pop("extras", {})), **kw)
+        return out, [(*c.args[0].shape[:2], c.args[0].dtype.name, *c.args[1:]) for c in net.find.call_args_list]
+
+    def large_photo(self):
+        self.rgb = np.random.default_rng(5).integers(60, 200, (120, 240, 3)).astype(np.uint8)
+        return engine.faces.Box(75, 55, 87, 69, 0.9)
+
     def test_small_faces(self):
-        rng = np.random.default_rng(5)
-        self.rgb = rng.integers(60, 200, (120, 160, 3)).astype(np.uint8)
-        face = engine.faces.Box(75, 55, 87, 69, 0.9)
-        seen = []
-
-        class Net:
-            def find(self, photo, enlarged, sure, overlap=0.3, check=None):
-                check()
-                seen.append((photo.shape, photo.dtype.name, enlarged))
-                return [face] if len(seen) == 1 else []
-
-        steps = []
+        face, steps, bold = self.large_photo(), [], self.session.timesteps()["x4"][8]
         self.fake.fake_forget()
-        with mock.patch.object(engine, "face_net", return_value=Net()):
-            out = self.run_upscale(engine.Post(0, 0, "bilateral", "none"), extras=engine.Extras(small_faces=True),
-                                   step=lambda *s: steps.append(s))
-        self.assertEqual(seen, [((120, 160, 3), "uint8", 3.0), ((240, 256, 3), "float32", 1.5)])
-        normal, again = self.notes()
-        self.assertEqual([again[k] for k in ("w", "h", "scale", "tiling", "timestep")], [256, 240, 4, api.TILING_AREA, 0])
-        self.assertEqual(steps[-1], (30 * 40 + 60 * 64,) * 2)
+        out, seen = self.with_faces([face], step=lambda *s: steps.append(s))
+        self.assertEqual(seen, [(120, 240, "uint8", 3.0, 0.05), (240, 256, "float32", 1.5, 0.5)])
+        _, four, drawn = self.notes()
+        self.assertEqual([four[k] for k in ("w", "h", "scale", "tiling", "timestep")], [240, 120, 4, api.TILING_AREA, 0])
+        self.assertTrue(1000 < four["tiles"] < 1300)  # not those that are far from the window
+        self.assertEqual([drawn[k] for k in ("w", "h", "scale", "tiling", "overlap")], [1024, 960, 1, api.TILING_FITTED, 0.35])
+        self.assertAlmostEqual(drawn["timestep"], bold, 3)
+        self.assertEqual(steps[-1], (1800 + four["tiles"] + 240 * 256,) * 2)
         change = np.abs(out - self.plain()).max(axis=2)
         self.assertGreater(change[115:135, 150:170].mean(), 0.01)  # the middle of the head, at 2x
         self.assertEqual(change[:60].max() + change[:, :90].max(), 0)
 
-        # Haze is laid back only where it is people in a crowd, and nothing more is looked for in it
-        crowd = [engine.faces.Box(30 + 14 * i, 40 + 16 * j, 38 + 14 * i, 50 + 16 * j, 0.6) for i in range(4) for j in range(3)]
-        for found, laid in (([face], False), (crowd, True)):
-            seen.clear()
-            net = mock.Mock(**{"find.side_effect": lambda *a, **k: seen.append(a[1:]) or found})
-            with mock.patch.object(engine, "face_net", return_value=net), mock.patch.object(engine.faces, "is_haze", return_value=True):
-                out = self.run_upscale(engine.Post(0, 0, "bilateral", "none"), extras=engine.Extras(small_faces=True))
-            self.assertEqual(seen, [(3.0, 0.05)])
-            self.assertEqual(bool(np.abs(out - self.plain()).max() > 1e-4), laid)
+        # At 4x, and in the first pass of 16x, the window is cut from the upscale itself
+        out, seen = self.with_faces([face], scale=4)
+        self.assertEqual(seen, [(120, 240, "uint8", 3.0, 0.05), (120, 240, "uint8", 1.0, 0.42), (480, 512, "float32", 0.75, 0.5)])
+        self.assertEqual([(j["w"], j["scale"]) for j in self.notes()], [(240, 4), (1024, 1)])
+        change = np.abs(out - self.enlarged(self.rgb, 4)).max(axis=2)
+        self.assertGreater(change[230:270, 300:340].mean(), 0.01)
+        self.assertEqual(change[:120].max() + change[:, :180].max(), 0)
 
-        # With new colors the faces are looked for in the photo as it was, and drawn again from the painted one
+    def test_faces_in_haze(self):
+        """Haze is laid back only where it is people in a crowd, and nothing more is looked for in it."""
+        face = self.large_photo()
+        crowd = [engine.faces.Box(30 + 14 * i, 40 + 16 * j, 38 + 14 * i, 50 + 16 * j, 0.6) for i in range(4) for j in range(3)]
+        keep = engine.facefit.keep_drawing
+        for found, laid in (([face], False), (crowd, True)):
+            with mock.patch.object(engine.facefit, "keep_drawing", side_effect=lambda *a: replace(keep(*a), haze=True)):
+                out, seen = self.with_faces(found)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(bool(np.abs(out - self.plain()).max() > 1e-4), laid)
+        self.fake.fake_forget()  # out of focus: nothing is drawn again
+        self.rgb = np.array(engine.ops.Image.fromarray(self.rgb).resize((30, 15)).resize((240, 120), 3))
+        steps = []
+        out, seen = self.with_faces([face], step=lambda *s: steps.append(s))
+        self.assert_plain(out)
+        self.assertEqual((len(self.notes()), len(seen), steps[-1]), (1, 1, (1800, 1800)))
+
+    def test_faces_with_new_colors(self):
+        """They are looked for in the photo as it was, and drawn again from the painted one."""
+        face = self.large_photo()
         self.fake.fake_forget()
         net = mock.Mock(**{"find.side_effect": [[face], []]})
         with mock.patch.object(engine, "face_net", return_value=net):
@@ -761,18 +780,69 @@ class SessionTest(unittest.TestCase):
                                    colors=self.paint("signal-modern-1", contrast=0.0, strength=1.0))
         np.testing.assert_array_equal(net.find.call_args_list[0].args[0], self.rgb)
         photo = engine._to_8bit(self.painted(self.rgb.astype(np.float32) / 255))
-        window = engine.faces.SmallFaces([face], 160, 120, 2).windows[0]
-        self.assertEqual([j["first"] for j in self.notes()], [photo[0, 0, 0], engine.faces.cut_out(photo, window)[0, 0, 0]])
+        normal, four, drawn = self.notes()
+        self.assertEqual([normal["first"], four["first"]], [photo[0, 0, 0]] * 2)
+        self.assertEqual([j["adapter"] for j in (normal, four, drawn)], [1, 0, 0])
         change = np.abs(out - self.enlarged(photo)).max(axis=2)
         self.assertGreater(change[115:135, 150:170].mean(), 0.005)
         self.assertEqual(change[:60].max(), 0)
 
-        seen.clear()  # out of focus: nothing is drawn again
+    def test_soft_parts(self):
+        """A blurred face at 4x: the 2x upscale (a tenth darker in the fake) takes its place, and it is not drawn again."""
+        face = self.large_photo()
+        large, steps = engine.faces.Box(60, 40, 90, 76, 0.9), []
+        plain = self.enlarged(self.rgb, 4)
+
+        def middle(out):
+            return float((out - plain)[200:260, 280:320].mean())
+
+        self.set_blur(1.5)
+        self.fake.fake_forget(), self.fake.fake_soft_laid()
+        out, seen = self.with_faces([], [large], scale=4, step=lambda *s: steps.append(s))
+        first, twice, laid = self.notes()
+        self.assertEqual([[j[k] for k in ("w", "h", "scale", "tiling", "timestep")] for j in (twice, laid)],
+                         [[240, 120, 2, api.TILING_AREA, 0]] * 2)
+        self.assertEqual((laid["tiles"], steps[-1]), (0, (1800 + twice["tiles"],) * 2))
+        self.assertTrue(100 < twice["tiles"] < 1200)
+        self.assertLess(middle(out), -0.03)
+        change = np.abs(out - plain).max(axis=2)
+        self.assertEqual(change[:40].max() + change[:, :100].max(), 0)
+        self.assertEqual(self.fake.fake_soft_laid(), (change > 0).sum())
+        self.assertEqual(len(seen), 2)
+
+        def jobs():
+            return [(j["w"], j["scale"]) for j in self.notes()]
+
+        drawing, first, soft = (1024, 1), (240, 4), [(240, 2)] * 2
+        # A small face that lies in it is left alone, and one beside it is not
+        beside = engine.faces.Box(200, 55, 212, 69, 0.9)
+        out, seen = self.with_faces([face], [large], scale=4)
+        self.assertEqual((jobs(), len(seen)), ([first, *soft], 2))
+        self.assertLess(middle(out), -0.03)
+        out, seen = self.with_faces([face, beside], [large], scale=4)
+        self.assertEqual((jobs(), len(seen)), ([first, *soft, drawing], 3))
+
+        # Without them, when they fail: the face is drawn after all
+        self.fake.fake_set_soft_fails(1)
+        with self.assertLogs(level="WARNING") as log:
+            out, seen = self.with_faces([face], [large], scale=4)
+        self.assertIn("blurred faces could not be kept soft", log.output[0])
+        self.assertEqual((jobs(), len(seen)), ([first, *soft, drawing], 3))
+        self.assertGreater(middle(out), -0.02)
+        self.fake.fake_set_soft_fails(0)
+        with self.assertLogs(level="WARNING"), mock.patch.object(engine.soft, "blur_of_photo", side_effect=MemoryError):
+            self.with_faces([face], [large], scale=4)
+        self.assertEqual(jobs(), [first, drawing])
+
+        # In the first pass of 16x, but not at 2x and with an engine that cannot do it
+        self.with_faces([], [large], scale=4, extras={"twice": True})
+        self.assertEqual(jobs(), [first, *soft, (960, 4)])
+        out, seen = self.with_faces([], [large])
+        self.assertEqual((jobs(), len(seen)), ([(240, 2)], 1))
+        self.engine_like(13)
         self.fake.fake_forget()
-        self.rgb = np.array(engine.ops.Image.fromarray(self.rgb).resize((20, 15)).resize((160, 120), 3))
-        with mock.patch.object(engine, "face_net", return_value=Net()):
-            self.assert_plain(self.run_upscale(extras=engine.Extras(small_faces=True), step=lambda *s: steps.append(s)))
-        self.assertEqual((len(self.notes()), steps[-1]), (1, (1200, 1200)))
+        out, seen = self.with_faces([], [large], scale=4)
+        self.assertEqual((jobs(), len(seen)), ([first], 1))
 
     # ---- tiles
 

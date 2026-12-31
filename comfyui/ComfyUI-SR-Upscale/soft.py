@@ -320,20 +320,6 @@ class Finder:
 
 # ---- the engine ------------------------------------------------------------------------------------------------------
 
-def tiles_of(library, grid):
-    """What is visible of each tile of the 2x upscale, in pixels of the photo; and where the pixels of each begin there, and how
-    many it has: x, y, width, height at 2x."""
-    visible, output = [], []
-    for i in range(grid.tile_count):
-        t = api.srup_tile_info()
-        t.size = C.sizeof(t)
-        library.check(library.srup_grid_tile(C.byref(grid), i, 0, C.byref(t)), "plan the tiles")
-        v, o = t.visible, t.output
-        visible.append((v.x // 2, v.y // 2, (v.x + v.width) // 2, (v.y + v.height) // 2))
-        output.append((o.x, o.y, o.width, o.height))
-    return visible, output
-
-
 def blur_of_photo(library, card, photo, cells):
     """photo: in 8 bits. For each of these cells how blurred it is."""
     rgb = np.ascontiguousarray(photo[cells[1] * 2:cells[3] * 2, cells[0] * 2:cells[2] * 2].astype(np.float32) / 255)
@@ -342,11 +328,11 @@ def blur_of_photo(library, card, photo, cells):
     return out
 
 
-def compare(library, card, job, tile, output, large, cells):
-    """A tile of the 2x upscale, without its neighbors, against the 4x upscale `large`. output: see tiles_of()."""
-    left, top, width, height = output
-    own = np.empty((height, width, 3), np.float32)
-    library.check(library.srup_job_tile_pixels(job, tile, api.FORMAT_RGB_F32, own.ctypes.data, width * 12), "read a tile")
+def compare(library, card, job, tile, large, cells):
+    """A tile of the 2x upscale (its srup_tile_info), without its neighbors, against the 4x upscale `large`."""
+    left, top = tile.output.x, tile.output.y  # a little outside of the picture, or far with a photo smaller than a tile
+    own = np.empty((tile.output.height, tile.output.width, 3), np.float32)
+    library.check(library.srup_job_tile_pixels(job, tile.index, api.FORMAT_RGB_F32, own.ctypes.data, own.strides[0]), "read a tile")
     own = np.ascontiguousarray(own[cells[1] * 4 - top:cells[3] * 4 - top, cells[0] * 4 - left:cells[2] * 4 - left])
     there = np.ascontiguousarray(large[cells[1] * 8:cells[3] * 8, cells[0] * 8:cells[2] * 8])
     maps, means = [np.empty(_shape(cells), np.float32) for _ in range(4)], np.empty((*_shape(cells), 3), np.float32)

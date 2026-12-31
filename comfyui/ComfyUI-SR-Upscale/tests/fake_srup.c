@@ -25,6 +25,7 @@ static int between_seen[4], card_fails;
 /* how blurred every photo is, for srup_soft_blur; and how many pixels srup_soft_apply has changed */
 static float photo_blur = 0.4f;
 static long soft_laid;
+static int soft_fails;
 static __thread char message[256];
 static __thread uint64_t need_bytes, free_bytes;
 
@@ -38,6 +39,7 @@ void fake_set_old_color(int on) { old_color = on; }
 void fake_set_whole(int fits, int fails) { whole_fits = fits, whole_fails = fails; }
 int fake_between(int which) { return between_seen[which]; }
 void fake_set_card_fails(int on) { card_fails = on; }
+void fake_set_soft_fails(int on) { soft_fails = on; }
 void fake_set_blur(double sigma) { photo_blur = (float)sigma; }
 long fake_soft_laid(void) { const long n = soft_laid; soft_laid = 0; return n; }
 void fake_forget(void) { noted = 0; }
@@ -673,15 +675,16 @@ void srup_soft_layer_init(srup_soft_layer* l) { memset(l, 0, sizeof *l); l->size
 /* the nearest pixel of the 2x result, a tenth darker, so far as the cell says */
 srup_status srup_soft_apply(srup_card* c, const srup_soft_layer* l, float* rgb, int32_t w, int32_t h, int64_t stride, int32_t x, int32_t y) {
     (void)c;
+    if (soft_fails) return fail(SRUP_E_DEVICE_OUT_OF_MEMORY, "no room for it");
     for (int v = y; v < y + h; ++v)
         for (int u = x; u < x + w; ++u) {
             const int cx = u / 8 - l->cell_x, cy = v / 8 - l->cell_y, px = u / 2 - l->x, py = v / 2 - l->y;
             if (cx < 0 || cy < 0 || cx >= l->cells_wide || cy >= l->cells_high || px < 0 || py < 0 || px >= l->width || py >= l->height)
                 return fail(SRUP_E_INVALID_ARGUMENT, "the layer does not cover the piece");
-            const float m = l->mask[cy * l->cell_stride + cx];
+            const float m = l->mask[cy * (l->cell_stride ? l->cell_stride : l->cells_wide) + cx];
             if (m < 0.004f) continue;
             float* p = rgb + (v - y) * (stride ? stride : 3 * w) + (u - x) * 3;
-            const float* q = l->twice + py * l->stride + px * 3;
+            const float* q = l->twice + py * (l->stride ? l->stride : 3 * l->width) + px * 3;
             for (int k = 0; k < 3; ++k) p[k] += m * (q[k] * 0.9f - p[k]);
             ++soft_laid;
         }

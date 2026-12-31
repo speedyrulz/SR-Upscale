@@ -1,19 +1,21 @@
 """The one engine of the process and the app's order of steps around an upscale."""
 import atexit
 import contextvars
+import copy
 import ctypes as C
 import functools
 import logging
 import math
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 
-from . import api, catalog, faces, ops, sizes, steps
+from . import api, catalog, facefit, faces, ops, sizes, soft, steps
 from .api import Cancelled, SRUpError
 from .steps import Painted, Touch, fp as _fp
 
@@ -562,7 +564,7 @@ class Session:
         if extras.small_faces:
             if post.color_fix == "adain" and not second:
                 measured = out.copy()  # Color fix goes by the picture without the redrawn faces
-            self._small_faces(cancel, rgb8, photo, out, plan, progress)
+            self._small_faces(cancel, rgb8, photo, out, plan, paint, progress)
         if second:
             between = self._between(cancel, second, photo, out if changed else _cut_to_8bit(out))
             out = None  # it is large
@@ -766,8 +768,9 @@ class Session:
                         progress.total += grid.tile_count
                         continue
                     cancel.check(status, "upscale")
-                    return (self._blend(cancel, job, grid, api.LAYER_MODEL),
-                            self._blend(cancel, job, grid, api.LAYER_BICUBIC) if bicubic else None)
+                    whole = 0, 0, grid.output_width, grid.output_height
+                    return (self._blend(cancel, job, whole),
+                            self._blend(cancel, job, whole, api.LAYER_BICUBIC) if bicubic else None)
 
     def _finish_finer(self, cancel, rgb8, plan, ultra, grid, progress):
         """The last pass of Ultra upscale (EngineJob::CreateFiner): the finished picture drawn once more at twice its size, and
@@ -779,7 +782,8 @@ class Session:
             library.check(library.srup_job_create_finer(image, C.byref(js), *ultra.result, ultra.shrink, C.byref(job)),
                           "prepare the last pass")
             cancel.check(self._tiles(cancel, job, progress), "upscale")
-            return self._blend(cancel, job, grid, api.LAYER_MODEL), self._blend(cancel, job, grid, api.LAYER_GRAIN)
+            whole = 0, 0, grid.output_width, grid.output_height
+            return self._blend(cancel, job, whole), self._blend(cancel, job, whole, api.LAYER_GRAIN)
 
     def _between(self, cancel, second, photo, first):
         """What the second pass gets of the first one's result: blurred, so that it does not sharpen what that one made up.
@@ -803,12 +807,15 @@ class Session:
                     cancel.check(status, "blur between the passes")
                     return out
 
-    def _blend(self, cancel, job, grid, layer):
-        out = np.empty((grid.output_height, grid.output_width, 3), np.float32)
+    def _blend(self, cancel, job, part, layer=api.LAYER_MODEL, mode=api.BLEND_FINAL):
+        """A part of the result, x0, y0, x1, y1: the tiles put together. A partial one is 0 where no tile is."""
+        x, y, x1, y1 = part
+        out = (np.zeros if mode == api.BLEND_PARTIAL else np.empty)((y1 - y, x1 - x, 3), np.float32)
         o = api.srup_blend_options()
         self._api.srup_blend_options_init(C.byref(o))
-        o.mode, o.layer, o.format = api.BLEND_FINAL, layer, api.FORMAT_RGB_F32
-        o.pixels, o.stride = out.ctypes.data, grid.output_width * 12
+        o.region = api.srup_rect(x, y, x1 - x, y1 - y)
+        o.mode, o.layer, o.format = mode, layer, api.FORMAT_RGB_F32
+        o.pixels, o.stride = out.ctypes.data, out.strides[0]
         cancel.check(self._api.srup_job_blend(job, C.byref(o), cancel.token), "put the tiles together")
         return out
 
@@ -824,39 +831,186 @@ class Session:
             return ops.color_fix_adain(out, photo, measured)
         return out
 
-    def _small_faces(self, cancel, source, photo, out, plan, progress):
-        """Small faces are drawn again, enlarged first, and laid on `out` (src/cli/small_faces.cpp). source: the photo
-        before anything was done to it, in which the faces are looked for."""
-        height, width = photo.shape[:2]
-        scale, net = plan.scale, face_net(self._config.app)
-        small = faces.SmallFaces(net.find(source, 3.0, faces.WEAK_FACE, check=cancel.check), width, height, scale)
-        if not small.windows:
-            return
-        # As the upscale, but at 4x, in tiles, and without the signal that keeps painted colors: the heads are laid back
-        # with the broad tones.
-        again = replace(plan, scale=4, timestep=None, tiling=api.TILING_AREA, may_be_whole=False, gentle=0,
-                        overlap=max(plan.overlap, _OVERLAP_AREA))
-        grids = [self._grid(w.w * 2, w.h * 2, again) for w in small.windows]
-        progress.total += sum(grid.tile_count for grid in grids)
-        drawn, found = [], []
-        for window, grid in zip(small.windows, grids):
-            x, y, w, h = window.x, window.y, window.w, window.h
-            picture, haze = None, True
-            if faces.out_of_focus(out[y * scale:(y + h) * scale, x * scale:(x + w) * scale], scale):
-                progress.total -= grid.tile_count
-            else:
-                large, _ = self._run(cancel, faces.cut_out(photo, window), again, grid, progress)
-                haze = faces.is_haze(large)
-                if not haze or small.of_crowd(window):  # beside faces that stay garbled a soft one looks right
-                    picture = faces.reduced(large, 8 // scale)
-            drawn.append(picture)
-            # The faces beside those, which show only now that they are drawn; on 3x of the photo again
-            again_found = [] if haze else net.find(picture, 3.0 / scale, faces.SURE_FACE, check=cancel.check)
-            found.append([f._replace(x0=f.x0 / scale, y0=f.y0 / scale, x1=f.x1 / scale, y1=f.y1 / scale)
-                          for f in again_found])
+    # ---- small faces, and what is out of focus around them (src/cli/small_faces.cpp)
+
+    def _small_faces(self, cancel, source, photo, out, plan, paint, progress):
+        """Small faces are drawn again, from the upscale enlarged once more, and laid on `out`, which is the upscale as the engine
+        has put it together. At 4x, what is out of focus around a face stays as soft as a 2x upscale has it, too. source: the
+        photo before anything was done to it, in which the faces are looked for."""
+        library, (height, width), scale = self._api, photo.shape[:2], plan.scale
+        net = face_net(self._config.app)
+        found = net.find(source, 3.0, faces.WEAK_FACE, check=cancel.check)
+        blurred = net.find(source, 1.0, faces.BLURRED_FACE, check=cancel.check) if library.soft and scale == 4 else []
+        small = faces.SmallFaces(found, width, height, scale, blurred)
+        plan = replace(plan, timestep=None, tiling=api.TILING_AREA, may_be_whole=False,
+                       overlap=max(plan.overlap, _OVERLAP_AREA))
+        with self._soft_parts(cancel, photo, out, plan, paint, small.soft if library.soft and scale == 4 else [],
+                              progress) as (soft_map, lay_soft):
+            drawn = {}  # by the number of the window; None: the upscale is out of focus there
+            while True:
+                # Fitted into the plain upscale, and laid on top of the soft parts
+                fits = self._drawn_faces(cancel, net, photo, out, plan, copy.deepcopy(small), soft_map, drawn, progress)
+                if soft_map is None or lay_soft():
+                    break
+                soft_map = None  # that has failed, and `out` is as it was: now the heads in those parts are drawn again, too
+        facefit.lay_on(out, fits)
+
+    def _drawn_faces(self, cancel, net, photo, out, plan, small, soft_map, drawn, progress):
+        """The windows drawn again, those that are not in `drawn` yet, and made to fit."""
+        scale, covered = plan.scale, soft_map.covers if soft_map else lambda head: False
+
+        def under(window):
+            return out[window.y * scale:(window.y + window.h) * scale, window.x * scale:(window.x + window.w) * scale]
+
+        def lies_on(i, window):
+            """Beside faces that stay garbled a soft one looks right."""
+            there = drawn.get(i)
+            return there is not None and (not there.haze or small.of_crowd(window))
+
+        todo = []
+        for i, (window, place) in enumerate(zip(small.windows, small.places(covered))):
+            if place.count and i not in drawn:
+                drawn[i] = None
+                if not facefit.out_of_focus(under(window), scale):
+                    todo.append(i)
+        self._draw_windows(cancel, photo, out, plan, {i: small.windows[i] for i in todo}, drawn, progress)
+
+        # The faces beside those, which show only now that they are drawn; on 3x of the photo again
+        found = [[] for _ in small.windows]
+        for i, drawing in drawn.items():
+            if drawing is not None and not drawing.haze:
+                found[i] = [f._replace(x0=f.x0 / scale, y0=f.y0 / scale, x1=f.x1 / scale, y1=f.y1 / scale)
+                            for f in net.find(drawing.picture, 3.0 / scale, faces.SURE_FACE, check=cancel.check)]
         small.add(found)
-        small.settle([picture is not None for picture in drawn])
-        faces.lay_back(out, small, drawn)
+        small.settle([lies_on(i, window) for i, window in enumerate(small.windows)])
+
+        def fitted(item):
+            i, place = item
+            cancel.check()
+            return facefit.fit(place.window, place.heads, place.crowd, place.height, drawn[i], out, scale)
+
+        wanted = [(i, p) for i, p in enumerate(small.places(covered)) if p.heads and lies_on(i, p.window)]
+        with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+            return list(pool.map(fitted, wanted))
+
+    def _draw_windows(self, cancel, photo, out, plan, windows, drawn, progress):
+        """windows: by their numbers. Each is cut from the 4x upscale, enlarged 2 times, and drawn at that size."""
+        if not windows:
+            return
+        plan = replace(plan, gentle=0)  # the heads are laid back with the broad tones
+        bold = replace(plan, scale=1, timestep=self.timesteps()["x4"][facefit.SOURCE_CREATIVITY])
+        plans = {}
+        for i, w in windows.items():
+            size = [side * facefit.SOURCE_SCALE * 2 for side in (w.w, w.h)]
+            grid = self._grid(*size, bold)
+            plans[i] = bold, grid
+            if grid.tile_count > 1:
+                tiled = replace(bold, tiling=api.TILING_FITTED, overlap=max(plan.overlap, facefit.REDRAW_OVERLAP))
+                plans[i] = tiled, self._grid(*size, tiled)
+        progress.total += sum(grid.tile_count for _, grid in plans.values())
+        parts = {i: facefit.source_part(w, photo.shape[1], photo.shape[0]) for i, w in windows.items()}
+        if plan.scale == facefit.SOURCE_SCALE:
+            sources = {i: _cut_to_8bit(out[y0:y1, x0:x1]) for i, (x0, y0, x1, y1) in parts.items()}
+        else:
+            sources = self._parts_of_4x(cancel, photo, plan, parts, progress)
+        for i, window in windows.items():
+            enlarged = facefit.enlarged_source(sources[i], parts[i], window)
+            large, _ = self._run(cancel, enlarged, *plans[i], progress)
+            drawn[i] = facefit.keep_drawing(large, sources[i], parts[i], window, plan.scale)
+
+    def _parts_of_4x(self, cancel, photo, plan, parts, progress):
+        """Beside a 2x upscale: a 4x one, of which only the tiles under these parts are made."""
+        library, (height, width) = self._api, photo.shape[:2]
+        plan = replace(plan, scale=facefit.SOURCE_SCALE)
+        grid = self._grid(width, height, plan)
+        js = self._settings(plan, grid.tiling)
+        with _image(library, photo) as image, _owned(library.srup_job_destroy) as job:
+            library.check(library.srup_job_create(image, C.byref(js), C.byref(job)), "prepare the small faces")
+            tiles = [t.index for t in self._tiles_in(grid) if any(
+                facefit.needs_tile(p, (t.visible.x, t.visible.y, t.visible.width, t.visible.height)) for p in parts.values())]
+            progress.total += len(tiles)
+            cancel.check(self._tiles(cancel, job, progress, tiles), "draw the small faces")
+            return {i: _cut_to_8bit(self._blend(cancel, job, part)) for i, part in parts.items()}
+
+    def _tiles_in(self, grid):
+        out = []
+        for i in range(grid.tile_count):
+            tile = api.srup_tile_info()
+            tile.size = C.sizeof(tile)
+            self._api.check(self._api.srup_grid_tile(C.byref(grid), i, 0, C.byref(tile)), "plan the tiles")
+            out.append(tile)
+        return out
+
+    @contextmanager
+    def _soft_parts(self, cancel, photo, out, plan, paint, heads, progress):
+        """Where `out`, a 4x upscale, is to stay as soft as a 2x one (soft.py), and a function that makes it so and says whether
+        it has. heads: the ones that may lie there. (None, None): nowhere."""
+        if not heads:
+            yield None, None
+            return
+        library, plan = self._api, replace(plan, scale=2)
+
+        def attempt(function):
+            """What fails here is a matter of the soft parts alone, and the upscale goes on without them."""
+            left = progress.total - progress.done
+            try:
+                return function()
+            except (SRUpError, MemoryError) as e:
+                if isinstance(e, Cancelled) or getattr(e, "status", None) == api.E_DEVICE_LOST:
+                    raise
+                logging.warning("SR Upscale: blurred faces could not be kept soft. (%s)", e)
+                progress.total = progress.done + left
+                return None
+
+        with (_image(library, photo) as image, _owned(library.srup_card_destroy) as card,
+              _owned(library.srup_job_destroy) as laid):
+            def blend(part):
+                return self._blend(cancel, laid, part, mode=api.BLEND_PARTIAL)
+
+            def lay():
+                soft.lay(library, card, blend, found, out)
+                return True
+
+            found = attempt(lambda: self._find_soft(cancel, image, card, laid, blend, photo, out, plan, paint, heads, progress))
+            yield found, lambda: attempt(lay)
+
+    def _find_soft(self, cancel, image, card, laid, blend, photo, out, plan, paint, heads, progress):
+        """The map of the soft parts, or None. laid: becomes a 2x upscale that has the tiles laid there and no others."""
+        library, (height, width) = self._api, photo.shape[:2]
+        library.check(library.srup_card_create(self._config.devices[0], C.byref(card)), "use the graphics card")
+        grid = self._grid(width, height, plan)
+        js, tiles = self._settings(plan, grid.tiling), self._tiles_in(grid)
+        # The adapter that the 4x upscale has; without its colors, for here the lightness alone counts.
+        entry = catalog.latest_upscale(catalog.list_colors(Path(self._config.app)), facefit.SOURCE_SCALE) if paint else None
+        if entry and entry.scales & 2:
+            js.upscale_adapter = entry.id.encode()
+        finder = soft.Finder(width, height, heads, [(v.x // 2, v.y // 2, (v.x + v.width) // 2, (v.y + v.height) // 2)
+                                                    for v in (t.visible for t in tiles)])
+        with _owned(library.srup_job_destroy) as job:
+            while True:
+                in_photo, wanted = finder.next()
+                for t in in_photo:
+                    cancel.check()
+                    finder.know_photo(t, soft.blur_of_photo(library, card, photo, finder.whole[t]))
+                if in_photo:
+                    continue  # that may call for more tiles: all of them in one run
+                if not wanted:
+                    break
+                if not job:
+                    library.check(library.srup_job_create(image, C.byref(js), C.byref(job)), "prepare the soft parts")
+                progress.total += len(wanted)
+                cancel.check(self._tiles(cancel, job, progress, wanted), "upscale the soft parts")
+                for t in wanted:
+                    cancel.check()
+                    finder.know_seen(t, soft.compare(library, card, job, tiles[t], out, finder.whole[t]))
+            if not finder.laid:
+                return None
+            library.check(library.srup_job_create(image, C.byref(js), C.byref(laid)), "prepare the soft parts")
+            for t in finder.laid:
+                with _owned(library.srup_tile_destroy) as tile:
+                    library.check(library.srup_job_share_tile(job, t, C.byref(tile)), "keep a tile")
+                    library.check(library.srup_job_take_tile(laid, t, tile), "keep a tile")
+        return finder.map(soft.means_of(blend, finder.means_cells()))
 
     def _calm_skin(self, cancel, level, small, restore, out):
         """Skin tones (SkinTones.cpp) on the finished colors. small: a reduced copy of the picture before Restore Colors."""
