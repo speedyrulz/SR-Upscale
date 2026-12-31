@@ -1,6 +1,6 @@
 #pragma once
 // The file names of results: shared by the application (Queue.cpp, Settings.cpp) and srupscale-cli's batch mode, so
-// that both name and recognise results alike. Plain C++ and Win32 (no WinRT).
+// that both name and recognise results alike. Plain C++ and Win32 (no WinRT); also for the command-line program on Linux.
 #include <string>
 #include <string_view>
 #include <vector>

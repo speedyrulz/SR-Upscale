@@ -990,7 +990,7 @@ namespace srup_video
         static wchar_t const* const kExtensions[] = {L".mp4", L".mkv", L".avi", L".mov", L".m2ts", L".ts", L".mpg", L".mpeg",
                                                      L".vob", L".wmv", L".webm", L".m4v", L".flv", L".dv", L".3gp"};
         size_t dot = path.find_last_of(L'.');
-        if (dot == std::wstring::npos || path.find_first_of(L"\\/", dot) != std::wstring::npos) return false;
+        if (dot == std::wstring::npos || path.find_first_of(detail::kSeparators, dot) != std::wstring::npos) return false;
         std::wstring ext = path.substr(dot);
         for (auto& c : ext) c = wchar_t(std::towlower(c));
         for (auto const* e : kExtensions)

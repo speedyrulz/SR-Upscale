@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -182,6 +183,40 @@ FileMapping map_file(const std::filesystem::path& path) {
 
 void unmap_file(const FileMapping& m) {
     if (m.base) munmap(const_cast<uint8_t*>(m.base), m.size);
+}
+
+// Through stdio, whose buffer serves the readers' single bytes.
+InputFile::InputFile(const std::filesystem::path& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rbe");
+    const int e = errno;
+    struct stat st {};
+    if (f && (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode))) {  // a folder can be opened, too
+        std::fclose(f);
+        f = nullptr;
+    }
+    file_ = f;
+    missing_ = !f && (e == ENOENT || e == ENOTDIR);
+}
+
+InputFile::~InputFile() {
+    if (file_) std::fclose(static_cast<std::FILE*>(file_));
+}
+
+size_t InputFile::read_some(void* p, size_t n) { return std::fread(p, 1, n, static_cast<std::FILE*>(file_)); }
+
+bool InputFile::skip(int64_t n) { return fseeko(static_cast<std::FILE*>(file_), static_cast<off_t>(n), SEEK_CUR) == 0; }
+
+bool InputFile::seek(int64_t at) { return fseeko(static_cast<std::FILE*>(file_), static_cast<off_t>(at), SEEK_SET) == 0; }
+
+uint64_t InputFile::size() const {
+    struct stat st {};
+    return fstat(fileno(static_cast<std::FILE*>(file_)), &st) == 0 ? static_cast<uint64_t>(st.st_size) : 0;
+}
+
+uint64_t InputFile::left() const {
+    const off_t at = ftello(static_cast<std::FILE*>(file_));
+    const uint64_t all = size();
+    return at >= 0 && static_cast<uint64_t>(at) < all ? all - static_cast<uint64_t>(at) : 0;
 }
 
 }  // namespace srup

@@ -1,5 +1,6 @@
-// Writing a result as JPEG (Windows Imaging Component) or lossless WebP (libwebp), and the temporary-file-then-rename
-// step every result file goes through. PNG is written by record.cpp.
+// Writing a result as PNG, JPEG or lossless WebP (libwebp), and the temporary-file-then-rename step every result file goes
+// through. PNG and JPEG on Windows: the Windows Imaging Component (png_write_win.cpp, image_write.cpp); on Linux: libpng and
+// libjpeg-turbo (image_write_linux.cpp). What both share: image_encode.cpp.
 #pragma once
 
 #include <cstdint>
@@ -29,8 +30,8 @@ constexpr size_t kJpegMaxXmpBytes = 0xFFFF - 2 - 29;
 // A unique name beside `target` (same folder), for writing before the rename.
 std::wstring temp_name_beside(const std::filesystem::path& target);
 
-// What Windows says to a failed file operation (GetLastError), to end a message with: ": the disk is full", ": Access is denied".
-std::string why_failed(unsigned long win32_error);
+// What the system says to a failed file operation (GetLastError, errno), to end a message with: ": the disk is full", ": Access is denied".
+std::string why_failed(unsigned long system_error);
 
 // SRUP_E_EXISTS (ApiError) when the target exists and overwrite is off; checked before any encoding.
 void check_target_free(const std::filesystem::path& target, bool overwrite);
@@ -39,9 +40,13 @@ void check_target_free(const std::filesystem::path& target, bool overwrite);
 // existing file only with overwrite). No partial file is ever visible under the target's name.
 void write_file_via_temp(const std::filesystem::path& target, bool overwrite, const std::vector<uint8_t>& bytes);
 
+// A PNG file, 8 bits a channel, through a temporary name as above. `chunks`: whole ones, for the place right after IHDR.
+void write_png(const std::filesystem::path& target, bool overwrite, const EncodePixels& px, std::vector<uint8_t>&& chunks);
+
 // Encoded files in memory. `meta` may be null; its EXIF block and XMP packet go into the file.
 // quality: 1..100.
 std::vector<uint8_t> encode_jpeg(const EncodePixels& px, int quality, const ResultMetadata* meta);
+std::vector<uint8_t> jpeg_with_metadata(const uint8_t* jpeg, size_t size, const ResultMetadata* meta);  // an encoder's file with it
 std::vector<uint8_t> encode_webp_lossless(const EncodePixels& px, const ResultMetadata* meta);
 
 }  // namespace srup

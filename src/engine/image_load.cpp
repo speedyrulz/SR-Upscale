@@ -1,6 +1,4 @@
-// Windows: srup_image_load (image files through WIC, with their metadata) and srup_image_rgb16, which reads the file again.
-#include <windows.h>
-
+// srup_image_load (image files, with their metadata: image_io.h) and srup_image_rgb16, which reads the file again.
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -17,9 +15,7 @@
 using namespace srup;
 
 namespace {
-std::string file_name_utf8(const wchar_t* path) {
-    return utf8_from_wide(std::filesystem::path(path).filename().wstring());
-}
+std::string file_name_utf8(const std::filesystem::path& path) { return utf8_from_wide(path.filename().wstring()); }
 }  // namespace
 
 extern "C" srup_status srup_image_load(const wchar_t* path, srup_image** out) {
@@ -32,8 +28,7 @@ extern "C" srup_status srup_image_load(const wchar_t* path, srup_image** out) {
         } catch (const FileTooLarge& ft) {
             throw ApiError(SRUP_E_IMAGE_DECODE, ft.what());
         } catch (const FileError& fe) {
-            const bool nf = fe.code() == ERROR_FILE_NOT_FOUND || fe.code() == ERROR_PATH_NOT_FOUND;
-            throw ApiError(nf ? SRUP_E_NOT_FOUND : SRUP_E_IO, fe.what());
+            throw ApiError(fe.missing() ? SRUP_E_NOT_FOUND : SRUP_E_IO, fe.what());
         }
         auto img = std::make_unique<srup_image>();
         {
@@ -67,7 +62,7 @@ extern "C" srup_status srup_image_rgb16(const srup_image* img, const uint16_t** 
                 Sha256 h;
                 h.update(bytes.data(), bytes.size());
                 if (h.hex() != img->sha256) return;  // another file by now
-                RgbImage16 deep = load_image_srgb16_memory(bytes.data(), bytes.size(), file_name_utf8(img->path.c_str()), img->img.way);
+                RgbImage16 deep = load_image_srgb16_memory(bytes.data(), bytes.size(), file_name_utf8(img->path), img->img.way);
                 if (deep.width == img->img.width && deep.height == img->img.height) img->rgb16 = std::move(deep.rgb);
             } catch (const std::bad_alloc&) {
                 throw;

@@ -4,15 +4,19 @@
 #include "OutputSize.h"
 #include "TrueSize.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
 
+#ifdef _WIN32
 #pragma comment(lib, "bcrypt.lib")
+#endif
 
 namespace srup_app
 {
@@ -496,6 +500,7 @@ namespace srup_app
                r.touch.unread || !r.touch.touch.Empty() || (r.smallFaces && (!r.smallFaces->heads.empty() || !r.smallFaces->soft.heads.empty()));
     }
 
+#ifdef _WIN32 // for the application, which looks for the photo beside its result
     std::string Sha256OfFile(std::wstring const& path)
     {
         HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -552,4 +557,5 @@ namespace srup_app
         if (!sha256.empty() && _stricmp(Sha256OfFile(candidate).c_str(), sha256.c_str()) != 0) return {};
         return candidate;
     }
+#endif
 }

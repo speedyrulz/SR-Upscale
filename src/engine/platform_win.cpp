@@ -204,4 +204,53 @@ void unmap_file(const FileMapping& m) {
     if (!(m.base && m.size >= (256ull << 20) && unmap_in_background(m))) unmap_now(m);
 }
 
+InputFile::InputFile(const std::filesystem::path& path) {
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        file_ = h;
+        return;
+    }
+    const DWORD e = GetLastError();
+    missing_ = e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+}
+
+InputFile::~InputFile() {
+    if (file_) CloseHandle(file_);
+}
+
+size_t InputFile::read_some(void* p, size_t n) {
+    size_t done = 0;
+    while (done < n) {
+        DWORD got = 0;
+        const DWORD want = static_cast<DWORD>(n - done < (1u << 30) ? n - done : 1u << 30);
+        if (!ReadFile(file_, static_cast<char*>(p) + done, want, &got, nullptr) || got == 0) break;
+        done += got;
+    }
+    return done;
+}
+
+bool InputFile::skip(int64_t n) {
+    LARGE_INTEGER d;
+    d.QuadPart = n;
+    return SetFilePointerEx(file_, d, nullptr, FILE_CURRENT) != 0;
+}
+
+bool InputFile::seek(int64_t at) {
+    LARGE_INTEGER d;
+    d.QuadPart = at;
+    return SetFilePointerEx(file_, d, nullptr, FILE_BEGIN) != 0;
+}
+
+uint64_t InputFile::size() const {
+    LARGE_INTEGER n;
+    return GetFileSizeEx(file_, &n) ? static_cast<uint64_t>(n.QuadPart) : 0;
+}
+
+uint64_t InputFile::left() const {
+    LARGE_INTEGER none{}, at;
+    const uint64_t all = size();
+    return SetFilePointerEx(file_, none, &at, FILE_CURRENT) && static_cast<uint64_t>(at.QuadPart) < all ? all - static_cast<uint64_t>(at.QuadPart) : 0;
+}
+
 }  // namespace srup

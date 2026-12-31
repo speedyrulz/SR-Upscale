@@ -1,4 +1,9 @@
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <locale.h>
+#include <wctype.h>
+#endif
 
 #include "ResultNames.h"
 
@@ -11,7 +16,11 @@ namespace srup_app
     {
         std::wstring_view FileNameOf(std::wstring_view path)
         {
+#ifdef _WIN32
             size_t p = path.find_last_of(L"\\/");
+#else
+            size_t p = path.find_last_of(L'/');
+#endif
             return p == std::wstring_view::npos ? path : path.substr(p + 1);
         }
 
@@ -31,10 +40,15 @@ namespace srup_app
     {
         if (s.empty()) return {};
         std::wstring out(s);
+#ifdef _WIN32
         int n = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, s.data(), static_cast<int>(s.size()), out.data(),
                               static_cast<int>(out.size()), nullptr, nullptr, 0);
         if (n <= 0) return std::wstring(s);
         out.resize(static_cast<size_t>(n));
+#else
+        static locale_t const invariant = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr); // whatever the program's own is; null: the letters a to z only
+        for (wchar_t& c : out) c = static_cast<wchar_t>(invariant ? towlower_l(static_cast<wint_t>(c), invariant) : std::towlower(static_cast<wint_t>(c)));
+#endif
         return out;
     }
 

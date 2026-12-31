@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 
 namespace srup {
 
@@ -42,5 +43,27 @@ struct FileMapping {
 };
 FileMapping map_file(const std::filesystem::path& path);
 void unmap_file(const FileMapping& m);
+
+// A file read from its start on. Other programs may write, rename or delete it meanwhile.
+class InputFile {
+public:
+    explicit InputFile(const std::filesystem::path& path);
+    InputFile(InputFile&& o) noexcept : file_(std::exchange(o.file_, nullptr)), missing_(o.missing_) {}
+    InputFile(const InputFile&) = delete;
+    InputFile& operator=(const InputFile&) = delete;
+    ~InputFile();
+    explicit operator bool() const { return file_ != nullptr; }
+    bool missing() const { return missing_; }  // it was not opened because there is none
+    size_t read_some(void* p, size_t n);       // how much of it was there
+    bool read(void* p, size_t n) { return read_some(p, n) == n; }
+    bool skip(int64_t n);  // also back, with a negative one
+    bool seek(int64_t at);
+    uint64_t size() const;
+    uint64_t left() const;  // before anything is allocated for what a file says of itself
+
+private:
+    void* file_ = nullptr;
+    bool missing_ = false;
+};
 
 }  // namespace srup

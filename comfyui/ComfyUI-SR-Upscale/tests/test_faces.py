@@ -90,14 +90,9 @@ class AgainstCpp(unittest.TestCase):
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.dir = Path(cls.tmp.name)
         (cls.dir / "json.inc").write_text(cpp.cut("Restore.cpp", "    namespace\n", "    bool ReadRecordSettings("), encoding="utf-8")
-        finder = cpp.text("FaceFinder.cpp")
-        opened = "std::ifstream f(path, std::ios::binary);"
-        assert finder.count(opened) == 1
-        finder = finder.replace(opened, "std::ifstream f(std::string(path.begin(), path.end()), std::ios::binary);")
-        (cls.dir / "FaceFinder.cpp").write_text(finder, encoding="utf-8")
         cls.exe = cls.dir / "ref"
-        cpp.build(cls.exe, cls.dir, [HERE / "faces_reference.cpp", cls.dir / "FaceFinder.cpp", *cpp.app(
-            "FaceLanes FaceLanes8 FaceRules FaceFinish SmallFaces SoftParts Redraw LayBack RedEyes Buckets TouchUp ImageOps Sizes")])
+        cpp.build(cls.exe, cls.dir, [HERE / "faces_reference.cpp", *cpp.app(
+            "FaceFinder FaceLanes FaceLanes8 FaceRules FaceFinish SmallFaces SoftParts Redraw LayBack RedEyes Buckets TouchUp ImageOps Sizes")])
 
     def run_ref(self, *args, given=""):
         return subprocess.run([str(self.exe), *map(str, args)], check=True, input=given, capture_output=True,

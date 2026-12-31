@@ -6,6 +6,36 @@
 # here from the package's .def files with lib.exe. srup_ffmpeg is an INTERFACE target: whatever links it gets the
 # headers, the import libraries and the /DELAYLOAD options. srup_copy_ffmpeg_dlls(<target>) copies the DLLs beside a
 # program after each build, for running it from the build folder.
+#
+# Linux: the package's shared libraries, put in build/ffmpeg-linux by cmake/fetch-ffmpeg.sh, are linked as usual: the program starts with them.
+# srup_copy_ffmpeg_dlls copies them into the folder lib beside the program, where it looks for them.
+if(NOT WIN32)
+    set(SRUP_FFMPEG_DIR "${CMAKE_SOURCE_DIR}/build/ffmpeg-linux" CACHE PATH "FFmpeg LGPL shared build: include, lib (shared libraries)")
+    if(NOT EXISTS "${SRUP_FFMPEG_DIR}/include/libavcodec/avcodec.h")
+        message(FATAL_ERROR "FFmpeg not found in ${SRUP_FFMPEG_DIR}. Run: cmake/fetch-ffmpeg.sh")
+    endif()
+    add_library(srup_ffmpeg INTERFACE)
+    target_include_directories(srup_ffmpeg SYSTEM INTERFACE "${SRUP_FFMPEG_DIR}/include")
+    set(SRUP_FFMPEG_DLLS "")
+    foreach(_lib avfilter avformat avcodec swscale swresample avutil)
+        file(GLOB _so "${SRUP_FFMPEG_DIR}/lib/lib${_lib}.so.*") # under the one name that programs ask for: libavcodec.so.62
+        list(LENGTH _so _n)
+        if(NOT _n EQUAL 1)
+            message(FATAL_ERROR "FFmpeg: expected one lib${_lib}.so.<major> in ${SRUP_FFMPEG_DIR}/lib")
+        endif()
+        target_link_libraries(srup_ffmpeg INTERFACE "${_so}")
+        list(APPEND SRUP_FFMPEG_DLLS "${_so}")
+    endforeach()
+    function(srup_copy_ffmpeg_dlls target)
+        set_target_properties(${target} PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN/lib")
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/lib"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SRUP_FFMPEG_DLLS} "${SRUP_FFMPEG_DIR}/FFMPEG-LICENSE.txt" "$<TARGET_FILE_DIR:${target}>/lib"
+            VERBATIM)
+    endfunction()
+    return()
+endif()
+
 set(SRUP_FFMPEG_DIR "${CMAKE_SOURCE_DIR}/build/ffmpeg" CACHE PATH "FFmpeg LGPL shared build: include, lib (.def), bin (DLLs)")
 if(NOT EXISTS "${SRUP_FFMPEG_DIR}/include/libavcodec/avcodec.h")
     message(FATAL_ERROR "FFmpeg not found in ${SRUP_FFMPEG_DIR}. Run: powershell -NoProfile -ExecutionPolicy Bypass -File cmake\\fetch-ffmpeg.ps1")

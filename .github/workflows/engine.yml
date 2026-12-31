@@ -3,6 +3,9 @@
 # the command-line program, the public header, the tests or the build. The CMake preset is ci: the release preset's
 # architectures and flags with SRUP_TESTS=ON and no RELEASE folder.
 #
+# The job "linux" does the same for srupscale-cli on Linux (preset linux-cli) with the tests that run there (srup_unit_linux),
+# and keeps the program for two weeks as an artifact of the run.
+#
 # Kernel cache: the same CUDA version, flags and architectures as the release workflow, so both workflows share entries
 # (cmake/KernelCache.cmake keys do not depend on the build folder). A pull request restores the newest cache of its own
 # runs or of main; only a run on main saves one, which a later tag build or pull request then finds.
@@ -55,7 +58,7 @@ on:
       - 'CMakePresets.json'
       - 'build.cmd'
       - '.gitmodules'
-      - '.github/scripts/install-cuda.ps1'
+      - '.github/scripts/install-cuda.*'
       - '.github/workflows/engine.yml'
   push:
     branches: [main]
@@ -104,7 +107,7 @@ on:
       - 'CMakePresets.json'
       - 'build.cmd'
       - '.gitmodules'
-      - '.github/scripts/install-cuda.ps1'
+      - '.github/scripts/install-cuda.*'
       - '.github/workflows/engine.yml'
   workflow_dispatch:
 
@@ -203,3 +206,84 @@ jobs:
         with:
           path: ${{ runner.temp }}\srup-kernel-cache
           key: srup-kernels-cuda${{ env.CUDA_VERSION }}-${{ github.run_id }}
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true  # not recursive (see release.yml)
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the tools and libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config libpng-dev libjpeg-turbo8-dev libtiff-dev liblcms2-dev zlib1g-dev shellcheck
+          shellcheck .github/scripts/install-cuda.sh cmake/fetch-ffmpeg.sh
+
+      - name: Install the CUDA Toolkit
+        run: |
+          dest="$RUNNER_TEMP/cuda-$CUDA_VERSION"
+          .github/scripts/install-cuda.sh "$CUDA_VERSION" "$CUDA_MANIFEST_SHA256" "$dest"
+          { echo "CUDACXX=$dest/bin/nvcc"; echo "CUDAToolkit_ROOT=$dest"; echo "SRUP_KERNEL_CACHE_DIR=$RUNNER_TEMP/srup-kernel-cache"; } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/srup-kernel-cache"
+
+      - name: Restore the kernel cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/srup-kernel-cache
+          key: srup-kernels-linux-cuda${{ env.CUDA_VERSION }}-${{ github.run_id }}
+          restore-keys: srup-kernels-linux-cuda${{ env.CUDA_VERSION }}-
+
+      - name: Build the command-line program and its tests
+        run: |
+          ls "$SRUP_KERNEL_CACHE_DIR" | sort > "$RUNNER_TEMP/kernels-before"
+          cmake/fetch-ffmpeg.sh
+          cmake --preset linux-cli -DSRUP_TESTS=ON
+          cmake --build --preset linux-cli
+
+      - name: Run the unit tests
+        run: ctest --test-dir build/linux-cli --output-on-failure --no-tests=error
+
+      - name: Run the program
+        run: |
+          cd build/linux-cli/bin
+          ./srupscale-cli gpu
+          ./srupscale-cli true-size "$GITHUB_WORKSPACE/img/colorize-10.jpg"
+
+      - name: Keep the program
+        run: |
+          mkdir -p out/srupscale-cli-linux
+          cp -r build/linux-cli/bin/. LICENSE THIRD_PARTY_NOTICES.md out/srupscale-cli-linux/
+          strip out/srupscale-cli-linux/srupscale-cli
+          tar -C out -czf srupscale-cli-linux.tar.gz srupscale-cli-linux
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: srupscale-cli-linux
+          path: srupscale-cli-linux.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Prune the kernel cache
+        id: kernel-cache
+        if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        run: |
+          used=build/linux-cli/kernel-cache-entries.txt
+          if [ ! -f "$used" ]; then echo "The kernel cache was off in this build"; exit 0; fi
+          for entry in "$SRUP_KERNEL_CACHE_DIR"/*/; do
+            grep -qxF "$(basename "$entry")" "$used" || rm -r "$entry"
+          done
+          ls "$SRUP_KERNEL_CACHE_DIR" | sort > "$RUNNER_TEMP/kernels-after"
+          cat "$RUNNER_TEMP/kernels-after"
+          cmp -s "$RUNNER_TEMP/kernels-before" "$RUNNER_TEMP/kernels-after" || echo "changed=1" >> "$GITHUB_OUTPUT"
+
+      - name: Save the kernel cache
+        if: ${{ steps.kernel-cache.outputs.changed == '1' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/srup-kernel-cache
+          key: srup-kernels-linux-cuda${{ env.CUDA_VERSION }}-${{ github.run_id }}

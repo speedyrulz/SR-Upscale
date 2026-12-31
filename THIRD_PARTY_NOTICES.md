@@ -514,9 +514,15 @@ Source: https://ffmpeg.org ; the code these files were built from is https://git
 
 The DLLs come from the prebuilt package `ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-shared-8.1.zip` (SHA-256 `ee25bbe9f737686b2184ff119cada3f3db3371e73d9a5839c63feaee84537d4e`) of https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45 , made with the build scripts at https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-11-30-12-45 . `cmake/fetch-ffmpeg.ps1` downloads the package and checks that SHA-256. It is the LGPL variant: configured with `--enable-version3` and without `--enable-gpl` or `--enable-nonfree`, so FFmpeg here is under the GNU Lesser General Public License, version 3 or later. Its text is shipped as `licenses\FFmpeg-LICENSE.txt`; it builds on the GNU General Public License, version 3: https://www.gnu.org/licenses/gpl-3.0.txt .
 
+The command-line program for Linux comes with the same FFmpeg, built for Linux: `libavcodec.so.62`, `libavfilter.so.11`, `libavformat.so.62`, `libavutil.so.60`, `libswresample.so.6` and `libswscale.so.9` in `lib`, unmodified, from `ffmpeg-n8.1.3-1018-g945159fc5b-linux64-lgpl-shared-8.1.tar.xz` (SHA-256 `179ac9ed630bb93420b17fd21a4c790cf32e10e6a171ea40decff096d103f727`) of the same release. `cmake/fetch-ffmpeg.sh` downloads it. What is said here about the DLLs holds for these files too; the licence is beside them as `FFMPEG-LICENSE.txt`.
+
 You may replace these DLLs with your own build of the same FFmpeg library versions (the same file names): SR Upscale uses FFmpeg's public interface only.
 
 The package's maker compiled further libraries into these DLLs, each under its own licence: iconv, zlib, libxml2, libvmaf, HarfBuzz, FreeType, FriBidi, the Vulkan and OpenCL headers, shaderc, dav1d, libvorbis, rav1e, librsvg, liblzma, the LCEVC decoder, AMF, libaom, nv-codec-headers, Game Music Emu, Kvazaar, aribb24, libaribcaption, libass, libbluray, libjxl, LAME, Opus, libplacebo, librist, libssh, Theora, libvpx, libwebp, ZeroMQ, libvpl, OpenAPV, OpenCORE AMR, OpenH264, OpenJPEG, libopenmpt, SDL2, Snappy, the SoX resampler, SRT, SVT-AV1, TwoLAME, uavs3d, VA-API, VVenC and zimg. Their versions, sources and build recipes are in the build scripts named above. An FFmpeg built for SR Upscale alone, without them, is planned.
+
+## libpng, zlib, libjpeg-turbo, libtiff and LittleCMS (Linux)
+
+The command-line program for Linux reads and writes picture files with the libraries of these names that are installed on the system. It links them dynamically and does not come with them. The Windows programs do not use them.
 
 ## NVIDIA CUDA Runtime
 

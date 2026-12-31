@@ -15,10 +15,6 @@
 // file offsets, no trailer); MKV: clusters, from a muxer that is told its output cannot seek.
 #include "Writer.h"
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-
 #include <algorithm>
 #include <atomic>
 #include <climits>
@@ -88,6 +84,13 @@ namespace srup_video
     {
         // ---- encoders -------------------------------------------------------------------------------------------
 
+        // Whether there is a second encoder for H.264 beside NVIDIA's: the one of Windows.
+#ifdef _WIN32
+        constexpr bool kWindowsEncoder = true;
+#else
+        constexpr bool kWindowsEncoder = false;
+#endif
+
         bool IsNvenc(std::string const& n) { return n.find("_nvenc") != std::string::npos; }
         bool IsMf(std::string const& n) { return n.find("_mf") != std::string::npos; }
 
@@ -133,7 +136,8 @@ namespace srup_video
             case Encoder::Windows: return {"h264_mf"};
             case Encoder::Auto: break;
             }
-            return {"h264_nvenc", "h264_mf"};
+            if constexpr (kWindowsEncoder) return {"h264_nvenc", "h264_mf"};
+            else return {"h264_nvenc"};
         }
 
         AVPixelFormat EncoderPixelFormat(AVCodec const* codec, AVCodecContext* ctx, int bitDepth)
@@ -232,7 +236,9 @@ namespace srup_video
             int r = avcodec_open2(c, codec, nullptr);
             if (r < 0)
             {
-                why = name + ": " + AvErrorText(r);
+                // FFmpeg's error for a library it cannot open reads "Operation not permitted".
+                std::string const missing = IsNvenc(name) ? detail::MissingDriverLibrary() : std::string();
+                why = name + ": " + (missing.empty() ? AvErrorText(r) : missing + " is missing, a part of the NVIDIA driver");
                 avcodec_free_context(&c);
                 return nullptr;
             }
@@ -248,33 +254,19 @@ namespace srup_video
         class FileSink
         {
         public:
-            ~FileSink() { Close(); }
-
             Status Open(std::wstring const& path, bool append, Container container)
             {
                 path_ = path;
                 append_ = append;
                 container_ = container;
-                handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                                      append ? OPEN_EXISTING : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (handle_ == INVALID_HANDLE_VALUE)
-                {
-                    handle_ = nullptr;
-                    return Status::Error(Code::Io, "The file " + FileNameUtf8(path) + " cannot be written (Windows error " +
-                                                       std::to_string(GetLastError()) + ").");
-                }
-                LARGE_INTEGER size{};
-                GetFileSizeEx(handle_, &size);
-                fileSize_ = append ? uint64_t(size.QuadPart) : 0;
+                if (detail::FileError const e = file_.Open(path, append ? detail::FileAccess::Modify : detail::FileAccess::Create); !e.Ok())
+                    return Status::Error(Code::Io, "The file " + FileNameUtf8(path) + " cannot be written (" + e.Text() + ").");
+                fileSize_ = append ? file_.Size() : 0;
                 committed_ = fileSize_;
                 return Status::Success();
             }
 
-            void Close()
-            {
-                if (handle_) CloseHandle(handle_);
-                handle_ = nullptr;
-            }
+            void Close() { file_.Close(); }
 
             // AVIO callbacks.
             int Write(uint8_t const* buf, int size)
@@ -332,7 +324,7 @@ namespace srup_video
                     if (!WriteAt(fileSize_, pending_.data(), pending_.size())) return error_;
                     fileSize_ += pending_.size();
                     pending_.clear();
-                    if (!FlushFileBuffers(handle_)) return Fail(GetLastError());
+                    if (detail::FileError const e = file_.Flush(); !e.Ok()) return Fail(e);
                     ++stats_.flushes;
                     committed_ = fileSize_;
                 }
@@ -343,7 +335,7 @@ namespace srup_video
                     ++stats_.seeks;
                 }
                 patches_.clear();
-                if (!FlushFileBuffers(handle_)) return Fail(GetLastError());
+                if (detail::FileError const e = file_.Flush(); !e.Ok()) return Fail(e);
                 ++stats_.flushes;
                 return Status::Success();
             }
@@ -374,25 +366,17 @@ namespace srup_video
             {
                 while (size > 0)
                 {
-                    DWORD chunk = DWORD(std::min<uint64_t>(size, 1u << 30));
-                    OVERLAPPED at{};
-                    at.Offset = DWORD(pos & 0xFFFFFFFFu);
-                    at.OffsetHigh = DWORD(pos >> 32);
-                    DWORD done = 0;
-                    if (!WriteFile(handle_, data, chunk, &done, &at) || done != chunk)
+                    uint32_t const chunk = uint32_t(std::min<uint64_t>(size, 1u << 30));
+                    if (detail::FileError const e = file_.WriteAt(pos, data, chunk); !e.Ok())
                     {
-                        DWORD e = GetLastError();
                         Fail(e);
-                        // Keep the file ending with its last whole piece.
-                        LARGE_INTEGER end;
-                        end.QuadPart = LONGLONG(fileSize_);
-                        if (pos >= fileSize_ && SetFilePointerEx(handle_, end, nullptr, FILE_BEGIN)) SetEndOfFile(handle_);
+                        if (pos >= fileSize_) file_.Cut(fileSize_); // keep the file ending with its last whole piece
                         return false;
                     }
                     {
                         std::lock_guard<std::mutex> lock(statsMutex_);
                         ++stats_.writes;
-                        stats_.bytesWritten += done;
+                        stats_.bytesWritten += chunk;
                     }
                     pos += chunk;
                     data += chunk;
@@ -401,17 +385,17 @@ namespace srup_video
                 return true;
             }
 
-            Status Fail(DWORD e)
+            Status Fail(detail::FileError const& e)
             {
-                bool full = e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL;
+                bool const full = e.DiskFull();
                 error_ = Status::Error(full ? Code::DiskFull : Code::Io,
                                        full ? "The disk is full; the output keeps its last whole piece."
-                                            : "Writing " + FileNameUtf8(path_) + " failed (Windows error " + std::to_string(e) + ").");
+                                            : "Writing " + FileNameUtf8(path_) + " failed (" + e.Text() + ").");
                 return error_;
             }
 
             std::wstring path_;
-            HANDLE handle_ = nullptr;
+            detail::File file_;
             bool append_ = false;
             Container container_ = Container::Mp4;
             bool headerDropped_ = false;
@@ -736,7 +720,9 @@ namespace srup_video
                     m = "The encoder " + opt_.encoderNameOverride + " cannot be opened (" + why + ").";
                 else if (opt_.encode.codec == Codec::H265)
                     m = "H.265 needs the NVIDIA video encoder, which cannot be opened on this computer (" + why +
-                        "); choose H.264, which can also use the Windows encoder.";
+                        (kWindowsEncoder ? "); choose H.264, which can also use the Windows encoder." : ").");
+                else if constexpr (!kWindowsEncoder)
+                    m = "The NVIDIA video encoder cannot be opened on this computer (" + why + ").";
                 else if (opt_.encode.encoder == Encoder::Nvidia)
                     m = "The NVIDIA video encoder cannot be opened on this computer (" + why + "); choose Auto or Windows.";
                 else if (opt_.encode.encoder == Encoder::Windows)
@@ -1368,7 +1354,7 @@ namespace srup_video
         out.nvidiaH264 = tryOpen("h264_nvenc", Codec::H264, 8);
         out.nvidiaH265 = tryOpen("hevc_nvenc", Codec::H265, 8);
         out.nvidiaH265Main10 = out.nvidiaH265 && tryOpen("hevc_nvenc", Codec::H265, 10);
-        out.windowsH264 = tryOpen("h264_mf", Codec::H264, 8);
+        out.windowsH264 = kWindowsEncoder && tryOpen("h264_mf", Codec::H264, 8);
         return Status::Success();
     }
 
@@ -1508,7 +1494,7 @@ namespace srup_video
         auto limitOf = [&](Codec c, int32_t depth, Encoder e, bool& available) {
             FrameSizeLimit l = KnownFrameSizeLimit(c, e);
             if (e == Encoder::Windows)
-                available = !av || (c == Codec::H264 && av->windowsH264);
+                available = kWindowsEncoder && (!av || (c == Codec::H264 && av->windowsH264));
             else if (av)
                 available = c == Codec::H264 ? av->nvidiaH264 : depth == 10 ? av->nvidiaH265Main10 : av->nvidiaH265;
             else
@@ -1522,13 +1508,16 @@ namespace srup_video
         Encoder used = asked.encoder == Encoder::Windows ? Encoder::Windows : Encoder::Nvidia;
         FrameSizeLimit own = limitOf(asked.codec, depth, used, used == Encoder::Windows ? mfAvailable : nvAvailable);
         // NVENC missing on Auto: the writer falls back to Windows as before, so Windows' limit is the one that counts.
-        if (asked.encoder == Encoder::Auto && asked.codec == Codec::H264 && !nvAvailable)
+        if (kWindowsEncoder && asked.encoder == Encoder::Auto && asked.codec == Codec::H264 && !nvAvailable)
         {
             used = Encoder::Windows;
             own = limitOf(Codec::H264, 8, Encoder::Windows, mfAvailable);
         }
         out.limit = out.askedLimit = own;
         if (own.Fits(width, height)) return Status::Success();
+        // Without Windows' encoder a smaller size is no way out when NVIDIA's cannot be opened.
+        if (!kWindowsEncoder && !nvAvailable && policy.askEncoders)
+            if (Status const missing = QueryFrameSizeLimit(asked.codec, depth, used, own); !missing.Ok()) return missing;
 
         std::string const size = SizeText(width, height);
         bool h265Available = false;

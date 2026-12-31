@@ -1,8 +1,10 @@
 #include "FFmpegRuntime.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#endif
 
 #include <cstring>
 #include <mutex>
@@ -43,6 +45,7 @@ namespace srup_video
         std::string g_license;
         int g_logLevel = AV_LOG_FATAL;
 
+#ifdef _WIN32
         std::wstring DllName(Library const& l) { return std::wstring(l.base) + L"-" + std::to_wstring(l.major) + L".dll"; }
 
         std::wstring ProgramFolder()
@@ -75,6 +78,53 @@ namespace srup_video
             return true;
         }
 
+        Status LoadLibraries(std::wstring const& folder)
+        {
+            std::vector<std::wstring> candidates;
+            if (!folder.empty())
+                candidates.push_back(folder);
+            else
+            {
+                std::wstring program = ProgramFolder();
+                candidates.push_back(program);
+                candidates.push_back(program + L"\\res");
+            }
+            std::wstring chosen;
+            for (auto const& c : candidates)
+                if (AllPresent(c))
+                {
+                    chosen = c;
+                    break;
+                }
+            std::string avcodecName = detail::Utf8(DllName(kLibraries[3]));
+            if (chosen.empty())
+                return Status::Error(Code::FfmpegMissing, "The FFmpeg libraries (" + avcodecName + " and the others) were not found in " +
+                                                              detail::Utf8(candidates.front()) +
+                                                              (folder.empty() ? " or its res folder." : "."));
+
+            std::vector<HMODULE> loaded;
+            for (auto const& l : kLibraries)
+            {
+                std::wstring path = chosen + L"\\" + DllName(l);
+                HMODULE m = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                if (!m)
+                {
+                    DWORD e = GetLastError();
+                    for (auto it = loaded.rbegin(); it != loaded.rend(); ++it) FreeLibrary(*it);
+                    return Status::Error(Code::FfmpegMissing, "The FFmpeg library " + detail::Utf8(path) +
+                                                                  " could not be loaded (Windows error " + std::to_string(e) + ").");
+                }
+                loaded.push_back(m);
+            }
+            return Status::Success();
+        }
+#else
+        std::wstring DllName(Library const& l) { return L"lib" + std::wstring(l.base) + L".so." + std::to_wstring(l.major); }
+
+        // The system's loader has done it before the program began (cmake/ffmpeg.cmake: from the program's lib folder).
+        Status LoadLibraries(std::wstring const&) { return Status::Success(); }
+#endif
+
         std::string Version(unsigned v)
         {
             return std::to_string(v >> 16) + "." + std::to_string((v >> 8) & 0xFF) + "." + std::to_string(v & 0xFF);
@@ -90,44 +140,9 @@ namespace srup_video
         if (g_loaded) return Status::Success();
         if (!g_refusal.Ok()) return g_refusal;
 
-        std::vector<std::wstring> candidates;
-        if (!folder.empty())
-            candidates.push_back(folder);
-        else
-        {
-            std::wstring program = ProgramFolder();
-            candidates.push_back(program);
-            candidates.push_back(program + L"\\res");
-        }
-        std::wstring chosen;
-        for (auto const& c : candidates)
-            if (AllPresent(c))
-            {
-                chosen = c;
-                break;
-            }
-        std::string avcodecName = detail::Utf8(DllName(kLibraries[3]));
-        if (chosen.empty())
-            return Status::Error(Code::FfmpegMissing, "The FFmpeg libraries (" + avcodecName + " and the others) were not found in " +
-                                                          detail::Utf8(candidates.front()) +
-                                                          (folder.empty() ? " or its res folder." : "."));
+        if (Status s = LoadLibraries(folder); !s) return s;
 
-        std::vector<HMODULE> loaded;
-        for (auto const& l : kLibraries)
-        {
-            std::wstring path = chosen + L"\\" + DllName(l);
-            HMODULE m = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-            if (!m)
-            {
-                DWORD e = GetLastError();
-                for (auto it = loaded.rbegin(); it != loaded.rend(); ++it) FreeLibrary(*it);
-                return Status::Error(Code::FfmpegMissing, "The FFmpeg library " + detail::Utf8(path) +
-                                                              " could not be loaded (Windows error " + std::to_string(e) + ").");
-            }
-            loaded.push_back(m);
-        }
-
-        // From here the functions resolve through the delay-load helper to the modules just loaded (same names). The
+        // From here the functions resolve (on Windows through the delay-load helper) to the modules just loaded (same names). The
         // modules stay loaded even when refused: nothing else is called in them, and unloading would leave bound imports.
         unsigned const versions[] = {avutil_version(), swresample_version(), swscale_version(),
                                      avcodec_version(), avformat_version(), avfilter_version()};

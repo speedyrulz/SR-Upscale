@@ -6,6 +6,7 @@
 #include <functional>
 #include <string>
 
+#include "Files.h"
 #include "VideoTypes.h"
 
 struct AVIOContext;
@@ -13,8 +14,8 @@ struct AVFormatContext;
 
 namespace srup_video::detail
 {
-    std::string Utf8(std::wstring const& s);
-    std::wstring Wide(std::string const& s);
+    std::string Utf8(std::wstring const& s); // this and the next: Files_win.cpp, Files_linux.cpp
+    std::wstring Wide(std::string const& s); // what is no UTF-8 becomes U+FFFD
     std::string FileNameUtf8(std::wstring const& path); // the last part of a path, for messages
     std::string AvErrorText(int err);                   // FFmpeg's text for an AVERROR code
 
@@ -42,7 +43,7 @@ namespace srup_video::detail
         static int ReadPacket(void* opaque, uint8_t* buf, int size);
         static int64_t SeekPacket(void* opaque, int64_t offset, int whence);
 
-        void* handle_ = nullptr;
+        File file_;
         uint64_t size_ = 0;
         uint64_t limit_ = 0;
         uint64_t pos_ = 0;

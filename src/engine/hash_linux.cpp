@@ -1,7 +1,9 @@
-// SHA-256 (FIPS 180-4) for Linux; Windows uses CNG (hash.cpp).
+// SHA-256 (FIPS 180-4) and MD5 (RFC 1321) for Linux; Windows uses CNG (hash.cpp).
 #include "hash.h"
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 
@@ -148,6 +150,46 @@ std::string Sha256::hex() {
     std::string out;
     for (uint32_t h : s.h)
         for (int i = 28; i >= 0; i -= 4) out += k[(h >> i) & 15];
+    return out;
+}
+
+std::string md5_name(const void* data, size_t bytes) {
+    static const auto k = [] {
+        struct {
+            uint32_t v[64];
+        } t;
+        for (int i = 0; i < 64; ++i) t.v[i] = static_cast<uint32_t>(std::floor(std::fabs(std::sin(i + 1.0)) * 4294967296.0));  // as RFC 1321 has it
+        return t;
+    }();
+    constexpr int kTurn[4][4] = {{7, 12, 17, 22}, {5, 9, 14, 20}, {4, 11, 16, 23}, {6, 10, 15, 21}};
+    uint32_t h[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
+    const auto block = [&](const uint8_t* p) {
+        uint32_t w[16];
+        for (int i = 0; i < 16; ++i)
+            w[i] = static_cast<uint32_t>(p[4 * i]) | static_cast<uint32_t>(p[4 * i + 1]) << 8 | static_cast<uint32_t>(p[4 * i + 2]) << 16 |
+                   static_cast<uint32_t>(p[4 * i + 3]) << 24;
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+        for (int i = 0; i < 64; ++i) {
+            const int round = i / 16;
+            const uint32_t f = round == 0 ? (b & c) | (~b & d) : round == 1 ? (d & b) | (~d & c) : round == 2 ? b ^ c ^ d : c ^ (b | ~d);
+            const int at = round == 0 ? i : round == 1 ? (5 * i + 1) % 16 : round == 2 ? (3 * i + 5) % 16 : 7 * i % 16;
+            const uint32_t next = b + std::rotl(a + f + k.v[i] + w[at], kTurn[round][i % 4]);
+            a = d, d = c, c = b, b = next;
+        }
+        h[0] += a, h[1] += b, h[2] += c, h[3] += d;
+    };
+    const auto* p = static_cast<const uint8_t*>(data);
+    const size_t whole = bytes / 64 * 64, rest = bytes - whole;
+    for (size_t i = 0; i < whole; i += 64) block(p + i);
+    uint8_t end[128] = {};
+    if (rest) std::memcpy(end, p + whole, rest);
+    end[rest] = 0x80;
+    const size_t padded = rest < 56 ? 64 : 128;
+    for (int i = 0; i < 8; ++i) end[padded - 8 + i] = static_cast<uint8_t>(static_cast<uint64_t>(bytes) * 8 >> (8 * i));
+    for (size_t i = 0; i < padded; i += 64) block(end + i);
+    std::string out;
+    for (uint32_t v : h)
+        for (int i = 0; i < 4; ++i, v >>= 8) out += "0123456789ABCDEF"[v >> 4 & 15], out += "0123456789ABCDEF"[v & 15];
     return out;
 }
 

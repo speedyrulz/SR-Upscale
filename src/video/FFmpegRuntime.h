@@ -1,6 +1,8 @@
 // Loading of the FFmpeg DLLs. The program links them delay-loaded, so a run that opens no video never loads them; the
 // module's entry points (Reader::Open, Probe, Writer::Open, ProbeEncoders, Job) call LoadFFmpeg first and return
 // Code::FfmpegMissing with a readable message when the DLLs are not there, instead of the delay-load exception.
+// On Linux the program is linked with the shared libraries in its lib folder and does not start without them; LoadFFmpeg
+// checks their version and their licence there, as on Windows.
 #pragma once
 
 #include <string>
@@ -11,7 +13,7 @@ namespace srup_video
 {
     // Loads avutil, swresample, swscale, avcodec, avformat and avfilter, in that order, from `folder`; with an empty
     // folder from the program's own folder, then its res\ subfolder. Safe to call often and from several threads; the
-    // first success is kept for the life of the process.
+    // first success is kept for the life of the process. On Linux `folder` is not used.
     Status LoadFFmpeg(std::wstring const& folder = {});
     bool FFmpegLoaded();
 
