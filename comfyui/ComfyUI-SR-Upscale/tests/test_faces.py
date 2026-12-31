@@ -267,6 +267,21 @@ class ByItself(unittest.TestCase):
         with self.assertRaises(Stop):
             faces.load(str(NET)).find(photo(), 1.0, check=check)
 
+    def test_crowd_witnesses(self):
+        """Sure faces far larger than a head that is drawn again do not make a crowd of the finds around them."""
+        def around(height):  # a find, three sure ones and three weak ones around it, all with heads of this height
+            w, h = height / 1.68 * 0.8, height / 1.68
+            at = [(0, 0), (30, 0), (-30, 0), (0, 30), (0, -30), (25, 25), (-25, -25)]
+            scores = [0.3, 0.9, 0.9, 0.9, 0.3, 0.3, 0.3]
+            return [faces.Box(100 + x, 100 + y, 100 + x + w, 100 + y + h, s) for (x, y), s in zip(at, scores)]
+
+        # A head that is drawn again is less than 40 pixels of the photo at 2x and 35 at 4x: witnesses reach 1.2 times that.
+        self.assertTrue(faces.in_crowd(around(40), 2)[0])
+        self.assertTrue(faces.in_crowd(around(40), 4)[0])
+        self.assertTrue(faces.in_crowd(around(45), 2)[0])
+        self.assertFalse(faces.in_crowd(around(45), 4)[0])
+        self.assertFalse(faces.in_crowd(around(55), 2)[0])
+
     def test_nothing_red(self):
         rgb = np.full((300, 200, 3), 128, np.uint8)
         self.assertIs(faces.remove_red_eyes(faces.load(str(NET)), rgb), rgb)
