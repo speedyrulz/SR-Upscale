@@ -1,7 +1,5 @@
 """steps.py on the engine's own arithmetic, against the app's own C++ (compiled with g++; skipped without it)."""
 import ctypes as C
-import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,24 +9,22 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from test_engine import INCLUDE, load  # noqa: E402
+import cpp  # noqa: E402
+from test_engine import load  # noqa: E402
 
 api, steps = load("api"), load("steps")
-SRC = INCLUDE.parent / "src"
 
 
-@unittest.skipUnless(shutil.which("g++"), "g++ not found")
+@unittest.skipUnless(cpp.HAS_GXX, "g++ not found")
 class TouchTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         out = Path(cls.tmp.name) / "touch.so"
-        sources = [HERE / "touch_reference.cpp", SRC / "engine" / "touch.cpp",
-                   *(SRC / "app" / f"{name}.cpp" for name in ("TouchPicture", "TouchUp", "StrokesOnGrey", "StrokeWishes"))]
-        subprocess.run(["g++", "-std=c++20", "-O2", "-ffp-contract=off", "-shared", "-fPIC", "-pthread", "-DSRUP_STATIC", "-w",
-                        f"-I{INCLUDE}", f"-I{SRC / 'app'}", f"-I{SRC / 'engine'}", *map(str, sources), "-o", str(out)],
-                       check=True)
+        engine = cpp.REPO / "src" / "engine"
+        cpp.build(out, cls.tmp.name, [HERE / "touch_reference.cpp", engine / "touch.cpp",
+                                      *cpp.app("TouchPicture TouchUp StrokesOnGrey StrokeWishes")], shared=True, includes=[engine])
         cls.library = C.CDLL(str(out))
         for name, (restype, argtypes) in api._NEW_FUNCTIONS.items():
             if name.startswith("srup_touch") or name == "srup_lab_from_rgb":

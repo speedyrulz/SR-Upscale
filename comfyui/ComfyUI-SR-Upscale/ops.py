@@ -1,4 +1,4 @@
-"""The app's own image operations, ported from src/app/ImageOps.cpp, Sizes.cpp, Grey.cpp, Compose.cpp, TwoPasses.cpp
+"""The app's own image operations, ported from src/app/ImageOps.cpp, Sizes.cpp, Grey.cpp, Compose.cpp, Blur.cpp
 and src/video/Modes.cpp.
 
 Images are H x W x 3 numpy arrays, uint8 or float32 0..1. Inputs are never modified. The arithmetic keeps the C++
@@ -28,7 +28,7 @@ def _band_rows(width):
     return max(1, _BAND // max(1, width * 3))
 
 
-def _bands(height, width):
+def bands(height, width):
     step = _band_rows(width)
     for y in range(0, height, step):
         yield y, min(height, y + step)
@@ -51,26 +51,26 @@ def _convolve(x, weights, dilation):
     # Index clamping rather than replicate padding, which refuses a pad larger than the picture.
     cols = torch.arange(-pad, w + pad).clamp_(0, w - 1)
     tmp = torch.empty_like(x)
-    for y0, y1 in _bands(h, w):
+    for y0, y1 in bands(h, w):
         tmp[y0:y1] = taps(x[y0:y1].index_select(1, cols), 1, w)
     out = torch.empty_like(x)
-    for y0, y1 in _bands(h, w):
+    for y0, y1 in bands(h, w):
         rows = torch.arange(y0 - pad, y1 + pad).clamp_(0, h - 1)
         out[y0:y1] = taps(tmp.index_select(0, rows), 0, y1 - y0)
     return out
 
 
-def _f32(v):
+def f32(v):
     return float(np.float32(v))
 
 
 def _gaussian(x, sigma):
     radius = max(1, math.ceil(3.0 * sigma))
-    w = [_f32(math.exp(-0.5 * k * k / (sigma * sigma))) for k in range(radius + 1)]
+    w = [f32(math.exp(-0.5 * k * k / (sigma * sigma))) for k in range(radius + 1)]
     total = 0.0
     for k, v in enumerate(w):
         total += v if k == 0 else 2.0 * v
-    return _convolve(x, [_f32(v / total) for v in w], 1)
+    return _convolve(x, [f32(v / total) for v in w], 1)
 
 
 def _atrous(x, dilation):
@@ -135,7 +135,7 @@ def _add_detail(x, base, amount):
 
 def _to_lightness(x):
     """All three channels become the luma."""
-    luma = x[..., 0] * _f32(0.299) + x[..., 1] * _f32(0.587) + x[..., 2] * _f32(0.114)
+    luma = x[..., 0] * f32(0.299) + x[..., 1] * f32(0.587) + x[..., 2] * f32(0.114)
     return luma[..., None].expand(x.shape).contiguous()
 
 
@@ -167,13 +167,13 @@ def _stats(samples):
     return mean, std
 
 
-def color_fix_wavelet_wide(image, bicubic, lightness=False):
-    """The same with 7 levels instead of 5, for 16x (AddLowOfDifference): image + low(bicubic - image), in cells of 4 x 4
-    pixels."""
+def color_fix_wavelet_wide(image, bicubic, lightness=False, levels=7):
+    """The same with more levels than 5, for the result of a second pass (AddLowOfDifference): image + low(bicubic - image),
+    in cells of 2 x 2 pixels (6 levels) or 4 x 4 (7)."""
     x, ref = _tensor(image), _tensor(bicubic)
     if x.shape != ref.shape:
         raise ValueError("The bicubic picture must have the image's size.")
-    by, (h, w) = 4, x.shape[:2]
+    by, (h, w) = 1 << (levels - 5), x.shape[:2]
     ch, cw = (h + by - 1) // by, (w + by - 1) // by
     low = torch.zeros((ch, cw, 3), dtype=torch.float32)
     for y0 in range(0, h, 256):  # whole cells
@@ -200,7 +200,7 @@ def color_fix_wavelet_wide(image, bicubic, lightness=False):
     top, bottom, v = places(h, ch)
     left, right, u = places(w, cw)
     out = torch.empty_like(x)
-    for y0, y1 in _bands(h, w):
+    for y0, y1 in bands(h, w):
         a, b = low.index_select(0, top[y0:y1]), low.index_select(0, bottom[y0:y1])
         row = a + (b - a) * v[y0:y1, None, None]
         a, b = row.index_select(1, left), row.index_select(1, right)
@@ -218,8 +218,8 @@ def color_fix_adain(image, source_rgb8, measured=None):
     scale, shift = [], []
     for c in range(3):
         s = target_std[c] / source_std[c] if source_std[c] > 1e-6 else 1.0
-        scale.append(_f32(s))
-        shift.append(_f32(target_mean[c] - source_mean[c] * s))
+        scale.append(f32(s))
+        shift.append(f32(target_mean[c] - source_mean[c] * s))
     out = x * torch.tensor(scale, dtype=torch.float32)
     out += torch.tensor(shift, dtype=torch.float32)
     return out.numpy()
@@ -246,13 +246,13 @@ def sharpen(image, method, amount):
     x = _tensor(image)
     if amount <= 0 or x.numel() == 0:
         return x.numpy().copy()
-    amount = _f32(amount)
+    amount = f32(amount)
     if method == "unsharp":
         out = _add_detail(x, _gaussian(x, 0.5), amount)
     elif method == "highpass":
-        out = _add_detail(x, _gaussian(x, 2.0), _f32(amount * 0.5))
+        out = _add_detail(x, _gaussian(x, 2.0), f32(amount * 0.5))
     elif method == "deconvolution":  # Van Cittert
-        beta = _f32(amount * 0.5)
+        beta = f32(amount * 0.5)
         out = x
         for _ in range(3):
             out = (x - _gaussian(out, 0.7)).mul_(beta).add_(out)
@@ -332,7 +332,7 @@ def _round_size(v):
     return int(max(1.0, math.floor(v + 0.5)))
 
 
-def _target_size(w, h, mode, width, height, fit, condition):
+def target_size(w, h, mode, width, height, fit, condition):
     """PreResize of Sizes.cpp."""
     if w == 0 or h == 0 or mode == "none":
         return w, h
@@ -392,8 +392,9 @@ def _taps(start, length, size, count):
     return torch.from_numpy(index[:, :used].T.copy()), torch.from_numpy(weight[:, :used].T.copy())
 
 
-def _resize_lanczos(rgb, region, dw, dh):
-    """ResizeRgb8: Lanczos-3, widened when reducing, horizontal then vertical, rounded to the nearest value."""
+def _resize_lanczos(rgb, region, dw, dh, exact=False):
+    """ResizeRgb8: Lanczos-3, widened when reducing, horizontal then vertical, rounded to the nearest value.
+    exact: ResizeRgbF, in float32 around 0..1 and not rounded."""
     sh, sw = rgb.shape[:2]
     rx, ry, rw, rh = region
     xi, xw = _taps(rx, rw, sw, dw)
@@ -401,23 +402,26 @@ def _resize_lanczos(rgb, region, dw, dh):
     lo, hi = int(yi.min()), int(yi.max())
     src = _tensor(rgb, np.uint8)[lo:hi + 1]
     mid = torch.zeros((src.shape[0], dw, 3), dtype=torch.float32)
-    for y0, y1 in _bands(src.shape[0], dw):
+    for y0, y1 in bands(src.shape[0], dw):
         band, acc = src[y0:y1], mid[y0:y1]
         for k in range(xi.shape[0]):
             acc += band.index_select(1, xi[k]).to(torch.float32).mul_(xw[k][None, :, None])
-    out = torch.empty((dh, dw, 3), dtype=torch.uint8)
-    for y0, y1 in _bands(dh, dw):
+    out = torch.empty((dh, dw, 3), dtype=torch.float32 if exact else torch.uint8)
+    for y0, y1 in bands(dh, dw):
         acc = torch.zeros((y1 - y0, dw, 3), dtype=torch.float32)
         for k in range(yi.shape[0]):
             acc += mid.index_select(0, yi[k, y0:y1] - lo).mul_(yw[k, y0:y1][:, None, None])
+        if exact:
+            out[y0:y1] = acc.div_(255)
+            continue
         # lround: half away from zero. In double, so that adding 0.5 cannot round up by itself.
         out[y0:y1] = acc.double().add_(0.5).floor_().clamp_(0, 255).to(torch.uint8)
     return out.numpy()
 
 
-def pre_resize(rgb8, mode, width, height, fit, condition):
+def pre_resize(rgb8, mode, width, height, fit, condition, exact=False):
     """The pre-resize before the engine. mode none|width|height|width_height|longest|shortest, fit
-    proportional|stretch|crop, condition always|only_if_larger|only_if_smaller."""
+    proportional|stretch|crop, condition always|only_if_larger|only_if_smaller. exact: as floats (_resize_lanczos)."""
     for value, allowed in ((mode, ("none", "width", "height", "width_height", "longest", "shortest")),
                            (fit, ("proportional", "stretch", "crop")),
                            (condition, ("always", "only_if_larger", "only_if_smaller"))):
@@ -425,32 +429,38 @@ def pre_resize(rgb8, mode, width, height, fit, condition):
             raise ValueError(f"Unknown pre-resize setting: {value}")
     rgb = np.asarray(rgb8, dtype=np.uint8)
     h, w = rgb.shape[:2]
-    tw, th = _target_size(w, h, mode, int(width), int(height), fit, condition)
-    region = (0.0, 0.0, float(w), float(h))
-    if mode == "width_height" and fit == "crop" and (tw, th) != (w, h) and w and h:
-        k = max(tw / w, th / h)
-        cw, ch = min(float(w), tw / k), min(float(h), th / k)
-        region = ((w - cw) / 2, (h - ch) / 2, cw, ch)
+    tw, th = target_size(w, h, mode, int(width), int(height), fit, condition)
+    region = source_region(w, h, mode, width, height, fit, condition)
     if (w == 0 or h == 0) or ((tw, th) == (w, h) and region == (0.0, 0.0, float(w), float(h))):
-        return rgb.copy()
-    return _resize_lanczos(rgb, region, tw, th)
+        return rgb.astype(np.float32) / 255 if exact else rgb.copy()
+    return _resize_lanczos(rgb, region, tw, th, exact)
+
+
+def source_region(w, h, mode, width, height, fit, condition):
+    """The part of the source that a pre-resize keeps (SourceRegion): x, y, width, height."""
+    whole = 0.0, 0.0, float(w), float(h)
+    if mode != "width_height" or fit != "crop" or w == 0 or h == 0:
+        return whole
+    tw, th = target_size(w, h, mode, int(width), int(height), fit, condition)
+    if (tw, th) == (w, h):
+        return whole
+    k = max(tw / w, th / h)
+    cw, ch = min(float(w), tw / k), min(float(h), th / k)
+    return (w - cw) / 2, (h - ch) / 2, cw, ch
 
 
 def original_size(w, h, mode, width, height, fit, condition):
-    """Resize back to original size (OriginalSize): that of the part of the source the picture shows."""
-    if mode != "width_height" or fit != "crop":
-        return w, h
-    tw, th = _target_size(w, h, mode, int(width), int(height), fit, condition)
-    if (tw, th) == (w, h):
-        return w, h
-    k = max(tw / w, th / h)
-    return _round_size(min(float(w), tw / k)), _round_size(min(float(h), th / k))
+    """Output size > Same as original (OriginalSize): that of the part of the source the picture shows."""
+    _, _, cw, ch = source_region(w, h, mode, width, height, fit, condition)
+    return _round_size(cw), _round_size(ch)
 
 
-def resize_to(rgb8, w, h):
-    """The whole picture at another size, as the app resizes."""
+def resize_to(rgb8, w, h, exact=False):
+    """The whole picture at another size, as the app resizes. exact: as floats (_resize_lanczos)."""
     height, width = rgb8.shape[:2]
-    return rgb8 if (w, h) == (width, height) else _resize_lanczos(rgb8, (0.0, 0.0, float(width), float(height)), w, h)
+    if (w, h) == (width, height):
+        return rgb8.astype(np.float32) / 255 if exact else rgb8
+    return _resize_lanczos(rgb8, (0.0, 0.0, float(width), float(height)), w, h, exact)
 
 
 def reduced_copy(rgb, longest=1024):
@@ -472,7 +482,7 @@ def reduced_copy(rgb, longest=1024):
     oh, ay, here_y, next_y = shares(h)
     out = torch.zeros((oh + 1, ow, 3), dtype=torch.float32)  # one more row and column: what goes over the edge is 0
     ax, ay = torch.from_numpy(ax), torch.from_numpy(ay)
-    for y0, y1 in _bands(h, w):
+    for y0, y1 in bands(h, w):
         band = _tensor(rgb[y0:y1])
         row = torch.zeros((y1 - y0, ow + 1, 3), dtype=torch.float32)
         row.index_add_(1, ax, band * torch.from_numpy(here_x)[None, :, None])
@@ -483,18 +493,19 @@ def reduced_copy(rgb, longest=1024):
     return out[:oh].clamp_(0, 1).mul_(255).add_(0.5).floor_().div_(255).numpy()
 
 
-# ---- 16x: between and after its two passes ---------------------------------------------------------------------
+# ---- between and after two passes -------------------------------------------------------------------------------
 
-def blur_between(rgb):
-    """TwoPasses.cpp Blur: what the second pass gets of the first one's result (0..1): blurred with sigma 1, the edges
-    mirrored, in 8 bits."""
-    reach = 4
-    weights = [math.exp(-0.5 * i * i) for i in range(-reach, reach + 1)]
+def blur_between(rgb, sigma=1.0):
+    """Blur.cpp: what a second pass gets of the first one's result: blurred, the edges mirrored, in 8 bits. rgb: uint8, or
+    float32, whose values are cut to 0..1 first."""
+    reach = max(1, int(4 * sigma + 0.5))
+    weights = [math.exp(-0.5 * i * i / (sigma * sigma)) for i in range(-reach, reach + 1)]
     total = 0.0
     for v in weights:
         total += v
-    weights = [_f32(v / total) for v in weights]
-    x = _tensor(rgb)
+    weights = [f32(v / total) for v in weights]
+    bytes_ = rgb.dtype == np.uint8
+    x = _tensor(rgb, np.uint8 if bytes_ else np.float32)
     h, w = x.shape[:2]
 
     def mirrored(first, end, n):
@@ -503,8 +514,9 @@ def blur_between(rgb):
 
     out = np.empty((h, w, 3), np.uint8)
     cols = mirrored(-reach, w + reach, w)
-    for y0, y1 in _bands(h, w):
-        rows = x.index_select(0, mirrored(y0 - reach, y1 + reach, h)).clamp(0, 1).mul_(255)
+    for y0, y1 in bands(h, w):
+        rows = x.index_select(0, mirrored(y0 - reach, y1 + reach, h))
+        rows = rows.to(torch.float32) if bytes_ else rows.clamp(0, 1).mul_(255)
         down = torch.zeros((y1 - y0, w, 3), dtype=torch.float32)
         for k, v in enumerate(weights):
             down += rows[k:k + y1 - y0] * v
@@ -516,14 +528,15 @@ def blur_between(rgb):
     return out
 
 
-def enlarge_bicubic(image, by=4):
-    """Compose.cpp OriginalInto: the enlarged original of 16x is the first pass's, enlarged once more (Keys, -0.5)."""
+def enlarge_bicubic(image, width, height):
+    """Compose.cpp OriginalInto: the enlarged original of a second pass is the first pass's, enlarged once more; that of
+    Ultra upscale the photo, enlarged at once (Keys, -0.5). The factor need not be a whole number."""
     x = _tensor(image)
     h, w = x.shape[:2]
 
-    def taps(n):
-        at, weight = np.empty((4, n * by), np.int64), np.empty((4, n * by), np.float32)
-        p = (np.arange(n * by) + 0.5) / by - 0.5
+    def taps(n, count):
+        at, weight = np.empty((4, count), np.int64), np.empty((4, count), np.float32)
+        p = (np.arange(count) + 0.5) / (count / n) - 0.5
         base = np.floor(p).astype(np.int64) - 1
         for k in range(4):
             d = np.abs(p - (base + k))
@@ -532,18 +545,18 @@ def enlarge_bicubic(image, by=4):
             at[k], weight[k] = np.clip(base + k, 0, n - 1), np.where(d <= 1, near, far)
         return torch.from_numpy(at), torch.from_numpy(weight)
 
-    at, weight = taps(w)
-    wide = torch.empty((h, w * by, 3), dtype=torch.float32)
-    for y0, y1 in _bands(h, w * by):
+    at, weight = taps(w, width)
+    wide = torch.empty((h, width, 3), dtype=torch.float32)
+    for y0, y1 in bands(h, width):
         band = x[y0:y1]
         acc = band.index_select(1, at[0]).mul_(weight[0][None, :, None])
         for k in range(1, 4):
             acc += band.index_select(1, at[k]).mul_(weight[k][None, :, None])
         wide[y0:y1] = acc
-    at, weight = taps(h)
-    out = torch.empty((h * by, w * by, 3), dtype=torch.float32)
-    for y0, y1 in _bands(h * by, w * by):
-        acc = torch.zeros((y1 - y0, w * by, 3), dtype=torch.float32)
+    at, weight = taps(h, height)
+    out = torch.empty((height, width, 3), dtype=torch.float32)
+    for y0, y1 in bands(height, width):
+        acc = torch.zeros((y1 - y0, width, 3), dtype=torch.float32)
         for k in range(4):
             acc += wide.index_select(0, at[k, y0:y1]).mul_(weight[k, y0:y1][:, None, None])
         out[y0:y1] = acc
