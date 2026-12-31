@@ -1,7 +1,5 @@
 #include "small_faces.h"
 
-#include <windows.h>
-
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -12,6 +10,7 @@
 #include <utility>
 
 #include "common.h"
+#include "os.h"
 
 #include "../app/FaceFinder.h"
 #include "../app/FaceFinish.h"
@@ -23,12 +22,6 @@
 namespace {
 
 std::shared_ptr<const srup_app::FaceNet> g_net;  // for all pictures of a batch
-
-std::filesystem::path beside_the_program(const wchar_t* name) {
-    std::wstring exe(32768, L'\0');
-    exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
-    return std::filesystem::path(exe).parent_path() / name;
-}
 
 using JobOwner = std::unique_ptr<srup_job, srup_status (*)(srup_job*)>;
 
@@ -221,10 +214,10 @@ srup_status draw_faces(const SmallFacesJob& in, const srup_job_settings& setting
 
 void load_face_finder() {
     if (g_net) return;
-    const std::filesystem::path file = beside_the_program(L"res\\faces\\faces-1.safetensors");
+    const std::filesystem::path file = srup_cli::program_folder() / L"res" / L"faces" / L"faces-1.safetensors";
     std::string error;
     g_net = srup_app::FaceNet::Load(file.wstring(), error);
-    if (!g_net) throw std::runtime_error("the network that finds faces: " + error + " (res\\faces\\faces-1.safetensors beside the program)");
+    if (!g_net) throw std::runtime_error("the network that finds faces: " + error + " (res/faces/faces-1.safetensors beside the program)");
 }
 
 std::vector<srup_app::RedEye> find_red_eyes(const srup_image* photo) {

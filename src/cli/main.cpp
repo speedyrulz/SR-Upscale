@@ -8,8 +8,6 @@
 #include <string>
 #include <vector>
 
-#include <windows.h>
-
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -18,10 +16,6 @@
 #include <future>
 #include <map>
 #include <set>
-
-#include <objbase.h>
-#include <shlwapi.h>
-#include <wincodec.h>
 
 #include "adapter.h"
 #include "adapter_fields.h"
@@ -41,6 +35,7 @@
 #include "upscaler.h"
 #include "w8a8.h"
 #include "model_info.h"
+#include "platform.h"
 #include "safetensors.h"
 #include "vae.h"
 #include "wavelet.h"
@@ -54,6 +49,7 @@
 #include "../app/FacesAt.h"
 #include "../app/Grey.h"
 #include "../app/ResultNames.h"
+#include "os.h"
 #include "small_faces.h"
 #include "../app/AiUse.h"
 #include "../app/Blur.h"
@@ -65,8 +61,11 @@
 
 namespace fs = std::filesystem;
 using namespace srup;
+using namespace srup_cli;
 
+#ifdef _WIN32
 int cmd_video(const std::vector<std::string>& args); // video_cmd.cpp
+#endif
 
 namespace {
 
@@ -163,7 +162,7 @@ int cmd_info(std::vector<std::string> args) {
         if (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".webp") {  // the parameter record of a result
             srup_record_state st = SRUP_RECORD_NONE;
             srup_record* r = nullptr;
-            const srup_status s = srup_image_read_record(p.c_str(), &st, &r);
+            const srup_status s = srup_image_read_record(p.wstring().c_str(), &st, &r);
             if (s != SRUP_OK) {
                 std::printf("error: %s %s\n", srup_status_name(s), srup_last_error_message());
                 rc = 1;
@@ -642,7 +641,7 @@ void require_png_output(const std::string& path) {
 }
 
 // True when both paths name the same file: the same file on disk when both exist, else the same normalised path
-// (compared without regard to case, as Windows does).
+// (same_name in os.h).
 bool same_file(const fs::path& a, const fs::path& b) {
     std::error_code ec;
     if (fs::exists(a, ec) && fs::exists(b, ec)) {
@@ -655,7 +654,7 @@ bool same_file(const fs::path& a, const fs::path& b) {
     if (ec) return false;
     ca.make_preferred();
     cb.make_preferred();
-    return _wcsicmp(ca.c_str(), cb.c_str()) == 0;
+    return same_name(ca.wstring(), cb.wstring());
 }
 
 // The result is written over an existing file, so an output path that names the input picture would destroy it.
@@ -762,13 +761,6 @@ srup_attention attention_enum(const std::string& a) {
 }
 
 srup_cancel* g_ctrl_c = nullptr;
-BOOL WINAPI on_ctrl_c(DWORD type) {
-    if ((type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT) && g_ctrl_c) {
-        srup_cancel_request(g_ctrl_c);
-        return TRUE;
-    }
-    return FALSE;
-}
 
 struct TileTotals {
     double bicubic = 0, encode = 0, predict = 0, decode = 0;
@@ -1397,7 +1389,7 @@ std::shared_ptr<TrueSizeRun> read_picture(const std::string& in) {
     auto ts = std::make_shared<TrueSizeRun>();
     srup_image* img = nullptr;
     Stopwatch read;
-    api_check(srup_image_load(upath(in).c_str(), &img), "image");
+    api_check(srup_image_load(upath(in).wstring().c_str(), &img), "image");
     ts->read_s = read.seconds();
     ts->photo.reset(img);
     ts->W = srup_image_width(img), ts->H = srup_image_height(img);
@@ -1486,7 +1478,7 @@ Prepared prepare_picture(const std::string& in, const srup_job_settings& js, con
     srup_image* img = nullptr;
     if (sized) p.img = std::move(sized->photo);
     else {
-        api_check(srup_image_load(upath(in).c_str(), &img), "image");
+        api_check(srup_image_load(upath(in).wstring().c_str(), &img), "image");
         p.img.reset(img);
     }
     img = p.img.get();
@@ -2265,60 +2257,6 @@ void print_upscale_report(const Opts& o, const UpscaleSetup& s, const Prepared& 
 
 // ---- upscale --out-dir: several pictures with the models loaded once ----
 
-// The lower-case extensions (".jpg") of every image decoder installed in Windows Imaging Component: the types a folder
-// is scanned for, as the application does (ImageInfo.cpp).
-std::set<std::wstring> decodable_extensions() {
-    std::set<std::wstring> set;
-    const HRESULT ci = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    {
-        IWICImagingFactory* factory = nullptr;
-        IEnumUnknown* en = nullptr;
-        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
-            SUCCEEDED(factory->CreateComponentEnumerator(WICDecoder, WICComponentEnumerateDefault, &en))) {
-            IUnknown* unk = nullptr;
-            ULONG got = 0;
-            while (en->Next(1, &unk, &got) == S_OK && got == 1) {
-                IWICBitmapCodecInfo* info = nullptr;
-                UINT len = 0;
-                if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(&info))) &&
-                    SUCCEEDED(info->GetFileExtensions(0, nullptr, &len)) && len > 0) {
-                    std::wstring list(len, L'\0');
-                    if (SUCCEEDED(info->GetFileExtensions(len, list.data(), &len))) {
-                        list.resize(wcsnlen(list.c_str(), list.size()));
-                        size_t start = 0;
-                        while (start < list.size()) {
-                            const size_t comma = list.find(L',', start);
-                            std::wstring e = list.substr(start, comma == std::wstring::npos ? std::wstring::npos : comma - start);
-                            start = comma == std::wstring::npos ? list.size() : comma + 1;
-                            if (e.empty()) continue;
-                            if (e[0] != L'.') e.insert(e.begin(), L'.');
-                            set.insert(srup_app::LowerInvariant(e));
-                        }
-                    }
-                }
-                if (info) info->Release();
-                unk->Release();
-            }
-        }
-        if (en) en->Release();
-        if (factory) factory->Release();
-    }
-    if (SUCCEEDED(ci)) CoUninitialize();
-    return set;
-}
-
-// A path as a key for comparing paths: absolute, normalised, lower case.
-std::wstring path_key(const fs::path& p) {
-    std::error_code ec;
-    fs::path a = fs::absolute(p, ec);
-    if (ec) a = p;
-    a = a.lexically_normal();
-    a.make_preferred();
-    std::wstring s = a.wstring();
-    while (s.size() > 3 && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
-    return srup_app::LowerInvariant(s);
-}
-
 struct BatchItem {
     fs::path in;
     fs::path rel;  // the subfolder of a scanned folder it was found in ("" at the top)
@@ -2336,29 +2274,13 @@ struct BatchPlan {
 // copy beside its source ("photos_upscaled" next to "photos") is scanned.
 void scan_folder(const fs::path& dir, const fs::path& rel, bool recursive, const std::set<std::wstring>& extensions,
                  const std::wstring& suffix, const std::wstring& out_key, BatchPlan& plan) {
-    WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileExW((dir / L"*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr,
-                                FIND_FIRST_EX_LARGE_FETCH);
-    if (h == INVALID_HANDLE_VALUE) {
+    std::vector<std::wstring> files, dirs;
+    if (!list_folder(dir, files, dirs)) {
         const std::string why = "cannot read the folder " + utf8_from_wide(dir.wstring());
         if (rel.empty()) throw std::runtime_error(why);  // a folder given on the command line
         std::fprintf(stderr, "note: %s; it is left out\n", why.c_str());
         return;
     }
-    std::vector<std::wstring> files, dirs;
-    do {
-        std::wstring name = fd.cFileName;
-        if (name == L"." || name == L"..") continue;
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) dirs.push_back(std::move(name));
-        } else {
-            files.push_back(std::move(name));
-        }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    const auto natural = [](const std::wstring& a, const std::wstring& b) { return StrCmpLogicalW(a.c_str(), b.c_str()) < 0; };
-    std::sort(files.begin(), files.end(), natural);
-    std::sort(dirs.begin(), dirs.end(), natural);
     for (const auto& name : files) {
         const size_t dot = name.find_last_of(L'.');
         if (dot == std::wstring::npos || dot == 0 || !extensions.count(srup_app::LowerInvariant(name.substr(dot)))) continue;
@@ -2384,7 +2306,7 @@ void scan_folder(const fs::path& dir, const fs::path& rel, bool recursive, const
 bool result_of_another(const fs::path& out, const fs::path& in, std::string& in_sha) {
     srup_record_state st = SRUP_RECORD_NONE;
     srup_record* r = nullptr;
-    if (srup_image_read_record(out.c_str(), &st, &r) != SRUP_OK || !r) return false;
+    if (srup_image_read_record(out.wstring().c_str(), &st, &r) != SRUP_OK || !r) return false;
     const std::string json = srup_record_json(r);
     srup_record_destroy(r);
     try {
@@ -2392,7 +2314,7 @@ bool result_of_another(const fs::path& out, const fs::path& in, std::string& in_
         const Json* source = j.find("source");
         const Json* name = source ? source->find("name") : nullptr;
         if (!name) return false;
-        if (_wcsicmp(wide_from_utf8(name->str()).c_str(), in.filename().c_str()) != 0) return true;
+        if (!same_name(wide_from_utf8(name->str()), in.filename().wstring())) return true;
         const Json* sha = source->find("sha256");
         if (!sha) return false;
         if (in_sha.empty()) in_sha = file_sha256(utf8_from_wide(in.wstring()));
@@ -2411,30 +2333,6 @@ std::string duration_text(double s) {
     else if (s < 3600) std::snprintf(buf, sizeof buf, "%d min %02d s", static_cast<int>(s) / 60, static_cast<int>(s) % 60);
     else std::snprintf(buf, sizeof buf, "%d h %02d min", static_cast<int>(s) / 3600, static_cast<int>(s) / 60 % 60);
     return buf;
-}
-
-// Refuses an output that cannot be made (its name or path too long, its folder read-only or gone) before the picture is
-// computed: makes the file and removes it again. A file that exists is left as it is; it must be one that can be replaced.
-void probe_output(const fs::path& out) {
-    const HANDLE h = CreateFileW(out.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
-                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-    const DWORD e = GetLastError();
-    if (h != INVALID_HANDLE_VALUE) {
-        CloseHandle(h);
-        return;
-    }
-    if (e != ERROR_FILE_EXISTS && e != ERROR_ALREADY_EXISTS)
-        throw std::runtime_error("cannot write " + utf8_from_wide(out.wstring()) + ": " +
-                                 std::system_category().message(static_cast<int>(e)));
-    const HANDLE old = CreateFileW(out.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                   OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    const DWORD why = GetLastError();
-    if (old != INVALID_HANDLE_VALUE) CloseHandle(old);
-    const DWORD attributes = GetFileAttributesW(out.c_str());
-    const bool read_only = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY);
-    if (old == INVALID_HANDLE_VALUE || read_only)
-        throw std::runtime_error("cannot replace " + utf8_from_wide(out.wstring()) + ": " +
-                                 (read_only ? "it is read-only" : std::system_category().message(static_cast<int>(why))));
 }
 
 // upscale <file or folder> [...] --out-dir <folder>: every picture into the output folder, the models loaded once.
@@ -2505,7 +2403,7 @@ int cmd_upscale_batch(const Opts& o) {
     if (todo.empty()) return 0;
 
     api_check(srup_cancel_create(&g_ctrl_c), "cancel token");
-    SetConsoleCtrlHandler(on_ctrl_c, TRUE);
+    cancel_on_ctrl_c(g_ctrl_c);
     UpscaleSetup s = upscale_setup(o);
     check_small_faces(o, s);
     check_true_size(o);
@@ -2659,7 +2557,7 @@ int cmd_upscale(const std::vector<std::string>& args) {
                          false);
     probe_output(upath(o.positional[1]));
     api_check(srup_cancel_create(&g_ctrl_c), "cancel token");
-    SetConsoleCtrlHandler(on_ctrl_c, TRUE);
+    cancel_on_ctrl_c(g_ctrl_c);
     UpscaleSetup s = upscale_setup(o);
     check_small_faces(o, s);
     check_true_size(o);
@@ -2856,7 +2754,7 @@ int cmd_w8a8_check(const std::vector<std::string>& args) {
     SRUP_REQUIRE(ti.precision == Precision::Int8ConvRot, "w8a8-check: not an INT8 ConvRot file");
     const int M = static_cast<int>(int_opt(o, "tokens", 4096, 1, 1 << 20)), reps = static_cast<int>(int_opt(o, "reps", 5, 1, 100000));
     const int D = ti.model_dim;
-    std::FILE* out = o.has("out") ? _wfopen(upath(o.get("out")).c_str(), L"w") : nullptr;
+    std::FILE* out = o.has("out") ? create_text_file(upath(o.get("out"))) : nullptr;
     if (out) std::fprintf(out, "layer\tN\tK\trel_l2\tms\tTOPS\n");
     Gemm gemm;
     struct Agg { double worst = 0, ms = 0; int n = 0; };
@@ -3034,8 +2932,7 @@ int cmd_convrot_check(const std::vector<std::string>& args) {
     SRUP_REQUIRE(bi.precision == Precision::BF16, "--bf16 must be a BF16 transformer file");
     SRUP_REQUIRE(qi.generation == bi.generation, "the two files are of different generations");
     const double bar = real_opt(o, "bar", 0.999, 0.0, 1.0);
-    std::FILE* out = nullptr;
-    if (o.has("out") && _wfopen_s(&out, upath(o.get("out")).c_str(), L"w") != 0) out = nullptr;
+    std::FILE* out = o.has("out") ? create_text_file(upath(o.get("out"))) : nullptr;
     SRUP_REQUIRE(!o.has("out") || out, "convrot-check: cannot open the --out file");
     int n = 0, below = 0;
     double worst = 2.0;
@@ -3104,7 +3001,7 @@ int heal_picture(const Opts& o, PhotoAdapter& a) {
     a.grey = a.tone() && grey_option(o, img, a.info.form == SRUP_ADAPTER_SIGNAL);
     std::vector<float> f = float_rgb(img);
     api_check(srup_cancel_create(&g_ctrl_c), "cancel token");
-    SetConsoleCtrlHandler(on_ctrl_c, TRUE);
+    cancel_on_ctrl_c(g_ctrl_c);
     UpscaleSetup s = upscale_setup(Opts{});
     s.int8 = int8_option(o);
     s.gpus = {static_cast<int>(int_opt(o, "gpu", 0, 0, 63))};
@@ -3210,8 +3107,8 @@ int cmd_color(const std::vector<std::string>& args) {
     std::printf("time: load %.1f ms, first prediction %.1f ms, prediction %.1f ms, apply %.1f ms (%dx%d)\n", t_load * 1e3,
                 t_first * 1e3, t_pred * 1e3, t_apply * 1e3, W, H);
     if (o.has("json")) {
-        std::FILE* js = nullptr;
-        if (_wfopen_s(&js, upath(o.get("json")).wstring().c_str(), L"w") != 0 || !js) throw std::runtime_error("cannot write " + o.get("json"));
+        std::FILE* js = create_text_file(upath(o.get("json")));
+        if (!js) throw std::runtime_error("cannot write " + o.get("json"));
         std::fprintf(js, "{\"curves\": [");
         for (int c = 0; c < 3; ++c) {
             std::fprintf(js, c ? ", [" : "[");
@@ -3268,7 +3165,7 @@ int colorize_with_adapter(const Opts& o, SourceChroma& c, const srup_image* img)
     if (tl != "fitted" && tl != "grid1024") throw UsageError("--tiling takes fitted or grid1024 here", false);
     const int W = srup_image_width(img), H = srup_image_height(img), reps = static_cast<int>(int_opt(o, "reps", 1, 1, 1000));
     api_check(srup_cancel_create(&g_ctrl_c), "cancel token");
-    SetConsoleCtrlHandler(on_ctrl_c, TRUE);
+    cancel_on_ctrl_c(g_ctrl_c);
     UpscaleSetup s = upscale_setup(Opts{});
     s.int8 = int8_option(o);
     s.gpus = {static_cast<int>(int_opt(o, "gpu", 0, 0, 63))};
@@ -3756,8 +3653,13 @@ void usage() {
         "      --output-size: the size of the saved picture, by default its longest side; area 1024 is as many pixels as\n"
         "      1024 x 1024; original is the size of the input. The result is never enlarged beyond the upscale. --scale auto\n"
         "      picks the smallest scale that reaches the size, for each picture.\n"
+#ifdef _WIN32
         "      --out-dir: several pictures, with the models loaded once. Folders are scanned for every type Windows can\n"
         "      open (--recursive: their subfolders too, mirrored in the output folder), earlier results left out. Each\n"
+#else
+        "      --out-dir: several pictures, with the models loaded once. Folders are scanned for PNG, JPEG, WebP and TIFF\n"
+        "      (--recursive: their subfolders too, mirrored in the output folder), earlier results left out. Each\n"
+#endif
         "      result is <name>_<suffix>.<type> in the output folder (made if needed); one that is already there is\n"
         "      left alone unless --overwrite, so a stopped batch continues where it ended. A picture that fails is\n"
         "      reported and the batch goes on; the exit code is then 1.\n"
@@ -3851,6 +3753,7 @@ void usage() {
 #endif
         "  srupscale-cli vae-decode --vae <file> --in <tensors.safetensors> [--key corrected] --out <out.safetensors> [--reps N] [--profile]\n"
         "                    [--vae-precision fp16|bf16] [--check-finite]\n"
+#ifdef _WIN32
         "  srupscale-cli video <in> <out.mp4|.mkv> --mode hd|fullhd|2x|4x [--codec h264|h265] [--bits 8|10]\n"
         "                    [--encoder auto|nvidia|windows] [--quality compact|standard|high|maximum] [--resume] [--overwrite]\n"
         "                    [--no-audio] [--bicubic] [--rewrite] [--list-folder <dir>] [--quiet] [--stop-after <frames>]\n"
@@ -3859,15 +3762,19 @@ void usage() {
         "                    --resume continues where it stopped (an MP4 then ends fragmented; --rewrite makes it standard).\n"
         "                    --transformer <file> --vae <file> [--creativity 0..8] [--gpu N] [--int8 fused|dequant]: the model makes\n"
         "                    each frame as one picture (exact 2x and 4x at that scale; other sizes resampled, then scale 1);\n"
-        "                    --bicubic: a bicubic stand-in, no GPU.\n");
+        "                    --bicubic: a bicubic stand-in, no GPU.\n"
+#endif
+    );
 }
 
 }  // namespace
 
+#ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
-    SetConsoleOutputCP(CP_UTF8);
-    std::vector<std::string> args;
-    for (int i = 1; i < argc; ++i) args.push_back(utf8_from_wide(argv[i]));
+#else
+int main(int argc, char** argv) {
+#endif
+    std::vector<std::string> args = arguments(argc, argv);
     if (args.empty()) {
         usage();
         try {
@@ -3883,8 +3790,8 @@ int wmain(int argc, wchar_t** argv) {
     // command, outside the engine's accounting, as another program's memory would be (in this process, so that
     // Windows counts it in this process's budget: another process's idle memory would be evicted instead).
     void* test_hold = nullptr;
-    if (char h[32]; GetEnvironmentVariableA("SRUP_TEST_HOLD_GIB", h, sizeof h) > 0) {
-        const size_t bytes = static_cast<size_t>(std::atof(h) * 1073741824.0);
+    if (const std::string h = env_value("SRUP_TEST_HOLD_GIB"); !h.empty()) {
+        const size_t bytes = static_cast<size_t>(std::atof(h.c_str()) * 1073741824.0);
         if (bytes && cudaMalloc(&test_hold, bytes) == cudaSuccess) {
             cudaMemset(test_hold, 1, bytes);
             cudaDeviceSynchronize();
@@ -3917,7 +3824,11 @@ int wmain(int argc, wchar_t** argv) {
         if (cmd == "convrot-check") return cmd_convrot_check(args);
         if (cmd == "bicubic-tile") return cmd_bicubic_tile(args);
         if (cmd == "window-table") return cmd_window_table(args);
+#ifdef _WIN32
         if (cmd == "video") return cmd_video(args);
+#else
+        if (cmd == "video") throw UsageError("this version for Linux makes no videos", false);
+#endif
         if (cmd == "wavelet") return cmd_wavelet(args);
         if (cmd == "na-bench") return cmd_na_bench(args);
         if (cmd == "w8a8-check") return cmd_w8a8_check(args);

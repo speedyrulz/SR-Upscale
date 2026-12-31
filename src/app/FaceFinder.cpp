@@ -4,12 +4,15 @@
 #include "Restore.h" // ParseJson
 #include "Team.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <intrin.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <new>
@@ -21,9 +24,13 @@ namespace srup_app
         FaceLanes const& Lanes(bool plain)
         {
             static bool const can = [] {
+#ifdef _WIN32
                 int id[4] = {};
                 __cpuid(id, 1);
                 return IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) != 0 && (id[2] & (1 << 12)) != 0; // FMA is a bit of its own
+#else
+                return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+#endif
             }();
             return can && !plain ? kFaceLanes8 : kFaceLanes4;
         }
@@ -33,7 +40,7 @@ namespace srup_app
 
     std::shared_ptr<FaceNet const> FaceNet::Load(std::wstring const& path, std::string& error)
     {
-        std::ifstream f(path, std::ios::binary);
+        std::ifstream f(std::filesystem::path(path), std::ios::binary);
         uint64_t length = 0;
         JsonValue root;
         std::string header;

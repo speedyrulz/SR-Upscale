@@ -1,11 +1,5 @@
 // C interface: the parameter record, the PNG writer that stores it, and the reader.
-#include <windows.h>
-#include <objidl.h>
-#include <wincodec.h>
-#include <wrl/client.h>
-
 #include <algorithm>
-#include <atomic>
 #include <charconv>
 #include <cstring>
 #include <filesystem>
@@ -17,13 +11,11 @@
 #include "api_internal.h"
 #include "api_objects.h"
 #include "hash.h"
-#include "image_io.h"
 #include "image_write.h"
+#include "platform.h"
 #include "record_json.h"
 #include "ai_mark.h"
 #include "record_xmp.h"
-
-using Microsoft::WRL::ComPtr;
 
 struct srup_record {
     std::string json;
@@ -167,217 +159,26 @@ srup_record_state check_record(const rjson::Value& v, int* major, int* minor, st
     return SRUP_RECORD_VALID;
 }
 
-// ---- PNG writing --------------------------------------------------------------------------------------------------
-
-// A write-only IStream over a file that inserts `insert` after the first 33 bytes (signature and IHDR): the encoder
-// sees a plain PNG stream, the file gets the record chunks directly after IHDR. Positions at or past 33 are shifted.
-class InsertingFileStream : public IStream {
-public:
-    InsertingFileStream(HANDLE h, std::vector<uint8_t> insert) : h_(h), ins_(std::move(insert)) {}
-
-    // IUnknown
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (riid == __uuidof(IUnknown) || riid == __uuidof(IStream) || riid == __uuidof(ISequentialStream)) {
-            *ppv = static_cast<IStream*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
-    ULONG STDMETHODCALLTYPE Release() override {
-        const ULONG r = --refs_;
-        if (r == 0) delete this;
-        return r;
-    }
-
-    // ISequentialStream
-    HRESULT STDMETHODCALLTYPE Read(void*, ULONG, ULONG*) override { return STG_E_ACCESSDENIED; }
-    HRESULT STDMETHODCALLTYPE Write(const void* pv, ULONG cb, ULONG* written) override {
-        const uint8_t* p = static_cast<const uint8_t*>(pv);
-        ULONG done = 0;
-        while (done < cb) {
-            ULONG n = cb - done;
-            if (pos_ < kHead) n = static_cast<ULONG>(std::min<uint64_t>(n, kHead - pos_));
-            if (!write_at(physical(pos_), p + done, n)) {
-                if (written) *written = done;
-                return STG_E_WRITEFAULT;
-            }
-            pos_ += n;
-            done += n;
-            if (pos_ == kHead && !inserted_) {
-                if (!write_at(kHead, ins_.data(), static_cast<ULONG>(ins_.size()))) return STG_E_WRITEFAULT;
-                inserted_ = true;
-            }
-            size_ = std::max(size_, pos_);
-        }
-        if (written) *written = done;
-        return S_OK;
-    }
-
-    // IStream
-    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER* newpos) override {
-        int64_t base = 0;
-        if (origin == STREAM_SEEK_CUR) base = static_cast<int64_t>(pos_);
-        else if (origin == STREAM_SEEK_END) base = static_cast<int64_t>(size_);
-        else if (origin != STREAM_SEEK_SET) return STG_E_INVALIDFUNCTION;
-        const int64_t np = base + move.QuadPart;
-        if (np < 0) return STG_E_INVALIDFUNCTION;
-        pos_ = static_cast<uint64_t>(np);
-        if (newpos) newpos->QuadPart = pos_;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER sz) override {
-        size_ = sz.QuadPart;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE CopyTo(IStream*, ULARGE_INTEGER, ULARGE_INTEGER*, ULARGE_INTEGER*) override {
-        return E_NOTIMPL;
-    }
-    HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE Revert() override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
-    HRESULT STDMETHODCALLTYPE Stat(STATSTG* st, DWORD) override {
-        if (!st) return STG_E_INVALIDPOINTER;
-        std::memset(st, 0, sizeof *st);
-        st->type = STGTY_STREAM;
-        st->cbSize.QuadPart = size_;
-        st->grfMode = STGM_WRITE;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE Clone(IStream**) override { return E_NOTIMPL; }
-
-    bool complete() const { return inserted_ || ins_.empty(); }
-    uint64_t physical_size() const { return size_ + (size_ >= kHead ? ins_.size() : 0); }
-    DWORD error() const { return error_; }  // why a write failed; 0: none did
-
-private:
-    static constexpr uint64_t kHead = 33;  // PNG signature (8) + IHDR chunk (4 + 4 + 13 + 4)
-    uint64_t physical(uint64_t logical) const { return logical < kHead ? logical : logical + ins_.size(); }
-    bool write_at(uint64_t off, const uint8_t* p, ULONG n) {
-        if (n == 0) return true;
-        OVERLAPPED ov{};
-        ov.Offset = static_cast<DWORD>(off);
-        ov.OffsetHigh = static_cast<DWORD>(off >> 32);
-        DWORD w = 0;
-        const bool ok = WriteFile(h_, p, n, &w, &ov) != 0;
-        if (ok && w == n) return true;
-        error_ = ok ? ERROR_DISK_FULL : GetLastError();
-        return false;
-    }
-
-    std::atomic<ULONG> refs_{1};
-    HANDLE h_;
-    std::vector<uint8_t> ins_;
-    uint64_t pos_ = 0, size_ = 0;
-    bool inserted_ = false;
-    DWORD error_ = 0;
-};
-
-void hr_ok(HRESULT hr, const char* what) {
-    if (FAILED(hr)) {
-        char buf[96];
-        std::snprintf(buf, sizeof buf, "PNG: %s (HRESULT 0x%08lX)", what, static_cast<unsigned long>(hr));
-        throw ApiError(hr == E_OUTOFMEMORY ? SRUP_E_HOST_OUT_OF_MEMORY : SRUP_E_IO, buf);
-    }
-}
+// ---- PNG writing (the file itself: write_png) ---------------------------------------------------------------------
 
 void write_png_file(const srup_png_write_options& o, const srup_record* rec, const std::string& source_type = {}) {
     if (rec) check_record_size(*rec);
     const std::filesystem::path target(o.path);
     const bool overwrite = (o.flags & SRUP_WRITE_OVERWRITE) != 0;
-    if (!overwrite && GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES)
-        throw ApiError(SRUP_E_EXISTS, utf8_from_wide(target.filename().wstring()) + " exists");
-    const std::wstring tmp = temp_name_beside(target);
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        const DWORD e = GetLastError();
-        throw ApiError(e == ERROR_PATH_NOT_FOUND ? SRUP_E_NOT_FOUND : SRUP_E_IO,
-                       "cannot create a file in the folder of " + utf8_from_wide(target.wstring()) + why_failed(e));
+    check_target_free(target, overwrite);
+    // source metadata first, then the record and Software
+    std::vector<uint8_t> ins;
+    if (o.metadata_source || !source_type.empty())
+        ins = metadata_chunks(o.metadata_source ? o.metadata_source->meta : SourceMetadata{}, o.width, o.height, source_type);
+    if (rec) {
+        const std::vector<uint8_t> r = record_chunks(*rec);
+        ins.insert(ins.end(), r.begin(), r.end());
     }
-    bool ok = false;
-    ComPtr<InsertingFileStream> stream;
-    try {
-        WicScope com;
-        IWICImagingFactory* f = wic_factory();
-        // source metadata first, then the record and Software
-        std::vector<uint8_t> ins;
-        if (o.metadata_source || !source_type.empty())
-            ins = metadata_chunks(o.metadata_source ? o.metadata_source->meta : SourceMetadata{}, o.width, o.height, source_type);
-        if (rec) {
-            const std::vector<uint8_t> r = record_chunks(*rec);
-            ins.insert(ins.end(), r.begin(), r.end());
-        }
-        stream.Attach(new InsertingFileStream(h, std::move(ins)));
-        ComPtr<IWICBitmapEncoder> enc;
-        hr_ok(f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc), "encoder");
-        hr_ok(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache), "encoder init");
-        ComPtr<IWICBitmapFrameEncode> frame;
-        hr_ok(enc->CreateNewFrame(&frame, nullptr), "frame");
-        hr_ok(frame->Initialize(nullptr), "frame init");
-        hr_ok(frame->SetSize(static_cast<UINT>(o.width), static_cast<UINT>(o.height)), "frame size");
-        // GRAY8 (srup_image_write only) is written as PNG colour type 0, 8 bits
-        const bool grey = o.format == SRUP_FORMAT_GRAY8;
-        const WICPixelFormatGUID want = grey ? GUID_WICPixelFormat8bppGray : GUID_WICPixelFormat24bppBGR;
-        WICPixelFormatGUID fmt = want;
-        hr_ok(frame->SetPixelFormat(&fmt), "pixel format");
-        if (!IsEqualGUID(fmt, want))
-            throw ApiError(SRUP_E_INTERNAL, grey ? "PNG encoder does not take 8-bit grey" : "PNG encoder does not take 24-bit BGR");
-        // The whole image in one WritePixels call, as the CLI always did (the encoded bytes depend on it). One call takes less
-        // than 4 GiB: a larger image goes in bands of rows of up to 256 MiB, without a second copy of it all.
-        const size_t row = static_cast<size_t>(o.width) * (grey ? 1 : 3);
-        const int band = row * o.height <= 0xffffffffu
-                             ? o.height
-                             : static_cast<int>(std::max<size_t>(1, std::min<size_t>(o.height, (size_t{256} << 20) / row)));
-        std::vector<uint8_t> bgr(row * band);
-        const int src_px = o.format == SRUP_FORMAT_BGRA8 ? 4 : 3;
-        for (int y0 = 0; y0 < o.height; y0 += band) {
-            const int n = std::min(band, o.height - y0);
-            for (int y = 0; y < n; ++y) {
-                const uint8_t* s = static_cast<const uint8_t*>(o.pixels) + static_cast<size_t>(y0 + y) * o.stride;
-                uint8_t* d = bgr.data() + row * y;
-                if (grey) {
-                    std::memcpy(d, s, row);
-                    continue;
-                }
-                for (int x = 0; x < o.width; ++x) {
-                    const uint8_t* px = s + static_cast<size_t>(x) * src_px;
-                    if (src_px == 3) d[3 * x] = px[2], d[3 * x + 1] = px[1], d[3 * x + 2] = px[0];
-                    else d[3 * x] = px[0], d[3 * x + 1] = px[1], d[3 * x + 2] = px[2];
-                }
-            }
-            hr_ok(frame->WritePixels(static_cast<UINT>(n), static_cast<UINT>(row), static_cast<UINT>(row * n), bgr.data()),
-                  "write pixels");
-        }
-        hr_ok(frame->Commit(), "frame commit");
-        hr_ok(enc->Commit(), "encoder commit");
-        if (!stream->complete()) throw ApiError(SRUP_E_INTERNAL, "PNG: no IHDR was written");
-        LARGE_INTEGER end;
-        end.QuadPart = static_cast<LONGLONG>(stream->physical_size());
-        if (!SetFilePointerEx(h, end, nullptr, FILE_BEGIN) || !SetEndOfFile(h) || !FlushFileBuffers(h)) {
-            const DWORD e = GetLastError();
-            throw ApiError(SRUP_E_IO, "cannot write " + utf8_from_wide(target.wstring()) + why_failed(e));
-        }
-        ok = true;
-    } catch (...) {
-        CloseHandle(h);
-        DeleteFileW(tmp.c_str());
-        if (stream && stream->error())  // the encoder only says that a write failed
-            throw ApiError(SRUP_E_IO, "cannot write " + utf8_from_wide(target.wstring()) + why_failed(stream->error()));
-        throw;
-    }
-    CloseHandle(h);
-    (void)ok;
-    if (!MoveFileExW(tmp.c_str(), target.c_str(), (overwrite ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH)) {
-        const DWORD e = GetLastError();
-        DeleteFileW(tmp.c_str());
-        if (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS)
-            throw ApiError(SRUP_E_EXISTS, utf8_from_wide(target.filename().wstring()) + " exists");
-        throw ApiError(SRUP_E_IO, "cannot rename the written file to " + utf8_from_wide(target.wstring()) + why_failed(e));
-    }
+    EncodePixels px;
+    px.width = o.width, px.height = o.height, px.format = o.format;
+    px.data = static_cast<const uint8_t*>(o.pixels);
+    px.stride = o.stride;
+    write_png(target, overwrite, px, std::move(ins));
 }
 
 // ---- reading ------------------------------------------------------------------------------------------------------
@@ -422,40 +223,6 @@ void fit_xmp(ResultMetadata& meta) {
     if (meta.xmp.size() > kJpegMaxXmpBytes) meta.xmp = meta.xmp_least;
 }
 
-struct FileHandle {
-    HANDLE h = INVALID_HANDLE_VALUE;
-    FileHandle() = default;
-    FileHandle(FileHandle&& o) noexcept : h(o.h) { o.h = INVALID_HANDLE_VALUE; }
-    FileHandle(const FileHandle&) = delete;
-    FileHandle& operator=(const FileHandle&) = delete;
-    ~FileHandle() {
-        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    }
-    bool read(void* p, DWORD n) {
-        DWORD got = 0;
-        return ReadFile(h, p, n, &got, nullptr) && got == n;
-    }
-    bool skip(int64_t n) {
-        LARGE_INTEGER d;
-        d.QuadPart = n;
-        return SetFilePointerEx(h, d, nullptr, FILE_CURRENT) != 0;
-    }
-    bool seek(int64_t at) {
-        LARGE_INTEGER d;
-        d.QuadPart = at;
-        return SetFilePointerEx(h, d, nullptr, FILE_BEGIN) != 0;
-    }
-    uint64_t size() const {
-        LARGE_INTEGER n;
-        return GetFileSizeEx(h, &n) ? static_cast<uint64_t>(n.QuadPart) : 0;
-    }
-    uint64_t left() const {  // before anything is allocated for what a file says of itself
-        LARGE_INTEGER none{}, at;
-        const uint64_t all = size();
-        return SetFilePointerEx(h, none, &at, FILE_CURRENT) && static_cast<uint64_t>(at.QuadPart) < all ? all - static_cast<uint64_t>(at.QuadPart) : 0;
-    }
-};
-
 // What a reader found of the record, before the JSON is checked.
 struct RecordText {
     bool found = false, damaged = false;
@@ -463,7 +230,7 @@ struct RecordText {
 };
 
 // PNG, after the signature: chunk headers up to the first IDAT; the record's iTXt and the first "Software" tEXt.
-void png_record_text(FileHandle& f, RecordText& t) {
+void png_record_text(InputFile& f, RecordText& t) {
     for (;;) {
         uint8_t ch[8];
         if (!f.read(ch, 8)) break;  // truncated file: whatever was found so far
@@ -537,7 +304,7 @@ void xmp_record_text(const std::string& xmp, bool cut, RecordText& t) {
 
 // JPEG, after SOI: segment headers up to the first SOS; the first APP1 that holds an XMP packet, and the segments of the extension
 // that it names, when the packet has no record: ours has it there, and a program that divides the metadata anew may move it.
-void jpeg_record_text(FileHandle& f, RecordText& t) {
+void jpeg_record_text(InputFile& f, RecordText& t) {
     static const char kXmpNs[] = "http://ns.adobe.com/xap/1.0/";              // with its NUL: 29 bytes
     static const char kExtensionNs[] = "http://ns.adobe.com/xmp/extension/";  // 35
     std::string name, extension;                                              // which one, and what is there of it
@@ -589,8 +356,7 @@ void jpeg_record_text(FileHandle& f, RecordText& t) {
             before = before || std::memcmp(ns, kExtensionNs, sizeof ns) == 0;
             if (std::memcmp(ns, kXmpNs, sizeof ns) == 0) {
                 std::string xmp(rest, '\0');
-                DWORD got = 0;
-                ReadFile(f.h, xmp.data(), rest, &got, nullptr);
+                const size_t got = f.read_some(xmp.data(), rest);
                 const bool cut = got != rest;
                 xmp.resize(got);
                 xmp_record_text(xmp, cut, t);
@@ -605,15 +371,14 @@ void jpeg_record_text(FileHandle& f, RecordText& t) {
 }
 
 // WebP, after "RIFF", size and "WEBP": chunk headers; the first "XMP " chunk.
-void webp_record_text(FileHandle& f, RecordText& t) {
+void webp_record_text(InputFile& f, RecordText& t) {
     for (;;) {
         uint8_t ch[8];
         if (!f.read(ch, 8)) return;
         const uint32_t len = uint32_t(ch[4]) | (uint32_t(ch[5]) << 8) | (uint32_t(ch[6]) << 16) | (uint32_t(ch[7]) << 24);
         if (std::memcmp(ch, "XMP ", 4) == 0 && len <= kMaxXmpBytes) {
             std::string xmp(static_cast<size_t>(std::min<uint64_t>(len, f.left())), '\0');
-            DWORD got = 0;
-            ReadFile(f.h, xmp.data(), static_cast<DWORD>(xmp.size()), &got, nullptr);
+            const size_t got = f.read_some(xmp.data(), xmp.size());
             const bool cut = got != len;
             xmp.resize(got);
             xmp_record_text(xmp, cut, t);
@@ -645,15 +410,9 @@ void finish_record(RecordText& t, srup_record_state* state, srup_record** out) {
     *out = r.release();
 }
 
-FileHandle open_for_record(const wchar_t* path) {
-    FileHandle f;
-    f.h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                      OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (f.h == INVALID_HANDLE_VALUE) {
-        const DWORD e = GetLastError();
-        const bool nf = e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
-        throw ApiError(nf ? SRUP_E_NOT_FOUND : SRUP_E_IO, "cannot open " + utf8_from_wide(path));
-    }
+InputFile open_for_record(const wchar_t* path) {
+    InputFile f(path);
+    if (!f) throw ApiError(f.missing() ? SRUP_E_NOT_FOUND : SRUP_E_IO, "cannot open " + utf8_from_wide(path));
     return f;
 }
 
@@ -858,7 +617,7 @@ srup_status srup_png_read_record(const wchar_t* path, srup_record_state* state, 
         if (!path || !state || !out) throw ApiError(SRUP_E_INVALID_ARGUMENT, "path, state or out is null");
         *state = SRUP_RECORD_NONE;
         *out = nullptr;
-        FileHandle f = open_for_record(path);
+        InputFile f = open_for_record(path);
         uint8_t head[8];
         if (!f.read(head, 8) || std::memcmp(head, kPngSignature, 8) != 0)
             throw ApiError(SRUP_E_UNSUPPORTED_FILE, utf8_from_wide(path) + " is not a PNG file");
@@ -874,10 +633,9 @@ srup_status srup_image_read_record(const wchar_t* path, srup_record_state* state
         if (!path || !state || !out) throw ApiError(SRUP_E_INVALID_ARGUMENT, "path, state or out is null");
         *state = SRUP_RECORD_NONE;
         *out = nullptr;
-        FileHandle f = open_for_record(path);
+        InputFile f = open_for_record(path);
         uint8_t head[12] = {};
-        DWORD got = 0;
-        if (!ReadFile(f.h, head, sizeof head, &got, nullptr)) got = 0;
+        const size_t got = f.read_some(head, sizeof head);
         RecordText t;
         if (got >= 8 && std::memcmp(head, kPngSignature, 8) == 0) {
             f.skip(8 - static_cast<int64_t>(got));

@@ -1,4 +1,4 @@
-// SHA-256 and MD5 through Windows CNG (no third-party code).
+// SHA-256 and MD5: through Windows CNG (hash.cpp), of our own on Linux (hash_linux.cpp). No third-party code.
 #pragma once
 
 #include <cstddef>
@@ -22,7 +22,6 @@ private:
 };
 
 // The MD5 of some bytes as 32 uppercase hex digits: the name that the XMP standard gives to an extended packet, not for safety.
-// Windows only (hash.cpp): the Linux build writes no metadata.
 std::string md5_name(const void* data, size_t bytes);
 
 }  // namespace srup

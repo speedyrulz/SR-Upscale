@@ -1,7 +1,5 @@
 // Tests of the engine's C API on the CPU: image loading, tile grids, blending, model file checks, the record reader.
 // No GPU is used. Test data is in tests/unit/data (SRUP_TEST_DATA).
-#include <windows.h>
-
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -22,6 +20,7 @@
 #include "safetensors.h"
 #include "srup.h"
 #include "test.h"
+#include "test_os.h"
 
 namespace fs = std::filesystem;
 
@@ -32,7 +31,7 @@ fs::path data_file(const char* name) { return fs::path(SRUP_TEST_DATA) / name; }
 // A folder for this process's scratch files, emptied at the start.
 fs::path scratch_dir() {
     static const fs::path p = [] {
-        fs::path d = fs::temp_directory_path() / ("srup_unit_api_" + std::to_string(GetCurrentProcessId()));
+        fs::path d = fs::temp_directory_path() / ("srup_unit_api_" + std::to_string(srup_test::process_id()));
         std::error_code ec;
         fs::remove_all(d, ec);
         fs::create_directories(d);
@@ -600,17 +599,21 @@ srup_status write_grey_result(const std::wstring& path, srup_file_type type, uin
 
 }  // namespace
 
-TEST(image_write_takes_names_and_paths_close_to_the_windows_limits) {
+TEST(image_write_takes_names_and_paths_close_to_the_limits) {
     const std::wstring dir = wpath(scratch_dir());
+#ifdef _WIN32
     // a name of 240 characters (at most 255; "\\?\" lifts the limit on the path), and a path of 255 (at most 259)
     std::vector<std::wstring> paths{L"\\\\?\\" + dir + L"\\" + std::wstring(236, L'n') + L".img"};
     if (dir.size() < 220) paths.push_back(dir + L"\\" + std::wstring(255 - dir.size() - 5, L'p') + L".img");
+#else
+    const std::vector<std::wstring> paths{dir + L"/" + std::wstring(251, L'n') + L".img"};  // the longest name, 255 bytes
+#endif
     for (const std::wstring& p : paths)
         for (srup_file_type type : {SRUP_FILE_TYPE_PNG, SRUP_FILE_TYPE_JPEG, SRUP_FILE_TYPE_WEBP}) {
             const srup_status st = write_grey_result(p, type);
             if (st != SRUP_OK) std::printf("  type %d: %s\n", static_cast<int>(type), srup_last_error_message());
             CHECK(st == SRUP_OK);
-            CHECK(DeleteFileW(p.c_str()));
+            CHECK(srup_test::delete_file(p));
         }
 }
 
@@ -626,34 +629,32 @@ bool message_has(const char* text) {
     return m.find(text) != std::string::npos;
 }
 
-// Opened as another program might hold it: nothing else can read or replace it.
-HANDLE hold(const std::wstring& path) { return CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); }
-
 }  // namespace
 
 TEST(a_failed_save_names_the_file_and_the_reason) {
     const std::wstring p = wpath(scratch_dir() / "held.img");
     for (srup_file_type type : {SRUP_FILE_TYPE_PNG, SRUP_FILE_TYPE_JPEG, SRUP_FILE_TYPE_WEBP}) {
         CHECK(write_grey_result(p, type) == SRUP_OK);
-        const HANDLE held = hold(p);
-        CHECK(held != INVALID_HANDLE_VALUE);
-        CHECK(write_grey_result(p, type, SRUP_WRITE_OVERWRITE) == SRUP_E_IO);
-        CHECK(message_has("held.img: "));
-        CloseHandle(held);
-        CHECK(DeleteFileW(p.c_str()));
+        {
+            const srup_test::HeldFile held(p);
+            CHECK(write_grey_result(p, type, SRUP_WRITE_OVERWRITE) == SRUP_E_IO);
+            CHECK(message_has("held.img: "));
+        }
+        CHECK(srup_test::delete_file(p));
     }
-    CHECK(srup::why_failed(ERROR_DISK_FULL) == ": the disk is full");
+    CHECK(srup::why_failed(srup_test::kDiskFull) == ": the disk is full");
 }
 
 TEST(a_failed_load_names_the_file_and_the_reason) {
     const std::wstring p = wpath(scratch_dir() / "held.img");
     CHECK(write_grey_result(p, SRUP_FILE_TYPE_PNG) == SRUP_OK);
-    const HANDLE held = hold(p);
-    srup_image* img = nullptr;
-    CHECK(srup_image_load(p.c_str(), &img) == SRUP_E_IO);
-    CHECK(message_has("held.img: "));
-    CloseHandle(held);
-    CHECK(DeleteFileW(p.c_str()));
+    {
+        const srup_test::HeldFile held(p);
+        srup_image* img = nullptr;
+        CHECK(srup_image_load(p.c_str(), &img) == SRUP_E_IO);
+        CHECK(message_has("held.img: "));
+    }
+    CHECK(srup_test::delete_file(p));
 }
 
 TEST(an_empty_picture_file_is_named_and_called_empty) {
@@ -683,7 +684,7 @@ TEST(safetensors_closes_a_file_with_a_malformed_entry) {
             threw = true;
         }
         CHECK(threw);
-        CHECK(DeleteFileW(p.c_str()));  // fails while the file is still open or mapped
+        CHECK(srup_test::delete_file(p));  // fails while the file is still open or mapped
     }
 }
 
@@ -745,7 +746,7 @@ TEST(a_result_of_a_photo_in_adobe_rgb_says_that_it_is_srgb) {
     const std::vector<uint8_t> file = srup::read_file_bytes(p);
     const uint8_t tag[10] = {0xA0, 0x01, 0, 3, 0, 0, 0, 1, 0, 1};  // ColorSpace, SHORT, count 1: sRGB
     CHECK(std::search(file.begin(), file.end(), tag, tag + 10) != file.end());
-    CHECK(DeleteFileW(p.c_str()));
+    CHECK(srup_test::delete_file(p));
 }
 
 // ---- blends of flat tiles -----------------------------------------------------------------------------------------

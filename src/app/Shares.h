@@ -3,10 +3,12 @@
 // that what somebody waits for finds the others free. The unit tests compile it.
 #pragma once
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +23,16 @@
 
 namespace srup_app
 {
+#ifdef _WIN32
+    constexpr int kUsualPriority = THREAD_PRIORITY_NORMAL;
+    inline int OwnPriority() { return GetThreadPriority(GetCurrentThread()); }
+    inline void SetOwnPriority(int priority) { SetThreadPriority(GetCurrentThread(), priority); }
+#else // the command-line program on Linux lowers none
+    constexpr int kUsualPriority = 0;
+    inline int OwnPriority() { return kUsualPriority; }
+    inline void SetOwnPriority(int) {}
+#endif
+
     class Shares
     {
     public:
@@ -44,8 +56,8 @@ namespace srup_app
             if (n == 0) return;
             auto const of = std::make_shared<Call>();
             of->fn = &fn, of->n = n;
-            of->priority = GetThreadPriority(GetCurrentThread());
-            if (n > 1) Ask(of, of->priority < THREAD_PRIORITY_NORMAL ? std::min(n - 1, (m_size + 1) / 2) : n - 1);
+            of->priority = OwnPriority();
+            if (n > 1) Ask(of, of->priority < kUsualPriority ? std::min(n - 1, (m_size + 1) / 2) : n - 1);
             Work(*of);
             std::unique_lock lock(of->lock);
             of->over = true;
@@ -63,7 +75,7 @@ namespace srup_app
             std::condition_variable done;
             std::exception_ptr first;
             bool over = false;
-            int priority = THREAD_PRIORITY_NORMAL;
+            int priority = kUsualPriority;
         };
         void Ask(std::shared_ptr<Call> const& of, size_t helpers)
         {
@@ -116,11 +128,11 @@ namespace srup_app
                     if (of->over) continue; // too late
                     ++of->busy;
                 }
-                bool const low = of->priority < THREAD_PRIORITY_NORMAL;
-                int const own = low ? GetThreadPriority(GetCurrentThread()) : 0;
-                if (low) SetThreadPriority(GetCurrentThread(), std::min(own, of->priority));
+                bool const low = of->priority < kUsualPriority;
+                int const own = low ? OwnPriority() : 0;
+                if (low) SetOwnPriority(std::min(own, of->priority));
                 Work(*of);
-                if (low) SetThreadPriority(GetCurrentThread(), own);
+                if (low) SetOwnPriority(own);
                 std::lock_guard lock(of->lock);
                 if (--of->busy == 0) of->done.notify_all();
             }

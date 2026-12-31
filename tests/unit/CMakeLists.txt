@@ -19,6 +19,30 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 
 set(SRUP_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+
+if(NOT WIN32)
+    # Linux, inside the build of the command-line program (preset linux-cli with SRUP_TESTS=ON): the engine's tests from below, those of
+    # the metadata and of what is this system's own. srup_unit_cpu is the application's and stays on Windows.
+    file(GLOB SRUP_LINUX_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test_api_*.cpp ${CMAKE_CURRENT_SOURCE_DIR}/test_linux_*.cpp)
+    add_executable(srup_unit_linux main.cpp ${SRUP_LINUX_TESTS} test_cpu_xmp.cpp test_cpu_redeyes.cpp test_cpu_imageops.cpp
+        ${SRUP_ROOT}/src/cli/os_linux.cpp)
+    foreach(_name IN LISTS SRUP_CLI_APP_SOURCES)
+        target_sources(srup_unit_linux PRIVATE ${_name})
+    endforeach()
+    set_source_files_properties(${SRUP_ROOT}/src/app/FaceLanes8.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+    target_include_directories(srup_unit_linux PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SRUP_ROOT}/include ${SRUP_ROOT}/src/engine ${SRUP_ROOT}/src/app)
+    target_compile_definitions(srup_unit_linux PRIVATE SRUP_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+    target_compile_options(srup_unit_linux PRIVATE -ffp-contract=off)
+    find_package(PNG REQUIRED)
+    find_package(JPEG REQUIRED)
+    find_package(TIFF REQUIRED)
+    target_link_libraries(srup_unit_linux PRIVATE srup_engine PNG::PNG JPEG::JPEG TIFF::TIFF webp)
+    target_link_options(srup_unit_linux PRIVATE LINKER:--exclude-libs,ALL)
+    set_target_properties(srup_unit_linux PROPERTIES LINKER_LANGUAGE CXX)
+    add_test(NAME srup_unit_linux COMMAND srup_unit_linux)
+    return()
+endif()
+
 if(NOT TARGET webp) # the main build has it already
     set(SRUP_THIRD_PARTY ${SRUP_ROOT}/third_party)
     include(${SRUP_ROOT}/cmake/libwebp.cmake)

@@ -96,24 +96,38 @@ add_library(srup_engine STATIC
     between_kernels.cu
     job.cpp
 )
-# Platform code, and what only the Windows build has (image files, metadata, records)
+# Platform code. Image files, metadata and records are for the application and the command-line program; the engine of the
+# remote worker on Linux does without them, and without the libraries they need.
 if(WIN32)
+    target_sources(srup_engine PRIVATE platform_win.cpp hash.cpp image_io.cpp image_write.cpp png_write_win.cpp)
+else()
+    target_sources(srup_engine PRIVATE platform_linux.cpp hash_linux.cpp)
+endif()
+if(WIN32 OR SRUP_CLI)
     target_sources(srup_engine PRIVATE
-        platform_win.cpp
-        hash.cpp
-        image_load_win.cpp
-        image_io.cpp
-        image_write.cpp
+        image_load.cpp
+        image_color.cpp
+        image_encode.cpp
         ai_mark.cpp
         metadata.cpp
         record.cpp
         record_xmp.cpp
         record_json.cpp)
+    # libwebp: its headers for the image files only (a static library passes the link on to the DLL and the CLI)
+    target_link_libraries(srup_engine PRIVATE webp)
 else()
-    target_sources(srup_engine PRIVATE
-        platform_linux.cpp
-        hash_linux.cpp
-        image_load_linux.cpp)
+    target_sources(srup_engine PRIVATE image_load_none.cpp)
+endif()
+if(SRUP_CLI AND NOT WIN32)
+    # The system's libraries, not the submodule libjpeg-turbo: libtiff uses the system's own.
+    find_package(PNG REQUIRED)
+    find_package(ZLIB REQUIRED)
+    find_package(JPEG REQUIRED)
+    find_package(TIFF REQUIRED)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LCMS2 REQUIRED IMPORTED_TARGET lcms2)
+    target_sources(srup_engine PRIVATE image_io_linux.cpp image_write_linux.cpp)
+    target_link_libraries(srup_engine PRIVATE PNG::PNG ZLIB::ZLIB JPEG::JPEG TIFF::TIFF PkgConfig::LCMS2)
 endif()
 
 # The earlier colour methods (old_color.h). The definition is for the C++ sources only: in the CUDA files it would change
@@ -209,8 +223,6 @@ target_include_directories(srup_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${PROJ
 target_include_directories(srup_engine PRIVATE ${CUTLASS_DIR}/include ${CUTLASS_DIR}/tools/util/include)
 if(WIN32)
     target_link_libraries(srup_engine PUBLIC CUDA::cudart_static windowscodecs ole32 mscms bcrypt)
-    # libwebp: its headers for image_write.cpp only (a static library passes the link on to the DLL and the CLI)
-    target_link_libraries(srup_engine PRIVATE webp)
     target_compile_definitions(srup_engine PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN SRUP_STATIC)
 else()
     find_package(Threads REQUIRED)

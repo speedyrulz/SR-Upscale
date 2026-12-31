@@ -58,6 +58,15 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_CUDA_ARCHITECTURES": "86;89;120"
       }
+    },
+    {
+      "name": "linux-cli",
+      "displayName": "Linux: the command-line program (Ninja, g++, nvcc)",
+      "inherits": "linux",
+      "binaryDir": "${sourceDir}/build/linux-cli",
+      "cacheVariables": {
+        "SRUP_CLI": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -65,6 +74,7 @@
     { "name": "release-old-color", "configurePreset": "release-old-color" },
     { "name": "dev", "configurePreset": "dev" },
     { "name": "ci", "configurePreset": "ci" },
-    { "name": "linux", "configurePreset": "linux", "jobs": 3 }
+    { "name": "linux", "configurePreset": "linux", "jobs": 3 },
+    { "name": "linux-cli", "configurePreset": "linux-cli", "jobs": 3 }
   ]
 }

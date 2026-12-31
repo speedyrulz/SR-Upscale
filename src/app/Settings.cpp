@@ -5,7 +5,11 @@
 #include "OutputSize.h"
 #include "ResultNames.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "common.h" // of the engine
+#endif
 
 #include <algorithm>
 #include <charconv>
@@ -16,6 +20,7 @@
 
 namespace srup_app
 {
+#ifdef _WIN32
     std::string ToUtf8(std::wstring_view w)
     {
         if (w.empty()) return {};
@@ -33,6 +38,10 @@ namespace srup_app
         MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
         return out;
     }
+#else
+    std::string ToUtf8(std::wstring_view w) { return srup::utf8_from_wide(std::wstring(w)); }
+    std::wstring FromUtf8(std::string_view s) { return srup::wide_from_utf8(std::string(s)); }
+#endif
 
     wchar_t const* OutputExtension(OutputFormat f)
     {
@@ -606,6 +615,7 @@ namespace srup_app
         return s;
     }
 
+#ifdef _WIN32 // the file is the application's
     Settings LoadSettings(std::wstring const& path)
     {
         std::ifstream f(path, std::ios::binary);
@@ -642,4 +652,5 @@ namespace srup_app
         }
         return true;
     }
+#endif
 }

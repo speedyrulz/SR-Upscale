@@ -17,6 +17,7 @@ set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 option(SRUP_FLASH_ATTENTION "Build the FlashAttention-2 forward kernel" ON)
 option(SRUP_INT8 "Build the fused INT8 ConvRot path (comfy-kitchen kernels)" ON)
 option(SRUP_OLD_COLOR "Build the earlier color methods too, for comparison: coloring after the upscale, the LoRA adapters of that time, DDColor, the small color models" OFF)
+option(SRUP_CLI "Linux: build the command-line program (needs libpng, libjpeg-turbo, libtiff and LittleCMS), not the remote worker" OFF)
 option(SRUP_CONVROT_FAST "With SRUP_INT8: comfy-kitchen's fast ConvRot quantizer for rows of 3072 to 16384 columns" ON)
 
 find_package(CUDAToolkit 12.8 REQUIRED)
@@ -32,10 +33,11 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # Optional cache of the prebuilt CUDA kernel objects (SRUP_KERNEL_CACHE_DIR); off when the variable is empty
 include(cmake/KernelCache.cmake)
 
-if(WIN32)
+if(WIN32 OR SRUP_CLI)
     # libwebp for lossless WebP output
     include(cmake/libwebp.cmake)
-
+endif()
+if(WIN32)
     # FFmpeg (LGPL, shared, delay-loaded) for the video module
     include(cmake/ffmpeg.cmake)
 endif()
@@ -45,6 +47,8 @@ if(WIN32)
     add_subdirectory(src/dll)
     add_subdirectory(src/video)
     add_subdirectory(src/cli)
+elseif(SRUP_CLI)
+    add_subdirectory(src/cli)  # Linux: the static engine with image files, and the command-line program on it
 else()
     add_subdirectory(src/worker)  # Linux: the static engine, the remote worker on it, and their tests
 endif()

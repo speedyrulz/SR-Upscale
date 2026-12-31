@@ -1,5 +1,6 @@
-// Image files through the Windows Imaging Component: decode with EXIF orientation and embedded ICC profiles
-// converted to sRGB; encode 8-bit RGB PNG.
+// Image files: decode with EXIF orientation and embedded ICC profiles converted to sRGB; encode 8-bit RGB PNG. Windows: through the
+// Windows Imaging Component (image_io.cpp). Linux: PNG, JPEG, WebP and TIFF through their own libraries (image_io_linux.cpp), in a build with
+// SRUP_CLI. What both share is in image_color.cpp.
 #pragma once
 
 #include <cstdint>
@@ -8,12 +9,14 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
 struct IWICImagingFactory;  // wincodec.h
+#endif
 
 namespace srup {
 
 // How the colors of a file became sRGB: as they are, or with its profile, which is a gray curve, a matrix with curves, or tables, which
-// go through the Windows color system.
+// go through the system's color engine (image_color.h).
 enum class ColorWay : uint8_t { Plain, Gray, Matrix, Tables };
 
 struct RgbImage {
@@ -34,17 +37,18 @@ struct RgbImage16 {
 // Failures that the C interface reports with their own codes.
 class FileError : public std::runtime_error {
 public:
-    FileError(unsigned long win32_error, const std::string& msg) : std::runtime_error(msg), code_(win32_error) {}
-    unsigned long code() const { return code_; }
+    FileError(bool missing, const std::string& msg) : std::runtime_error(msg), missing_(missing) {}
+    bool missing() const { return missing_; }  // there is no such file or folder
 
 private:
-    unsigned long code_;
+    bool missing_;
 };
 class ImageDecodeError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
 
+#ifdef _WIN32
 // COM and a WIC factory for the duration of one call on this thread; never changes the caller's COM apartment.
 class WicScope {
 public:
@@ -61,8 +65,9 @@ private:
 
 // The WIC factory of the innermost WicScope on this thread; throws outside one.
 ::IWICImagingFactory* wic_factory();
+#endif
 
-// The largest image file Windows Imaging Component can read from memory (a DWORD size).
+// The largest image file Windows Imaging Component can read from memory (a DWORD size); the same limit everywhere.
 inline constexpr uint64_t kMaxImageFileBytes = 0xffffffffu;
 // Thrown by read_file_bytes before anything is read when the file is larger than its limit.
 class FileTooLarge : public std::runtime_error {
