@@ -108,7 +108,6 @@ namespace srup_app
         o.redEye = false;
         o.tone = false;
         o.twice = false;
-        o.passes = 1;
         o.resize.mode = ResizeMode::None;
         return o;
     }

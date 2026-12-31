@@ -106,7 +106,6 @@ namespace srup_app
         o.skinTones = SkinTones::Off;
         o.smallFaces = false;
         o.redEye = false;
-        o.passes = 1;
         o.tone = false;
         o.resize.mode = ResizeMode::None;
         return o;
@@ -130,7 +129,6 @@ namespace srup_app
         if (look != Look::Standard && look != Look::Ink) look = Look::Ink;
         if (static_cast<int>(accent) < 0 || static_cast<int>(accent) > 4) accent = Accent::Red;
         if (options.scale != 1 && options.scale != 2 && options.scale != 4) options.scale = 2;
-        options.passes = std::clamp(options.passes, 1, kMaxPasses);
         options.creativity = std::clamp(options.creativity, 0, 8);
         if (options.seed < -1) options.seed = -1;
         options.fidelity = showFidelity ? SnapToStep(options.fidelity, 0.0, 1.0, 0.05) : 0.0;
@@ -332,8 +330,6 @@ namespace srup_app
         kb("advanced", s.advanced);
         kw("model", s.model);
         ki("scale", s.options.scale);
-        ki("passes", s.options.passes);
-        kb("passes_resize", s.options.passesResize);
         ki("creativity", s.options.creativity);
         ki("seed", s.options.seed);
         kd("fidelity", s.options.fidelity);
@@ -467,8 +463,6 @@ namespace srup_app
             else if (key == "advanced") b(s.advanced);
             else if (key == "model") s.model = FromUtf8(v);
             else if (key == "scale" && ParseInt(v, i)) s.options.scale = static_cast<int32_t>(i);
-            else if (key == "passes" && ParseInt(v, i)) s.options.passes = static_cast<int32_t>(std::clamp<int64_t>(i, 1, kMaxPasses));
-            else if (key == "passes_resize") b(s.options.passesResize);
             else if (key == "creativity" && ParseInt(v, i)) s.options.creativity = static_cast<int32_t>(std::clamp<int64_t>(i, -1, 99));
             else if (key == "seed" && ParseInt(v, i)) s.options.seed = i;
             else if (key == "fidelity" && ParseDouble(v, d)) s.options.fidelity = d;

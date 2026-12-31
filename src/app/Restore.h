@@ -66,6 +66,7 @@ namespace srup_app
         // options.small_faces: the faces that were drawn again, with those left as they were (out of focus), for the scale of `options`; nullptr with options.smallFaces on: no model looked for them.
         // Without the entry the switch is off: a picture made before there was such a thing comes out as it was.
         std::shared_ptr<SmallFaces const> smallFaces;
+        int32_t passes = 1; // options.passes, of the fork's 0.6.1: upscaled so many times in a row, which there is no setting for any more
         bool redEyesFixed = false; // options.red_eye: there were some
         // options.true_size: the size the photo was reduced to, and the scale of the second pass, 0 for none. Without it (0): not reduced.
         PixelSize trueInput;

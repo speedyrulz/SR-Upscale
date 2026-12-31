@@ -71,11 +71,6 @@ namespace winrt::SRUpscale::implementation
                SavedBytes(uint64_t(g.output_width) * uint64_t(g.output_height));
     }
 
-    uint64_t MainWindow::MemoryOf(srup_grid const& g)
-    {
-        return TileBytes(g, g.tile_count) + InputBytes(g) + SavedBytes(uint64_t(g.output_width) * uint64_t(g.output_height));
-    }
-
     bool MainWindow::PlanPasses(Version& v, std::shared_ptr<EngineJob> const& first, EngineError& error, EngineJob const* like)
     {
         std::shared_ptr<EngineJob> middle, last;
@@ -161,7 +156,6 @@ namespace winrt::SRUpscale::implementation
         v.secondOf = nullptr;
         v.before = nullptr;
         v.options.twice = to.twice;
-        v.options.passes = 1; // only a 4x of one pass is paired, and 16x keeps a number that it does not use
         v.pass = {};
         v.sized = {};
         v.key = key;
@@ -195,7 +189,6 @@ namespace winrt::SRUpscale::implementation
         auto const pair = [&](bool twice, bool ultra, int32_t scale) {
             UpscaleOptions o = asked.ultra ? BeforeUltra(asked) : asked;
             o.twice = twice, o.ultra = ultra, o.scale = scale;
-            if (EarlierPasses(o) > 0 || EarlierPasses(asked) > 0) return; // of several passes none is a 4x upscale of the photo
             pairs.push_back(o);
         };
         bool const whole = asked.resize.mode != ResizeMode::Auto && asked.resize.mode != ResizeMode::TrueSize;
@@ -318,7 +311,6 @@ namespace winrt::SRUpscale::implementation
             w.error.clear();
             // A preparation under way was for other settings; who waits for it gets this job.
             w.preparing = false;
-            w.earlier = nullptr;
             if (auto waiters = std::exchange(w.waiters, {}); !waiters.empty())
                 DispatcherQueue().TryEnqueue([strong = get_strong(), waiters = std::move(waiters)] {
                     for (auto const& fn : waiters)

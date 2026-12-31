@@ -1231,7 +1231,6 @@ namespace winrt::SRUpscale::implementation
         UpscaleOptions const o = InEffect();
         StillsSummaryText().Text(s.stillsOpen ? hstring()
                                  : o.resize.mode == ResizeMode::Auto || o.scaleAuto ? Str(L"StillsSummaryAuto")
-                                 : EarlierPasses(o) > 0 ? StrF(L"StillsSummaryPasses", {std::to_wstring(o.scale), std::to_wstring(EarlierPasses(o) + 1)})
                                                                      : StrF(L"StillsSummaryScale", {std::to_wstring(o.twice ? 16 : o.scale)}));
     }
 

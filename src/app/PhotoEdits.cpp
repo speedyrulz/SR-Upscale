@@ -35,7 +35,6 @@ namespace srup_app
         {
             s.region = PlanInput({uint32_t(api.srup_image_width(file.get())), uint32_t(api.srup_image_height(file.get()))}, o, measures).region;
             s.automatic = o.resize.mode == ResizeMode::Auto;
-            s.upscaled = EarlierPasses(o) > 0;
             s.alpha = std::move(alpha);
         }
         s.file = std::move(file);
@@ -85,7 +84,7 @@ namespace srup_app
 
     FloatImage ReadPhoto(EngineApi const& api, PhotoSource const& from)
     {
-        srup_image const* const picture = from.file && !from.upscaled ? from.file.get() : from.input.get();
+        srup_image const* const picture = from.file ? from.file.get() : from.input.get();
         uint16_t const* deep = nullptr;
         if (api.srup_image_deep(picture))
         {

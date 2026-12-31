@@ -36,7 +36,6 @@ namespace srup_app
 
     LocalOnly LocalOnlyOf(UpscaleOptions const& o)
     {
-        if (EarlierPasses(o) > 0) return LocalOnly::Passes;
         if (o.resize.mode == ResizeMode::Auto) return LocalOnly::None; // it has scales of its own
         return o.twice ? LocalOnly::Sixteen : o.resize.mode == ResizeMode::TrueSize ? LocalOnly::TrueSize : LocalOnly::None;
     }

@@ -146,9 +146,8 @@ TEST(output_size_is_read_from_the_record_and_the_settings_file)
         s.options.output.mode = static_cast<OutputMode>(i);
         s.options.output.pixels = 2500, s.options.output.area = 1234;
         s.options.scaleAuto = (i & 1) != 0;
-        s.options.passes = 3;
         Settings const again = ParseSettings(SerializeSettings(s));
-        CHECK(again.options.output == s.options.output && again.options.scaleAuto == s.options.scaleAuto && again.options.passes == 3);
+        CHECK(again.options.output == s.options.output && again.options.scaleAuto == s.options.scaleAuto);
         if (!s.options.output.Numbered()) continue;
         RecordSettings r;
         CHECK(ReadRecordSettings("{\"upscale\":{\"scale\":2},\"options\":{" + OutputSizeJson(s.options.output, {2500, 1000}) + "}}", r));
@@ -342,87 +341,32 @@ TEST(find_original_takes_only_a_plain_file_beside_the_result)
     fs::remove_all(dir, ec);
 }
 
-// Passes: how often a picture is upscaled, each time from the result before.
-TEST(passes_are_kept_in_the_settings_file_and_clamped)
+// "Passes" (0.6.1: a picture upscaled 1 to 5 times in a row) is gone. What was saved with it still opens.
+TEST(a_settings_file_with_passes_loads_without_them)
 {
-    Settings s = ParseSettings("scale = 2\n"); // of a version without them
-    CHECK(s.options.passes == 1 && !s.options.passesResize && EarlierPasses(s.options) == 0);
-    for (int32_t passes = 1; passes <= 5; ++passes)
+    std::string const rest = "scale = 4\ncreativity = 6\nresize_back = true\nsave_automatically = false\n";
+    Settings const without = ParseSettings(rest);
+    CHECK(without.options.scale == 4 && without.options.creativity == 6 && !without.saveAutomatically);
+    for (char const* passes : {"passes = 1\npasses_resize = false\n", "passes = 3\npasses_resize = true\n", "passes = many\n", "passes = 99999999999\n"})
     {
-        s.options.passes = passes;
-        s.options.passesResize = passes % 2 == 0;
-        CHECK(ParseSettings(SerializeSettings(s)).options == s.options);
+        CHECK(SerializeSettings(ParseSettings(passes + rest)) == SerializeSettings(without)); // before the other lines and after them
+        CHECK(SerializeSettings(ParseSettings(rest + passes)) == SerializeSettings(without));
     }
-    std::pair<char const*, int32_t> const cases[] = {{"passes = 0\n", 1}, {"passes = -3\n", 1}, {"passes = 6\n", 5}, {"passes = 99999999999\n", 5}, {"passes = many\n", 1}};
-    for (auto const& [text, passes] : cases)
-        CHECK(ParseSettings(text).options.passes == passes);
-    s.options.passes = 9;
-    s.Normalize();
-    CHECK(s.options.passes == 5);
+    CHECK(SerializeSettings(without).find("passes") == std::string::npos);
 }
 
-TEST(passes_are_read_from_the_record)
+TEST(a_record_with_passes_says_so_and_keeps_the_rest)
 {
-    RecordSettings r;
-    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{"passes":{"count":3,"resize_between":true},"resize":{"mode":"none"}}})", r));
-    CHECK(r.options.passes == 3 && r.options.passesResize && r.options.scale == 2 && !r.options.twice);
-    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{"passes":{"count":2,"resize_between":false}}})", r));
-    CHECK(r.options.passes == 2 && !r.options.passesResize);
-    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{}})", r));
-    CHECK(r.options.passes == 1 && !r.options.passesResize);
-    CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{"passes":{"count":1e300,"resize_between":1}}})", r));
-    CHECK(r.options.passes == 5 && !r.options.passesResize);
-}
-
-TEST(passes_multiply_the_size)
-{
-    UpscaleOptions o;
-    o.scale = 2;
-    PixelSize const source{300, 200};
-    CHECK(PlanInput(source, o).input == source && (PlanInput(source, o).result == PixelSize{600, 400}));
-    for (int32_t passes = 1; passes <= 5; ++passes)
-    {
-        o.passes = passes;
-        uint32_t const by = 1u << passes;
-        InputPlan const plan = PlanInput(source, o);
-        CHECK(EarlierPasses(o) == passes - 1);
-        CHECK((plan.result == PixelSize{300 * by, 200 * by}) && plan.modelOutput == plan.result);
-        CHECK((plan.input == PixelSize{150 * by, 100 * by}) && plan.scale == 2); // of the last pass
-        CHECK(PassInput(source, 0, o) == source);
-    }
-    o.scale = 1;
-    CHECK(PlanInput(source, o).result == source);
-    o.scale = 4;
-    CHECK((PassInput({65536, 16}, 4, o) == PixelSize{65536u << 8, 16u << 8})); // the largest there is
-}
-
-TEST(passes_with_the_resize_between_keep_the_size_of_one)
-{
-    UpscaleOptions o;
-    o.scale = 4;
-    o.passes = 5;
-    o.passesResize = true;
-    PixelSize const source{300, 200};
-    for (int32_t pass = 0; pass < 5; ++pass) CHECK(PassInput(source, pass, o) == source);
-    CHECK(PlanInput(source, o).input == source && (PlanInput(source, o).result == PixelSize{1200, 800}));
-    // Resize before comes once, before the first pass: that is the size gone back to.
-    o.resize.mode = ResizeMode::Width;
-    o.resize.width = 150;
-    o.resize.condition = ResizeCondition::Always;
-    CHECK((PlanInput(source, o).input == PixelSize{150, 100}) && (PlanInput(source, o).result == PixelSize{600, 400}));
-}
-
-TEST(passes_do_not_count_with_16x_and_auto)
-{
-    UpscaleOptions o;
-    o.passes = 4;
-    o.twice = true;
-    CHECK(EarlierPasses(o) == 0 && (PlanInput({100, 50}, o).result == PixelSize{1600, 800}) && (PlanInput({100, 50}, o).input == PixelSize{100, 50}));
-    UpscaleOptions one;
-    one.resize.mode = ResizeMode::Auto;
-    UpscaleOptions several = one;
-    several.passes = 4;
-    CHECK(EarlierPasses(several) == 0);
-    InputPlan const a = PlanInput({900, 700}, one), b = PlanInput({900, 700}, several);
-    CHECK(a.input == b.input && a.result == b.result && a.scale == b.scale);
+    auto const read = [](std::string const& passes) {
+        RecordSettings r;
+        CHECK(ReadRecordSettings("{\"upscale\":{\"scale\":2,\"creativity\":6},\"options\":{" + passes + "\"resize\":{\"mode\":\"none\"}},\"output\":{\"width\":800,\"height\":600}}", r));
+        return r;
+    };
+    RecordSettings const plain = read("");
+    CHECK(plain.passes == 1 && plain.options.scale == 2 && plain.options.creativity == 6);
+    RecordSettings const three = read("\"passes\":{\"count\":3,\"resize_between\":true},");
+    CHECK(three.passes == 3 && three.options == plain.options && three.outputWidth == 800);
+    // Damaged ones: never fewer than one, and no error.
+    CHECK(read("\"passes\":{\"count\":1e300},").passes == 5 && read("\"passes\":{\"count\":-2},").passes == 1);
+    CHECK(read("\"passes\":{},").passes == 1 && read("\"passes\":7,").passes == 1 && read("\"passes\":{\"count\":\"many\"},").passes == 1);
 }
