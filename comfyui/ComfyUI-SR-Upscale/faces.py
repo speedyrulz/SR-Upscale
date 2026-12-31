@@ -365,6 +365,7 @@ def remove_red_eyes(net, rgb8, check=None):
 
 # ---- small faces: which, and in which windows ----------------------------------------------------------------------
 
+SCALES = 2, 4
 SURE_FACE, WEAK_FACE = 0.5, 0.05  # the least score of a face, and of a find that is one only among others
 WINDOW, _MARGIN = 128, 14  # a window's side in pixels of the photo, and what a head has around it
 _PAST_HEAD = 0.62 * 1.15 - 0.5  # how far the ellipse of a head reaches past its box, for each pixel of it

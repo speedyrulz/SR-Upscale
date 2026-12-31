@@ -33,10 +33,10 @@ def load(module):
 
 
 api, catalog, engine = load("api"), load("catalog"), load("engine")
-ops = load("ops")
+ops, sizes = load("ops"), load("sizes")
 
 GCC = shutil.which("gcc")
-ENGINE, CANCEL, IMAGE, JOB, COLOR, COLORIZE, LIGHT, SKIN, MAP = KINDS = range(9)
+ENGINE, CANCEL, IMAGE, JOB, COLOR, COLORIZE, LIGHT, SKIN, MAP, CARD, TILE = KINDS = range(11)
 
 
 def gcc(*args):
@@ -56,7 +56,7 @@ class LayoutTest(unittest.TestCase):
                     continue
                 lines.append(f'printf("{s.__name__} {name} %zu\\n", offsetof({s.__name__}, {name}));')
                 expected.append(f"{s.__name__} {name} {getattr(s, name).offset}")
-        self.assertEqual(len(api.STRUCTS), 24)
+        self.assertEqual(len(api.STRUCTS), 28)
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "layout.c"
             source.write_text('#include <stdio.h>\n#include "srup.h"\nint main(void) {\n' + "\n".join(lines)
@@ -144,6 +144,10 @@ class SessionTest(unittest.TestCase):
         self.fake.fake_set_old_color(int(old_color))
         self.session.ensure(self.config)
 
+    def set_blur(self, sigma):
+        """How blurred every photo is, as the fake has it."""
+        self.fake.fake_set_blur(C.c_double(sigma))
+
     def plan(self):
         """The tiling and overlap of the last grid and of the last job."""
         return [(self.fake.fake_tiling(j), round(self.fake.fake_overlap(j), 2)) for j in (0, 1)]
@@ -152,6 +156,8 @@ class SessionTest(unittest.TestCase):
         self.fake.fake_set_delay(0)
         self.fake.fake_set_lost(0)
         self.fake.fake_set_whole(1, 0)
+        self.fake.fake_set_card_fails(0)
+        self.set_blur(0.4)
         self.session.eject()
         for kind in KINDS:
             self.assertEqual(self.fake.fake_live(kind), 0, f"kind {kind} still alive")
@@ -438,7 +444,7 @@ class SessionTest(unittest.TestCase):
 
     def notes(self):
         """The jobs since the last call."""
-        fields = "w h scale creativity timestep tiling overlap gentle adapter first hold sigma gain".split()
+        fields = "w h scale creativity timestep tiling overlap gentle adapter first hold sigma gain shrink tiles".split()
         jobs = [{f: round(self.fake.fake_note(j, k), 4) for k, f in enumerate(fields)} for j in range(self.fake.fake_jobs())]
         self.fake.fake_forget()
         return jobs
@@ -576,43 +582,31 @@ class SessionTest(unittest.TestCase):
         self.rgb = np.full_like(self.rgb, 90)  # nothing to correct in black and white
         self.assert_plain(self.run_upscale(extras=engine.Extras(skin="high")))
 
-    # ---- several passes, 16x
+    # ---- 16x, True size, Ultra upscale
 
-    def test_passes(self):
-        steps = []
-        self.fake.fake_forget()
-        out = self.run_upscale(step=lambda *s: steps.append(s), extras=engine.Extras(passes=3), tones=self.tones())
-        self.assertEqual(out.shape, (48, 80, 3))
-        jobs = self.notes()
-        self.assertEqual([(j["w"], j["h"], j["scale"], j["creativity"]) for j in jobs],
-                         [(10, 6, 2, 4), (20, 12, 2, 4), (40, 24, 2, 4)])
-        self.assertEqual(jobs[0]["first"], jobs[1]["first"])
-        self.assertGreater(jobs[2]["first"], jobs[1]["first"] + 20)  # the tones once, with the last pass
-        self.assertEqual((steps[0], steps[-1]), ((1, 6 + 15 + 60), (82, 82)))
-        out = self.run_upscale(extras=engine.Extras(passes=3, passes_resize=True))
-        self.assertEqual(out.shape, (12, 20, 3))
-        self.assertEqual([(j["w"], j["h"]) for j in self.notes()], [(10, 6)] * 3)
-        self.assertEqual(self.run_upscale(scale=1, extras=engine.Extras(passes=2)).shape, (6, 10, 3))
-        self.fake.fake_forget()
-        out = self.run_upscale(engine.Post(0.5, 0, "bilateral", "wavelet"), extras=engine.Extras(passes=2))
-        fixed = ops.color_fix_wavelet(self.plain(), self.plain() / 2)  # Color fix with each pass, not Fidelity
-        between = self.cut(fixed)
-        self.assertGreater(np.count_nonzero(between != engine._to_8bit(fixed)), between.size // 4)
-        self.assertEqual(self.notes()[1]["first"], between[0, 0, 0])
-        up = self.enlarged(between)
-        np.testing.assert_allclose(out, np.clip(ops.fidelity(ops.color_fix_wavelet(up, up / 2), up / 2, 0.5), 0, 1), atol=1e-6)
+    @staticmethod
+    def darker(rgb8):
+        """As the fake's blur between two passes, which gets 8 bits or floats."""
+        rgb = rgb8.astype(np.float32) / 255 if rgb8.dtype == np.uint8 else rgb8
+        return engine._to_8bit(np.maximum(rgb - np.float32(0.1), 0))
 
     def test_16x(self):
         self.fake.fake_forget()
-        twice = engine.Extras(twice=True)
+        twice, steps = engine.Extras(twice=True), []
         table = {"baked": [0.1, float(np.float32(0.134)), 0.2]}
+        first = self.enlarged(self.rgb, 4)
         with mock.patch.object(type(self.session), "timesteps", return_value=table):
-            out = self.run_upscale(scale=4, extras=twice)
-        between = ops.blur_between(self.cut(self.enlarged(self.rgb, 4)).astype(np.float32) / 255)
-        np.testing.assert_allclose(out, self.enlarged(between, 4), atol=1e-6)
-        first, second = self.notes()
-        self.assertEqual([second[k] for k in ("w", "h", "scale", "creativity", "timestep")], [40, 24, 4, 0, 0.134])
-        self.assertEqual((first["creativity"], first["timestep"]), (4, 0))
+            out = self.run_upscale(scale=4, extras=twice, step=lambda *s: steps.append(s))
+        np.testing.assert_allclose(out, self.enlarged(self.darker(self.cut(first)), 4), atol=1e-6)
+        one, two = self.notes()
+        self.assertEqual([two[k] for k in ("w", "h", "scale", "creativity", "timestep")], [40, 24, 4, 0, 0.134])
+        self.assertEqual((one["creativity"], one["timestep"]), (4, 0))
+        self.assertEqual((steps[0], steps[-1]), ((1, 6 + 60), (66, 66)))
+        self.assertEqual([self.fake.fake_between(i) for i in range(4)], [0, 0, 102, 102])
+        # where the card has no room the processor makes the blur
+        self.fake.fake_set_card_fails(1)
+        np.testing.assert_allclose(self.run_upscale(scale=4, extras=twice), out, atol=1e-6)
+        self.assertEqual(self.fake.fake_between(0), -1)
         # what lies between two values of the first result is cut off, as in the app
         run, more = self.session._run, [np.float32(0.7 / 255), 0]
 
@@ -623,27 +617,104 @@ class SessionTest(unittest.TestCase):
         with mock.patch.object(self.session, "_run", uneven):
             np.testing.assert_allclose(self.run_upscale(scale=4, extras=twice), out, atol=1e-6)
         self.fake.fake_forget()
-        # without that timestep: Creativity 0
+        # without that timestep: Creativity 0. Of a photo that was changed, the next pass gets floats
         out = self.run_upscale(engine.Post(0.5, 0, "bilateral", "wavelet"), scale=4, extras=twice,
                                colors=self.paint("signal-modern-1", contrast=0.0, strength=1.0))
-        first, second = self.notes()
-        self.assertEqual([(j["adapter"], j["hold"], j["timestep"]) for j in (first, second)], [(1, 10, 0), (0, 0, 0)])
-        photo = self.enlarged(engine._to_8bit(self.painted(self.rgb.astype(np.float32) / 255)), 4)
-        up, bicubic = self.enlarged(ops.blur_between(photo), 4), ops.enlarge_bicubic(photo / 2)
-        wanted = ops.fidelity(ops.color_fix_wavelet_wide(up, bicubic, True), bicubic, 0.5)
+        one, two = self.notes()
+        self.assertEqual([(j["adapter"], j["hold"], j["timestep"]) for j in (one, two)], [(1, 10, 0), (0, 0, 0)])
+        painted = engine._to_8bit(self.painted(self.rgb.astype(np.float32) / 255))
+        photo = self.enlarged(painted, 4)
+        self.assertEqual([self.fake.fake_between(i) for i in range(1, 4)], [1, painted[0, 0, 0], painted[0, 0, 0]])
+        up, bicubic = self.enlarged(self.darker(photo), 4), ops.enlarge_bicubic(photo / 2, 160, 96)
+        wanted = ops.fidelity(ops.color_fix_wavelet_wide(up, bicubic, True, 7), bicubic, 0.5)
         np.testing.assert_allclose(out, np.clip(wanted, 0, 1), atol=1e-5)
 
+    def test_16x_of_an_engine_without_the_blur_that_follows_the_photo(self):
+        self.engine_like(14)
+        out = self.run_upscale(scale=4, extras=engine.Extras(twice=True))
+        between = ops.blur_between(self.cut(self.enlarged(self.rgb, 4)))
+        self.assertEqual(between.dtype, np.uint8)
+        np.testing.assert_allclose(out, self.enlarged(between, 4), atol=1e-6)
+
+    def test_true_size(self):
+        plan = sizes.TrueSize((20, 12), (10, 6), 2, (80, 48))
+        exact = self.rgb.astype(np.float32) / 255 + np.float32(0.3 / 255)
+        self.fake.fake_forget()
+        with mock.patch.object(type(self.session), "timesteps", return_value={"baked": [plan.timestep]}):
+            out = self.run_upscale(engine.Post(0, 0, "bilateral", "wavelet"), scale=4, extras=engine.Extras(sized=plan))
+        one, two = self.notes()
+        self.assertEqual([[j[k] for k in ("w", "h", "scale", "creativity")] for j in (one, two)], [[10, 6, 4, 4], [40, 24, 2, 0]])
+        self.assertAlmostEqual(two["timestep"], plan.timestep, 3)
+        first = self.enlarged(self.rgb, 4)
+        up = self.enlarged(ops.blur_between(self.cut(first), plan.blur), 2)
+        bicubic = ops.enlarge_bicubic(first / 2, 80, 48)
+        np.testing.assert_allclose(out, np.clip(ops.color_fix_wavelet_wide(up, bicubic, False, 6), 0, 1), atol=1e-5)
+        # What is changed before the upscale is changed in the photo as it was resized, in floats; an adapter sees 8 bits.
+        self.fake.fake_forget()
+        made = []
+        self.run_upscale(scale=4, extras=engine.Extras(sized=plan, touch=engine.Touch(brightness=100)), tones=self.tones(0.5),
+                         exact=lambda: made.append(exact.copy()) or made[-1])
+        self.assertEqual(len(made), 1)
+        self.assertEqual(self.notes()[0]["first"], engine._to_8bit(exact + np.float32(0.15))[0, 0, 0])
+        self.run_upscale(colors=self.colors_of("restore-adapter", "auto"), exact=lambda: exact.copy())
+        self.assertAlmostEqual(self.fake.fake_value(0), 102 / 255, 6)
+        # one pass is enough
+        self.fake.fake_forget()
+        out = self.run_upscale(scale=4, extras=engine.Extras(sized=replace(plan, second=0, made=(40, 24))))
+        np.testing.assert_allclose(out, first, atol=1e-6)
+        self.assertEqual(len(self.notes()), 1)
+
+    def test_ultra(self):
+        steps, ultra = [], sizes.plan_ultra((10, 6), 2)
+        self.assertEqual(ultra, sizes.Ultra((20, 12), 4))
+        self.fake.fake_forget()
+        out = self.run_upscale(engine.Post(0.5, 0, "bilateral", "wavelet"), scale=4, extras=engine.Extras(ultra=ultra),
+                               step=lambda *s: steps.append(s))
+        one, last = self.notes()
+        self.assertEqual([one[k] for k in ("w", "h", "scale", "shrink")], [10, 6, 4, 0])
+        self.assertEqual([last[k] for k in ("w", "h", "scale", "shrink", "timestep", "creativity", "tiling", "overlap")],
+                         [40, 24, 1, 4, 408, 0, api.TILING_AREA, 0.1])
+        self.assertEqual((steps[0], steps[-1]), ((1, 6 + 6), (12, 12)))
+        up = self.plain() + np.float32(0.05)
+        bicubic = ops.enlarge_bicubic(self.rgb.astype(np.float32) / 255, 20, 12)
+        wanted = ops.fidelity(ops.color_fix_wavelet(up, bicubic), bicubic, 0.5)
+        wanted[:, 1::2] += np.float32(0.01)  # its grain, last of all
+        np.testing.assert_allclose(out, np.clip(wanted, 0, 1), atol=1e-5)
+        # after the second pass of True size
+        self.fake.fake_forget()
+        plan = sizes.TrueSize((20, 12), (10, 6), 2, (80, 48))
+        ultra = sizes.plan_ultra((20, 12), 1, plan)
+        out = self.run_upscale(scale=4, extras=engine.Extras(sized=plan, ultra=ultra))
+        self.assertEqual(out.shape, (12, 20, 3))
+        self.assertEqual([[j[k] for k in ("w", "h", "scale", "shrink")] for j in self.notes()],
+                         [[10, 6, 4, 0], [40, 24, 2, 0], [80, 48, 1, 8]])
+        # a painted photo: the last pass has neither its signal nor the hold on its colors
+        self.run_upscale(scale=4, extras=engine.Extras(ultra=sizes.plan_ultra((10, 6), 4)), colors=self.paint("signal-drawn-1"))
+        self.assertEqual([(j["adapter"], j["hold"], j["gentle"]) for j in self.notes()], [(1, 10, 1), (0, 0, 0)])
+        self.engine_like(14)
+        with self.assertRaisesRegex(api.SRUpError, "Ultra upscale needs a newer SR Upscale: an engine of API version 15"):
+            self.run_upscale(scale=4, extras=engine.Extras(ultra=ultra))
+
     def test_what_does_not_go_together(self):
-        for scale, options, message in ((2, {"twice": True}, "two passes of 4x"), (4, {"twice": True, "passes": 2}, "set passes to 1"),
-                                        (2, {"passes": 6}, "1 to 5 passes"), (1, {"small_faces": True}, "at 2x only"),
-                                        (4, {"small_faces": True}, "at 2x only")):
+        plan, ultra = sizes.TrueSize((20, 12), (10, 6), 2, (80, 48)), sizes.Ultra((40, 24), 2)
+        for scale, options, message in (
+                (2, {"twice": True}, "16x begins with a pass of 4x"), (2, {"sized": plan}, "True size begins"),
+                (1, {"ultra": ultra}, "Ultra upscale begins"), (4, {"twice": True, "sized": plan}, "16x does not go together"),
+                (4, {"twice": True, "ultra": ultra}, "16x does not go together"), (1, {"small_faces": True}, "at 2x, 4x and 16x"),
+                (4, {"small_faces": True, "ultra": ultra}, "draws faces by itself")):
             with self.assertRaisesRegex(api.SRUpError, message):
                 self.run_upscale(scale=scale, extras=engine.Extras(**options))
+        with self.assertRaisesRegex(api.SRUpError, "True size does not go together with signal-drawn-1"):
+            self.run_upscale(scale=4, extras=engine.Extras(sized=plan), colors=self.paint("signal-drawn-1"))
+        self.session.ensure(replace(self.config, transformer=str(self.app / "models" / "model_flash.safetensors")))
+        for options, message in (({"sized": plan}, "True size needs the 4B"), ({"ultra": ultra}, "Ultra upscale needs the 4B")):
+            with self.assertRaisesRegex(api.SRUpError, message):
+                self.run_upscale(scale=4, extras=engine.Extras(**options))
         self.rgb = np.zeros((3000, 3000, 3), np.uint8)
         psutil = mock.Mock(**{"virtual_memory.return_value.total": 64 << 30})
         with (mock.patch.dict(sys.modules, {"psutil": psutil}),
-              self.assertRaisesRegex(api.SRUpError, "768000 x 768000 pixels and need about .* GB of memory; this PC has 64 GB")):
-            self.run_upscale(scale=4, extras=engine.Extras(passes=4))
+              self.assertRaisesRegex(api.SRUpError, "48000 x 48000 pixels would be made and need about .* GB of memory; this PC has 64 GB")):
+            self.run_upscale(scale=4, extras=engine.Extras(twice=True))
 
     # ---- small faces
 

@@ -13,15 +13,13 @@ from pathlib import Path
 
 import numpy as np
 
-from . import api, catalog, faces, ops, steps
+from . import api, catalog, faces, ops, sizes, steps
 from .api import Cancelled, SRUpError
 from .steps import Painted, Touch, fp as _fp
 
 _OVERLAP = 0.25  # fitted tiles and the 1024 grid
 _OVERLAP_AREA = 0.10  # tiles fitted by area (engine 11 and later), and the least they take
 _TILINGS = {"area": api.TILING_AREA, "fitted": api.TILING_FITTED, "grid1024": api.TILING_GRID1024}
-PASSES_MAX = 5  # src/app/Settings.h: kMaxPasses
-_SECOND_TIMESTEP = 0.134  # src/app/TwoPasses.h: of the second pass of 16x, whatever Creativity says
 _PAINT_KINDS = "paint-signal", "paint-style"
 _BW_RESIDUE_MAX = 2.0  # src/app/Grey.h: at or below, black-and-white
 _BW_BAND_MAX = 2.75  # and for a signal by the first measure too: else a faded colour photo
@@ -77,8 +75,9 @@ class Extras:
     skin: str = "off"  # a key of api.SKIN_LEVEL
     small_faces: bool = False
     twice: bool = False  # 16x: 4x, and that result 4x again
-    passes: int = 1
-    passes_resize: bool = False  # each result goes back to the first pass's input size before it is upscaled again
+    # Both at a scale of 4 (sizes.py); the photo that is upscaled is `sized.input` already.
+    sized: sizes.TrueSize | None = None
+    ultra: sizes.Ultra | None = None
     overlap: float = 0.0  # 0: the tiling's own
 
 
@@ -92,6 +91,18 @@ class _Plan:
     tiling: int
     may_be_whole: bool = False  # with Flash: the whole picture in one pass where the card has the memory
     gentle: int = 0  # the engine's word for a photo that was drawn anew
+
+
+@dataclass(frozen=True)
+class _Second:
+    """A second pass over the result of the first (src/app/TwoPasses.h)."""
+    scale: int
+    blur: float  # of what it gets
+    timestep: float  # whatever Creativity says; a model file without it takes Creativity 0
+    follows: bool = False  # the blur grows where the photo is soft (engine 15 and later)
+
+
+_SECOND_OF_16X = _Second(4, 1.0, 0.134, True)
 
 
 class _Progress:
@@ -286,6 +297,13 @@ def _painter_sees_grey(treat_as, entry, pass_input, measure):
     return measure.colourless and pass_input != api.PASS_INPUT_OWN
 
 
+def _second_of(extras):
+    if extras.twice:
+        return _SECOND_OF_16X
+    sized = extras.sized
+    return _Second(sized.second, sized.blur, sized.timestep) if sized and sized.second else None
+
+
 def face_net(app):
     path = catalog.face_finder(app)
     try:
@@ -303,8 +321,8 @@ def _check_memory(width, height):
         return
     needed = width * height * 12 * 3  # the result, the picture it is made in, and what is laid over it: each in floats
     if needed > there:
-        raise SRUpError(f"The result would be {width} x {height} pixels and need about {needed / 2 ** 30:.0f} GB of memory; "
-                        f"this PC has {there / 2 ** 30:.0f} GB. Use a smaller picture, a smaller scale or fewer passes.")
+        raise SRUpError(f"A picture of {width} x {height} pixels would be made and need about {needed / 2 ** 30:.0f} GB of "
+                        f"memory; this PC has {there / 2 ** 30:.0f} GB. Use a smaller picture or a smaller scale.")
 
 
 _worker = threading.local()
@@ -437,8 +455,9 @@ class Session:
 
     @_on_own_thread
     def upscale(self, rgb8, scale, creativity, timestep, post, tones, colors, step=None, interrupted=None, tiling=None,
-                extras=None):
-        """tiling: "area", "fitted", "grid1024", or None for the engine's default."""
+                extras=None, exact=None):
+        """tiling: "area", "fitted", "grid1024", or None for the engine's default. exact: of a photo that was resized: makes
+        it once more in floats, for what is changed before the upscale."""
         rgb8 = np.ascontiguousarray(rgb8, dtype=np.uint8)
         if rgb8.ndim != 3 or rgb8.shape[2] != 3:
             raise SRUpError("The picture must be height x width x 3.")
@@ -450,31 +469,20 @@ class Session:
                     self._drop_colorizer()
                 try:
                     return self._upscale(cancel, rgb8, scale, creativity, timestep, post, tones, colors,
-                                         _Progress(step), tiling, extras or Extras())
+                                         _Progress(step), tiling, extras or Extras(), exact)
                 except SRUpError as e:
                     if e.status == api.E_DEVICE_LOST:
                         # The engine refuses all further work. A new one can too: such an error stays in the process.
                         self.eject()
                     raise
 
-    def _upscale(self, cancel, rgb8, scale, creativity, timestep, post, tones, colors, progress, tiling, extras):
+    def _upscale(self, cancel, rgb8, scale, creativity, timestep, post, tones, colors, progress, tiling, extras, exact):
         library = self._api
         self._check(scale, colors, extras)
         plan = self._plan(scale, creativity, timestep, tiling, extras.overlap)
-        grids = self._grids(rgb8, plan, extras)
+        second, ultra = _second_of(extras), extras.ultra
+        grids = self._grids(rgb8, plan, second, ultra)
         progress.total = sum(grid.tile_count for grid in grids)
-
-        # The passes before the last one: their result takes the picture's place.
-        first = rgb8.shape[1], rgb8.shape[0]
-        for grid in grids[:extras.passes - 1]:
-            wavelet = post.color_fix == "wavelet"
-            out, bicubic = self._run(cancel, rgb8, plan, grid, progress, bicubic=wavelet)
-            # Color fix belongs to each pass, or what the model shifts would add up; all else comes once, at the end.
-            rgb8 = _cut_to_8bit(self._fix_colors(post, out, bicubic, rgb8))
-            if extras.passes_resize:
-                rgb8 = ops.resize_to(rgb8, *first)
-            cancel.check()
-        grid = grids[extras.passes - 1]
 
         toned = tones is not None and (tones.highlights > 0 or tones.shadows > 0)
         touch = extras.touch if extras.touch and (extras.touch.tones or extras.touch.colors) else Touch()
@@ -524,7 +532,10 @@ class Session:
                 progress.tick()
 
             if healed or touch.tones or touch.colors or paint:
-                edited = healed(tones.highlights, tones.shadows) if healed else rgb8.astype(np.float32) / 255
+                # An adapter looks at the photo's 8 bits, and a drawing is made of them, too.
+                edited = exact() if exact and not (paint and paint.redraws) else rgb8.astype(np.float32) / 255
+                if healed:
+                    edited = healed(tones.highlights, tones.shadows, edited)
                 # How blurred a print is, is measured without the touch-up: strong sliders could change the answer.
                 plain = edited.copy() if touch.tones and paint and paint.redraws else None
                 if touch.tones:
@@ -546,19 +557,26 @@ class Session:
 
         # 2 upscale
         need_bicubic = post.fidelity > 0 or post.color_fix == "wavelet"
-        out, bicubic = self._run(cancel, photo, plan, grid, progress, need_bicubic, paint, held)
-        measured = None
+        out, bicubic = self._run(cancel, photo, plan, grids[0], progress, need_bicubic and not ultra, paint, held)
+        measured, levels = None, 5
         if extras.small_faces:
-            if post.color_fix == "adain":
+            if post.color_fix == "adain" and not second:
                 measured = out.copy()  # Color fix goes by the picture without the redrawn faces
             self._small_faces(cancel, rgb8, photo, out, plan, progress)
-        if extras.twice:
-            between = ops.blur_between(out if changed else _cut_to_8bit(out).astype(np.float32) / 255)
-            measured = out = None  # they are large
-            out, _ = self._run(cancel, between, self._second(plan), grids[-1], progress)
+        if second:
+            between = self._between(cancel, second, photo, out if changed else _cut_to_8bit(out))
+            out = None  # it is large
+            out, _ = self._run(cancel, between, self._second(plan, second), grids[1], progress)
             del between
-            if bicubic is not None:
-                bicubic = ops.enlarge_bicubic(bicubic)
+            if bicubic is not None:  # the first pass's own, enlarged once more
+                bicubic = ops.enlarge_bicubic(bicubic, out.shape[1], out.shape[0])
+            levels += int(math.log2(second.scale))  # a pixel of the original is wider now, and so is the split of Color fix
+        grain = None
+        if ultra:
+            out, grain = self._finish_finer(cancel, _cut_to_8bit(out), plan, ultra, grids[-1], progress)
+            levels = 5
+            if need_bicubic:
+                bicubic = ops.enlarge_bicubic(photo.astype(np.float32) / 255, *ultra.result)
         cancel.check()
 
         # The colour adapter looks at the upscale as it is, before Color fix, Fidelity and Sharpen (Engine.cpp).
@@ -567,7 +585,7 @@ class Session:
             chroma = self._colorize(cancel, colors.entry.path, out, lambda n: progress.tick(base + n))
 
         # 3 colour fix and fidelity
-        out = self._fix_colors(post, out, bicubic, photo, paint is not None, extras.twice, measured)
+        out = self._fix_colors(post, out, bicubic, photo, paint is not None, levels, measured)
         if post.fidelity > 0:
             out = ops.fidelity(out, bicubic, post.fidelity)
         del bicubic, measured
@@ -605,6 +623,8 @@ class Session:
         if paint and paint.grain is not None:
             out = np.require(out, np.float32, ["C", "W"])
             paint.lay_grain(library, out)
+        if grain is not None:  # that of the last pass of Ultra upscale, after everything else
+            out = out + grain
         cancel.check()
         return np.clip(out, 0, 1).astype(np.float32, copy=False)
 
@@ -613,12 +633,21 @@ class Session:
     def _check(self, scale, colors, extras):
         """What cannot work is told before the work."""
         library = self._api
-        if not 1 <= extras.passes <= PASSES_MAX:
-            raise SRUpError(f"There can be 1 to {PASSES_MAX} passes.")
-        if extras.twice and scale != 4:
-            raise SRUpError("16x is two passes of 4x.")
-        if extras.twice and extras.passes > 1:
-            raise SRUpError("16x is two passes already: set passes to 1.")
+        for used, name in ((extras.twice, "16x"), (extras.sized, "True size"), (extras.ultra, "Ultra upscale")):
+            if used and scale != 4:
+                raise SRUpError(f"{name} begins with a pass of 4x.")
+        if extras.twice and (extras.sized or extras.ultra):
+            raise SRUpError("16x does not go together with True size and Ultra upscale.")
+        if extras.sized and self._variant != api.VARIANT_4B:
+            raise SRUpError("True size needs the 4B model, not Flash.")
+        if extras.sized and colors is not None and colors.mode != "never" and colors.entry.redraws:
+            raise SRUpError(f"True size does not go together with {colors.entry.name}, which draws the photo anew.")
+        if extras.ultra:
+            library.need_finer("Ultra upscale")
+            if self._variant != api.VARIANT_4B:
+                raise SRUpError("Ultra upscale needs the 4B model, not Flash.")
+            if extras.small_faces:
+                raise SRUpError("Ultra upscale draws faces by itself: turn Small face fix off.")
         if extras.touch and (extras.touch.tones or extras.touch.colors):
             library.need_new("Touch-up")
         if extras.skin != "off":
@@ -627,8 +656,8 @@ class Session:
             library.need_new(colors.entry.name)
         if extras.small_faces:
             library.need_new("Small face fix")
-            if scale != 2:
-                raise SRUpError("Small face fix works at 2x only.")
+            if scale not in faces.SCALES:
+                raise SRUpError("Small face fix works at 2x, 4x and 16x.")
             if self._variant != api.VARIANT_4B:
                 raise SRUpError("Small face fix needs the 4B model, not Flash.")
             face_net(self._config.app)
@@ -647,10 +676,10 @@ class Session:
         return _Plan(scale, creativity, timestep, overlap or _OVERLAP, code,
                      tiling is None and library.new and self._variant != api.VARIANT_4B)
 
-    def _second(self, plan):
-        """Of the second pass of 16x (TwoPasses.cpp MakeSecondPass)."""
-        baked = [t for t in self.timesteps()["baked"] if abs(t - _SECOND_TIMESTEP) < 1e-5]
-        return replace(plan, scale=4, creativity=0, timestep=baked[0] if baked else None)
+    def _second(self, plan, second):
+        """Of the second pass (TwoPasses.cpp MakeSecondPass)."""
+        baked = [t for t in self.timesteps()["baked"] if abs(t - second.timestep) < 1e-5]
+        return replace(plan, scale=second.scale, creativity=0, timestep=baked[0] if baked else None)
 
     def _grid(self, width, height, plan):
         """How a picture is cut into tiles."""
@@ -671,18 +700,46 @@ class Session:
         grid.tiling = tiling
         return grid
 
-    def _grids(self, rgb8, plan, extras):
+    def _grids(self, rgb8, plan, second, ultra):
         """One for each pass."""
-        height, width = rgb8.shape[:2]
-        if extras.passes == 1 and not extras.twice:
-            return [self._grid(width, height, plan)]
-        passes = 2 if extras.twice else extras.passes
-        grow = 1 if extras.passes_resize and not extras.twice else plan.scale
-        by = grow ** (passes - 1)
-        _check_memory(width * by * plan.scale, height * by * plan.scale)
-        return [self._grid(width * grow ** i, height * grow ** i, plan) for i in range(passes)]
+        library, (height, width) = self._api, rgb8.shape[:2]
+        by = plan.scale * (second.scale if second else 1)
+        if second or ultra:
+            _check_memory(width * by, height * by)
+        grids = [self._grid(width, height, plan)]
+        if second:
+            grids.append(self._grid(width * plan.scale, height * plan.scale, replace(plan, scale=second.scale)))
+        if ultra:
+            grid = api.srup_grid()
+            grid.size = C.sizeof(grid)
+            library.check(library.srup_grid_compute_finer(*ultra.result, ultra.shrink, plan.overlap, C.byref(grid)),
+                          "plan the tiles")
+            grids.append(grid)
+        return grids
 
     # ---- the steps of an upscale
+
+    def _settings(self, plan, tiling):
+        js = api.srup_job_settings()
+        self._api.srup_job_settings_init(C.byref(js))
+        js.scale, js.creativity, js.timestep = plan.scale, plan.creativity, plan.timestep or 0
+        js.overlap, js.tiling = plan.overlap, tiling
+        js.attention = api.ATTENTION[self._config.attention]
+        if plan.gentle:
+            js.gentle = plan.gentle
+        return js
+
+    def _tiles(self, cancel, job, progress, only=None):
+        """Makes the tiles of a job, or `only` those; returns the engine's word."""
+        ro = api.srup_run_options()
+        self._api.srup_run_options_init(C.byref(ro))
+        ro.on_tile = api.TILE_FN(cancel.guard(lambda *_: progress.tick()))
+        if only is not None:
+            ro.tiles, ro.tile_count = (C.c_int32 * len(only))(*only), len(only)
+        if not self._config.tile_pipeline:
+            ro.tile_pipeline = 0
+        cancel.check()
+        return self._api.srup_engine_run(self._engine, job, C.byref(ro), cancel.token)
 
     def _run(self, cancel, rgb8, plan, grid, progress, bicubic=False, paint=None, held=None):
         """All tiles of a picture, put together; and, if wanted, the picture enlarged without the model."""
@@ -691,14 +748,7 @@ class Session:
         with _image(library, rgb8) as image:
             while True:
                 with _owned(library.srup_job_destroy) as job:
-                    js = api.srup_job_settings()
-                    library.srup_job_settings_init(C.byref(js))
-                    js.scale, js.creativity, js.timestep = plan.scale, plan.creativity, plan.timestep or 0
-                    js.overlap, js.tiling = plan.overlap, grid.tiling
-                    js.attention = api.ATTENTION[self._config.attention]
-                    if plan.gentle:
-                        js.gentle = plan.gentle
-                    tiles = None
+                    js, tiles = self._settings(plan, grid.tiling), None
                     if paint:
                         tiles = catalog.latest_upscale(catalog.list_colors(Path(self._config.app)), plan.scale)
                     if tiles:
@@ -707,13 +757,7 @@ class Session:
                     library.check(library.srup_job_create(image, C.byref(js), C.byref(job)), "prepare the upscale")
                     if paint:
                         self._hold_colors(job, paint, held, tiles)
-                    ro = api.srup_run_options()
-                    library.srup_run_options_init(C.byref(ro))
-                    ro.on_tile = api.TILE_FN(cancel.guard(lambda *_: progress.tick()))
-                    if not self._config.tile_pipeline:
-                        ro.tile_pipeline = 0
-                    cancel.check()
-                    status = library.srup_engine_run(self._engine, job, C.byref(ro), cancel.token)
+                    status = self._tiles(cancel, job, progress)
                     if status == api.E_DEVICE_OUT_OF_MEMORY and grid.tiling == api.TILING_WHOLE:
                         # It did not fit on the card after all: in tiles, and all others as large as this one too.
                         self._never_whole = width * height * plan.scale ** 2
@@ -725,6 +769,40 @@ class Session:
                     return (self._blend(cancel, job, grid, api.LAYER_MODEL),
                             self._blend(cancel, job, grid, api.LAYER_BICUBIC) if bicubic else None)
 
+    def _finish_finer(self, cancel, rgb8, plan, ultra, grid, progress):
+        """The last pass of Ultra upscale (EngineJob::CreateFiner): the finished picture drawn once more at twice its size, and
+        matched to it. Returns it at the size of ultra.result, and its grain, which is to be laid on at the very end."""
+        library = self._api
+        timestep = self.timesteps()["x4"][:9][-1]  # as boldly as at Creativity 8
+        js = self._settings(replace(plan, scale=1, creativity=0, timestep=timestep, gentle=0), api.TILING_AREA)
+        with _image(library, rgb8) as image, _owned(library.srup_job_destroy) as job:
+            library.check(library.srup_job_create_finer(image, C.byref(js), *ultra.result, ultra.shrink, C.byref(job)),
+                          "prepare the last pass")
+            cancel.check(self._tiles(cancel, job, progress), "upscale")
+            return self._blend(cancel, job, grid, api.LAYER_MODEL), self._blend(cancel, job, grid, api.LAYER_GRAIN)
+
+    def _between(self, cancel, second, photo, first):
+        """What the second pass gets of the first one's result: blurred, so that it does not sharpen what that one made up.
+        first: in 8 bits, or in floats of a photo that was changed. photo: what the first pass got."""
+        library = self._api
+        if not second.follows or not library.finer:
+            return ops.blur_between(first, second.blur)
+        first = np.ascontiguousarray(first)
+        height, width = first.shape[:2]
+        out, b = np.empty((height, width, 3), np.uint8), api.srup_between()
+        library.srup_between_init(C.byref(b))
+        b.photo, b.width, b.height = photo.ctypes.data, photo.shape[1], photo.shape[0]
+        b.first, b.format = first.ctypes.data, api.FORMAT_RGB8 if first.dtype == np.uint8 else api.FORMAT_RGB_F32
+        b.rows, b.count, b.out = height, height, out.ctypes.data
+        for device in (self._config.devices[0], -1):  # where the card cannot, a processor makes the same picture
+            with _owned(library.srup_card_destroy) as card:
+                status = library.srup_card_create(device, C.byref(card))
+                if status == api.OK:
+                    status = library.srup_between_blur(card, C.byref(b), cancel.token)
+                if status in (api.OK, api.CANCELLED) or device == -1:
+                    cancel.check(status, "blur between the passes")
+                    return out
+
     def _blend(self, cancel, job, grid, layer):
         out = np.empty((grid.output_height, grid.output_width, 3), np.float32)
         o = api.srup_blend_options()
@@ -735,11 +813,13 @@ class Session:
         return out
 
     @staticmethod
-    def _fix_colors(post, out, bicubic, photo, painted=False, wide=False, measured=None):
+    def _fix_colors(post, out, bicubic, photo, painted=False, levels=5, measured=None):
         """photo: what the tiles were made of, in 8 bits."""
         if post.color_fix == "wavelet":
             # A painted photo has other colors than the original: the lightness alone is brought back.
-            return (ops.color_fix_wavelet_wide if wide else ops.color_fix_wavelet)(out, bicubic, painted)
+            if levels > 5:
+                return ops.color_fix_wavelet_wide(out, bicubic, painted, levels)
+            return ops.color_fix_wavelet(out, bicubic, painted)
         if post.color_fix == "adain":
             return ops.color_fix_adain(out, photo, measured)
         return out
@@ -917,7 +997,8 @@ class Session:
         return info, (fw.value, fh.value), fields, curve
 
     def _heal(self, cancel, rgb8, tones, grey):
-        """The tone adapter's pass. Returns a function: the photo, as floats, with the tones recovered as far as asked."""
+        """The tone adapter's pass. Returns a function: the photo, as floats, with the tones recovered as far as asked; or
+        another array of it, which is changed in place."""
         library = self._api
         rgb = rgb8.astype(np.float32) / 255
         h, w = rgb.shape[:2]
@@ -931,8 +1012,8 @@ class Session:
             library.check(library.srup_tone_measure_tint(C.byref(info), _fp(rgb), w, h, C.byref(tint)), "read the tint")
             o.tint = C.pointer(tint)
 
-        def healed(highlights, shadows):
-            out = rgb.copy()
+        def healed(highlights, shadows, out=None):
+            out = rgb.copy() if out is None else out
             o.highlights, o.shadows = highlights, shadows
             library.check(library.srup_tone_apply(_fp(fields), fw, fh, C.byref(o), _fp(out), w, h), "recover the tones")
             return out
