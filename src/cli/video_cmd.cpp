@@ -1,17 +1,20 @@
 // srupscale-cli video: makes a video in one of the four output modes through the video module (src/video): reads the
 // source, makes every frame, encodes and writes the output with the audio copied, resumable after Ctrl+C or a crash.
-#include <windows.h>
-
 #include <atomic>
 #include <charconv>
 #include <chrono>
 #include <climits>
 #include <cstdio>
+#include <cwctype>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "common.h"
+#include "os.h"
 #include "video/FFmpegRuntime.h"
+#include "video/Files.h"
 #include "video/Job.h"
 #include "video/Reader.h"
 #include "video/Resample.h"
@@ -19,24 +22,9 @@
 #include "video_models.h"
 
 using namespace srup_video;
+using srup_video::detail::Exists;
 
 namespace {
-
-std::wstring wide(const std::string& s) {
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-    std::wstring r(size_t(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), r.data(), n);
-    return r;
-}
-
-std::string narrow(const std::wstring& s) {
-    if (s.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
-    std::string r(size_t(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), r.data(), n, nullptr, nullptr);
-    return r;
-}
 
 // A path as typed, made absolute: the job file keeps it, and a resume may come from another folder.
 std::wstring absolute(const std::wstring& p) {
@@ -62,15 +50,18 @@ private:
 
 std::atomic<Job*> g_job{nullptr};
 
-BOOL WINAPI on_ctrl(DWORD type) {
-    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT) {
-        if (Job* j = g_job.load()) {
-            j->RequestStop();
-            return TRUE;
-        }
-    }
-    return FALSE;
+bool stop_job() {  // from the system's handler of Ctrl+C: it only stores atomic values
+    Job* j = g_job.load();
+    if (j) j->RequestStop();
+    return j != nullptr;
 }
+
+// H.264 without an NVIDIA encoder is made by one of Windows'.
+#ifdef _WIN32
+constexpr char kEncoders[] = "auto|nvidia|windows", kEncodersText[] = "--encoder is auto, nvidia or windows";
+#else
+constexpr char kEncoders[] = "auto|nvidia", kEncodersText[] = "--encoder is auto or nvidia (the encoder of Windows is not there on Linux)";
+#endif
 
 struct VideoArgs {
     std::string in, out;
@@ -93,13 +84,14 @@ int usage_error(const std::string& m) {
     std::fprintf(stderr, "error: %s\n", m.c_str());
     std::fprintf(stderr,
                  "usage: srupscale-cli video <in> <out.mp4|.mkv> --mode hd|fullhd|2x|4x [--codec h264|h265] [--bits 8|10]\n"
-                 "                    [--encoder auto|nvidia|windows] [--quality compact|standard|high|maximum] [--resume]\n"
+                 "                    [--encoder %s] [--quality compact|standard|high|maximum] [--resume]\n"
                  "                    [--overwrite] [--no-audio] [--bicubic] [--rewrite] [--list-folder <dir>] [--quiet]\n"
                  "                    [--no-h265-switch]\n"
                  "                    [--stop-after <frames>] [--encoder-name <FFmpeg encoder>]\n"
                  "                    --transformer <file> --vae <file> [--creativity 0..8] [--gpu N] [--int8 fused|dequant]\n"
                  "                    [--vae-precision fp16|bf16] [--tile-pipeline on|off]\n"
-                 "                    (or --bicubic: a bicubic stand-in for the model, no GPU)\n");
+                 "                    (or --bicubic: a bicubic stand-in for the model, no GPU)\n",
+                 kEncoders);
     return 2;
 }
 
@@ -153,9 +145,12 @@ int cmd_video(const std::vector<std::string>& args) {
     a.in = pos[0];
     a.out = pos[1];
 
+    for (const std::string& p : pos)
+        if (srup::utf8_from_wide(srup::wide_from_utf8(p)) != p) return usage_error("the name " + p + " is not in UTF-8");
+
     JobSpec spec;
-    spec.source = absolute(wide(a.in));
-    spec.output = absolute(wide(a.out));
+    spec.source = absolute(srup::wide_from_utf8(a.in));
+    spec.output = absolute(srup::wide_from_utf8(a.out));
     if (!a.bicubic) spec.note = kAiNote;
     if (a.mode.empty()) return usage_error("--mode is needed: hd, fullhd, 2x or 4x");
     if (!ParseMode(a.mode, spec.mode)) return usage_error("--mode is hd, fullhd, 2x or 4x");
@@ -167,8 +162,10 @@ int cmd_video(const std::vector<std::string>& args) {
     if (spec.encode.bitDepth == 10 && spec.encode.codec == Codec::H264) return usage_error("10 bits needs --codec h265");
     if (a.encoder == "auto") spec.encode.encoder = Encoder::Auto;
     else if (a.encoder == "nvidia") spec.encode.encoder = Encoder::Nvidia;
+#ifdef _WIN32
     else if (a.encoder == "windows") spec.encode.encoder = Encoder::Windows;
-    else return usage_error("--encoder is auto, nvidia or windows");
+#endif
+    else return usage_error(kEncodersText);
     if (a.quality == "compact") spec.encode.quality = Quality::Compact;
     else if (a.quality == "standard") spec.encode.quality = Quality::Standard;
     else if (a.quality == "high") spec.encode.quality = Quality::High;
@@ -183,7 +180,7 @@ int cmd_video(const std::vector<std::string>& args) {
     spec.copyAudio = !a.no_audio;
     spec.sizePolicy.h265WhenH264TooLarge = !a.no_h265_switch;
     spec.overwrite = a.overwrite;
-    spec.unfinishedListFolder = absolute(wide(a.list_folder));
+    spec.unfinishedListFolder = absolute(srup::wide_from_utf8(a.list_folder));
     spec.encoderNameOverride = a.encoder_name;
 
     Status s = LoadFFmpeg();
@@ -198,13 +195,13 @@ int cmd_video(const std::vector<std::string>& args) {
     if (a.vae_precision != "fp16" && a.vae_precision != "bf16") return usage_error("--vae-precision is fp16 or bf16");
     if (a.tile_pipeline != "on" && a.tile_pipeline != "off") return usage_error("--tile-pipeline is on or off");
     std::wstring jobFile = JobFileFor(spec.output);
-    bool exists = GetFileAttributesW(jobFile.c_str()) != INVALID_FILE_ATTRIBUTES;
+    bool exists = Exists(jobFile);
     if (exists && !a.resume) {
         std::fprintf(stderr, "error: an unfinished job for %s exists (%s); add --resume to continue it, or delete that file to start again\n",
-                     a.out.c_str(), narrow(jobFile).c_str());
+                     a.out.c_str(), srup::utf8_from_wide(jobFile).c_str());
         return 1;
     }
-    if (!exists && a.resume && !a.overwrite && GetFileAttributesW(spec.output.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (!exists && a.resume && !a.overwrite && Exists(spec.output)) {
         if (!a.quiet) std::printf("%s is finished already (there is no unfinished job for it)\n", a.out.c_str());
         std::error_code ec;
         if (!a.rewrite || spec.encode.container != Container::Mp4 || std::filesystem::equivalent(spec.output, spec.source, ec)) return 0;
@@ -217,8 +214,8 @@ int cmd_video(const std::vector<std::string>& args) {
         return 0;
     }
     if (!exists) {  // Job::Create checks both too; here it is before the models load, which takes seconds
-        const bool source = GetFileAttributesW(spec.source.c_str()) != INVALID_FILE_ATTRIBUTES;
-        if (!source || (!a.overwrite && GetFileAttributesW(spec.output.c_str()) != INVALID_FILE_ATTRIBUTES)) {
+        const bool source = Exists(spec.source);
+        if (!source || (!a.overwrite && Exists(spec.output))) {
             std::fprintf(stderr, source ? "error: %s exists already; --overwrite replaces it\n" : "error: %s does not exist\n",
                          source ? a.out.c_str() : a.in.c_str());
             return 1;
@@ -229,10 +226,10 @@ int cmd_video(const std::vector<std::string>& args) {
     if (JobDescription was; exists && InspectJob(jobFile, was)) {
         started = was.processorIdentity;
         std::error_code ec;
-        if (GetFileAttributesW(was.spec.source.c_str()) != INVALID_FILE_ATTRIBUTES &&
+        if (Exists(was.spec.source) &&
             !std::filesystem::equivalent(was.spec.source, spec.source, ec)) {
             std::fprintf(stderr, "error: the unfinished job for %s was started on %s, not on %s\n", a.out.c_str(),
-                         narrow(was.spec.source).c_str(), a.in.c_str());
+                         srup::utf8_from_wide(was.spec.source).c_str(), a.in.c_str());
             return 1;
         }
     }
@@ -245,8 +242,8 @@ int cmd_video(const std::vector<std::string>& args) {
     FrameProcessor* processor = &standIn;
     if (!a.bicubic) {
         VideoModelOptions mo;
-        mo.transformer = wide(a.transformer);
-        mo.vae = wide(a.vae);
+        mo.transformer = srup::wide_from_utf8(a.transformer);
+        mo.vae = srup::wide_from_utf8(a.vae);
         mo.device = a.gpu;
         mo.int8 = a.int8 == "dequant" ? SRUP_INT8_DEQUANT : SRUP_INT8_FUSED;
         mo.vae_precision = a.vae_precision == "bf16" ? SRUP_VAE_BF16 : SRUP_VAE_FP16;
@@ -289,7 +286,7 @@ int cmd_video(const std::vector<std::string>& args) {
     }
 
     g_job = job.get();
-    SetConsoleCtrlHandler(on_ctrl, TRUE);
+    srup_cli::stop_on_ctrl_c(stop_job);
     auto last = std::chrono::steady_clock::now();
     long long made = 0;
     s = job->Run([&](const Frame&, const Frame&, const JobProgress& p) {
@@ -301,7 +298,7 @@ int cmd_video(const std::vector<std::string>& args) {
             print_progress(p, false);
         }
     });
-    SetConsoleCtrlHandler(on_ctrl, FALSE);
+    srup_cli::stop_on_ctrl_c(nullptr);
     g_job = nullptr;
     JobProgress p = job->Progress();
     if (!a.quiet) print_progress(p, true);
@@ -325,7 +322,7 @@ int cmd_video(const std::vector<std::string>& args) {
         return 1;
     }
     if (!a.quiet)
-        std::printf("done: %s (encoder %s; %llu writes, %llu flushes, %llu pieces this run)\n", narrow(p.outputPath).c_str(),
+        std::printf("done: %s (encoder %s; %llu writes, %llu flushes, %llu pieces this run)\n", srup::utf8_from_wide(p.outputPath).c_str(),
                     p.encoderName.c_str(), static_cast<unsigned long long>(p.io.writes), static_cast<unsigned long long>(p.io.flushes),
                     static_cast<unsigned long long>(p.io.pieces));
     if (p.interrupted && d.spec.encode.container == Container::Mp4) {

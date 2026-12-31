@@ -1,9 +1,5 @@
 #include "Pieces.h"
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-
 #include <algorithm>
 #include <cstring>
 
@@ -86,24 +82,11 @@ namespace srup_video::detail
         class FileReader
         {
         public:
-            ~FileReader()
-            {
-                if (h_) CloseHandle(h_);
-            }
             Status Open(std::wstring const& path)
             {
-                h_ = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (h_ == INVALID_HANDLE_VALUE)
-                {
-                    h_ = nullptr;
-                    DWORD e = GetLastError();
-                    return Status::Error(e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? Code::NotFound : Code::Io,
-                                         "The file " + FileNameUtf8(path) + " cannot be read.");
-                }
-                LARGE_INTEGER s{};
-                GetFileSizeEx(h_, &s);
-                size_ = uint64_t(s.QuadPart);
+                if (FileError const e = file_.Open(path, FileAccess::Read); !e.Ok())
+                    return Status::Error(e.NotFound() ? Code::NotFound : Code::Io, "The file " + FileNameUtf8(path) + " cannot be read.");
+                size_ = file_.Size();
                 return Status::Success();
             }
             uint64_t Size() const { return size_; }
@@ -115,12 +98,9 @@ namespace srup_video::detail
                 uint64_t done = 0;
                 while (done < n)
                 {
-                    OVERLAPPED at{};
-                    at.Offset = DWORD((pos + done) & 0xFFFFFFFFu);
-                    at.OffsetHigh = DWORD((pos + done) >> 32);
-                    DWORD got = 0;
-                    DWORD want = DWORD(std::min<uint64_t>(n - done, 1u << 30));
-                    if (!ReadFile(h_, static_cast<uint8_t*>(buf) + done, want, &got, &at) || got == 0) break;
+                    uint32_t got = 0;
+                    uint32_t const want = uint32_t(std::min<uint64_t>(n - done, 1u << 30));
+                    if (!file_.ReadAt(pos + done, static_cast<uint8_t*>(buf) + done, want, got).Ok() || got == 0) break;
                     done += got;
                 }
                 return done;
@@ -133,7 +113,7 @@ namespace srup_video::detail
             }
 
         private:
-            HANDLE h_ = nullptr;
+            File file_;
             uint64_t size_ = 0;
         };
 
@@ -546,13 +526,10 @@ namespace srup_video::detail
 
     Status TruncateFile(std::wstring const& path, uint64_t size)
     {
-        HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                               FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) return Status::Error(Code::Io, "The output " + FileNameUtf8(path) + " cannot be opened to repair it.");
-        LARGE_INTEGER at;
-        at.QuadPart = LONGLONG(size);
-        bool ok = SetFilePointerEx(h, at, nullptr, FILE_BEGIN) && SetEndOfFile(h) && FlushFileBuffers(h);
-        CloseHandle(h);
+        File f;
+        if (!f.Open(path, FileAccess::Modify).Ok())
+            return Status::Error(Code::Io, "The output " + FileNameUtf8(path) + " cannot be opened to repair it.");
+        bool const ok = f.Cut(size).Ok() && f.Flush().Ok();
         return ok ? Status::Success() : Status::Error(Code::Io, "The output " + FileNameUtf8(path) + " cannot be cut to its last whole piece.");
     }
 }

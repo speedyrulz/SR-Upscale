@@ -351,6 +351,15 @@ $sr = "D:\SR Upscale"
 & "$sr\srupscale-cli.exe" upscale "D:\Photos\2019" --out-dir "D:\Photos\2019 x2" --recursive --scale 2 --transformer "$sr\models\Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors" --vae "$sr\models\Kandinsky-ImageSR-2.0-VAE.safetensors"
 ```
 
+### On Linux
+
+The command-line tool also runs on Linux (x86-64), the app does not. There is no download: [build it](build-docs/README.md#linux). It needs NVIDIA's driver 580 or newer. The commands, the options and the model files are the same, except:
+
+- It opens PNG, JPEG, WebP and TIFF. Windows opens more, such as HEIC, BMP and camera raw files.
+- A JPEG photo can come out a shade different here and there (one level of 255), because another decoder reads it.
+- `video` needs the NVIDIA encoder; `--encoder windows` is not there.
+- Names of files count upper and lower case, and must be in UTF-8.
+
 ## ComfyUI nodes
 
 [ComfyUI-SR-Upscale](https://github.com/speedyrulz/SR-Upscale/tree/main/comfyui/ComfyUI-SR-Upscale) runs SR Upscale in a ComfyUI workflow, with the engine and the models of the app you have installed. Windows only. Touch-up with strokes and fills, True size, Ultra upscale, an Output size in pixels, Small face fix at 4x and 16x, the training buckets and the rented GPU stay in the app.

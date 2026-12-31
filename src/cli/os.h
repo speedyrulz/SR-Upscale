@@ -22,6 +22,9 @@ std::filesystem::path program_folder();
 
 // Ctrl+C asks for this from now on. On Linux a second one ends the program.
 void cancel_on_ctrl_c(srup_cancel* token);
+// The same for the video command, and for the closing of the console: calls `stop`, on a thread of the system's or in a signal
+// handler, so it may only store atomic values. It says whether there was something to stop. Null: no more.
+void stop_on_ctrl_c(bool (*stop)());
 
 // The lower-case extensions (".jpg") of the pictures the engine opens: the types a folder is scanned for.
 std::set<std::wstring> decodable_extensions();

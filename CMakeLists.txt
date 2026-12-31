@@ -36,9 +36,7 @@ include(cmake/KernelCache.cmake)
 if(WIN32 OR SRUP_CLI)
     # libwebp for lossless WebP output
     include(cmake/libwebp.cmake)
-endif()
-if(WIN32)
-    # FFmpeg (LGPL, shared, delay-loaded) for the video module
+    # FFmpeg (LGPL, shared, on Windows delay-loaded) for the video module
     include(cmake/ffmpeg.cmake)
 endif()
 
@@ -48,6 +46,7 @@ if(WIN32)
     add_subdirectory(src/video)
     add_subdirectory(src/cli)
 elseif(SRUP_CLI)
+    add_subdirectory(src/video)
     add_subdirectory(src/cli)  # Linux: the static engine with image files, and the command-line program on it
 else()
     add_subdirectory(src/worker)  # Linux: the static engine, the remote worker on it, and their tests

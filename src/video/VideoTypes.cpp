@@ -1,6 +1,8 @@
 #include "VideoTypes.h"
 
+#ifdef _WIN32
 #include <malloc.h>
+#endif
 
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +15,14 @@ namespace srup_video
         constexpr size_t kAlign = 64;
 
         size_t AlignUp(size_t v) { return (v + kAlign - 1) / kAlign * kAlign; }
+
+#ifdef _WIN32
+        void* AlignedAlloc(size_t n) { return _aligned_malloc(n, kAlign); }
+        void AlignedFree(void* p) { _aligned_free(p); }
+#else
+        void* AlignedAlloc(size_t n) { return std::aligned_alloc(kAlign, AlignUp(n)); }
+        void AlignedFree(void* p) { std::free(p); }
+#endif
 
         struct PlaneShape
         {
@@ -59,10 +69,10 @@ namespace srup_video
             storage.reset();
             return;
         }
-        auto* mem = static_cast<uint8_t*>(_aligned_malloc(total, kAlign));
+        auto* mem = static_cast<uint8_t*>(AlignedAlloc(total));
         if (!mem) throw std::bad_alloc();
         std::memset(mem, 0, total);
-        storage = std::shared_ptr<uint8_t>(mem, [](uint8_t* q) { _aligned_free(q); });
+        storage = std::shared_ptr<uint8_t>(mem, [](uint8_t* q) { AlignedFree(q); });
         for (int i = 0; i < 3; ++i)
         {
             if (p[i].rows == 0) continue;

@@ -1,6 +1,6 @@
 # SR Upscale
 
-A Windows image and video upscaler: a native C++20 and CUDA engine, a WinUI 3 app, a command-line tool, a Linux worker for rented GPUs and a
+A Windows image and video upscaler: a native C++20 and CUDA engine, a WinUI 3 app, a command-line tool (Windows and Linux), a Linux worker for rented GPUs and a
 ComfyUI node. The build guide is `build-docs/README.md`; the README is for users.
 
 ## Rules
@@ -23,22 +23,24 @@ ComfyUI node. The build guide is `build-docs/README.md`; the README is for users
 | One of them, once built | `build\unit\srup_unit_cpu.exe <part of the name>` | |
 | Engine, CLI and all unit tests | `build.cmd ci`, then `ctest --test-dir build\ci --output-on-failure` | CUDA Toolkit |
 | App, without touching `RELEASE` | `src\app\build-app.cmd Debug` | Visual Studio 2026 |
+| CLI, engine and their tests on Linux | `cmake/fetch-ffmpeg.sh`, `cmake --preset linux-cli -DSRUP_TESTS=ON && cmake --build --preset linux-cli`, then `ctest --test-dir build/linux-cli --output-on-failure` | CUDA Toolkit (`.github/scripts/install-cuda.sh`), the packages in `build-docs/README.md` |
 | Worker, without a GPU (Linux) | `cmake -S src/worker -B build/worker -G Ninja && ninja -C build/worker && ctest --test-dir build/worker -j 7` | `git submodule update --init --depth 1 third_party/libwebp third_party/libjpeg-turbo` |
 | ComfyUI node, without a GPU | `python -m unittest discover -s comfyui/ComfyUI-SR-Upscale/tests` | numpy, pillow, torch; gcc and g++ |
 
 - `build.cmd` without an argument, `build.cmd release`, `build.cmd package` and `src\app\build-app.cmd` without `Debug` write into `RELEASE`, the
   user's working copy with their settings and models. Use `/update-release` for that.
-- The app, the CLI and the engine DLL need Windows. On Linux the worker builds, with a fake engine, or with the real one if the CUDA Toolkit
-  is there (preset `linux`). From a cloud session, GitHub's checks are the test for the rest.
+- The app and the engine DLL need Windows. On Linux the CLI builds (preset `linux-cli`), and the worker, with a fake engine, or with the real
+  one if the CUDA Toolkit is there (preset `linux`). From a cloud session, GitHub's checks are the test for the rest.
 - `SRUP_REMOTE_BACKEND=fake` simulates the rented GPU: nothing is rented or paid. `SRUP_REMOTE_FAKE` chooses what goes wrong (`RemoteFake.h`).
 
 ## Where things are
 
 - `src/engine`: engine and CUDA kernels. `include/srup.h` is its C interface, exported by `src/dll/srupengine.def`.
 - `src/app`: the app; `MainWindow.*.cpp` are parts of one class. Texts for the user are in `Strings/en-US/Resources.resw`.
-- `src/cli`, `src/video`, `src/launcher`; `comfyui/` for the node.
+- `src/cli`, `src/video`, `src/launcher`; `comfyui/` for the node. What differs between the systems is in files that end in `_win` and
+  `_linux`; the CLI's part is behind `src/cli/os.h`, the video module's behind `src/video/Files.h`.
 - `src/worker`: the worker; `PROTOCOL.md` describes the connection and must match both sides.
-- `tests/unit`: `test_cpu_*.cpp` and `test_api_*.cpp` are picked up by themselves. An app source under test must be listed in
+- `tests/unit`: `test_cpu_*.cpp`, `test_api_*.cpp`, `test_video_*.cpp` and `test_linux_*.cpp` are picked up by themselves. An app source under test must be listed in
   `tests/unit/CMakeLists.txt`.
 
 ## Easy to miss

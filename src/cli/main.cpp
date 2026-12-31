@@ -63,9 +63,7 @@ namespace fs = std::filesystem;
 using namespace srup;
 using namespace srup_cli;
 
-#ifdef _WIN32
 int cmd_video(const std::vector<std::string>& args); // video_cmd.cpp
-#endif
 
 namespace {
 
@@ -3753,9 +3751,12 @@ void usage() {
 #endif
         "  srupscale-cli vae-decode --vae <file> --in <tensors.safetensors> [--key corrected] --out <out.safetensors> [--reps N] [--profile]\n"
         "                    [--vae-precision fp16|bf16] [--check-finite]\n"
-#ifdef _WIN32
         "  srupscale-cli video <in> <out.mp4|.mkv> --mode hd|fullhd|2x|4x [--codec h264|h265] [--bits 8|10]\n"
+#ifdef _WIN32
         "                    [--encoder auto|nvidia|windows] [--quality compact|standard|high|maximum] [--resume] [--overwrite]\n"
+#else
+        "                    [--encoder auto|nvidia] [--quality compact|standard|high|maximum] [--resume] [--overwrite]\n"
+#endif
         "                    [--no-audio] [--bicubic] [--rewrite] [--list-folder <dir>] [--quiet] [--stop-after <frames>]\n"
         "                    makes a video in one of the four output modes, audio and subtitles copied; the output is written\n"
         "                    about once a second and named <name>.partial.<ext> until it is finished; after Ctrl+C or a crash\n"
@@ -3763,7 +3764,6 @@ void usage() {
         "                    --transformer <file> --vae <file> [--creativity 0..8] [--gpu N] [--int8 fused|dequant]: the model makes\n"
         "                    each frame as one picture (exact 2x and 4x at that scale; other sizes resampled, then scale 1);\n"
         "                    --bicubic: a bicubic stand-in, no GPU.\n"
-#endif
     );
 }
 
@@ -3824,11 +3824,7 @@ int main(int argc, char** argv) {
         if (cmd == "convrot-check") return cmd_convrot_check(args);
         if (cmd == "bicubic-tile") return cmd_bicubic_tile(args);
         if (cmd == "window-table") return cmd_window_table(args);
-#ifdef _WIN32
         if (cmd == "video") return cmd_video(args);
-#else
-        if (cmd == "video") throw UsageError("this version for Linux makes no videos", false);
-#endif
         if (cmd == "wavelet") return cmd_wavelet(args);
         if (cmd == "na-bench") return cmd_na_bench(args);
         if (cmd == "w8a8-check") return cmd_w8a8_check(args);

@@ -22,6 +22,26 @@ This fetches the pinned submodules if needed, configures with the `release` CMak
 
 Release order with the desktop application: `build.cmd release` (the engine and the CLI), then `src\app\build-app.cmd`, then `build.cmd package`. The folder then holds `SRUpscale.exe` (a small launcher for the desktop application), `srupscale-cli.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses` (the Windows App SDK's licence and notices) and `res`, which holds the application itself (`SRUpscale.App.exe`), `srupengine.dll` and the Windows App SDK files. The application keeps its settings (`SRUpscale.ini`) and looks for a `models` folder at the top of the folder, beside the launcher, also when `res\SRUpscale.App.exe` is started directly. The package step copies `LICENSE` and `THIRD_PARTY_NOTICES.md` from the repository root into the folder again, so the root `THIRD_PARTY_NOTICES.md` is the one list of third-party components for everything in the archive.
 
+### Linux
+
+The command-line program also builds on Linux (x86-64), with everything but the desktop application, the engine DLL and the video encoder of Windows. It is built and tested on Ubuntu 24.04 with GCC 13. It needs CMake 3.26 or newer, Ninja, the CUDA Toolkit 13 and the development packages of libpng, zlib, libjpeg-turbo, libtiff and LittleCMS 2:
+
+```
+sudo apt install build-essential cmake ninja-build pkg-config libpng-dev zlib1g-dev libjpeg-turbo8-dev libtiff-dev liblcms2-dev
+git submodule update --init third_party/cutlass third_party/flash-attention third_party/comfy-kitchen third_party/libwebp third_party/libjpeg-turbo
+cmake/fetch-ffmpeg.sh
+cmake --preset linux-cli
+cmake --build --preset linux-cli
+```
+
+`cmake/fetch-ffmpeg.sh` puts the pinned FFmpeg package (LGPL, 49 MB to download) into `build/ffmpeg-linux`. If `nvcc` is not on the path, set `CUDACXX` to it and `CUDAToolkit_ROOT` to the toolkit's folder before the first `cmake`. `.github/scripts/install-cuda.sh <version> <SHA-256 of the manifest> <folder>` installs the parts of the toolkit that the build needs into a folder, without root; the engine workflow has the values.
+
+The result is the folder `build/linux-cli/bin`: `srupscale-cli`, FFmpeg's libraries in `lib` and the network that finds faces in `res/faces`. The three belong together; the folder can be anywhere. To run, it needs the packages above without `-dev`, which most desktops have, and NVIDIA's driver 580 or newer. Colorizing and Recover tones take their signals as files, from `assets/signals` of this repository.
+
+With `-DSRUP_TESTS=ON` the first `cmake` adds the unit tests; `ctest --test-dir build/linux-cli --output-on-failure` runs them, without a GPU.
+
+The preset `linux` builds the worker of the rented GPU instead, whose engine reads no picture files and which needs none of the packages.
+
 ### Kernel cache
 
 Most of a full build is spent compiling a few CUDA kernel files, mostly third-party ones from the submodules: comfy-kitchen's INT8 GEMM and SageAttention launcher alone take about 16 minutes of compiler time, and the longest of them bounds the build's wall time. An optional cache keeps the compiled objects of the six kernel libraries (`srup_ck_int8`, `srup_ck_convrot_fast`, `srup_w8a8_gelu`, `srup_flash2`, `srup_gemm`, `srup_mea`) in a folder outside the repository, and any later build with the same inputs, in any folder, links them instead of compiling them again.
@@ -47,7 +67,7 @@ The release workflow (`.github/workflows/release.yml`) keeps the folder in the G
 
 ### Checks on pull requests
 
-Four workflows run on pull requests and on pushes to `main`. Tests (`.github/workflows/tests.yml`) builds and runs the CPU unit tests (`tests\unit\run.cmd`) on every change. Engine (`.github/workflows/engine.yml`) runs when the engine, the video module, the command-line program, the public header, the tests or the build files change: it installs the CUDA Toolkit, builds with `build.cmd ci` using the kernel cache, and runs both unit test programs; no GPU is used. App (`.github/workflows/app.yml`) runs when the application, its launcher, the header or the assets change, and builds them with `src\app\build-app.cmd Release`. Worker (`.github/workflows/worker.yml`) runs when the worker of the rented GPU, the engine, the header or the build files change, and builds and tests the worker on Linux, without a GPU.
+Four workflows run on pull requests and on pushes to `main`. Tests (`.github/workflows/tests.yml`) builds and runs the CPU unit tests (`tests\unit\run.cmd`) on every change. Engine (`.github/workflows/engine.yml`) runs when the engine, the video module, the command-line program, the public header, the tests or the build files change: on Windows it installs the CUDA Toolkit, builds with `build.cmd ci` using the kernel cache, and runs both unit test programs; on Linux it does the same with the `linux-cli` preset and keeps the program for 14 days as the artifact `srupscale-cli-linux`. No GPU is used. App (`.github/workflows/app.yml`) runs when the application, its launcher, the header or the assets change, and builds them with `src\app\build-app.cmd Release`. Worker (`.github/workflows/worker.yml`) runs when the worker of the rented GPU, the engine, the header or the build files change, and builds and tests the worker on Linux, without a GPU.
 
 ## Model files
 

@@ -6,6 +6,7 @@
 #include <climits>
 #include <csignal>
 #include <cstdlib>
+#include <initializer_list>
 #include <memory>
 #include <stdexcept>
 #include <system_error>
@@ -28,6 +29,24 @@ namespace {
 
 srup_cancel* volatile g_token = nullptr;
 extern "C" void on_signal(int) { srup_cancel_request(g_token); }  // (stores an atomic number, nothing else)
+
+bool (*volatile g_stop)() = nullptr;
+extern "C" void on_stop_signal(int) {
+    if (g_stop) g_stop();
+}
+
+// The first of these signals is the handler's, the next one ends the program. One that the program was started to ignore
+// (nohup, a job in the background) stays ignored. Null: as at the start.
+void handle(std::initializer_list<int> signals, void (*handler)(int)) {
+    for (const int s : signals) {
+        struct sigaction now {}, a {};
+        if (sigaction(s, nullptr, &now) != 0 || now.sa_handler == SIG_IGN) continue;
+        a.sa_handler = handler ? handler : SIG_DFL;
+        a.sa_flags = SA_RESTART | (handler ? SA_RESETHAND : 0);
+        sigemptyset(&a.sa_mask);
+        sigaction(s, &a, nullptr);
+    }
+}
 
 bool digit(wchar_t c) { return c >= L'0' && c <= L'9'; }
 
@@ -72,12 +91,12 @@ fs::path program_folder() {
 
 void cancel_on_ctrl_c(srup_cancel* token) {
     g_token = token;
-    struct sigaction a {};
-    a.sa_handler = on_signal;
-    a.sa_flags = SA_RESTART | SA_RESETHAND;
-    sigemptyset(&a.sa_mask);
-    sigaction(SIGINT, &a, nullptr);
-    sigaction(SIGTERM, &a, nullptr);
+    handle({SIGINT, SIGTERM}, on_signal);
+}
+
+void stop_on_ctrl_c(bool (*stop)()) {
+    if (stop) g_stop = stop;
+    handle({SIGINT, SIGTERM, SIGHUP}, stop ? on_stop_signal : nullptr);
 }
 
 std::set<std::wstring> decodable_extensions() { return {L".png", L".jpg", L".jpeg", L".jpe", L".jfif", L".webp", L".tif", L".tiff"}; }

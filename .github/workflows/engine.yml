@@ -222,7 +222,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build pkg-config libpng-dev libjpeg-turbo8-dev libtiff-dev liblcms2-dev zlib1g-dev shellcheck
-          shellcheck .github/scripts/install-cuda.sh
+          shellcheck .github/scripts/install-cuda.sh cmake/fetch-ffmpeg.sh
 
       - name: Install the CUDA Toolkit
         run: |
@@ -241,6 +241,7 @@ jobs:
       - name: Build the command-line program and its tests
         run: |
           ls "$SRUP_KERNEL_CACHE_DIR" | sort > "$RUNNER_TEMP/kernels-before"
+          cmake/fetch-ffmpeg.sh
           cmake --preset linux-cli -DSRUP_TESTS=ON
           cmake --build --preset linux-cli
 

@@ -5,19 +5,18 @@
 // timestamp of each stream in the last pieces, and from that the source frame to go on from.
 #include "Job.h"
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <cwctype>
 #include <deque>
 #include <filesystem>
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <thread>
 
 #include "FFmpegRuntime.h"
 #include "Internal.h"
@@ -32,6 +31,10 @@ extern "C"
 
 namespace srup_video
 {
+    using detail::Exists;
+    using detail::File;
+    using detail::FileAccess;
+    using detail::FileError;
     using detail::FileNameUtf8;
     using detail::Utf8;
     using detail::Wide;
@@ -42,8 +45,6 @@ namespace srup_video
         constexpr wchar_t const* kListName = L"unfinished-video-jobs.txt";
         constexpr size_t kTailPieces = 3;
         constexpr int64_t kSoundBackSeconds = 30; // resume: sound that ended longer than this before the last frame is over
-
-        bool Exists(std::wstring const& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
         // True when a job with these files would replace or empty its own source, however the paths are spelled.
         bool OverwritesSource(std::wstring const& source, std::wstring const& output, std::wstring const& partial)
@@ -111,32 +112,33 @@ namespace srup_video
         Status WriteWholeFile(std::wstring const& path, std::string const& text)
         {
             std::wstring tmp = path + L".tmp";
-            HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (h == INVALID_HANDLE_VALUE) return Status::Error(Code::Io, "The file " + FileNameUtf8(path) + " cannot be written.");
-            DWORD done = 0;
-            bool ok = WriteFile(h, text.data(), DWORD(text.size()), &done, nullptr) && done == text.size() && FlushFileBuffers(h);
-            CloseHandle(h);
-            if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            File f;
+            bool ok = f.Open(tmp, FileAccess::Create).Ok();
+            if (ok)
             {
-                DeleteFileW(tmp.c_str());
-                return Status::Error(Code::Io, "The file " + FileNameUtf8(path) + " cannot be written.");
+                ok = f.WriteAt(0, text.data(), uint32_t(text.size())).Ok() && f.Flush().Ok();
+                f.Close();
+                ok = ok && detail::Rename(tmp, path, true).Ok();
+                if (!ok) detail::Remove(tmp);
             }
+            if (!ok) return Status::Error(Code::Io, "The file " + FileNameUtf8(path) + " cannot be written.");
             return Status::Success();
+        }
+
+        bool ReadStart(File const& f, uint64_t most, std::string& out)
+        {
+            out.assign(size_t(std::min(f.Size(), most)), '\0');
+            uint32_t got = 0;
+            bool const ok = out.empty() || f.ReadAt(0, out.data(), uint32_t(out.size()), got).Ok();
+            out.resize(got);
+            return ok;
         }
 
         bool ReadWholeFile(std::wstring const& path, std::string& out)
         {
-            HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (h == INVALID_HANDLE_VALUE) return false;
-            LARGE_INTEGER size{};
-            GetFileSizeEx(h, &size);
-            out.assign(size_t(std::min<LONGLONG>(size.QuadPart, 16 << 20)), '\0');
-            DWORD got = 0;
-            bool ok = out.empty() || ReadFile(h, out.data(), DWORD(out.size()), &got, nullptr);
-            CloseHandle(h);
-            out.resize(got);
-            return ok;
+            File f;
+            if (!f.Open(path, FileAccess::Read).Ok()) return false;
+            return ReadStart(f, 16 << 20, out);
         }
 
         Status ReadRecord(std::wstring const& jobFile, Record& r)
@@ -175,29 +177,29 @@ namespace srup_video
             q.den = int32_t(std::strtol(s.c_str() + slash + 1, nullptr, 10));
             return q;
         }
+        void ToSize(std::string const& s, int32_t& width, int32_t& height) // "1920x1080"
+        {
+            size_t const x = s.find('x');
+            if (x == std::string::npos) return;
+            width = int32_t(std::strtol(s.c_str(), nullptr, 10));
+            height = int32_t(std::strtol(s.c_str() + x + 1, nullptr, 10));
+        }
         std::string RationalText(Rational q) { return std::to_string(q.num) + "/" + std::to_string(q.den); }
 
         // A fingerprint of the source: its size and the first and last MiB.
         std::string Fingerprint(std::wstring const& path)
         {
-            HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (h == INVALID_HANDLE_VALUE) return {};
-            LARGE_INTEGER size{};
-            GetFileSizeEx(h, &size);
-            uint64_t n = uint64_t(size.QuadPart);
+            File f;
+            if (!f.Open(path, FileAccess::Read).Ok()) return {};
+            uint64_t n = f.Size();
             uint64_t hash = 1469598103934665603ull ^ n;
             std::vector<uint8_t> buf(1 << 20);
             for (uint64_t at : {uint64_t(0), n > buf.size() ? n - buf.size() : uint64_t(0)})
             {
-                OVERLAPPED o{};
-                o.Offset = DWORD(at & 0xFFFFFFFFu);
-                o.OffsetHigh = DWORD(at >> 32);
-                DWORD got = 0;
-                ReadFile(h, buf.data(), DWORD(buf.size()), &got, &o);
-                for (DWORD i = 0; i < got; ++i) hash = (hash ^ buf[i]) * 1099511628211ull;
+                uint32_t got = 0;
+                f.ReadAt(at, buf.data(), uint32_t(buf.size()), got);
+                for (uint32_t i = 0; i < got; ++i) hash = (hash ^ buf[i]) * 1099511628211ull;
             }
-            CloseHandle(h);
             char text[40];
             std::snprintf(text, sizeof text, "%llu:%016llx", (unsigned long long)n, (unsigned long long)hash);
             return text;
@@ -209,36 +211,30 @@ namespace srup_video
         Status EditList(std::wstring const& folder, std::wstring const& jobFile, bool add)
         {
             if (folder.empty()) return Status::Success();
-            CreateDirectoryW(folder.c_str(), nullptr);
-            std::wstring path = folder + L"\\" + kListName;
-            HANDLE h = INVALID_HANDLE_VALUE;
-            for (int i = 0; i < 100 && h == INVALID_HANDLE_VALUE; ++i)
+            detail::MakeFolder(folder);
+            File f;
+            FileError opened;
+            for (int i = 0; i < 100; ++i)
             {
-                h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (h == INVALID_HANDLE_VALUE) Sleep(20);
+                opened = f.Open(folder + detail::kSeparator + kListName, FileAccess::Alone);
+                if (opened.Ok()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
-            if (h == INVALID_HANDLE_VALUE) return Status::Error(Code::Io, "The list of unfinished jobs cannot be opened.");
-            LARGE_INTEGER size{};
-            GetFileSizeEx(h, &size);
-            std::string text(size_t(std::min<LONGLONG>(size.QuadPart, 4 << 20)), '\0');
-            DWORD got = 0;
-            if (!text.empty()) ReadFile(h, text.data(), DWORD(text.size()), &got, nullptr);
-            text.resize(got);
+            if (!opened.Ok()) return Status::Error(Code::Io, "The list of unfinished jobs cannot be opened.");
+            std::string text;
+            ReadStart(f, 4 << 20, text);
             std::string want = Utf8(jobFile);
             std::vector<std::string> lines;
             std::istringstream in(text);
             for (std::string l; std::getline(in, l);)
             {
                 if (!l.empty() && l.back() == '\r') l.pop_back();
-                if (!l.empty() && Lower(Wide(l)) != Lower(jobFile)) lines.push_back(l);
+                if (!l.empty() && !detail::SamePath(Wide(l), jobFile)) lines.push_back(l);
             }
             if (add) lines.push_back(want);
             std::string out;
             for (auto const& l : lines) out += l + "\r\n";
-            SetFilePointer(h, 0, nullptr, FILE_BEGIN);
-            DWORD done = 0;
-            bool ok = (out.empty() || WriteFile(h, out.data(), DWORD(out.size()), &done, nullptr)) && SetEndOfFile(h);
-            CloseHandle(h);
+            bool const ok = f.WriteAt(0, out.data(), uint32_t(out.size())).Ok() && f.Cut(out.size()).Ok();
             return ok ? Status::Success() : Status::Error(Code::Io, "The list of unfinished jobs cannot be written.");
         }
 
@@ -468,8 +464,8 @@ namespace srup_video
             if (!s)
             {
                 writer_.reset();
-                DeleteFileW(desc_.partialPath.c_str());
-                DeleteFileW(desc_.jobFile.c_str());
+                detail::Remove(desc_.partialPath);
+                detail::Remove(desc_.jobFile);
                 return s;
             }
             std::lock_guard<std::mutex> lock(mutex_);
@@ -514,8 +510,8 @@ namespace srup_video
             d.source.startPts = ToInt(r, "source_start_pts", kNoTimestamp);
             d.source.durationSeconds = std::strtod(Get(r, "source_duration").c_str(), nullptr);
             d.source.frameCountEstimate = ToInt(r, "source_frames");
-            sscanf_s(Get(r, "source_size").c_str(), "%dx%d", &d.source.width, &d.source.height);
-            sscanf_s(Get(r, "output_size").c_str(), "%dx%d", &d.plan.width, &d.plan.height);
+            ToSize(Get(r, "source_size"), d.source.width, d.source.height);
+            ToSize(Get(r, "output_size"), d.plan.width, d.plan.height);
             copies.clear();
             std::istringstream in(Get(r, "copy_streams"));
             for (std::string t; std::getline(in, t, ',');)
@@ -713,13 +709,11 @@ namespace srup_video
             JobProgress last = Progress();
             reader_.reset();
             writer_.reset();
-            DWORD flags = MOVEFILE_WRITE_THROUGH | (desc_.spec.overwrite ? MOVEFILE_REPLACE_EXISTING : 0);
-            bool renamed = !Exists(desc_.partialPath) && Exists(desc_.spec.output);
-            if (!renamed && !MoveFileExW(desc_.partialPath.c_str(), desc_.spec.output.c_str(), flags))
-                return Fail(Status::Error(Code::Io, "The finished output cannot be renamed to " + FileNameUtf8(desc_.spec.output) +
-                                                        " (Windows error " + std::to_string(GetLastError()) + "); it is " +
-                                                        FileNameUtf8(desc_.partialPath) + "."));
-            DeleteFileW(desc_.jobFile.c_str());
+            if (Exists(desc_.partialPath) || !Exists(desc_.spec.output)) // else it has its name already
+                if (FileError const e = detail::Rename(desc_.partialPath, desc_.spec.output, desc_.spec.overwrite); !e.Ok())
+                    return Fail(Status::Error(Code::Io, "The finished output cannot be renamed to " + FileNameUtf8(desc_.spec.output) + " (" +
+                                                            e.Text() + "); it is " + FileNameUtf8(desc_.partialPath) + "."));
+            detail::Remove(desc_.jobFile);
             EditList(desc_.spec.unfinishedListFolder, desc_.jobFile, false);
             if (begun_) proc_.End();
             ended_ = true;
@@ -917,7 +911,7 @@ namespace srup_video
 
     std::wstring PartialPathFor(std::wstring const& output)
     {
-        size_t slash = output.find_last_of(L"\\/");
+        size_t slash = output.find_last_of(detail::kSeparators);
         size_t dot = output.find_last_of(L'.');
         if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash)) return output + L".partial";
         return output.substr(0, dot) + L".partial" + output.substr(dot);
@@ -953,10 +947,10 @@ namespace srup_video
         if (ReadRecord(jobFile, r).Ok() && deleteOutput)
         {
             std::wstring partial = Wide(Get(r, "partial"));
-            if (!partial.empty() && Exists(partial) && !DeleteFileW(partial.c_str()))
+            if (!partial.empty() && Exists(partial) && !detail::Remove(partial))
                 return Status::Error(Code::Io, "The partial output " + FileNameUtf8(partial) + " cannot be deleted.");
         }
-        if (Exists(jobFile) && !DeleteFileW(jobFile.c_str())) return Status::Error(Code::Io, "The job file cannot be deleted.");
+        if (Exists(jobFile) && !detail::Remove(jobFile)) return Status::Error(Code::Io, "The job file cannot be deleted.");
         return EditList(unfinishedListFolder, jobFile, false);
     }
 
@@ -965,7 +959,7 @@ namespace srup_video
         std::vector<std::wstring> r;
         if (unfinishedListFolder.empty()) return r;
         std::string text;
-        if (!ReadWholeFile(unfinishedListFolder + L"\\" + kListName, text)) return r;
+        if (!ReadWholeFile(unfinishedListFolder + detail::kSeparator + kListName, text)) return r;
         std::istringstream in(text);
         std::vector<std::wstring> gone;
         for (std::string l; std::getline(in, l);)
@@ -999,7 +993,7 @@ namespace srup_video
                 avformat_free_context(oc);
                 oc = nullptr;
             }
-            DeleteFileW(tmp.c_str());
+            detail::Remove(tmp);
             return e;
         };
         std::vector<int> map(in.fmt->nb_streams, -1);
@@ -1075,7 +1069,7 @@ namespace srup_video
         avformat_free_context(oc);
         oc = nullptr;
         in.Close();
-        if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (!detail::Rename(tmp, path, true).Ok())
             return fail(Status::Error(Code::Io, "The rewritten file cannot replace " + FileNameUtf8(path) + "."));
         if (progress) progress(1.0);
         return Status::Success();

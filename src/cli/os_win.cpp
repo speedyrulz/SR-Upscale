@@ -30,6 +30,11 @@ BOOL WINAPI on_ctrl_c(DWORD type) {
     return FALSE;
 }
 
+bool (*g_stop)() = nullptr;
+BOOL WINAPI on_ctrl_stop(DWORD type) {
+    return (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT) && g_stop();
+}
+
 }  // namespace
 
 namespace srup_cli {
@@ -50,6 +55,11 @@ fs::path program_folder() {
 void cancel_on_ctrl_c(srup_cancel* token) {
     g_token = token;
     SetConsoleCtrlHandler(on_ctrl_c, TRUE);
+}
+
+void stop_on_ctrl_c(bool (*stop)()) {
+    if (stop) g_stop = stop;
+    SetConsoleCtrlHandler(on_ctrl_stop, stop != nullptr);
 }
 
 // Every image decoder installed in Windows Imaging Component, as the application does (ImageInfo.cpp).

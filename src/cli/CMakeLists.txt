@@ -15,8 +15,8 @@ if(WIN32)
     add_executable(srupscale main.cpp os_win.cpp small_faces.cpp video_cmd.cpp video_models.cpp ${_app_sources} srupscale.rc srupscale-cli.manifest)
     target_link_libraries(srupscale PRIVATE srup_engine srup_video srup_video_f0 shlwapi)
 else()
-    add_executable(srupscale main.cpp os_linux.cpp small_faces.cpp ${_app_sources})
-    target_link_libraries(srupscale PRIVATE srup_engine)
+    add_executable(srupscale main.cpp os_linux.cpp small_faces.cpp video_cmd.cpp video_models.cpp ${_app_sources})
+    target_link_libraries(srupscale PRIVATE srup_engine srup_video srup_video_f0)
     # libwebp stays inside: the system's libtiff has its own
     target_link_options(srupscale PRIVATE LINKER:--exclude-libs,ALL)
     set_target_properties(srupscale PROPERTIES LINKER_LANGUAGE CXX)
@@ -30,9 +30,8 @@ else()
     target_compile_options(srupscale PRIVATE -Wall -Wextra -ffp-contract=off)
     set_source_files_properties(${CMAKE_SOURCE_DIR}/src/app/FaceLanes8.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma") # as above
 endif()
-if(WIN32)
-    srup_copy_ffmpeg_dlls(srupscale)
-else()
+srup_copy_ffmpeg_dlls(srupscale)
+if(NOT WIN32)
     # what the program looks for beside itself: the network that finds faces
     add_custom_command(TARGET srupscale POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/bin/res/faces
