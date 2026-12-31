@@ -41,6 +41,7 @@ while read -r path sha256; do
     # each archive holds one top folder with bin, include, lib and so on
     tar --extract --xz --file "$work/part.tar.xz" --directory "$new" --strip-components=1
 done < "$work/parts"
+[ -e "$new/lib64" ] || ln -s lib "$new/lib64"  # where nvcc has the linker look
 chmod 755 "$new"
 mv -T "$new" "$destination"
 "$destination/bin/nvcc" --version
