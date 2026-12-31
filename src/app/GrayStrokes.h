@@ -33,6 +33,26 @@ namespace srup_app
     inline constexpr size_t kMostTurns = 32; // of more the earliest are taken together, gray over colors
     SeenStrokes SeenStrokesOf(std::vector<TouchActionPtr> const& actions, TouchPlace const& place, StopAsked const& stop = {});
 
+    // Which stroke or fill of a color and lightness was the last on a piece: of two that are on one thing the later one wins. 0 when none can be told.
+    class LastStroke
+    {
+    public:
+        LastStroke(std::vector<TouchActionPtr> const& list, TouchPlace const& place, StopAsked const& stop) : m_list(list), m_place(place), m_stop(stop), m_covers(list.size()) {}
+        size_t operator()(int16_t a, int16_t b, int16_t light, std::vector<uint8_t> const& piece) const;
+
+    private:
+        bool Along(TouchAction const& s, std::vector<uint8_t> const& piece) const; // its line: quick, but a later stroke may lie on it
+        bool Over(size_t k, std::vector<uint8_t> const& piece) const;              // all that it covers
+        std::vector<TouchActionPtr> const& m_list;
+        TouchPlace m_place;
+        StopAsked const& m_stop;
+        mutable std::vector<std::vector<uint8_t>> m_covers; // those that were asked for
+    };
+
+    // How far each of `lights` (TouchAction::light) is seen among the strokes with this color, 0..1 for each pixel: two picked colors may differ in nothing else.
+    std::vector<std::vector<float>> SeenByLight(std::vector<TouchActionPtr> const& list, int16_t a, int16_t b, std::vector<int16_t> const& lights, TouchPlace const& place,
+                                                StopAsked const& stop = {});
+
     inline constexpr float kToneA = 14, kToneB = -16; // CIELAB, a violet: few things have it
     // What srup_engine_paint_strokes is to be given for the photo of `n` pixels in the tone, without it where gray strokes cover it (SeenStrokes::gray, or
     // none). `shown`: the share of a color that the engine lays on (srup_adapter_info::strokes_shown); the tone is there whole.

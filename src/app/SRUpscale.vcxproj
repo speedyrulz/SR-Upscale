@@ -28,10 +28,6 @@
   <PropertyGroup>
     <SRUP_WINDOW_TESTS Condition="'$(SRUP_WINDOW_TESTS)' != '1'">0</SRUP_WINDOW_TESTS>
   </PropertyGroup>
-  <!-- Whether the unfinished work on small faces is in the panel (FaceLab.h): 0, or 1 (build-app.cmd <configuration> face-lab). Never in a release. -->
-  <PropertyGroup>
-    <SRUP_FACE_LAB Condition="'$(SRUP_FACE_LAB)' != '1'">0</SRUP_FACE_LAB>
-  </PropertyGroup>
   <PropertyGroup>
     <SrupIncludeDir Condition="'$(SrupIncludeDir)' == ''">$(MSBuildThisFileDirectory)..\..\include\</SrupIncludeDir>
     <SrupBinDir Condition="'$(SrupBinDir)' == ''">$(MSBuildThisFileDirectory)..\..\build\release$(SrupOldSuffix)\bin\</SrupBinDir>
@@ -120,7 +116,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <ProcessorNumber Condition="'$(CL_MPCount)' == ''">6</ProcessorNumber>
       <AdditionalOptions>%(AdditionalOptions) /bigobj /utf-8 /permissive-</AdditionalOptions>
-      <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;SRUP_OLD_COLOR=$(SRUP_OLD_COLOR);SRUP_WINDOW_TESTS=$(SRUP_WINDOW_TESTS);SRUP_FACE_LAB=$(SRUP_FACE_LAB);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;SRUP_OLD_COLOR=$(SRUP_OLD_COLOR);SRUP_WINDOW_TESTS=$(SRUP_WINDOW_TESTS);%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory);$(IntDir);$(SrupIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <!-- The shaders of the viewer (SliderPass.cpp): compiled into headers, with the compiler of the Windows SDK. -->
@@ -222,7 +218,8 @@
     <ClInclude Include="RedrawLayer.h" />
     <ClInclude Include="FaceFinder.h" />
     <ClInclude Include="FaceLanes.h" />
-    <ClInclude Include="FaceLab.h" />
+    <ClInclude Include="FacesAt.h" />
+    <ClInclude Include="FaceFinish.h" />
     <ClInclude Include="FaceRules.h" />
     <ClInclude Include="Blur.h" />
     <ClInclude Include="TrueSize.h" />
@@ -340,6 +337,8 @@
     <ClCompile Include="MainWindow.Versions.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Advanced.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.TrueSize.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.OutputSize.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
+    <ClCompile Include="MainWindow.Ultra.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.History.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.Adjust.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
     <ClCompile Include="MainWindow.TouchLive.cpp"><DependentUpon>MainWindow.xaml</DependentUpon></ClCompile>
@@ -453,14 +452,18 @@
     <ClCompile Include="RedrawRun.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RedrawLayer.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="FaceFinder.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="FaceFinish.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="FaceRules.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="Blur.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="TrueSize.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="OutputSize.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="Ultra.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SmallFaces.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="RedEyes.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="SoftParts.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <!-- These call the engine by name (EngineBridge.cpp), as the command line does, which has them too. -->
     <ClCompile Include="SoftCard.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><PreprocessorDefinitions>SRUP_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+    <ClCompile Include="ColorMatch.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><PreprocessorDefinitions>SRUP_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
     <ClCompile Include="SoftSteps.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><PreprocessorDefinitions>SRUP_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
     <ClCompile Include="SoftLayer.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><PreprocessorDefinitions>SRUP_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
     <ClCompile Include="SoftRun.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>

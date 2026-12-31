@@ -1,9 +1,9 @@
 # Restoration
 
 > [!NOTE]
-> Everything described here is in SR Upscale 0.6.0 and later. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases), and turn on **Advanced** in the top row to see the controls. Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.5.0.
+> Tones, colors, [blurred prints](#blurred-prints) and [small faces](#small-faces) work in SR Upscale 0.6.0 and later, and [soft scans](#soft-scans) in 0.6.1. [Ultra upscale](#ultra-upscale), the switch for soft scans, and small faces the way they're described here come with the version after 0.6.1. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases), and turn on **Advanced** in the top row to see the controls. Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.5.0.
 
-SR Upscale can repair four things in old photos besides their resolution: tones that were lost to clipping, colors that faded or took on a tint, prints that are blurred, and faces that are too small. All of it is done by the upscaler itself, Kandinsky ImageSR 2.0, mostly with a small adapter to tell it what to do. This page is about how that works, and about what I tried before. If your photo is black and white and you want it in color, that's [the other page](COLORIZE.md).
+SR Upscale can repair five things in old photos besides their resolution: tones that were lost to clipping, colors that faded or took on a tint, prints that are blurred, scans that are much larger than the photo in them, and faces that are too small. And if that's not enough, it can draw the whole photo twice. All of it is done by the upscaler itself, Kandinsky ImageSR 2.0, mostly with a small adapter to tell it what to do. This page is about how that works, and about what I tried before. If your photo is black and white and you want it in color, that's [the other page](COLORIZE.md).
 
 ## Three kinds of damage
 
@@ -135,27 +135,83 @@ You were there, so you know. Pick a color, draw a line on the helmet, and there 
 
 Nobody's nose changes because you've painted a helmet. That was not a given. The price is two to four seconds for a new color, because the thing has to be drawn, too.
 
+## Soft scans
+
+Truly blurred prints are rare. Soft scans are everywhere. Somebody had a slide or a small print, set the scanner to as many dots as it would go, and got a file 2,400 pixels wide with 660 pixels of photo in it. The photo isn't ruined, it's just spread thin. I had the app measure 360 old scans of 1,800 pixels and more, and four in ten held less than 60 % of the width they came in.
+
+The upscaler can't know that. It gets a large soft picture and makes a larger soft picture, and the grain, being the one sharp thing in there, comes out sharper.
+
+The cure is the second step of Blurry prints, without the rest of it: make it small, and nothing else. No signal, no new colors, nobody's face drawn from scratch. That's **True size**, the switch under Scale:
+
+1. **Measure it.** In a sharp photo, an edge goes from dark to light within a pixel or so. In a soft one, it takes four or five. The app finds the clear edges, looks at the sharpest of them, and works out how small the photo can get before anything is lost. That takes about a tenth of a second.
+2. **Shrink it** to that size. The scan below goes from 2404 pixels to 660. That's all there was.
+3. **Upscale it 4x.** Now it's a small sharp photo, and that's what the model is good at.
+4. **And again, if it takes that.** You've asked for 2x of the file, so you'll get 2x of the file. If the first upscale doesn't get there, it's blurred by a pixel and goes through the model a second time, gently. What's too large in the end is reduced. Nothing is ever just stretched.
+
+![How True size works: a scan of 2404 pixels is measured, shrunk to the 660 pixels it really holds, upscaled 4x, and then once more; an edge that takes five pixels in the scan takes one or two after shrinking; below, one face at every step, and without True size, where it stays soft](img/restore-13.jpg)
+
+You don't have to guess which photos need it. While the switch is off, it says *Soft scan* next to it if the photo is one. While it's on, you'll see how much of the width is left, or *Already sharp*, and then the photo is upscaled as always. So there's no harm in leaving it on.
+
+![Three soft scans in crops: the scan, the usual 2x upscale, which is still soft, and the same 2x with True size, with clear eyes, hair and cloth](img/restore-14.jpg)
+
+What it doesn't do:
+
+- **Clean.** Dust and scratches are sharp to begin with, so they survive the shrinking and get their share of the upscale. The grain does calm down a bit.
+- **Read.** Letters that are too small to read may come out as other letters. On the keys of an old cash register, three of them turned into digits.
+- **Know everything.** A sharp caption, a white border or a scanner's own sharpening will tell it that the photo is sharp. With **Advanced** on, there's *Shrink to (%)* next to the switch. Type a number, and it does as it's told.
+
+It works at 1x, 2x and 4x, with any look and with Small face fix, but not together with Blurry prints, which does its own shrinking.
+
 ## Small faces
 
-Every group photo has a back row. The model draws a face beautifully if the face is large enough, and makes a mess of it if it isn't. I shrank some good portraits to find out where that starts. At 2x, a head of 40 pixels, hair included, is fine. At 28, it's so-so. At 20, it's a potato. At 4x, 20 pixels are fine. See the pattern? It's not about the photo. It's about how large the head is when the model gets to draw it, and 80 pixels is the least it needs.
+Every group photo has a back row. The model draws a face beautifully if the face is large enough, and makes a mess of it if it isn't. I shrank some good portraits to find out where that starts. At 2x, a head of 40 pixels, hair included, is fine. At 28, it's so-so. At 20, it's a potato. It's not about the photo. It's about how large the head is when the model gets to draw it.
 
-So enlarge the small ones first:
+Now take a school yard in the 1970s. The photo is 867 pixels wide, and most of the heads in front of the building are 11 to 17 pixels high. There are no faces in it, just spots where the faces should be. The upscaler does what it can, and you get the column in the middle: two pairs of eyes, or none. On the right, the same upscale with Small face fix:
 
-1. **Find them.** That's one more small network, [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), 230 KB. It gets the photo at three times its size, so that the back row has a chance. Now and then, it takes a flower on the wallpaper for a face. No harm done, it stays a flower.
-2. **Cut them out.** Not one by one: a window holds as many as fit.
-3. **Draw each window again,** at twice its size to begin with, and then at 4x. Now the heads are large enough.
+![A school yard full of people, from the 1970s, whole and in three crops: in the photo, the faces are a few blurred pixels; upscaled, they are garbled; with Small face fix, they are whole faces, though some bouquets have become paddles](img/restore-12.jpg)
+
+So how do you draw a face from nothing? In two goes:
+
+1. **Find them.** That's one more small network, [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), 230 KB. It gets the photo at three times its size, so that the back row has a chance. Now and then, it takes a flower on the wallpaper for a face. Mostly, it stays a flower.
+2. **Cut them out,** but not from the photo. From the finished upscale, at 4x. If you want 2x, the app makes a 4x upscale on the side, only where the faces are. A window holds as many of them as fit.
+3. **Draw each window again,** at twice its size. Now the heads are large enough. How freely the model draws is fixed, wherever Creativity is.
 4. **Look once more.** The new drawing is clearer than the photo, so the finder goes over it again and gets a few that it has missed.
-5. **Only the heads go back,** reduced to the size of the result, with a soft edge. Everything around them stays as it was, and so do the broad light and the colors.
+5. **Make them fit.** The new face is sharper than everything around it, and a sharp face on a soft body looks like a sticker. So it's softened until it matches the upscale, and then it gets the grain of the picture. It's never sharpened.
+6. **Only the heads go back,** reduced to the size of the result, with a soft edge. Everything around them stays as it was, and so do the broad light and the colors.
 
-![How Small face fix works: a small network finds the small faces in a group photo; windows with these faces are cut out, enlarged and drawn again; only the heads are laid back into the normal upscale; below, faces before and after](img/restore-10.jpg)
+![How Small face fix works: a small network finds the small faces in a group photo; a window with these faces is cut from the 4x upscale, enlarged and drawn again; the new heads are made as soft as the upscale and get its grain, and only they are laid back; below, two faces without the fix, with it, and in the larger original](img/restore-10.jpg)
+
+Up to 0.6.1, I cut the faces from the photo. Makes sense, doesn't it? The photo is the real thing. Except that the model had to guess a whole face from a dozen pixels in one go, and I got staring eyes, double lines and patches. At 4x, it was hardly ever better than doing nothing, so the fix only worked at 2x. The upscale already has a face. It's a bad one, but it's a start, and the second time around, the model cleans it up. Same model, nothing to download. And now it works at 4x, too.
 
 **Crowds are different.** In a blurred crowd, the finder sees one person in five. Draw only those again, and you get a patchwork: a few good faces among the potatoes. So where many people stand close together, the app takes the finder's weakest guesses, too, and draws the crowd again as a whole: heads, shoulders, and what's between them. If the crowd is out of focus, it comes out softer than before. That's how it was in the photo.
 
-It's called Small face fix, and it's on by default for photos at 2x, with the 4B model. A few faces take less than a second, a group a second or two, and a dense crowd five or more. If there are no small faces, all it costs is the search, and you won't notice. Faces that are out of focus stay as they are: a sharp face on a soft body looks like a sticker.
+It's called Small face fix, and it's on by default for photos, at 2x and up, with the 4B model. A few faces take about a second. The school yard has more than 400, and it took 11 seconds on an RTX 5090, or 8 at 4x, where the upscale is there anyway. If there are no small faces, all it costs is the search, and you won't notice. Faces that are out of focus stay as they are.
 
-Why not at 4x? I tried. At 4x, the model gets every head twice as large to begin with, and most of them come out as well as they ever will. Drawn again, they were different, but hardly ever better. So the fix leaves 4x alone.
+A new face is a guess, of course. The two up there came out close, because there was something left to start from. In the school yard, there wasn't. If your grandmother is in that crowd, she's still standing where she stood, but that's not her face. And it's not just the faces. In crop B, the children brought flowers, and now they are holding paddles. The photographer at the right edge had sunglasses, and got a cap instead. Look before you keep it, and if you don't like what you see, turn it off.
 
-A new face is a guess, of course. Under a dozen pixels, there's nothing left to go by, and the best it can do is a face that doesn't scare anybody.
+## Ultra upscale
+
+Small face fix draws the heads twice, and they get better. So, why not draw everything twice?
+
+Because it takes four times as long, that's why. But some photos are worth it, so there's a button for it, next to Save as: **Ultra upscale**.
+
+1. **Upscale the photo to 4x.** Your model, your colors, your Creativity. It's 4x even if you've asked for 1x or 2x.
+2. **Draw all of it again, at twice that size.** That's 8x of the photo. Everything is now large enough to be drawn properly: a strand of hair, a button, a face in the back row. The model gets a free hand, as at Creativity 8, wherever yours is.
+3. **Shrink it back** to 4x.
+4. **Make it fit.** What comes out of step 2 is crisp, and crisp is the wrong word for an old photo. So it gets the broad light and the colors of the first upscale, is softened until it's no sharper than that, and gets the same grain. It's what Small face fix does to a head, only for the whole picture.
+5. **Your size, your sharpness.** Reduced to 2x or 1x, if that's what you've asked for. Then comes Sharpen, and after it the grain, so that the grain isn't sharpened.
+
+![How Ultra upscale works: a photo is upscaled 4x, enlarged to twice that size and drawn again, and shrunk back; the second drawing is crisp and harsh, so it is made to fit the first upscale, with its light, its softness and its grain; below, the finished picture with Sharpen at 0, 0.2 and 1](img/restore-15.jpg)
+
+My first version left out step 4. It was crisp, all right: wiry hair, sparkling skin, and hard lines around every brick. Great for about a minute. The one that's in there now is a little soft on purpose. If you like it crisper, that's what Sharpen is for. It works on the finished picture, so you can play with the slider as long as you like, and nothing is drawn again.
+
+![Crops of three photos, upscaled with Small face fix and with Ultra upscale: in a school yard, blotchy tights that looked like jeans are clean, and a dark blot has become a bag; a large face looks nearly the same in both; the asphalt of a square gets fine lines that the photo doesn't have](img/restore-16.jpg)
+
+**Is it worth it?** Depends. If the photo is small and clean, with a few large faces in it, the normal upscale gets it right the first time, and you'll have to look for the difference. Ultra pays off where a lot of small things are going on: people at a distance, patterns, hands, shoes, whatever they're carrying. If you only care about a few faces, Small face fix does those in a few seconds. With a whole school in the picture, it takes as long as Ultra does, so you might as well. Don't turn both on: Ultra leaves the fix out, and redraws the heads along with everything else.
+
+**What it costs.** On an RTX 5090, a photo of 900 × 600 takes 10 seconds at 4x, instead of 3. It's about the same at 1x and 2x, because it goes through 4x anyway. The 18 megapixels of a decent scan, at 4x, are a different story: a little over six minutes, and 14 GB of memory. The app asks first, and tells you how long it will take. If you've had enough, stop it; press the button again, and it goes on from there. The result is a file of its own, `photo_upscaled_ultra.png`. The normal upscale stays, so you can compare them, and delete the loser.
+
+**What it can't do.** Tell dust from detail: scratches come out a little clearer, too. Asphalt and dark, flat surfaces may get fine lines that aren't in the photo. And it's still guessing, only in better handwriting. With True size on, it once gave a woman a pair of glasses, because there was a faint streak across her eyes.
 
 ## Where it gives up
 

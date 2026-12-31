@@ -20,6 +20,7 @@ namespace srup_app
             fill.tool = TouchTool::Fill;
             fill.a = click.color.a;
             fill.b = click.color.b;
+            fill.light = click.light;
             fill.strength = uint8_t(std::clamp(click.strength, 0, 100));
             fill.area = uint8_t(area);
             fill.points = std::make_shared<std::vector<TouchPoint> const>(1, click.point);

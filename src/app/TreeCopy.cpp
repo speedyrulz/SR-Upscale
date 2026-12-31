@@ -128,6 +128,19 @@ namespace srup_app
         return Join(Join(copyRoot, rel), std::wstring(StemOf(FileNameOf(item.path))) + OutputExtension(settings.outputFormat));
     }
 
+    bool StemInFolderOf(std::wstring const& source, std::wstring const& result)
+    {
+        std::wstring const stem = Lower(StemOf(FileNameOf(result)));
+        WIN32_FIND_DATAW found{};
+        HANDLE const files = FindFirstFileExW(Join(ParentOf(source), stem + L".*").c_str(), FindExInfoBasic, &found, FindExSearchNameMatch, nullptr, 0);
+        if (files == INVALID_HANDLE_VALUE) return false;
+        bool taken = false;
+        do taken = !(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && Lower(StemOf(found.cFileName)) == stem; // (not one with that short name)
+        while (!taken && FindNextFileW(files, &found));
+        FindClose(files);
+        return taken;
+    }
+
     TreeCopyProblem RelationOf(std::wstring const& copyRoot, std::wstring const& sourceRoot)
     {
         std::wstring const c = Absolute(copyRoot), s = Absolute(sourceRoot);

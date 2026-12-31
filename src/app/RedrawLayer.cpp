@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <optional>
 #include <utility>
+
+#include "FaceFinish.h"
 
 namespace srup_app
 {
@@ -36,7 +39,7 @@ namespace srup_app
         // Whether two places are laid on alike, given the same drawing.
         bool SamePlace(RedrawPlace const& a, RedrawPlace const& b)
         {
-            return &a == &b || (a.cut == b.cut && a.method == b.method && a.sigma == b.sigma && a.crowd == b.crowd && SameMask(a.mask, b.mask) &&
+            return &a == &b || (a.cut == b.cut && a.method == b.method && a.sigma == b.sigma && a.crowd == b.crowd && a.upscaled == b.upscaled && SameMask(a.mask, b.mask) &&
                                 std::equal(a.heads.begin(), a.heads.end(), b.heads.begin(), b.heads.end(),
                                            [](HeadBox const& p, HeadBox const& q) { return p.x0 == q.x0 && p.y0 == q.y0 && p.x1 == q.x1 && p.y1 == q.y1; }) &&
                                 std::equal(a.above.begin(), a.above.end(), b.above.begin(), b.above.end(), SameMask));
@@ -108,7 +111,7 @@ namespace srup_app
                 continue;
             }
             auto slot = std::make_shared<Slot>();
-            PixelRect const at = WindowAt(*p.place, m_scale);
+            PixelRect const at = FinishPart(*p.place, m_scale, m_size); // (what the drawing itself is cut from lies in it)
             srup_rect const seen{at.x - reach, at.y - reach, at.w + 2 * reach, at.h + 2 * reach};
             for (size_t i = 0; i < tiles.size() && !p.place->covered; ++i)
                 if (Both(tiles[i], seen).width > 0) slot->tiles.push_back(int32_t(i));
@@ -203,6 +206,7 @@ namespace srup_app
         SmallFaces out;
         out.input = {m_size.w / uint32_t(m_scale), m_size.h / uint32_t(m_scale)};
         out.searched = true;
+        if (m_of.faces) out.upscaled = m_of.faces->upscaled;
         if (!m_of.faces) return SoftHeads() ? std::optional(std::move(out)) : std::nullopt;
         SmallFaces const& all = *m_of.faces;
         std::vector<bool> drawn, in(all.heads.size());
@@ -279,7 +283,7 @@ namespace srup_app
         std::lock_guard<std::mutex> guard(s.lock);
         if (s.made) return {};
         Piece const& p = m_pieces[i];
-        PixelRect const at = WindowAt(*p.place, m_scale);
+        PixelRect const at = FinishPart(*p.place, m_scale, m_size);
         std::vector<float> normal(size_t(at.w) * at.h * 3);
         srup_blend_options o{};
         job.Api().srup_blend_options_init(&o);
@@ -290,7 +294,11 @@ namespace srup_app
         o.pixels = normal.data();
         o.stride = size_t(at.w) * 12;
         if (EngineError const e = job.Blend(o, cancel); !e.Ok()) return e;
-        if (auto const window = WindowOf(*p.place, p.drawn, m_scale)) s.fit.push_back(FitWindow(*window, normal.data(), size_t(at.w) * 3));
+        if (p.place->Found() || p.place->upscaled)
+        {
+            if (auto fit = FitFaces(*p.place, p.drawn, m_scale, m_size, {at, normal.data(), size_t(at.w) * 3})) s.fit.push_back(std::move(*fit));
+        }
+        else if (auto const window = WindowOf(*p.place, p.drawn, m_scale)) s.fit.push_back(FitWindow(*window, normal.data(), size_t(at.w) * 3));
         s.made = true;
         return {};
     }
@@ -343,7 +351,8 @@ namespace srup_app
     {
         int32_t const scale = job.Grid().scale;
         std::vector<RedrawWish> wishes = RedrawWishesOf(ask.actions);
-        for (RedrawWish& w : wishes) w.off = w.method == RedrawMethod::Soft && !SoftAt(scale);
+        int32_t const wanted = ask.asked ? ask.asked : scale;
+        for (RedrawWish& w : wishes) w.off = (w.method == RedrawMethod::Soft && !SoftAt(wanted)) || (w.method == RedrawMethod::Clear && !ClearAt(wanted));
         std::vector<size_t> large;
         std::vector<RedrawSoft> soft;
         std::vector<RedrawPlace> places = PlacesOf(wishes, ask.place, scale, &large, &soft);
@@ -396,12 +405,15 @@ namespace srup_app
         for (RedrawPlace& place : places)
         {
             RedrawLayer::Piece p;
-            p.key = KeyOf(job, {place.cut, place.method, place.Found()}, ask.settings);
+            bool const ofJob = place.upscaled && scale == kSourceScale; // a drawing of this job's own result
+            p.key = KeyOf(job, {.cut = place.cut, .method = place.method, .found = place.Found(), .upscaled = place.upscaled}, ask.settings);
             p.stroke = place.Found() ? 0 : wishes[place.wish].stroke->hash;
             if (before && !place.covered)
                 for (RedrawLayer::Piece const& q : before->Pieces())
                     if ((q.drawn || q.failed) && q.key == p.key) p.drawn = q.drawn, p.failed = q.failed;
-            if (!p.drawn && !place.covered) p.drawn = store.Find(p.key);
+            if (!p.drawn && !place.covered && !ofJob) p.drawn = store.Find(p.key);
+            if (!p.drawn && !place.covered && ofJob && !store.Empty()) // after a stroke somewhere else the upscale is another, and mostly the same here
+                if (auto const key = SourceKeyOf(job, place.cut, UpscaledSettings(ask.settings, place.Found()))) p.drawn = store.Find(*key);
             if (p.drawn) p.failed = false;
             p.place = std::make_shared<RedrawPlace const>(std::move(place));
             pieces.push_back(std::move(p));

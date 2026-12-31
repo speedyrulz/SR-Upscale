@@ -10,6 +10,7 @@
 
 #include "Announce.h"
 #include "AppContext.h"
+#include "OutputSize.h"
 #include "Buckets.h"
 #include "CrashLog.h"
 #include "FrameTimes.h"
@@ -26,6 +27,8 @@
 
 #include "Pickers.h"
 #include "Progress.h"
+#include "ResultNames.h"
+#include "Ultra.h"
 
 #include <shlobj.h>
 
@@ -110,7 +113,7 @@ namespace winrt::SRUpscale::implementation
         // The application's options in the record (engine API section 5: its own JSON object, stored as given).
         // `input`: the first pass's, when there are several.
         std::string OptionsJson(UpscaleOptions const& o, PixelSize input, InputPlan const* plan, std::string const& toneJson,
-                                std::string const& colorJson, std::string const& colorizeJson, PixelSize back, EngineJob const* first, std::string const& touchJson,
+                                std::string const& colorJson, std::string const& colorizeJson, PixelSize back, EngineJob const* first, bool evenBlur, std::string const& sizeJson, std::string const& touchJson,
                                 std::string const& facesJson, std::string const& eyesJson, std::string const& sizedJson)
         {
             bool const automatic = o.resize.mode == ResizeMode::Auto && plan && plan->automatic;
@@ -124,8 +127,10 @@ namespace winrt::SRUpscale::implementation
                             colorJson + (colorizeJson.empty() ? std::string() : ", \"colorize\": " + colorizeJson) +
                             (back.w == 0 ? std::string()
                                          : ", \"resize_back\": {\"width\": " + std::to_string(back.w) + ", \"height\": " + std::to_string(back.h) + "}") +
+                            (sizeJson.empty() ? std::string() : ", " + sizeJson) +
                             // 16x: what came before the upscale the record tells of (its "upscale" has the second pass)
                             (first ? ", \"first_pass\": {\"scale\": 4, \"creativity\": " + std::to_string(o.creativity) + ", \"blur\": " + Number(kBetweenBlur) +
+                                         (first && !evenBlur ? ", \"blur_follows_photo\": true" : "") +
                                          ", \"tiling\": \"" + TilingRecordName(first->Grid().tiling) + "\"" +
                                          (first->UpscaleAdapter().empty() ? std::string() : ", \"adapter\": \"" + first->UpscaleAdapter() + "\"") + "}"
                                    : std::string()) +
@@ -159,6 +164,7 @@ namespace winrt::SRUpscale::implementation
                                                             std::to_wstring(saved.h)}));
         }
 
+        bool UltraKey(std::wstring const& key) { return key.find(L"|ultra") != std::wstring::npos; } // (JobKeyBase)
         bool FileExists(std::wstring const& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
         std::wstring Duration(double seconds)
@@ -177,6 +183,15 @@ namespace winrt::SRUpscale::implementation
             g.size = sizeof(g);
             if (!Ctx().engine.srup_grid_compute_ex || input.w == 0) return false;
             return Ctx().engine.srup_grid_compute_ex(int32_t(input.w), int32_t(input.h), scale, s.overlap, tiling, &g) == SRUP_OK;
+        }
+
+        // Of the last pass of Ultra upscale.
+        bool FinerGrid(InputPlan const& plan, srup_grid& g)
+        {
+            g = {};
+            g.size = sizeof(g);
+            return Ctx().engine.srup_grid_compute_finer &&
+                   Ctx().engine.srup_grid_compute_finer(int32_t(plan.modelOutput.w), int32_t(plan.modelOutput.h), plan.shrink, Ctx().settings.overlap, &g) == SRUP_OK;
         }
     }
 
@@ -243,7 +258,7 @@ namespace winrt::SRUpscale::implementation
         bool const same = video || (s.tiling == Tiling::FittedTiles && !(model && model->info.variant == SRUP_VARIANT_FLASH));
         Tiling const tiling = same ? Tiling::Fitted : s.tiling;
         // Auto: the scale comes from each picture's placement and the mode has its own Creativity.
-        std::wstring k = s.model + L"|" + (automatic ? std::wstring(L"a") : std::to_wstring(o.twice && !video ? 16 : o.scale)) + L"|" +
+        std::wstring k = s.model + L"|" + (automatic ? std::wstring(L"a") : std::to_wstring(o.twice && !video ? 16 : o.scale)) + (o.evenBlur && !video ? L" even|" : L"|") +
                          std::to_wstring(automatic ? o.buckets.creativity : o.creativity) + L"|" + std::to_wstring(EngineStochastic() ? o.seed : 0) + L"|" +
                          std::to_wstring(s.overlap) + L"|" + std::to_wstring(int(tiling)) + L"|" + std::to_wstring(int(JobAttention())) + L"|" + (s.int8Fused ? L"f" : L"d") + L"|" +
                          std::to_wstring(int(r.mode)) + L"|v" + std::to_wstring(int(s.vaePrecision));
@@ -256,7 +271,7 @@ namespace winrt::SRUpscale::implementation
             k += L"," + std::to_wstring(int(b.trainer)) + L"," + std::to_wstring(b.resolution) + L"," + std::to_wstring(int(b.tooSmall)) + L"," +
                  std::to_wstring(b.minimumTier) + L"," + std::to_wstring(int(b.faithful)) + L"," + std::to_wstring(b.slider);
         }
-        else if (r.mode == ResizeMode::TrueSize) k += L"," + std::to_wstring(r.keep); // (what is measured follows from the photo)
+        else if (r.mode == ResizeMode::TrueSize) k += L"," + std::to_wstring(r.keep) + ChainPart(id, o); // (what is measured follows from the photo)
         else if (r.mode != ResizeMode::None)
             k += L"," + std::to_wstring(r.width) + L"," + std::to_wstring(r.height) + L"," + std::to_wstring(int(r.fit)) + L"," +
                  std::to_wstring(int(r.condition));
@@ -285,6 +300,7 @@ namespace winrt::SRUpscale::implementation
             for (QueueItem const& item : m_queue.Items())
                 if (item.id == id && item.kind == ItemKind::Video) k += L"|video " + std::to_wstring(int(item.video.mode)) + L"|" + m_loadedModel;
         }
+        if (o.ultra) k += L"|ultra"; // the last entry (FirstBase)
         return k;
     }
 
@@ -341,6 +357,7 @@ namespace winrt::SRUpscale::implementation
             UpdateSmallFacesUi();
             UpdateTouchUi(); // with Auto its scale is known again (RedrawOff)
         }
+        if (item->kind == ItemKind::Picture && !m_sizeById.contains(id) && InEffect(id).scaleAuto) return ReadSizeFirst(id, std::move(then));
         std::wstring const key = JobKey(id);
         ItemWork& w = m_work[id];
         if (w.job && w.key == key)
@@ -371,15 +388,15 @@ namespace winrt::SRUpscale::implementation
         w.skipped = false;
         if (then) w.waiters.push_back(std::move(then));
         std::wstring const base = JobKeyBase(id);
-        if (w.preparing && w.preparingKey == base) return;
+        UpscaleOptions const now = InEffect(id);
+        if (w.preparing && (w.preparingKey == base || Chained(w.preparingKey, id, now) == base)) return;
         w.preparing = true;
         w.preparingKey = base;
         w.error.clear();
 
         auto const& s = Ctx().settings;
-        UpscaleOptions const now = InEffect(id);
         srup_job_settings js = JobSettingsNow(now);
-        if (Twice(id)) js.scale = 4; // of 16x this is the first pass
+        if (Twice(id) || now.ultra) js.scale = 4; // of 16x, and of Ultra upscale, this is the first pass
         if (item->kind == ItemKind::Video) js.tiling = SRUP_TILING_AREA;
         js.own_tones = item->kind == ItemKind::Video && item->video.jobOwnTones;
         std::shared_ptr<TileChooser> const chooser = s.tiling == Tiling::Fitted && item->kind == ItemKind::Picture ? m_engine->Chooser() : nullptr;
@@ -425,7 +442,7 @@ namespace winrt::SRUpscale::implementation
             w.earlier->passes = earlier + 1;
             request.stop = w.earlier->stop;
             request.runEarlier = EarlierRunner(id, request.stop);
-            if (s.saveAutomatically && !item->pasted) request.savedAs = s.outputFormat;
+            if (s.saveAutomatically) request.savedAs = s.outputFormat;
         }
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, std::wstring key,
            PrepareRequest request) -> fire_and_forget {
@@ -532,7 +549,8 @@ namespace winrt::SRUpscale::implementation
             return refuse(std::wstring(StrF(L"ErrorPassesMemory", {std::to_wstring(result.w), std::to_wstring(result.h), FormatBytes(needed), FormatBytes(has)})));
         if (request.savedAs)
         {
-            PixelSize const saved = o.resizeBack ? OriginalSize(source, o.resize) : result;
+            PixelSize const saved = o.output.mode == OutputMode::Original ? OriginalSize(source, o.resize)
+                                    : o.output.Numbered() ? OutputOf(source, o.resize, o.output, last, request.js.scale) : result;
             if (int64_t const most = LongestSide(*request.savedAs); most && int64_t(std::max(saved.w, saved.h)) > most)
                 return refuse(TypeTooSmall(*request.savedAs, most, saved));
         }
@@ -747,7 +765,8 @@ namespace winrt::SRUpscale::implementation
                 if (request.known || MeasureInto(file, sized->measure, error))
                 {
                     if (request.known) sized->measure = *request.known;
-                    sized->plan = PlanTrueSize(size, options.scale, sized->measure, resize.keep / 100);
+                    UpscaleOptions const passes = options.ultra ? BeforeUltra(options) : options;
+                    sized->plan = PlanTrueSize(size, passes.scale, sized->measure, resize.keep / 100, {}, TrueSizeAim(size, passes.scale, passes.output));
                     in = sized->plan.input;
                     if (sized->plan.Active()) js.scale = 4; // the first pass
                 }
@@ -792,13 +811,18 @@ namespace winrt::SRUpscale::implementation
         std::shared_ptr<EngineJob> first;
         SecondPass pass; // of 16x
         if (sized && sized->plan.second) pass = {sized->plan.second, sized->plan.blur, sized->plan.timestep};
-        if (job && !automatic && (options.twice || (sized && sized->plan.second))) // this is the first pass's
+        std::shared_ptr<EngineJob> middle;
+        if (job && !automatic && (options.twice || options.ultra || (sized && sized->plan.second))) // this is the first pass's
         {
-            first = job;
-            job = EngineJob::Planned(first, error, nullptr, pass.scale);
+            Version passes;
+            passes.options = options;
+            passes.pass = pass;
+            if (sized) passes.sized = sized->plan;
+            if (!PlanPasses(passes, job, error)) passes = {};
+            first = passes.first, middle = passes.middle, job = passes.job;
         }
         return Prepared{std::move(source), std::move(input), std::move(job), std::move(first), js, std::move(error), std::move(automatic), std::move(colors),
-                        std::move(colorize), earlierTiles, earlierFailed, request.stop && *request.stop, file, redEyes, std::move(sized), pass};
+                        std::move(colorize), earlierTiles, earlierFailed, request.stop && *request.stop, file, redEyes, std::move(sized), pass, std::move(middle)};
     }
 
     // What was made of a picture, into its work: the job, or in Auto why there is none.
@@ -822,6 +846,8 @@ namespace winrt::SRUpscale::implementation
             w.key = key + TouchPart(id, options); // what the settings make of it: a later Prepare with the same settings answers at once
             w.job.reset(); // DropStaleJobs left the one of a cancelled run: it was made for other settings, not for this key
             w.first.reset();
+            w.middle.reset();
+            w.middleBefore.reset();
             w.firstView.reset();
             w.input.reset();
         }
@@ -830,6 +856,8 @@ namespace winrt::SRUpscale::implementation
             w.input = p.input;
             w.job = p.job;
             w.first = p.first;
+            w.middle = p.middle;
+            w.middleBefore = nullptr;
             w.pass = p.pass;
             w.sized = p.sized ? p.sized->plan : TrueSizePlan{};
             w.earlierTiles = p.earlierTiles;
@@ -851,7 +879,7 @@ namespace winrt::SRUpscale::implementation
             w.healing = nullptr;
             w.healFailed = false;
             w.before = nullptr;
-            w.base = key;
+            w.base = Chained(key, id, options); // the photo is measured now
             w.redrawn = nullptr; // (of the job before; what was drawn is in the store)
             w.soft = nullptr;
             w.softLook = nullptr;
@@ -905,6 +933,9 @@ namespace winrt::SRUpscale::implementation
         ItemWork& w = it->second;
         // A still of a video was given its source by the player: one made for another frame is not kept.
         if (made.source && (item->kind == ItemKind::Picture || w.preparingKey == key)) w.source = made.source, w.file = made.file;
+        if (made.source && item->kind == ItemKind::Picture)
+            if (PixelSize& size = m_sizeById[id]; size.w == 0)
+                size = {uint32_t(Ctx().engine.srup_image_width(made.source.get())), uint32_t(Ctx().engine.srup_image_height(made.source.get()))};
         if (made.sized) m_trueSizes[id] = made.sized->measure; // the photo's, whatever the settings are now
         if (!w.preparing || w.preparingKey != key || made.stopped) return; // settings changed meanwhile: another preparation runs; or the run has ended
         w.preparing = false;
@@ -965,6 +996,8 @@ namespace winrt::SRUpscale::implementation
         w.healing.reset();
         w.second.reset();
         w.before.reset();
+        w.middle.reset();
+        w.middleBefore.reset();
         w.input.reset();
         w.touchPicture.reset();
         w.redrawn.reset();
@@ -1102,6 +1135,7 @@ namespace winrt::SRUpscale::implementation
         // Copy of the folder tree: results already there are done (resume), taken names are not upscaled, and a copy
         // that would land in a source tree stops the run before anything happens.
         std::wstring treeNotice;
+        if (!rent) for (uint64_t const id : ids) m_ultraDone.erase(id); // Upscale is the upscale without it, and that is shown then
         std::set<uint64_t> treeDone = answer.treeDone;
         m_treeSources.reset();
         if (Ctx().settings.outputLocation == OutputLocation::TreeCopy && Ctx().settings.saveAutomatically)
@@ -1137,8 +1171,12 @@ namespace winrt::SRUpscale::implementation
             StartRemoteRun(std::move(ids), std::move(treeNotice), answer.replace);
             return;
         }
-
         m_engine->Chooser()->Forget(); // one pass is tried again: the memory may be free by now
+        BeginRun(std::move(ids), treeNotice);
+    }
+
+    void MainWindow::BeginRun(std::vector<uint64_t> ids, std::wstring const& treeNotice)
+    {
         StopPreview();
         m_previewHeld.clear();
         DropStaleJobs();
@@ -1222,7 +1260,7 @@ namespace winrt::SRUpscale::implementation
         }
     }
 
-    bool MainWindow::PlanTreeCopyRun(std::vector<uint64_t>& ids, std::wstring& notice, std::set<uint64_t>& done)
+    bool MainWindow::TreeCopyRefused(std::vector<uint64_t> const& ids)
     {
         auto const& s = Ctx().settings;
         // Every source tree of the run, each once: no copy may land in any of them.
@@ -1246,8 +1284,15 @@ namespace winrt::SRUpscale::implementation
             default: text = StrF(L"TreeCopyRefusedContains", {refusal.sourceRoot, refusal.copyRoot, refusal.otherRoot}); break;
             }
             ShowMessage(text, InfoBarSeverity::Error);
-            return false;
+            return true;
         }
+        return false;
+    }
+
+    bool MainWindow::PlanTreeCopyRun(std::vector<uint64_t>& ids, std::wstring& notice, std::set<uint64_t>& done)
+    {
+        auto const& s = Ctx().settings;
+        if (TreeCopyRefused(ids)) return false;
         m_treeSources = std::make_unique<FolderFiles>(m_extensions);
         FolderFiles targets;
         std::set<uint64_t> again; // their results there have another touch-up
@@ -1307,14 +1352,38 @@ namespace winrt::SRUpscale::implementation
         return true;
     }
 
+    // Where the results of pasted pictures go; empty: Windows does not say.
+    static std::wstring PicturesFolder()
+    {
+#if SRUP_WINDOW_TESTS
+        wchar_t test[MAX_PATH]{};
+        if (DWORD const n = GetEnvironmentVariableW(L"SRUP_TEST_PICTURES", test, MAX_PATH); n && n < MAX_PATH) return test;
+#endif
+        PWSTR pictures = nullptr;
+        std::wstring const folder = SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &pictures)) ? pictures : L"";
+        CoTaskMemFree(pictures);
+        return folder;
+    }
+
     // Where an automatic save goes: the copy of the folder tree (not numbered), or beside the image or in the
-    // output folder (numbered, never over an existing file).
-    std::wstring MainWindow::ResultPathFor(QueueItem const& item, std::set<std::wstring>& reserved) const
+    // output folder (numbered, never over an existing file). A pasted picture has only a temporary folder of its own, so its result goes to Pictures
+    // unless an output folder is set; empty: there is none.
+    std::wstring MainWindow::ResultPathFor(QueueItem const& item, std::set<std::wstring>& reserved, bool ultra) const
     {
         auto const& s = Ctx().settings;
+        std::wstring const tail = ultra ? kUltraName : L"";
         if (s.outputLocation == OutputLocation::TreeCopy && !item.pasted)
-            if (std::wstring target = TreeCopyTarget(item, s); !target.empty()) return target;
-        return OutputPathFor(item, s, FileExists, reserved);
+            if (std::wstring const target = TreeCopyTarget(item, s); !target.empty())
+            {
+                std::filesystem::path const at(target);
+                return ultra ? (at.parent_path() / (at.stem().wstring() + tail + at.extension().wstring())).wstring() : target;
+            }
+        if (item.pasted)
+        {
+            Settings const there = SettingsForPasted(s, PicturesFolder());
+            return there.outputFolder.empty() ? std::wstring() : OutputPathFor(item, there, FileExists, reserved, {}, tail);
+        }
+        return OutputPathFor(item, s, FileExists, reserved, {}, tail);
     }
 
     // The sidecars a finished picture's copy lacks (resume), copied on a worker thread.
@@ -1364,7 +1433,7 @@ namespace winrt::SRUpscale::implementation
     // the GPU is free, ends the run when every file is upscaled and written. Called whenever one of those changes.
     void MainWindow::PumpRun()
     {
-        if (!m_running || m_closing) return;
+        if (!m_running || m_closing || UltraBroken()) return;
         // With several passes a file has the card while it is prepared: none is prepared beside another.
         size_t const slots = EarlierPasses(InEffect()) > 0 ? 1 : size_t(std::max(1, Ctx().settings.filesInParallel));
         do
@@ -1406,6 +1475,7 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::PrepareAhead(uint64_t id)
     {
+        if (UltraBroken()) return;
         QueueItem* item = m_queue.Find(id);
         if (!item)
         {
@@ -1446,6 +1516,8 @@ namespace winrt::SRUpscale::implementation
                         item->state = ItemState::Failed;
                         item->error = self->m_work[id].error;
                         self->AppendReport(id, "failed", item->error);
+                        if (self->m_ultraRun == id && !item->error.empty()) // its row says nothing of it
+                            self->ShowMessage(StrF(L"MsgUltraFailed", {item->error}), InfoBarSeverity::Error);
                     }
                     self->RefreshRow(id);
                 }
@@ -1489,6 +1561,7 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::RunItem(uint64_t id)
     {
+        if (UltraBroken(true)) return;
         m_runItem = id;
         if (id != m_current) DropVersions(); // a file added since the run began
         QueueItem* item = m_queue.Find(id);
@@ -1547,7 +1620,7 @@ namespace winrt::SRUpscale::implementation
             m_runRequest = m_engine->Run({w.job, TilesNearView(id, *w.job, 1), nullptr, Ctx().settings.tilePipeline, TileAdapterFile(*w.job)}, std::move(callbacks));
             return;
         }
-        // 16x: the first pass, then the second one's job, made of its result with what is redrawn of that; then here again.
+        // 16x: the first pass, then the second one's job, made of its result with what is redrawn of that; then here again. So with every pass of Ultra upscale.
         auto make = [this, id, generation] {
             // Another model was chosen meanwhile, and what is redrawn needs the one before: the file is made again (OnRunDone), without a second pass first.
             if (auto const w = m_work.find(id); w != m_work.end() && w->second.job && RedrawOfOtherModel(id, w->second)) return OnRunDone(id, generation, {});
@@ -1566,20 +1639,21 @@ namespace winrt::SRUpscale::implementation
                 else OnRunDone(id, generation, e);
             }, true);
         };
-        if (w.first->TilesDone() == w.first->Grid().tile_count) return second();
+        std::shared_ptr<EngineJob> const next = NextJob(w);
+        if (Whole(*next)) return second();
         callbacks.done = [this, id, generation, second](EngineError const& e) {
             if (!e.Ok()) return OnRunDone(id, generation, e);
             if (!m_running || generation != m_runGeneration || m_runItem != id) return;
             m_runRequest = 0;
             second();
         };
-        m_runRequest = m_engine->Run({w.first, TilesNearView(id, *w.first, w.job->Grid().scale), nullptr, Ctx().settings.tilePipeline, TileAdapterFile(*w.first)},
+        m_runRequest = m_engine->Run({next, TilesNearView(id, *next, double(w.job->Grid().output_width) / next->Grid().output_width), nullptr, Ctx().settings.tilePipeline, TileAdapterFile(*next)},
                                        std::move(callbacks));
     }
 
     // Every tile of a job, nearest the middle of the view first when its file is shown, or the place in it that was clicked or drawn on last; else the
     // middle of the picture.
-    std::vector<int32_t> MainWindow::TilesNearView(uint64_t id, EngineJob const& job, int32_t of) const
+    std::vector<int32_t> MainWindow::TilesNearView(uint64_t id, EngineJob const& job, double of) const
     {
         srup_grid const& g = job.Grid();
         std::vector<int32_t> order(size_t(g.tile_count));
@@ -1626,7 +1700,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::MakeSecond(uint64_t id, std::function<void(EngineError const&)> then)
     {
         auto it = m_work.find(id);
-        if (it == m_work.end() || !FirstWaits(it->second) || it->second.first->TilesDone() < it->second.first->Grid().tile_count)
+        if (it == m_work.end() || !FirstWaits(it->second) || !Whole(*NextJob(it->second)))
         {
             EngineError e;
             e.status = SRUP_CANCELLED;
@@ -1640,24 +1714,39 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         auto const making = std::make_shared<Healing>();
-        making->job = w.first;
-        making->redrawn = w.redrawn;
+        making->job = NextJob(w);
+        bool const ofFirst = making->job == w.first, toMiddle = ofFirst && w.middle;
+        if (ofFirst) making->redrawn = w.redrawn; // (True size's own second pass has it in its tiles)
+        SecondPass pass = w.pass;
+        if (IsUltra(w) && !toMiddle)
+        {
+            srup_grid const& g = w.job->Grid();
+            pass = {1, 0, 0, g.shrink, {uint32_t(g.output_width), uint32_t(g.output_height)}};
+        }
+        else if (w.options.twice && !w.sized.Active()) pass.follows = !w.options.evenBlur;
+        BetweenOn on;
+        on.card = m_softCard;
+        if (m_modelState == ModelState::Loaded) on.device = ColorizeDevice(), on.releases = m_softCard ? m_softCard->Releases() : 0; // (else it does not go onto a card for this)
+        on.said = std::make_shared<std::string>();
+        srup_cancel* stop = nullptr;
+        if (Ctx().engine.srup_cancel_create(&stop) == SRUP_OK) on.stop = {stop, Ctx().engine.srup_cancel_destroy};
+        bool const sameLayer = !ofFirst || w.secondOf == w.redrawn;
         bool const colors = !(w.painted && w.painted->without); // else a black-and-white photo, whose strokes are in the look's colors
         if (then) making->waiters.push_back(std::move(then));
-        w.second = making;
+        w.second = {making.get(), [making, stop = on.stop, request = Ctx().engine.srup_cancel_request](Healing*) { if (stop) request(stop.get()); }}; // nobody waits for it: it stops
         [](weak_ref<MainWindow> weak, Microsoft::UI::Dispatching::DispatcherQueue dispatcher, uint64_t id, std::shared_ptr<Healing> making,
-           std::wstring transformer, bool shown, std::shared_ptr<EngineJob> before, std::shared_ptr<TileStore> undo, std::wstring settings, bool sameLayer, bool colors, SecondPass pass) -> fire_and_forget {
+           std::wstring transformer, bool shown, std::shared_ptr<EngineJob> before, std::shared_ptr<TileStore> undo, std::wstring settings, bool sameLayer, bool colors, SecondPass pass, BetweenOn on) -> fire_and_forget {
             co_await resume_background();
             EngineError e;
             std::shared_ptr<ImagePyramid> view;
-            std::shared_ptr<EngineJob> const job = MakeSecondPass(making->job, transformer, shown ? &view : nullptr, e, before.get(), making->redrawn, pass);
+            std::shared_ptr<EngineJob> const job = MakeSecondPass(making->job, transformer, shown ? &view : nullptr, e, before.get(), making->redrawn, pass, on);
             if (job && sameLayer) KeepSecondOutside(*job, *making->job, before, colors);
             TileStore::Taken const taken = job ? undo->Fill(*job, before.get(), settings) : TileStore::Taken{};
-            dispatcher.TryEnqueue([weak, id, making, job, view, taken, e] {
-                if (auto self = weak.get()) self->OnSecondMade(id, making, job, view, taken, e);
+            dispatcher.TryEnqueue([weak, id, making, job, view, taken, e, said = on.said] {
+                if (auto self = weak.get()) self->TouchNote("between the passes: " + *said), self->OnSecondMade(id, making, job, view, taken, e);
             });
-        }(get_weak(), DispatcherQueue(), id, making, Ctx().settings.model, id == m_current, w.before, id == m_current ? m_undoTiles : std::make_shared<TileStore>(),
-          SecondTiles(w.base), w.secondOf == w.redrawn || (colors && SameWish(w.secondOf.get(), w.redrawn.get())), colors, w.pass);
+        }(get_weak(), DispatcherQueue(), id, making, Ctx().settings.model, id == m_current, toMiddle ? w.middleBefore : w.before, id == m_current ? m_undoTiles : std::make_shared<TileStore>(),
+          SecondTiles(toMiddle ? FirstBase(w) : w.base), sameLayer || (colors && SameWish(w.secondOf.get(), w.redrawn.get())), colors, pass, std::move(on));
     }
 
     void MainWindow::OnSecondMade(uint64_t id, std::shared_ptr<Healing> const& making, std::shared_ptr<EngineJob> const& job,
@@ -1672,13 +1761,21 @@ namespace winrt::SRUpscale::implementation
             ItemWork& w = it->second;
             w.second = nullptr;
             w.secondFailed = !result.Ok();
-            if (result.Ok())
+            if (result.Ok() && making->job == w.first && w.middle)
+            {
+                if (w.middleBefore && id == m_current) m_undoTiles->Replace(*w.middleBefore, taken, SecondTiles(FirstBase(w)));
+                w.middle = job;
+                w.middleBefore = nullptr;
+                w.firstView = view;
+                w.secondOf = making->redrawn;
+            }
+            else if (result.Ok())
             {
                 if (w.before && id == m_current) StepAfter(*w.job, *w.before, *job, taken.before);
                 if (id == m_current) m_touchLineJob = taken.before.empty() && taken.kept.empty() ? 0 : job->Id();
                 w.job = job;
                 w.firstView = view;
-                w.secondOf = making->redrawn;
+                if (making->job == w.first) w.secondOf = making->redrawn;
                 if (w.before && id == m_current) m_undoTiles->Replace(*w.before, taken, SecondTiles(w.base));
                 w.before = nullptr;
                 TouchNote("second pass: " + std::to_string(taken.before.size()) + " tiles from the one before, " + std::to_string(taken.kept.size()) + " from undo, of " +
@@ -1756,18 +1853,13 @@ namespace winrt::SRUpscale::implementation
         ItemWork const& w = m_work[id];
         srup_grid const& g = w.job->Grid();
         QueueItem const* item = m_queue.Find(id);
-        PixelSize saved = w.sized.Active() ? w.sized.result : PixelSize{uint32_t(g.output_width), uint32_t(g.output_height)}; // the file's: resized back, the original's (WriteResult)
-        if (OptionsFor(id).resizeBack && w.source)
-        {
-            EngineApi const& api = Ctx().engine;
-            PixelSize const source{uint32_t(api.srup_image_width(w.source.get())), uint32_t(api.srup_image_height(w.source.get()))};
-            if (PixelSize const back = OriginalSize(source, w.options.resize); back.w > 0) saved = SavedSize(w, back);
-        }
+        PixelSize saved{uint32_t(g.output_width), uint32_t(g.output_height)}; // the file's
+        if (PixelSize const to = SavedSize(w, OptionsFor(id).output); to.w > 0) saved = to;
         if (w.automatic) saved = w.plan.result;
         int64_t const longest = std::max<int64_t>(saved.w, saved.h);
         OutputFormat const format = Ctx().settings.outputFormat;
         int64_t const most = LongestSide(format);
-        if (!most || longest <= most || !Ctx().settings.saveAutomatically || !item || item->pasted) return true;
+        if (!most || longest <= most || !Ctx().settings.saveAutomatically || !item) return true;
         RefuseItem(id, hstring(TypeTooSmall(format, most, saved)));
         return false;
     }
@@ -1805,7 +1897,7 @@ namespace winrt::SRUpscale::implementation
             return false;
         }
         if (soft && fits(false)) return LeaveSoftOut(id), true; // no file fails for its soft parts: a line says that it has none
-        if (w.first) RefuseItem(id, StrF(w.sized.Active() ? L"ErrorTrueSizeMemory" : L"Error16xMemory", {FormatBytes(needed), FormatBytes(ReadHostMemory().free)}));
+        if (w.first) RefuseItem(id, StrF(IsUltra(w) ? L"ErrorUltraMemory" : w.sized.Active() ? L"ErrorTrueSizeMemory" : L"Error16xMemory", {FormatBytes(needed), FormatBytes(ReadHostMemory().free)}));
         else
         {
             srup_grid const& g = w.job->Grid();
@@ -1826,7 +1918,7 @@ namespace winrt::SRUpscale::implementation
         // together and one gap alone says little.
         QueueItem* item = m_queue.Find(id);
         auto it = m_work.find(id);
-        EngineJob const* const ran = it == m_work.end() || !it->second.job ? nullptr : FirstWaits(it->second) ? it->second.first.get() : it->second.job.get();
+        EngineJob const* const ran = it == m_work.end() || !it->second.job ? nullptr : NextJob(it->second).get();
         // One pass is one tile, on one card, and timed from its start: there is no other to go by.
         int32_t const group = ran && OnePass(*ran) ? 1 : std::max<int32_t>(1, int32_t(m_loadedDevices.size()));
         if (++m_tilesSinceMark >= group)
@@ -1941,7 +2033,8 @@ namespace winrt::SRUpscale::implementation
                 try
                 {
                     item->error = StrF(L"ErrorWrite", {std::wstring(to_hstring(failed.message))});
-                    AppendReport(id, "failed", item->error);
+                    if (m_ultraRun == id) ShowMessage(hstring(item->error), InfoBarSeverity::Error); // its row is of the upscale without it (EndUltra)
+                    else AppendReport(id, "failed", item->error);
                     RefreshRow(id);
                 }
                 catch (...) // no memory for the words
@@ -1964,6 +2057,8 @@ namespace winrt::SRUpscale::implementation
         bool const ends = e.noModel || e.status == SRUP_E_DEVICE_LOST || e.status == SRUP_E_DEVICE_OUT_OF_MEMORY || e.status == SRUP_E_HOST_OUT_OF_MEMORY;
         bool const back = ends && SplitCanGoBack(id); // the rented GPU makes it, with all that this PC had (FinishRun)
         item->state = back ? ItemState::Waiting : ItemState::Failed;
+        if (m_ultraRun == id && e.status != SRUP_E_DEVICE_OUT_OF_MEMORY && e.status != SRUP_E_HOST_OUT_OF_MEMORY && e.status != SRUP_E_DEVICE_LOST) // its row says nothing of it
+            ShowMessage(StrF(L"MsgUltraFailed", {e.noModel ? std::wstring(Str(L"ErrorNoModel")) : std::wstring(to_hstring(e.message))}), InfoBarSeverity::Error);
         if (e.status == SRUP_E_DEVICE_OUT_OF_MEMORY)
         {
             item->error = Str(L"ErrorNoGraphicsMemory");
@@ -2039,6 +2134,8 @@ namespace winrt::SRUpscale::implementation
             CountSplitHere();
         }
         m_runNote.clear();
+        bool const ultra = m_ultraRun != 0, ultraMade = m_ultraMade;
+        if (ultra) EndUltra();
         if (!m_remoteAwake) SetThreadExecutionState(ES_CONTINUOUS); // else UpdateRemoteUi sees to that
         Ctx().Save(); // the measured seconds per tile
         RefreshQueueRows();
@@ -2068,7 +2165,7 @@ namespace winrt::SRUpscale::implementation
                 {
                     ++total;
                     if (HeldPaid(runId)) continue; // the model did not load: that result is an earlier one
-                    if (item->state == ItemState::Saving || item->state == ItemState::Saved || item->state == ItemState::Finished) ++upscaled;
+                    if (ultra ? ultraMade : item->state == ItemState::Saving || item->state == ItemState::Saved || item->state == ItemState::Finished) ++upscaled;
                 }
             hstring status = stopped            ? StrF(L"RunStatusStopped", {std::to_wstring(upscaled), std::to_wstring(total)})
                              : upscaled < total ? StrF(L"RunStatusDoneFailed", {std::to_wstring(upscaled), std::to_wstring(total)})
@@ -2092,7 +2189,7 @@ namespace winrt::SRUpscale::implementation
         m_runIds.clear();
         // Not after a run that stopped without a model (not loaded, or the card lost): the videos need it too. After a
         // picture too large for the memory they run, and its message stays.
-        if (!cancelled && (!stopped || m_modelState == ModelState::Loaded) && AnyVideoToRun())
+        if (!cancelled && !ultra && (!stopped || m_modelState == ModelState::Loaded) && AnyVideoToRun())
         {
             StartVideoRun(0, stopped); // the videos after the pictures
             return;
@@ -2131,14 +2228,17 @@ namespace winrt::SRUpscale::implementation
 
     int32_t MainWindow::PlannedTiles(uint64_t id, PixelSize source) const
     {
-        UpscaleOptions const o = InEffect();
+        UpscaleOptions o = InEffect();
+        o.resize.keep = o.resize.mode == ResizeMode::TrueSize && Ctx().settings.advanced ? KeepOf(id) : 0;
+        if (o.scaleAuto) o.scale = ScaleFor(source, o);
         InputPlan const plan = PlanFor(id, source, o);
         if (plan.skipped || plan.input.w == 0) return 0;
         auto count = [&](PixelSize input, int32_t scale) {
             srup_grid g{};
             return GridFor(input, scale, TilingFor(input, scale, false), g) ? g.tile_count : 0;
         };
-        return count(plan.input, plan.scale) + (plan.second ? count(Upscaled(plan.input, 4), plan.second) : 0) + EarlierTiles(source, o);
+        srup_grid finer{};
+        return count(plan.input, plan.scale) + (plan.second ? count(Upscaled(plan.input, 4), plan.second) : 0) + (plan.shrink && FinerGrid(plan, finer) ? finer.tile_count : 0) + EarlierTiles(source, o);
     }
 
     bool MainWindow::CurrentGrid(srup_grid& grid, srup_grid* first) const
@@ -2157,6 +2257,11 @@ namespace winrt::SRUpscale::implementation
         if (plan.skipped || plan.input.w == 0) return false;
         bool const video = IsVideo(m_current);
         if (first && plan.second && !GridFor(plan.input, plan.scale, TilingFor(plan.input, plan.scale, video), *first)) return false;
+        if (plan.shrink)
+        {
+            if (first && !plan.second && !GridFor(plan.input, plan.scale, TilingFor(plan.input, plan.scale, video), *first)) return false;
+            return FinerGrid(plan, grid);
+        }
         PixelSize const input = plan.second ? Upscaled(plan.input, 4) : plan.input;
         int32_t const scale = plan.second ? plan.second : plan.scale;
         return GridFor(input, scale, TilingFor(input, scale, video), grid);
@@ -2184,7 +2289,7 @@ namespace winrt::SRUpscale::implementation
         auto const work = m_work.find(id);
         bool const begun = !WithOptions::Active() && std::string_view(status) != "skipped" && work != m_work.end() && work->second.begunSimple;
         RemoteSetup const* const shared = SplitSetup(id, true);
-        UpscaleOptions const o = shared ? shared->options : begun ? *work->second.begunSimple ? SimpleOptions(s.options) : s.options : InEffect();
+        UpscaleOptions const o = shared ? SplitOptions(id, *shared) : begun ? *work->second.begunSimple ? SimpleOptions(s.options) : s.options : InEffect();
         if (o.resize.mode != ResizeMode::Auto || s.outputLocation != OutputLocation::TreeCopy || !s.saveAutomatically) return;
         QueueItem const* item = m_queue.Find(id);
         if (!item || item->pasted || item->viewOnly) return;
@@ -2284,6 +2389,10 @@ namespace winrt::SRUpscale::implementation
         return Twice(id) ? 4 : InEffect(id).scale;
     }
 
+    std::wstring MainWindow::DurationText(double seconds) { return Duration(seconds); }
+
+    double MainWindow::TileCost(srup_grid const& g) { return TileAreaFactor(g); }
+
     double MainWindow::SecondsPerWrite() const { return m_writesMeasured > 0 ? m_writeSeconds / m_writesMeasured : 0.0; }
 
     // The bar, and the same on the taskbar button; activity while there is nothing to count yet.
@@ -2329,7 +2438,6 @@ namespace winrt::SRUpscale::implementation
 
     std::vector<ProgressFile> MainWindow::RunFiles()
     {
-        bool const autoSave = Ctx().settings.saveAutomatically;
         std::vector<ProgressFile> files;
         files.reserve(m_runIds.size());
         for (uint64_t id : m_runIds)
@@ -2339,7 +2447,7 @@ namespace winrt::SRUpscale::implementation
             ProgressFile f;
             f.tiles = item->tileCount;
             f.tilesDone = item->tileDone;
-            f.writes = autoSave && !item->pasted;
+            f.writes = Ctx().settings.saveAutomatically;
             // A colour adapter's steps count as tiles: each takes about as long.
             if (int32_t const steps = f.tiles > 0 ? ColorSteps(id) : 0; steps > 0)
             {
@@ -2403,7 +2511,10 @@ namespace winrt::SRUpscale::implementation
         }
         double const spt = SecondsPerJobTile(m_runItem);
         std::wstring const name = ShortenMiddle(FileNameOf(running->path), nameLength);
-        std::wstring const left = withTime && spt > 0 && p.tilesLeft > 0 ? Duration(SecondsLeft(p, spt, SecondsPerWrite())) : std::wstring();
+        std::wstring left = withTime && spt > 0 && p.tilesLeft > 0 ? Duration(SecondsLeft(p, spt, SecondsPerWrite())) : std::wstring();
+        if (withTime && m_ultraRun == m_runItem) // its passes have tiles of their own speeds
+            if (auto const w = m_work.find(m_runItem); w != m_work.end() && w->second.job)
+                if (double const s = SecondsToCome(w->second); s > 0) left = Duration(s + SecondsPerWrite());
         ColorRun const* coloring = ColoringOf(m_runItem);
         if (!coloring && (running->tileDone == 0 || running->tileDone == running->tileCount)) coloring = PassOf(m_runItem); // else its tiles are under way
         std::wstring const redrawing = !coloring && (m_redrawRun || running->tileDone == running->tileCount) ? RedrawText(m_runItem, name) : std::wstring();
@@ -2492,17 +2603,18 @@ namespace winrt::SRUpscale::implementation
         // The job of another touch-up is made in a fraction of a second, and then it is known what it still needs: the line waits for that.
         if (auto it = m_work.find(m_current); it != m_work.end() && ((it->second.healing && it->second.touched && TilesHeld(it->second) > 0) || (it->second.before && it->second.second))) return;
         int32_t tiles = grid.tile_count + first.tile_count;
-        if (auto it = m_work.find(m_current); it != m_work.end() && it->second.job && it->second.key == JobKey()) tiles += it->second.earlierTiles;
-        else tiles += EarlierTiles(known->second, StillOptions(m_current));
+        if (auto it = m_work.find(m_current); it == m_work.end() || !it->second.job || it->second.key != JobKey()) tiles += EarlierTiles(known->second, StillOptions(m_current));
         int32_t left = tiles;
         if (auto it = m_work.find(m_current); it != m_work.end() && it->second.job && it->second.key == JobKey())
+        {
+            tiles = TileCount(it->second);
             left = tiles - TilesHeld(it->second);
+        }
         // A colour adapter's steps, each about as long as a tile.
         if (int32_t const steps = ColorSteps(m_current, first.tile_count ? &first : &grid); steps > 0) left += steps - ColorStepsDone(m_current, steps);
         double const spt = s.remote.upscaleOn == UpscaleOn::RentedGpu ? 0.0 : SecondsPerTile(grid, first); // the time is this PC's
         // Saved automatically: the write after the last tile is part of the wait.
-        QueueItem const* shown = m_queue.Find(m_current);
-        double const write = s.saveAutomatically && shown && !shown->pasted ? SecondsPerWrite() : 0.0;
+        double const write = s.saveAutomatically && m_queue.Find(m_current) ? SecondsPerWrite() : 0.0;
         std::wstring const count = tiles == 1 && grid.tiling == SRUP_TILING_WHOLE ? std::wstring(Str(L"TileCountOnePass"))
                                    : tiles == 1 ? std::wstring(Str(L"TileCountOne")) : std::wstring(StrF(L"TileCount", {std::to_wstring(tiles)}));
         std::wstring text = left <= 0 ? std::wstring(StrF(L"RunEstimateDone", {count}))
@@ -2540,6 +2652,7 @@ namespace winrt::SRUpscale::implementation
         bool const anyToRun = std::any_of(m_queue.Items().begin(), m_queue.Items().end(), [](QueueItem const& q) { return !q.viewOnly && q.kind == ItemKind::Picture; });
         UpscaleButton().IsEnabled(m_running || OtherRun() || waited || (m_engine && anyToRun) || AnyVideoToRun());
         SaveAsButton().IsEnabled(CanSaveCurrent());
+        UpdateUltraUi();
         UpdateSmallFacesUi();
         UpdateTouchUi();
         UpdateEjectUi();
@@ -2571,7 +2684,7 @@ namespace winrt::SRUpscale::implementation
     // ---- the result --------------------------------------------------------------------------------------------
 
     // The result, composed with the operations, written in the format set in Settings (a PNG with its record) with the
-    // source's metadata on a worker thread (UI design 6). With saving automatically off the file waits for Save as.
+    // source's metadata on a worker thread (UI design 6).
     // For a result from a rented GPU the settings are swapped meanwhile (WithOptions): this and WriteResult read what they need
     // and return; they must not wait, nor open a window.
     bool MainWindow::SaveResult(uint64_t id)
@@ -2579,7 +2692,22 @@ namespace winrt::SRUpscale::implementation
         QueueItem* item = m_queue.Find(id);
         if (!item) return false;
         ItemWork& w = m_work[id];
-        if (!Ctx().settings.saveAutomatically || item->pasted)
+        bool const ultra = m_ultraRun == id;
+        if (ultra)
+        {
+            m_ultraMade = true;
+            m_ultraDone[id].insert(w.key); // it is shown from now on, for these settings
+        }
+        size_t const names = m_reserved.size();
+        ItemState const before = item->state;
+        std::wstring path = Ctx().settings.saveAutomatically ? ResultPathFor(*item, m_reserved, ultra) : std::wstring();
+        if (path.empty() && ultra) // as below
+        {
+            m_ultraUnsaved[id] = w.key;
+            ShowMessage(Str(L"QueueStateFinished"), InfoBarSeverity::Informational);
+            return false;
+        }
+        if (path.empty()) // not saved automatically, or a pasted picture and Windows names no folder for it: it waits for Save as
         {
             item->state = ItemState::Finished;
             item->resultKey = w.key;
@@ -2592,15 +2720,13 @@ namespace winrt::SRUpscale::implementation
             UpdateUpscaleUi();
             return false;
         }
-        size_t const names = m_reserved.size();
-        std::wstring path = ResultPathFor(*item, m_reserved);
-        ItemState const before = item->state;
+        uint64_t const write = m_writeCounter + 1; // WriteResult's
         try
         {
             // In the copy of the folder tree a photo is upscaled again only for another touch-up. The result there stays, and the names of the others are theirs.
-            if (Ctx().settings.outputLocation == OutputLocation::TreeCopy && !item->pasted && FileExists(path))
+            if (Ctx().settings.outputLocation == OutputLocation::TreeCopy && !item->pasted && (ultra || FileExists(path)))
                 path = FreeResultName(path, [&](std::wstring const& name) {
-                    return FileExists(name) || std::any_of(m_queue.Items().begin(), m_queue.Items().end(), [&](QueueItem const& other) {
+                    return FileExists(name) || StemInFolderOf(item->path, name) || std::any_of(m_queue.Items().begin(), m_queue.Items().end(), [&](QueueItem const& other) {
                                return other.kind == ItemKind::Picture && !other.viewOnly && !other.pasted && SamePath(TreeCopyTarget(other, Ctx().settings), name);
                            });
                 }, m_reserved);
@@ -2609,13 +2735,16 @@ namespace winrt::SRUpscale::implementation
             m_writeStarted[id] = std::chrono::steady_clock::now();
             RefreshRow(id);
             UpdateRunProgress();
+            if (ultra) m_ultraWrites.insert(write);
             WriteResult(id, path, Ctx().settings.outputFormat, false);
         }
         catch (...)
         {
             item->state = before;
             m_runWrites.erase(id);
+            m_ultraWrites.erase(write);
             m_writeStarted.erase(id);
+            if (ultra) m_ultraUnsaved[id] = w.key; // asked about before it is lost
             if (m_reserved.size() > names) std::erase_if(m_reserved, [&](std::wstring const& name) { return SamePath(name, path); });
             throw;
         }
@@ -2681,10 +2810,11 @@ namespace winrt::SRUpscale::implementation
         {
             std::map<uint64_t, std::function<void()>>& writes;
             std::unordered_map<uint64_t, TouchWritten>& touches;
+            decltype(m_outputWriting)& outputs;
             uint64_t const id;
-            bool handedOver = false; // OnResultWritten comes, and takes it out of both
-            Pending(std::map<uint64_t, std::function<void()>>& all, std::unordered_map<uint64_t, TouchWritten>& allTouches, uint64_t number)
-                : writes(all), touches(allTouches), id(number)
+            bool handedOver = false; // OnResultWritten comes, and takes it out of all
+            Pending(std::map<uint64_t, std::function<void()>>& all, std::unordered_map<uint64_t, TouchWritten>& allTouches, decltype(m_outputWriting)& allOutputs, uint64_t number)
+                : writes(all), touches(allTouches), outputs(allOutputs), id(number)
             {
                 all.try_emplace(number);
             }
@@ -2693,8 +2823,9 @@ namespace winrt::SRUpscale::implementation
                 if (handedOver) return;
                 writes.erase(id);
                 touches.erase(id);
+                outputs.erase(id);
             }
-        } pending(m_writesPending, m_touchWriting, ++m_writeCounter);
+        } pending(m_writesPending, m_touchWriting, m_outputWriting, ++m_writeCounter);
         // How it ends, and the window's part of that: made here, for afterwards there may be no memory left.
         struct Written
         {
@@ -2706,7 +2837,7 @@ namespace winrt::SRUpscale::implementation
             std::atomic<bool> done = false; // the rest is there to be read
         };
         auto const written = std::make_shared<Written>();
-        if (!saveAs && id != m_remoteWriting) // its line of the report, which a resumed run does not add
+        if (!saveAs && id != m_remoteWriting && !m_ultraWrites.count(pending.id)) // its line of the report, which a resumed run does not add
             m_writesPending[pending.id] = [this, written, id, path] {
                 QueueItem* const row = m_queue.Find(id);
                 if (!row || !written->done || !written->e.Ok()) return;
@@ -2767,9 +2898,12 @@ namespace winrt::SRUpscale::implementation
         // with it; the black-and-white measurement was made when the picture was prepared.
         bool const automatic = w.automatic && o.resize.mode == ResizeMode::Auto;
         PixelSize const bucket = automatic ? w.plan.result : PixelSize{};
-        // Resize back to original size: the last step, after Sharpen. So is the size asked for with True size.
-        PixelSize const back = o.resizeBack ? OriginalSize(sourceSize, o.resize) : PixelSize{};
-        PixelSize const saved = SavedSize(w, back);
+        // Output size: the last step, after Sharpen.
+        PixelSize const back = o.output.mode == OutputMode::Original ? OriginalSize(sourceSize, o.resize) : PixelSize{};
+        PixelSize const saved = SavedSize(w, o.output);
+        if (automatic) o.output.mode = OutputMode::Upscaled; // the bucket
+        srup_grid const& made = w.job->Grid();
+        std::string const sizeJson = OutputSizeJson(o.output, saved.w ? saved : PixelSize{uint32_t(made.output_width), uint32_t(made.output_height)});
         int8_t knownBw = automatic ? int8_t(w.bw.blackAndWhite ? 1 : 0) : int8_t(-1);
         // The colour model's id, the first one's for an empty setting; a colorizer's or an adapter's, and one that is not
         // installed, as set.
@@ -2800,10 +2934,11 @@ namespace winrt::SRUpscale::implementation
         auto const facesFound = SmallFacesOf(id, false);
         SmallFaces const* const smallFaces = facesDrawn ? &*facesDrawn : facesFound && facesFound->heads.empty() ? facesFound.get() : nullptr;
         Adapters::Entry const* const lines = LinesBy(id);
-        std::string const options = OptionsJson(o, inputSize, automatic ? &w.plan : nullptr, toneJson, colorJson, colorizeJson, back, w.sized.Active() ? nullptr : w.first.get(),
+        std::string const options = OptionsJson(o, inputSize, automatic ? &w.plan : nullptr, toneJson, colorJson, colorizeJson, back, w.sized.Active() || IsUltra(w) ? nullptr : w.first.get(), w.options.evenBlur, sizeJson,
                                                 w.touch ? TouchRecordJson(w.touch->touch, sourceSize, !w.touch->wishes ? std::string() : lines ? std::string(lines->info.id) : w.strokesId) : std::string(),
-                                                SmallFacesEntry(o.smallFaces && !w.rented && item->kind == ItemKind::Picture && SmallFacesHere(id), smallFaces, lies ? lies->FacesRebuilt() : 0, lies ? lies->SoftHeads() : nullptr),
-                                                w.redEyes >= 0 ? RedEyeJson(size_t(w.redEyes)) : std::string(), TrueSizeRecord(id, w));
+                                                IsUltra(w) ? std::string() : SmallFacesEntry(o.smallFaces && !w.rented && item->kind == ItemKind::Picture && SmallFacesHere(id), smallFaces, lies ? lies->FacesRebuilt() : 0, lies ? lies->SoftHeads() : nullptr),
+                                                w.redEyes >= 0 ? RedEyeJson(size_t(w.redEyes)) : std::string(),
+                                                TrueSizeRecord(id, w, o.output) + (IsUltra(w) ? (w.sized.Active() ? ", " : "") + UltraRecord(w) : std::string()));
         // Its other metadata says what AI did to it: soft parts are nothing that was drawn. Strokes: only those that are in the picture (TouchedPicture). A photo that no look colors is
         // black-and-white when it has no color of its own.
         AiParts ai;
@@ -2825,6 +2960,7 @@ namespace winrt::SRUpscale::implementation
             sidecars = m_treeSources->SidecarsOf(item->path);
         }
         Engine::Fields const answer = StrokeAnswer(id, w.touch);
+        m_outputWriting[pending.id] = o.output;
         m_touchWriting[pending.id] = {w.touch, answer, answer ? StrokeKey(id, w.strokesId) : std::string(), w.touchPicture && w.touchPicture->inside}; // the user may draw on while it is written
         [](Microsoft::UI::Dispatching::DispatcherQueue dispatcher, Microsoft::UI::Dispatching::DispatcherQueueHandler over, std::shared_ptr<Written> written,
            std::wstring path, std::shared_ptr<EngineJob> job, EngineImage source, PostOptions post, std::string options, std::string name, PixelSize sourceSize,
@@ -2961,12 +3097,15 @@ namespace winrt::SRUpscale::implementation
             if (!drawn.Ok()) return OnResultWritten(id, pendingId, path, key, drawn, saveAs, true, {});
             m_writesPending.erase(pendingId);
             m_touchWriting.erase(pendingId);
+            m_outputWriting.erase(pendingId);
+            if (m_ultraWrites.erase(pendingId)) m_ultraWrites.insert(m_writeCounter + 1);
             try
             {
                 WriteResult(id, path, format, saveAs);
             }
             catch (...) // nothing is written
             {
+                if (m_ultraWrites.erase(m_writeCounter)) m_ultraWrites.insert(pendingId);
                 OnResultWritten(id, pendingId, path, key, CaughtError(), saveAs, true, {});
             }
         });
@@ -2996,8 +3135,15 @@ namespace winrt::SRUpscale::implementation
     {
         m_writesPending.erase(pendingId);
         auto const written = m_touchWriting.extract(pendingId);
+        auto const size = m_outputWriting.extract(pendingId);
+        std::optional<OutputSettings> const output = size.empty() ? std::nullopt : std::optional(size.mapped());
         if (m_closing) return;
         QueueItem* item = m_queue.Find(id);
+        if (m_ultraWrites.erase(pendingId)) // the row is that of the upscale without it
+        {
+            if (item && e.Ok() && !written.empty() && written.mapped().touch) m_touchResults[id].written = written.mapped().touch, m_touchResults[id].writtenPath = path;
+            return UltraWritten(id, path, key, e);
+        }
         bool const faces = WantsSmallFaces(id); // (as it was begun: the state below ends that)
         bool const soft = SoftFailed(id);
         if (item && e.Ok() && !written.empty())
@@ -3009,7 +3155,7 @@ namespace winrt::SRUpscale::implementation
             if (SamePath(result.openedPath, path)) result.opened = nullptr;
             if (result.last || !TouchKept(id) || SamePath(result.writtenPath, path)) result.written = result.last, result.writtenPath = path;
             // `saved` is of the file that the row points to: Save as may have written another one.
-            if (!saveAs || item->state == ItemState::Finished || (item->state == ItemState::Saved && SamePath(item->outputPath, path)))
+            if (!saveAs || (item->state == ItemState::Finished && !UltraKey(key)) || (item->state == ItemState::Saved && SamePath(item->outputPath, path)))
             {
                 result.saved = result.last;
                 result.inside = written.mapped().inside;
@@ -3018,8 +3164,11 @@ namespace winrt::SRUpscale::implementation
         }
         auto work = m_work.find(id);
         bool const uncolored = e.Ok() && work != m_work.end() && work->second.colorizeFailed;
+        bool const ofUltra = saveAs && UltraKey(key);
         if (saveAs)
         {
+            if (ofUltra && e.Ok())
+                if (auto const lost = m_ultraUnsaved.find(id); lost != m_ultraUnsaved.end() && lost->second == key) m_ultraUnsaved.erase(lost);
             if (uncolored)
                 ShowMessage(hstring(std::wstring(StrF(L"MsgSavedAs", {path})) + L". " + std::wstring(Str(L"MsgColorizeFailed"))), InfoBarSeverity::Warning);
             else if (e.Ok() && work != m_work.end() && work->second.faces.failed && faces)
@@ -3029,16 +3178,17 @@ namespace winrt::SRUpscale::implementation
             else if (e.Ok()) ShowMessage(StrF(L"MsgSavedAs", {path}), InfoBarSeverity::Success);
             else ShowMessage(StrF(L"MsgSaveFailed", {FileNameOf(path), std::wstring(to_hstring(e.message))}), InfoBarSeverity::Error);
             // A paid result that is not whole in the file is not saved yet: it stays, and closing the window asks.
-            if (item && e.Ok() && whole && (item->state == ItemState::Finished || item->state == ItemState::Failed || UnsavedRented(id)))
+            if (item && e.Ok() && whole && !ofUltra && (item->state == ItemState::Finished || item->state == ItemState::Failed || UnsavedRented(id))) // (of Ultra upscale: the row is that of the upscale without it)
             {
                 std::wstring file = path, made = key; // copied before anything says Saved: there may be no memory for it
                 item->state = ItemState::Saved;
+                item->resultOutput = output;
                 item->outputPath.swap(file);
                 item->resultKey.swap(made); // it may have got strokes since it was finished
                 item->error.clear();        // of a result that could not be written before
                 RefreshRow(id);
             }
-            else if (item && e.Ok() && item->state == ItemState::Saved && SamePath(item->outputPath, path)) item->resultKey = key; // written over
+            else if (item && e.Ok() && item->state == ItemState::Saved && SamePath(item->outputPath, path)) item->resultKey = key, item->resultOutput = output; // written over
             return;
         }
         bool const ofRun = m_runWrites.erase(id) > 0;
@@ -3071,6 +3221,7 @@ namespace winrt::SRUpscale::implementation
             item->state = ItemState::Saved;
             item->outputPath.swap(file);
             item->resultKey.swap(made);
+            item->resultOutput = output;
             item->doneEarlier = false;
             item->error.clear();
             item->detail = work != m_work.end() && work->second.automatic ? AutoDetail(work->second.plan) : std::wstring();
@@ -3154,18 +3305,12 @@ namespace winrt::SRUpscale::implementation
             WithOptions const its(s, InEffect(id), FileChoiceOf(s), RemoteBackend() == RemoteMode::Test);
             automatic = ResultPathFor(*item, none);
         }
-        else automatic = ResultPathFor(*item, none);
+        else automatic = ResultPathFor(*item, none, IsUltra(m_work.at(m_current)));
         std::wstring suggested = FileNameOf(automatic);
-        // The last folder chosen; before that, where the result would be saved automatically. A pasted picture has
-        // only a temporary folder of its own, so it starts in Pictures unless an output folder is set.
+        if (suggested.empty()) suggested = FileNameOf(OutputPathFor(*item, Ctx().settings, FileExists, none)); // a pasted picture, and Windows names no folder for it
+        // The last folder chosen; before that, where Upscale saves the result.
         std::wstring folder = s.lastSaveFolder;
-        if (folder.empty() && (!item->pasted || s.outputLocation == OutputLocation::Folder)) folder = std::filesystem::path(automatic).parent_path().wstring();
-        if (folder.empty())
-        {
-            PWSTR pictures = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &pictures))) folder = pictures;
-            CoTaskMemFree(pictures);
-        }
+        if (folder.empty()) folder = std::filesystem::path(automatic).parent_path().wstring();
         // The three types (in the order of OutputFormat), the one set in Settings selected; the extension of the chosen
         // name decides what is written.
         std::vector<FileFilter> const filters = {{std::wstring(Str(L"FilterPng")), L"*.png"},
@@ -3485,6 +3630,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::SyncAfter()
     {
         if (!m_renderer || m_closing) return;
+        ChainResult(m_current);
         DrawLayers(); // first: a job takes them from there
         DrawMasks();
         if (SyncRedraw(m_current) != RedrawNext::Comes && RedrawWaited(m_current)) // whoever waits goes on, but not from in here
@@ -4405,6 +4551,7 @@ namespace winrt::SRUpscale::implementation
 
     void MainWindow::UpdatePreview()
     {
+        ChainResult(m_current);
         // The tiles that another touch-up leaves as they are need no model: an earlier version that has come back gets them all the same.
         auto const heal = [this] {
             auto const it = m_work.find(m_current);

@@ -123,6 +123,35 @@ namespace srup_app
             return e;
         }
 
+        PixelSize PhotoOf(EngineJob const& job)
+        {
+            srup_image const* const image = job.Image().get();
+            return {uint32_t(job.Api().srup_image_width(image)), uint32_t(job.Api().srup_image_height(image))};
+        }
+
+        // As the upscale, but at 4x, in tiles, and without the signal that keeps painted colors: they are laid back with the broad tones.
+        EngineError SettingsAt4x(EngineJob const& job, srup_job_settings& out)
+        {
+            out.size = sizeof(srup_job_settings);
+            EngineError const error = CaptureError(job.Api(), job.Api().srup_job_get_settings(job.Get(), &out));
+            out.scale = 4;
+            out.timestep = 0;
+            out.tiling = SRUP_TILING_AREA;
+            out.gentle = 0;
+            std::fill(std::begin(out.upscale_adapter), std::end(out.upscale_adapter), '\0');
+            return error;
+        }
+
+        // The pixels of the 4x upscale that a window is made of. `missing`: a tile is not there.
+        EngineError SourceOf(EngineJob const& large, PixelRect const& cut, std::vector<uint8_t>& out, bool& missing)
+        {
+            PixelRect const at = SourcePart(cut, PhotoOf(large));
+            out.resize(size_t(at.w) * at.h * 3);
+            EngineError const e = Blended(large, {at.x, at.y, at.w, at.h}, SRUP_FORMAT_RGB8, out.data(), size_t(at.w) * 3);
+            missing = e.status == SRUP_E_TILES_MISSING;
+            return e;
+        }
+
         // Whether nothing else could be drawn after this either.
         bool EndsAll(EngineError const& e)
         {
@@ -130,19 +159,54 @@ namespace srup_app
         }
     }
 
+    std::wstring UpscaledSettings(std::wstring const& settings, bool found) { return found ? settings : settings + L"|stroke"; }
+
     RedrawKey KeyOf(EngineJob const& job, Redrawer::Place const& place, std::wstring const& settings)
     {
         EngineApi const& api = job.Api();
         srup_image const* const image = job.Image().get();
+        if (place.upscaled && job.Grid().scale == kSourceScale)
+        {
+            RedrawKey key;
+            key.pixels = job.Id();
+            for (int32_t const v : {place.cut.x, place.cut.y, place.cut.w, place.cut.h}) key.made += std::to_wstring(v) + L",";
+            key.made += L"of the job|" + UpscaledSettings(settings, place.found);
+            return key;
+        }
+        if (place.upscaled)
+        {
+            srup_job_settings of{};
+            srup_grid grid{};
+            grid.size = sizeof(grid);
+            if (SettingsAt4x(job, of).Ok() && api.srup_grid_compute_ex(job.Grid().width, job.Grid().height, of.scale, of.overlap, of.tiling, &grid) == SRUP_OK)
+                return KeyOfTiles(api.srup_image_rgb8(image), PhotoOf(job), place.cut, grid, UpscaledSettings(settings, place.found), api.srup_grid_tile);
+        }
         return KeyOf(api.srup_image_rgb8(image), {uint32_t(api.srup_image_width(image)), uint32_t(api.srup_image_height(image))}, place.cut, place.method, job.Grid().scale,
                      place.found ? settings + L"|found" : settings);
     }
+
+    std::optional<RedrawKey> SourceKeyOf(EngineJob const& job, PixelRect const& cut, std::wstring const& settings)
+    {
+        std::vector<uint8_t> part;
+        bool missing = false;
+        if (!SourceOf(job, cut, part, missing).Ok()) return std::nullopt;
+        return KeyOfSource(part, cut, PhotoOf(job), settings);
+    }
+
+    struct Redrawer::Beside // of the worker thread, but for `job`
+    {
+        static constexpr int32_t kMost = 32; // tiles: with more it begins anew, for the whole upscale of a large photo would not fit into memory
+        uint64_t of = 0;                     // EngineJob::Id of the 2x job
+        std::shared_ptr<EngineJob> job;
+    };
 
     struct Redrawer::Work
     {
         Request request;
         Callbacks callbacks;
         srup_job_settings settings{};
+        float timestep = 0; // of the drawings that are cut from the upscale
+        std::shared_ptr<Beside> beside;
         int32_t scale = 0;
         size_t next = 0, left = 0;            // UI thread: the place to begin with, and how many are not there yet
         size_t underWay = 0;
@@ -162,6 +226,9 @@ namespace srup_app
         std::shared_ptr<RedrawnCut> made;
         RedrawnCutPtr known; // from the store
         EngineImage picture; // for the job
+        std::shared_ptr<EngineJob> source; // the 4x upscale that the window is cut from
+        std::vector<uint8_t> part;         // those of its pixels
+        std::vector<int32_t> tiles;        // to be made of it first
         std::shared_ptr<EngineJob> job;
     };
 
@@ -189,15 +256,17 @@ namespace srup_app
         else
         {
             EngineJob const& job = *work->request.job;
-            work->settings.size = sizeof(srup_job_settings);
-            error = CaptureError(job.Api(), job.Api().srup_job_get_settings(job.Get(), &work->settings));
-            // As the upscale, but at 4x, in tiles, and without the signal that keeps painted colors: they are laid back with the broad tones.
+            error = SettingsAt4x(job, work->settings);
             work->scale = job.Grid().scale;
-            work->settings.scale = 4;
-            work->settings.timestep = 0;
-            work->settings.tiling = SRUP_TILING_AREA;
-            work->settings.gentle = 0;
-            std::fill(std::begin(work->settings.upscale_adapter), std::end(work->settings.upscale_adapter), '\0');
+            if (error.Ok() && std::any_of(work->request.places.begin(), work->request.places.end(), [](Place const& p) { return p.upscaled; }))
+            {
+                float presets[9] = {};
+                int32_t count = 0;
+                error = CaptureError(job.Api(), job.Api().srup_get_timesteps(nullptr, kSourceScale, presets, 9, &count));
+                work->timestep = presets[kSourceCreativity];
+                if (!m_beside || m_beside->of != job.Id()) m_beside = std::make_shared<Beside>(job.Id());
+                work->beside = m_beside;
+            }
         }
         if (!error.Ok() || work->left == 0) return Finish(work, error);
         while (work->underWay < kAtOnce && work->next < work->request.places.size()) Next(work);
@@ -211,6 +280,11 @@ namespace srup_app
         Finish(m_work, e);
     }
 
+    void Redrawer::DropBeside(std::function<bool(uint64_t)> const& wanted)
+    {
+        if (!m_work && m_beside && !wanted(m_beside->of)) m_beside = nullptr;
+    }
+
     // The end of a request, whatever it is.
     void Redrawer::Finish(std::shared_ptr<Work> work, EngineError const& error)
     {
@@ -218,6 +292,7 @@ namespace srup_app
         for (auto const& [task, id] : work->runs) m_engine.Cancel(id);
         work->runs.clear();
         if (m_work == work) m_work = nullptr;
+        if (error.Ok()) m_beside = nullptr; // all that was wanted is drawn
         // Posted, so that nobody is told in the middle of a call of his own.
         if (work->callbacks.done) m_post([done = std::move(work->callbacks.done), error, failed = std::move(work->failed)] { done(error, failed); });
         work->callbacks = {};
@@ -227,7 +302,8 @@ namespace srup_app
     {
         auto task = std::make_shared<Task>();
         task->place = work->next++;
-        task->steps = StepsOf(work->request.places[task->place].method);
+        Place const& place = work->request.places[task->place];
+        task->steps = place.upscaled ? kSourceSteps : StepsOf(place.method);
         ++work->underWay;
         Begin(work, task);
     }
@@ -270,7 +346,14 @@ namespace srup_app
                 return CaptureError(api, SRUP_E_INVALID_ARGUMENT);
             if (!task->again)
             {
-                task->key = KeyOf(job, place, work->request.settings);
+                if (place.upscaled && work->scale == kSourceScale)
+                {
+                    task->source = work->request.job;
+                    bool missing = false;
+                    if (EngineError const error = SourceOf(job, place.cut, task->part, missing); !error.Ok()) return error;
+                    task->key = KeyOfSource(task->part, place.cut, size, UpscaledSettings(work->request.settings, place.found));
+                }
+                else task->key = place.key.made.empty() ? KeyOf(job, place, work->request.settings) : place.key;
                 if (task->known = store->Find(task->key); task->known) return {};
                 task->made = std::make_shared<RedrawnCut>();
                 if (place.found)
@@ -282,6 +365,27 @@ namespace srup_app
                     task->known = task->made;
                     return {};
                 }
+            }
+            if (place.upscaled)
+            {
+                if (task->source) return {};
+                Beside& beside = *work->beside;
+                std::vector<int32_t> tiles;
+                for (bool anew = false;; anew = true)
+                {
+                    if (!beside.job || anew)
+                    {
+                        EngineError error;
+                        beside.job = EngineJob::Create(api, job.Image(), work->settings, error);
+                        if (!beside.job) return error;
+                    }
+                    tiles = SourceTiles(beside.job->Grid(), place.cut, size, api.srup_grid_tile);
+                    std::erase_if(tiles, [&](int32_t t) { return beside.job->TileDone(t); });
+                    if (anew || tiles.empty() || beside.job->TilesDone() + int32_t(tiles.size()) <= Beside::kMost) break;
+                }
+                task->source = beside.job;
+                task->tiles = std::move(tiles);
+                return {};
             }
             RedrawSteps const steps = task->steps;
             std::vector<uint8_t> const pixels = CutOut(rgb, size, place.cut, steps.enlarge);
@@ -295,15 +399,50 @@ namespace srup_app
                 task->made = nullptr;
                 return Drawn(work, task);
             }
+            if (task->source) return DrawBeside(work, task);
             Draw(work, task);
         });
+    }
+
+    // The tiles of the 4x upscale under a window, when some have to be made, and the window from it, enlarged.
+    void Redrawer::DrawBeside(std::shared_ptr<Work> const& work, std::shared_ptr<Task> const& task)
+    {
+        auto const cut = [this, work, task] {
+            OnWorker(work, task, [work, task]() -> EngineError {
+                PixelRect const& at = work->request.places[task->place].cut;
+                PixelSize const size = PhotoOf(*task->source);
+                bool missing = false;
+                if (task->part.empty())
+                    if (EngineError const error = SourceOf(*task->source, at, task->part, missing); !error.Ok()) return error;
+                task->source = nullptr;
+                std::vector<uint8_t> const pixels = EnlargedSource(task->part, SourcePart(at, size), at);
+                int32_t const by = kSourceScale * task->steps.enlarge;
+                EngineError error;
+                task->picture = EngineImageFromPixels(work->request.job->Api(), at.w * by, at.h * by, SRUP_FORMAT_RGB8, pixels.data(), size_t(at.w) * by * 3, error);
+                return error;
+            }, [this, work, task] { Draw(work, task); });
+        };
+        if (task->tiles.empty()) return cut();
+        Engine::RunRequest request; // (those that the window before has asked for as well are there by then, and are skipped)
+        request.job = task->source;
+        request.tiles = task->tiles;
+        request.tilePipeline = work->request.tilePipeline;
+        Engine::RunCallbacks callbacks;
+        callbacks.done = [this, work, task, cut](EngineError const& e) {
+            if (work->stopped) return;
+            work->runs.erase(task.get());
+            if (!e.Ok()) return Failed(work, task, e);
+            cut();
+        };
+        work->runs[task.get()] = m_engine.Run(std::move(request), std::move(callbacks));
     }
 
     // One pass of the model over task->picture, and what comes of it.
     void Redrawer::Draw(std::shared_ptr<Work> const& work, std::shared_ptr<Task> const& task)
     {
         OnWorker(work, task, [work, task]() -> EngineError {
-            srup_job_settings settings = work->settings;
+            Place const& place = work->request.places[task->place];
+            srup_job_settings settings = place.upscaled ? DrawingOf(work->settings, work->timestep) : work->settings;
             EngineApi const& api = work->request.job->Api();
             SetRedrawTiles(settings, api.srup_image_width(task->picture.get()), api.srup_image_height(task->picture.get()), api.srup_grid_compute_ex);
             EngineError error;
@@ -335,8 +474,16 @@ namespace srup_app
                     Place const& place = work->request.places[task->place];
                     FloatImage& picture = task->made->picture;
                     int32_t const canvas = task->steps.canvas();
-                    if (EngineError const error = JoinedResult(*job, canvas / work->scale, work->stopped, picture); !error.Ok() || work->stopped) return error;
-                    if (!task->again && CanBeHaze(place.method))
+                    if (place.upscaled)
+                    {
+                        FloatImage large;
+                        if (EngineError const error = JoinedResult(*job, 1, work->stopped, large); !error.Ok() || work->stopped) return error;
+                        KeepDrawing(large, task->part, SourcePart(place.cut, PhotoOf(*work->request.job)), place.cut, work->scale, *task->made);
+                        task->part = {};
+                        if (!place.found) task->made->fine = {}, task->made->source = {}; // (a stroke is not made softer)
+                    }
+                    else if (EngineError const error = JoinedResult(*job, canvas / work->scale, work->stopped, picture); !error.Ok() || work->stopped) return error;
+                    if (!task->again && !place.upscaled && CanBeHaze(place.method))
                     {
                         FloatImage twice;
                         if (work->scale != 2)
@@ -355,7 +502,8 @@ namespace srup_app
                     return {};
                 }, [this, work, task] {
                     if (task->picture) return Draw(work, task);
-                    if (task->again || !task->made->haze || work->request.places[task->place].found) return Drawn(work, task);
+                    // (what is cut from the upscale has no plain drawing: with Clear a place out of focus gets the one that there is)
+                    if (Place const& place = work->request.places[task->place]; task->again || !task->made->haze || place.found || place.upscaled) return Drawn(work, task);
                     task->again = true;
                     task->steps = kPlainTile;
                     task->pass = 0;

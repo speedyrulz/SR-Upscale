@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -81,12 +82,13 @@ namespace srup_app
         int32_t tileCount = 0;
         std::wstring error;
         std::wstring outputPath;
+        std::optional<OutputSettings> resultOutput; // the size its file was saved with, when that is known
         std::wstring resultKey;  // the job settings the finished result was made with (MainWindow::JobKey)
         bool viewOnly = false;
         bool doneEarlier = false; // copy of the folder tree: its result was already there at the start of the run (TreeCopy.h)
         std::wstring detail;     // Auto (training buckets): the bucket and the recipe of the saved result
         VideoItem video;         // kind Video only
-        bool pasted = false;     // a pasted picture: its result is not saved automatically (it has no folder of its own)   // a dropped result whose original was not found: shown as it is, not upscaled (UI design 6.2)
+        bool pasted = false;     // a pasted picture: it has only a temporary folder of its own (SettingsForPasted)   // a dropped result whose original was not found: shown as it is, not upscaled (UI design 6.2)
     };
 
     // The row's "Rewrite as standard MP4": a finished video whose MP4 ended fragmented, not rewritten since, not being
@@ -130,10 +132,12 @@ namespace srup_app
     // "<stem>_<suffix><ext>" (".png", ".jpg" or ".webp", from the output format), then "_2", "_3", ...: never an existing file (`exists`) or a name already given to another
     // file of this run (`reserved`, which receives the returned path). A source named like a result ("<X>_<suffix>" or
     // "<X>_<suffix>_<n>", upscaled again) continues that numbering: the next free "<X>_<suffix>_<n>", not a second suffix.
-    // `extension` replaces the picture format's (".mp4" or ".mkv" for a video).
+    // `extension` replaces the picture format's (".mp4" or ".mkv" for a video); `tail` comes before the number (kUltraName).
     std::wstring OutputPathFor(QueueItem const& item, Settings const& settings,
                                std::function<bool(std::wstring const&)> const& exists, std::set<std::wstring>& reserved,
-                               std::wstring const& extension = {});
+                               std::wstring const& extension = {}, std::wstring const& tail = {});
+    // For a pasted picture: into the output folder when one is set, else into `pictures`.
+    Settings SettingsForPasted(Settings settings, std::wstring const& pictures);
     // `path`, or with "_2", "_3", ... behind its stem the first one that is free: as above, for a result that has a fixed name otherwise.
     std::wstring FreeResultName(std::wstring const& path, std::function<bool(std::wstring const&)> const& exists, std::set<std::wstring>& reserved);
     // The part every one of those paths begins with: the folder and "<stem>_<suffix>", without a number or an extension.

@@ -38,7 +38,12 @@ std::string make_key(const Job& job, int i) {
     const std::string adapter = s.upscale_adapter;
     put(static_cast<int>(adapter.size()));
     h.update(adapter.data(), adapter.size());
-    for (int c = 0; c < 3; ++c)
+    if (const FinerPicture* f = job.finer()) {
+        const RgbImage& from = f->from();
+        const Rect r = f->reads(i);
+        for (const int v : {f->shrink(), from.width, from.height, r.x, r.y, r.w, r.h}) put(v);
+        for (int y = r.y; y < r.y + r.h; ++y) h.update(from.rgb.data() + (static_cast<size_t>(y) * from.width + r.x) * 3, static_cast<size_t>(r.w) * 3);
+    } else for (int c = 0; c < 3; ++c)
         for (int y = in.y; y < in.y + in.h; ++y)
             h.update(job.padded().data() + (static_cast<size_t>(c) * g.Hp + y) * g.Wp + in.x, static_cast<size_t>(in.w) * sizeof(float));
     if (const Job::Outside* o = job.outside()) {
@@ -96,7 +101,7 @@ void Job::take(int i, const SharedTile& t) {
         throw ApiError(SRUP_E_MISMATCH, "the tile was made of other pixels, for another place or with other settings than tile " + std::to_string(i));
     if (hold_ && t.made_with.transformer.variant == SRUP_VARIANT_FLASH)  // as a run says
         throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "the colours of an upscale with Flash are not held (srup_job_hold_colors)");
-    const bool with_tones = outside_ && touched(i) && grid_.tiling == Tiling::Area && grid_.count() > 1 && !set_.own_tones &&
+    const bool with_tones = !finer_ && outside_ && touched(i) && grid_.tiling == Tiling::Area && grid_.count() > 1 && !set_.own_tones &&
                             t.made_with.transformer.variant != SRUP_VARIANT_FLASH;
     if (with_tones && !t.tones) throw ApiError(SRUP_E_MISMATCH, "the tile comes without its tones");
     {

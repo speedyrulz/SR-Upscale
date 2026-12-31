@@ -133,7 +133,7 @@ Tiling to_tiling(srup_tiling t) {
 // The engine's grid of a caller's srup_grid (made from its inputs again, or kept from the last call).
 std::shared_ptr<const Grid> grid_of(const srup_grid* grid) {
     const srup_grid gi = read_struct(grid, srup_grid{});
-    return shared_grid(gi.width, gi.height, gi.scale, gi.overlap, to_tiling(gi.tiling));
+    return shared_grid(gi.width, gi.height, gi.scale, gi.overlap, to_tiling(gi.tiling), gi.shrink > 1 ? gi.shrink : 1);
 }
 
 }  // namespace
@@ -170,7 +170,8 @@ srup_grid grid_struct(const Grid& g) {
                : g.tiling == Tiling::Whole ? SRUP_TILING_WHOLE
                : g.tiling == Tiling::Area  ? SRUP_TILING_AREA
                                            : SRUP_TILING_GRID1024;
-    r.tile_pixels = static_cast<int64_t>(g.total_pixels());
+    r.tile_pixels = static_cast<int64_t>(g.total_pixels()) * g.shrink * g.shrink;
+    r.shrink = g.shrink;
     return r;
 }
 

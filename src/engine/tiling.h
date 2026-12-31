@@ -46,6 +46,7 @@ struct Grid {
     int Wp = 0, Hp = 0;          // input padded to hold every tile
     int padX = 0, padY = 0;      // of it, input pixels left of the picture and above it (Area only)
     int outW = 0, outH = 0;      // W * scale, H * scale (the result)
+    int shrink = 1;              // above 1: the model has the tiles so many times larger, in its own grid (finer.h), and here is what is kept of them
     int count() const { return static_cast<int>(tiles.size()); }
 
     Rect input_rect(int index) const;    // crop of the padded input
@@ -75,8 +76,13 @@ int fitted_min_overlap(double overlap);
 
 // Throws std::invalid_argument on a bad size, scale or overlap.
 Grid make_grid(int W, int H, int scale, double overlap, Tiling tiling);
+// That of a picture worked on `by` times larger, with Tiling::Area (finer.h): 2, 4 or 8, and the same tiles whichever it is, so that a smaller result is
+// the larger one made smaller.
+Grid finer_grid(int W, int H, int by, double overlap);
+// A grid of Tiling::Area seen at the size of its input: scale 1, and every tile smaller by what the scale was (finer.h).
+Grid shrunk_grid(const Grid& g);
 // The same, shared: the last few plans are kept, for callers that ask about one tile after the other. Thread-safe.
-std::shared_ptr<const Grid> shared_grid(int W, int H, int scale, double overlap, Tiling tiling);
+std::shared_ptr<const Grid> shared_grid(int W, int H, int scale, double overlap, Tiling tiling, int shrink = 1);
 // The plan's name in the record: "fitted-area-2", "fitted-896-1152", "grid1024" or "whole". (Versions up to 0.4.0 read
 // every name that begins with "fitted" as their own fitted tiles.)
 const char* tiling_name(const Grid& g);

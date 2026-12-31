@@ -1,7 +1,14 @@
 // The threads of ParallelFor: one set for the whole program, which stays. To start new ones for each call takes long on a processor that is busy with
-// other programs, and each call waited for the one that got its turn last. Plain C++: the unit tests compile it.
+// other programs, and each call waited for the one that got its turn last. A caller below normal priority gets at most half of them, at its own priority, so
+// that what somebody waits for finds the others free. The unit tests compile it.
 #pragma once
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -37,7 +44,8 @@ namespace srup_app
             if (n == 0) return;
             auto const of = std::make_shared<Call>();
             of->fn = &fn, of->n = n;
-            if (n > 1) Ask(of, n - 1);
+            of->priority = GetThreadPriority(GetCurrentThread());
+            if (n > 1) Ask(of, of->priority < THREAD_PRIORITY_NORMAL ? std::min(n - 1, (m_size + 1) / 2) : n - 1);
             Work(*of);
             std::unique_lock lock(of->lock);
             of->over = true;
@@ -55,6 +63,7 @@ namespace srup_app
             std::condition_variable done;
             std::exception_ptr first;
             bool over = false;
+            int priority = THREAD_PRIORITY_NORMAL;
         };
         void Ask(std::shared_ptr<Call> const& of, size_t helpers)
         {
@@ -107,7 +116,11 @@ namespace srup_app
                     if (of->over) continue; // too late
                     ++of->busy;
                 }
+                bool const low = of->priority < THREAD_PRIORITY_NORMAL;
+                int const own = low ? GetThreadPriority(GetCurrentThread()) : 0;
+                if (low) SetThreadPriority(GetCurrentThread(), std::min(own, of->priority));
                 Work(*of);
+                if (low) SetThreadPriority(GetCurrentThread(), own);
                 std::lock_guard lock(of->lock);
                 if (--of->busy == 0) of->done.notify_all();
             }

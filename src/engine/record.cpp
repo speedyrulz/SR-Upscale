@@ -710,7 +710,8 @@ srup_status srup_job_record(const srup_job* job, const srup_record_extra* xin, s
         j += "\"width\": " + std::to_string(sw) + ", \"height\": " + std::to_string(sh);
         if (x.source_sha256 && *x.source_sha256) j += ", \"sha256\": " + q(x.source_sha256);
         j += "},\n";
-        j += "  \"input\": {\"width\": " + std::to_string(g.W) + ", \"height\": " + std::to_string(g.H) + "},\n";
+        const int iw = J.finer() ? J.finer()->from().width : g.W, ih = J.finer() ? J.finer()->from().height : g.H;
+        j += "  \"input\": {\"width\": " + std::to_string(iw) + ", \"height\": " + std::to_string(ih) + "},\n";
         j += "  \"output\": {\"width\": " + std::to_string(g.outW) + ", \"height\": " + std::to_string(g.outH) + "},\n";
         j += "  \"upscale\": {\"scale\": " + std::to_string(s.scale);
         if (s.timestep <= 0.0f) j += ", \"creativity\": " + std::to_string(s.creativity) + (s.gentle ? ", \"gentle\": true" : "");
@@ -722,6 +723,7 @@ srup_status srup_job_record(const srup_job* job, const srup_record_extra* xin, s
                  q(b.upscale_adapter_sha256) + "}";
         if (const ColorHold* h = J.held())
             j += ", \"hold_colors\": {\"sigma\": " + num(h->sigma()) + ", \"gain\": " + numf(h->gain()) + "}";
+        if (J.finer()) j += ", \"worked_at\": {\"width\": " + std::to_string(J.work().outW) + ", \"height\": " + std::to_string(J.work().outH) + "}";
         if (J.evens_tones()) j += ", \"even_tones\": {\"sigma\": " + num(kToneSigma) + "}";
         j += "},\n";
         j += "  \"model\": {\"name\": " + q(b.transformer_name) + ", \"kind\": \"transformer\", \"generation\": \"" +

@@ -1,6 +1,7 @@
 #include "Restore.h"
 #include "RedEyes.h"
 #include "SmallFaces.h"
+#include "OutputSize.h"
 #include "TrueSize.h"
 
 #include <windows.h>
@@ -282,6 +283,8 @@ namespace srup_app
         if (JsonValue const* first = root.Path({"options", "first_pass"}); first && first->type == JsonValue::Type::Object)
         {
             o.twice = true;
+            JsonValue const* const follows = first->Find("blur_follows_photo");
+            o.evenBlur = !(follows && follows->type == JsonValue::Type::Bool && follows->boolean);
             o.creativity = int32_t(IntIn(NumberOr(first->Find("creativity"), o.creativity), INT32_MIN, INT32_MAX));
         }
         // Several passes: "upscale" tells of the last one, and all have its settings.
@@ -314,8 +317,25 @@ namespace srup_app
             r.trueFirstTimestep = NumberOr(sized->Path({"first", "t"}), 0);
             r.trueBlur = NumberOr(sized->Path({"second", "blur"}), 0);
             r.trueTimestep = NumberOr(sized->Path({"second", "t"}), 0);
-            if (JsonValue const* in = sized->Find("input"); in && in->type == JsonValue::Type::Array && in->items.size() == 2)
-                r.trueInput = {uint32_t(IntIn(NumberOr(&in->items[0], 0), 0, 1 << 20)), uint32_t(IntIn(NumberOr(&in->items[1], 0), 0, 1 << 20))};
+            auto const pair = [&](char const* name) {
+                JsonValue const* const in = sized->Find(name);
+                if (!in || in->type != JsonValue::Type::Array || in->items.size() != 2) return PixelSize{};
+                return PixelSize{uint32_t(IntIn(NumberOr(&in->items[0], 0), 0, 1 << 20)), uint32_t(IntIn(NumberOr(&in->items[1], 0), 0, 1 << 20))};
+            };
+            r.trueInput = pair("input");
+            r.truePhoto = pair("photo"), r.trueAim = pair("aim");
+        }
+        // Ultra upscale: "upscale" tells of its last pass. With True size the entry above has the first one's settings.
+        if (JsonValue const* ultra = root.Path({"options", "ultra"}); ultra && ultra->type == JsonValue::Type::Object)
+        {
+            r.ultra = true;
+            r.ultraRecipe = int32_t(IntIn(NumberOr(ultra->Find("recipe"), 1), 1, 99));
+            o.scale = int32_t(IntIn(NumberOr(ultra->Find("scale"), 4), INT32_MIN, INT32_MAX));
+            if (JsonValue const* first = ultra->Find("first"); first && first->type == JsonValue::Type::Object)
+            {
+                o.creativity = int32_t(IntIn(NumberOr(first->Find("creativity"), UpscaleOptions{}.creativity), INT32_MIN, INT32_MAX));
+                if (std::string const tiling = StringOr(first->Find("tiling")); !tiling.empty()) r.tilingName = tiling;
+            }
         }
         // options.denoise (development builds only) is ignored: Denoise was dropped on 2026-12-17.
         r.touch = ReadTouchRecord(root.Find("options"));
@@ -418,9 +438,10 @@ namespace srup_app
                 r.automatic = true;
             }
         }
-        // Resize back to original size: the record has the size when it was on.
-        JsonValue const* const back = root.Path({"options", "resize_back"});
-        o.resizeBack = back && back->type == JsonValue::Type::Object;
+        // Output size: Same as original has the entry it had as "Resize back to original size".
+        if (JsonValue const* const back = root.Path({"options", "resize_back"}); back && back->type == JsonValue::Type::Object) o.output.mode = OutputMode::Original;
+        if (JsonValue const* const size = root.Path({"options", "output_size"}); size && size->type == JsonValue::Type::Object && ParseOutputMode(StringOr(size->Find("mode")), o.output.mode))
+            (o.output.mode == OutputMode::Area ? o.output.area : o.output.pixels) = int32_t(IntIn(NumberOr(size->Find("pixels"), 0), INT32_MIN, INT32_MAX));
         r.sourceName = StringOr(root.Path({"source", "name"}));
         r.sourceSha256 = StringOr(root.Path({"source", "sha256"}));
         r.modelName = StringOr(root.Path({"model", "name"}));
@@ -456,14 +477,16 @@ namespace srup_app
     bool UnevenTiles(RecordSettings const& r, bool oneTile)
     {
         // (Of 16x the second pass has many, whatever the first one had. True size is younger than the photo's brightness: without the entry there was one tile.)
-        return !r.evenTones && r.trueInput.w == 0 && r.modelVariant != "Flash" && r.tilingName.rfind("fitted-area", 0) == 0 && (r.options.twice || !oneTile);
+        return !r.evenTones && !r.ultra && r.trueInput.w == 0 && r.modelVariant != "Flash" && r.tilingName.rfind("fitted-area", 0) == 0 && (r.options.twice || !oneTile);
     }
 
     bool OtherTrueSize(RecordSettings const& r)
     {
         if (r.trueInput.w == 0 || !(r.trueShare > 0)) return false;
         // The chain goes by the share and the scale alone. One that was measured must also be one that is reduced at all.
-        TrueSizePlan const now = PlanTrueSize({1000, 1000}, r.options.scale, {}, r.trueShare);
+        bool const ultra = r.ultra && r.ultraRecipe > 1; // its passes are those of 4x
+        bool const aimed = !ultra && r.truePhoto.w && r.truePhoto.h && r.trueAim.w && r.trueAim.h;
+        TrueSizePlan const now = PlanTrueSize(aimed ? r.truePhoto : PixelSize{1000, 1000}, ultra ? 4 : r.options.scale, {}, r.trueShare, {}, aimed ? r.trueAim : PixelSize{});
         bool const kept = r.options.resize.keep <= 0 && r.trueShare >= TrueSizeTuning{}.limit;
         return kept || r.trueFirstTimestep > 0 || now.second != r.trueSecond || std::abs(now.blur - r.trueBlur) > 1e-3 || std::abs(now.timestep - r.trueTimestep) > 1e-3 || std::abs(now.share - r.trueShare) > 1e-4;
     }
@@ -472,7 +495,7 @@ namespace srup_app
     {
         UpscaleOptions const& o = r.options;
         bool const sharpened = o.sharpen > 0 && std::abs(o.sharpen - UpscaleOptions{}.sharpen) > 1e-6;
-        return r.automatic || o.resize.mode != ResizeMode::None || o.resizeBack || o.fidelity > 0 || sharpened || o.colorFix != ColorFix::None ||
+        return r.automatic || o.resize.mode != ResizeMode::None || o.resize.keep > 0 || o.fidelity > 0 || sharpened || o.colorFix != ColorFix::None ||
                EarlierPasses(o) > 0 || r.redEyesFixed || (o.skinTones != SkinTones::Off && (o.skinTones != SkinTones::Auto || r.skinCorrected)) ||
                (o.colorRestore != ColorRestoreMode::Never && r.colorWeight != 0) || (o.tone && (o.toneHighlights > 0 || o.toneShadows > 0)) ||
                r.touch.unread || !r.touch.touch.Empty() || (r.smallFaces && (!r.smallFaces->heads.empty() || !r.smallFaces->soft.heads.empty()));

@@ -128,11 +128,11 @@ namespace srup_app
         return std::any_of(window.heads.begin(), window.heads.end(), [&](uint32_t i) { return i < faces.crowd; });
     }
 
-    SmallFaces FacesOf(std::vector<FaceBox> found, PixelSize input, double scale, std::vector<FaceBox> blurred)
+    SmallFaces FacesOf(std::vector<FaceBox> found, PixelSize input, double scale, std::vector<FaceBox> blurred, bool anyWitness)
     {
         SmallFaces out;
         out.input = input;
-        std::vector<bool> const crowd = InCrowd(found);
+        std::vector<bool> const crowd = InCrowd(found, anyWitness ? std::numeric_limits<double>::infinity() : WitnessHead(scale));
         std::vector<FaceBox> known, people;
         std::vector<HeadBox> large; // surely found, and not to be drawn again, or nearly so large
         for (FaceBox const& f : found)
@@ -257,7 +257,8 @@ namespace srup_app
             p.cut = w.at;
             p.input = faces.input;
             p.crowd = OfCrowd(faces, w);
-            for (uint32_t const i : w.heads) p.heads.push_back(faces.heads[i]);
+            p.upscaled = faces.upscaled;
+            for (uint32_t const i : w.heads) p.heads.push_back(faces.heads[i]), p.heads.back().crowd = i < faces.crowd;
             for (RedrawPlace const& s : strokes)
                 if (!s.Found() && !s.mask.Empty() && s.mask.at.x < w.at.x + w.at.w && w.at.x < s.mask.at.x + s.mask.at.w && s.mask.at.y < w.at.y + w.at.h &&
                     w.at.y < s.mask.at.y + s.mask.at.h)
@@ -369,8 +370,9 @@ namespace srup_app
 
     std::string SmallFacesJson(SmallFaces const& faces, size_t rebuilt, std::vector<SoftHead> const* soft)
     {
-        std::string const s = "{\"faces\": " + std::to_string(faces.heads.size()) + ", \"rebuilt\": " + std::to_string(rebuilt) + ", \"first\": " + std::to_string(faces.first) +
+        std::string s = "{\"faces\": " + std::to_string(faces.heads.size()) + ", \"rebuilt\": " + std::to_string(rebuilt) + ", \"first\": " + std::to_string(faces.first) +
                               (faces.crowd ? ", \"crowd\": " + std::to_string(faces.crowd) : std::string()) + ", \"width\": " + std::to_string(faces.input.w) + ", \"height\": " + std::to_string(faces.input.h) + ", \"quarters\": " + QuartersOf(faces.heads);
+        s += faces.upscaled ? ", \"from\": \"upscale\"" : "";
         return s + (soft && !soft->empty() ? ", \"soft\": {\"rule\": " + std::to_string(kSoftRule) + ", \"quarters\": " + QuartersOf(*soft) + "}}" : "}");
     }
 
@@ -396,6 +398,9 @@ namespace srup_app
         double crowd = 0; // (0.5.0 knew none)
         if (JsonValue const* const n = v->Find("crowd"); n && !Whole(n, 0, first, crowd)) return std::nullopt;
         SmallFaces out;
+        JsonValue const* const from = v->Find("from"); // (0.5.0 did not write it)
+        if (from && (from->type != JsonValue::Type::String || from->string != "upscale")) return std::nullopt;
+        out.upscaled = from != nullptr;
         out.crowd = size_t(crowd);
         out.input = {uint32_t(w), uint32_t(h)};
         std::vector<HeadBox> heads;

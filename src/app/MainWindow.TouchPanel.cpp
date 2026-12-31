@@ -55,6 +55,7 @@ namespace winrt::SRUpscale::implementation
             }
             HeldChange change;
             change.color = {TouchValues().color.hint.a, TouchValues().color.hint.b};
+            change.light = PickedLight(TouchValues().color);
             w.HoldTouch(std::move(change), moving ? StepName::HeldColor : StepName::None);
         }
         void TouchStrengthChanged() override

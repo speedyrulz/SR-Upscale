@@ -133,7 +133,11 @@ namespace srup_app
         // Whether a window with small faces is laid back. One with people of a crowd also as haze: beside those of the next window that stay garbled, a face that
         // is soft looks right, and so does a blurred crowd. Not where the upscale is soft itself: there it stays.
         bool LiesOn(bool crowd) const { return !haze || (crowd && !upscaleSoft && !picture.px.empty()); }
-        size_t Bytes() const { return picture.px.size() * sizeof(float); }
+        // Of a window with small faces that was drawn from the finished upscale, for a 2x result: the drawing and what it was made of, at 4x of the photo. How soft
+        // each head is to be is measured there, and not before the second search has found the last of them (FitFaces in FaceFinish.h).
+        std::vector<uint16_t> fine;
+        std::vector<uint8_t> source;
+        size_t Bytes() const { return picture.px.size() * sizeof(float) + fine.size() * sizeof(uint16_t) + source.size(); }
     };
     using RedrawnCutPtr = std::shared_ptr<RedrawnCut const>;
 
@@ -159,6 +163,7 @@ namespace srup_app
         RedrawnCutPtr Find(RedrawKey const& key); // and it is the newest from then on; nullptr: not there
         void Keep(RedrawKey key, RedrawnCutPtr cut);
         void Trim(uint64_t most); // the oldest go first
+        bool Empty() const;
         uint64_t Bytes() const;
         uint64_t Idle() const; // of those that nobody uses
 
@@ -182,11 +187,12 @@ namespace srup_app
         TouchActionPtr stroke;
         RedrawMethod method = RedrawMethod::Faithful;
         std::vector<TouchActionPtr> later; // the strokes of the Eraser after it; others are left alone
-        bool off = false; // it does nothing here (Soft at a scale without it): no place, and the strokes under it stay
+        bool off = false; // it does nothing here (Soft or Clear at a scale without it): no place, and the strokes under it stay
     };
     std::vector<RedrawWish> RedrawWishesOf(std::vector<TouchActionPtr> const& actions); // of a touch-up, in its order
     // Whether Soft does anything in a job of this scale: at 1x and 2x there is no softer upscale to take. At 16x the first pass has it.
     inline constexpr bool SoftAt(int32_t scale) { return scale == 4; }
+    inline constexpr bool ClearAt(int32_t scale) { return scale == 2 || scale == 4; } // the same for Clear: it is drawn from a 4x upscale
     struct RedrawSoft // a stroke with Soft: what it covers, less what the Eraser took. Later strokes lie on it by themselves
     {
         size_t wish = 0;
@@ -206,6 +212,7 @@ namespace srup_app
         std::vector<HeadBox> heads;    // ... and the heads, instead of the mask: only these are laid back, ...
         std::vector<RedrawMask> above; // ... less what strokes of the Restore brush have there
         bool crowd = false;            // some of the heads are of a crowd (OfCrowd in SmallFaces.h)
+        bool upscaled = false;         // cut from the finished 4x upscale: a stroke with Clear, or a window with faces (SmallFaces::upscaled)
         bool covered = false;          // all heads lie in soft parts and were taken out: nothing is laid back, and nothing needs to be drawn
         bool Found() const { return covered || !heads.empty(); }
     };

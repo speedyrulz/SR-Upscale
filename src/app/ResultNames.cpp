@@ -48,19 +48,30 @@ namespace srup_app
         return clean.empty() ? std::wstring(L"upscaled") : clean;
     }
 
-    bool IsEarlierResultName(std::wstring_view fileName, std::wstring_view suffix)
+    // How much of an earlier result's stem its number and kUltraName take; npos: it is none.
+    static size_t AfterSuffix(std::wstring_view fileName, std::wstring_view suffix)
     {
-        if (suffix.empty()) return false;
+        if (suffix.empty()) return std::wstring::npos;
         std::wstring stem = LowerInvariant(StemOf(FileNameOf(fileName)));
-        std::wstring tail = L"_" + LowerInvariant(suffix);
-        if (EndsWith(stem, tail)) return true;
+        size_t const whole = stem.size();
+        std::wstring const tail = L"_" + LowerInvariant(suffix), ultra = kUltraName;
+        auto const ends = [&] {
+            if (EndsWith(stem, tail)) return true;
+            if (!EndsWith(stem, ultra) || !EndsWith(stem.substr(0, stem.size() - ultra.size()), tail)) return false;
+            stem.resize(stem.size() - ultra.size());
+            return true;
+        };
+        if (ends()) return whole - stem.size();
         // Numbered form: "_<suffix>_<digits>".
-        size_t us = stem.find_last_of(L'_');
-        if (us == std::wstring::npos || us + 1 >= stem.size()) return false;
+        size_t const us = stem.find_last_of(L'_');
+        if (us == std::wstring::npos || us + 1 >= stem.size()) return std::wstring::npos;
         for (size_t i = us + 1; i < stem.size(); ++i)
-            if (!std::iswdigit(stem[i])) return false;
-        return EndsWith(stem.substr(0, us), tail);
+            if (!std::iswdigit(stem[i])) return std::wstring::npos;
+        stem.resize(us);
+        return ends() ? whole - stem.size() : std::wstring::npos;
     }
+
+    bool IsEarlierResultName(std::wstring_view fileName, std::wstring_view suffix) { return AfterSuffix(fileName, suffix) != std::wstring::npos; }
 
     bool IsTreeCopyBeside(std::wstring_view name, std::vector<std::wstring> const& names, std::wstring_view suffix)
     {
@@ -77,9 +88,8 @@ namespace srup_app
     {
         std::wstring_view const name = FileNameOf(path);
         std::wstring const stem(StemOf(name));
-        if (!IsEarlierResultName(name, suffix)) return stem + L"_" + std::wstring(suffix);
-        std::wstring const tail = L"_" + LowerInvariant(suffix);
-        return EndsWith(LowerInvariant(stem), tail) ? stem : stem.substr(0, stem.find_last_of(L'_'));
+        size_t const after = AfterSuffix(name, suffix);
+        return after == std::wstring::npos ? stem + L"_" + std::wstring(suffix) : stem.substr(0, stem.size() - after);
     }
 
     std::wstring NumberedResultName(std::wstring_view stem, int n, std::wstring_view extension)

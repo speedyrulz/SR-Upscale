@@ -10,6 +10,7 @@
 #include "color_hold.h"
 #include "cut_pixel.h"
 #include "parallel.h"
+#include "resize8.h"
 
 namespace srup {
 
@@ -22,55 +23,13 @@ void rows(int n, F&& fn) {
 
 // ---- resizing in 8 bits ----
 
-// One output pixel's window: Pillow's coefficients in fixed point (Resample.c, precompute_coeffs and
-// normalize_coeffs_8bpc). Its sums are integers, so the result does not depend on how a compiler treats floats.
-constexpr int kBits = 32 - 8 - 2;
-struct Window {
-    int first = 0;
-    std::vector<int> k;
-};
-double lanczos3(double x) {
-    constexpr double pi = 3.14159265358979323846;
-    auto sinc = [](double v) {
-        if (v == 0.0) return 1.0;
-        v *= pi;
-        return std::sin(v) / v;
-    };
-    return -3.0 <= x && x < 3.0 ? sinc(x) * sinc(x / 3.0) : 0.0;
-}
-double bicubic(double x) {
-    constexpr double a = -0.5;
-    x = std::fabs(x);
-    if (x < 1.0) return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0;
-    if (x < 2.0) return (((x - 5.0) * x + 8.0) * x - 4.0) * a;
-    return 0.0;
-}
-std::vector<Window> windows(int in, int out, bool enlarge) {
-    const double scale = static_cast<double>(in) / out, wide = std::max(scale, 1.0), support = (enlarge ? 2.0 : 3.0) * wide;
-    std::vector<Window> r(out);
-    std::vector<double> w;
-    for (int i = 0; i < out; ++i) {
-        const double centre = (i + 0.5) * scale;
-        const int a = std::max(0, static_cast<int>(centre - support + 0.5));
-        const int b = std::min(in, static_cast<int>(centre + support + 0.5));
-        w.assign(b - a, 0.0);
-        double sum = 0.0;
-        for (int x = 0; x < b - a; ++x) {
-            const double at = (x + a - centre + 0.5) * (1.0 / wide);
-            sum += w[x] = enlarge ? bicubic(at) : lanczos3(at);
-        }
-        r[i].first = a;
-        for (double v : w) {
-            if (sum != 0.0) v /= sum;
-            r[i].k.push_back(static_cast<int>((v < 0 ? -0.5 : 0.5) + v * (1 << kBits)));
-        }
-    }
-    return r;
-}
-uint8_t clip8(int v) { return static_cast<uint8_t>(std::clamp(v >> kBits, 0, 255)); }
+using resize8::clip8;
+using resize8::kBits;
+using resize8::Window;
+using resize8::windows;
 
 // The width first, then the height, each rounded to 8 bits.
-std::vector<uint8_t> resize8(const std::vector<uint8_t>& in, int iw, int ih, int w, int h, bool enlarge) {
+std::vector<uint8_t> resized(const std::vector<uint8_t>& in, int iw, int ih, int w, int h, bool enlarge) {
     std::vector<uint8_t> mid;
     const std::vector<uint8_t>* from = &in;
     if (w != iw) {
@@ -303,7 +262,7 @@ void resize_photo(const float* rgb, int width, int height, int w, int h, std::ve
         const size_t a = static_cast<size_t>(y) * width * 3;
         for (size_t i = a; i < a + static_cast<size_t>(width) * 3; ++i) px[i] = static_cast<uint8_t>(unit(rgb[i]) * 255.0f + 0.5f);
     });
-    px = resize8(px, width, height, w, h, std::max(width, height) < std::max(w, h));
+    px = resized(px, width, height, w, h, std::max(width, height) < std::max(w, h));
 }
 
 void adapter_pass_input(const float* rgb, int width, int height, int w, int h, SeenAs as, float* out) {

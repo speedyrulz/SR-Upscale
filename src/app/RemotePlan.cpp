@@ -104,7 +104,7 @@ namespace srup_app
     {
         if (format == OutputFormat::Jpeg) return 0;
         bool const after = o.fidelity > 0 || o.sharpen > 0 || o.colorFix != ColorFix::None || o.skinTones != SkinTones::Off ||
-                           o.colorRestore != ColorRestoreMode::Never || o.resizeBack || o.resize.mode == ResizeMode::Auto;
+                           o.colorRestore != ColorRestoreMode::Never || o.output.mode != OutputMode::Upscaled || o.resize.mode == ResizeMode::Auto;
         return after ? 8 : 0;
     }
 
@@ -157,15 +157,15 @@ namespace srup_app
         return status == SRUP_E_HOST_OUT_OF_MEMORY && hasPixels && hasInput ? ImportFate::Keep : ImportFate::GiveUp;
     }
 
-    PaidStep PaidStepOf(PaidKind kind, bool sameSettings, bool saveAutomatically, bool pasted)
+    PaidStep PaidStepOf(PaidKind kind, bool sameSettings, bool saveAutomatically)
     {
         if (kind == PaidKind::None) return PaidStep::None;
         if (!sameSettings) return PaidStep::Ask;
         if (kind == PaidKind::Raw) return PaidStep::Import;
-        return saveAutomatically && !pasted ? PaidStep::Write : PaidStep::Stays;
+        return saveAutomatically ? PaidStep::Write : PaidStep::Stays;
     }
 
-    bool SaveFirstOffered(bool saveAutomatically, bool anyPasted, bool treeCopy) { return saveAutomatically && !anyPasted && !treeCopy; }
+    bool SaveFirstOffered(bool saveAutomatically, bool treeCopy) { return saveAutomatically && !treeCopy; }
 
     bool AgreedToLose(PaidKeys const& agreed, uint64_t id, std::wstring_view key)
     {

@@ -8,6 +8,7 @@
 // (`deep`) mostly the one whose border is far; what is laid back as whole windows has only the place that the masks leave.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -16,18 +17,28 @@
 #include "ForEach.h"  // StopAsked
 #include "ImageOps.h" // FloatImage
 #include "TouchUp.h"  // PixelRect
+#include "../engine/grain_noise.h"
 
 namespace srup_app
 {
     // The weight of the redrawn detail: an ellipse, or any shape. All in pixels of the result, whose first pixel covers 0..1.
     struct LayMask
     {
-        double cx = 0, cy = 0, rx = 0, ry = 0; // an ellipse and its half axes: ...
+        double cx = 0, cy = 0, rx = 0, ry = 0; // an ellipse and its half axes (beside a `plane` only for LayFit::edgeGrain): ...
         double full = 0.8, none = 1.15;        // ... 1 up to `full` of them from the middle, then evenly down to 0 at `none`
         PixelRect at;                          // or these pixels, ...
         std::shared_ptr<std::vector<float> const> plane; // ... at.w * at.h weights of 0 to 1; nullptr: the ellipse
     };
     LayMask HeadMask(double x0, double y0, double x1, double y1); // the ellipse for a head's box
+
+    // Grain for what is laid back: noise in bands of fineness, each what is between two of these blurs (the first one from the picture itself), in pixels of the
+    // result. It depends on the pixel's place in the result alone, so that any piece, window or run has the same.
+    using srup::kGrainBands;
+    using srup::kGrainBlurs;
+    float GrainNoise(size_t band, int32_t x, int32_t y);
+    // A Gauss filter over `channels` values for each of w x h pixels, up to four sigma; beyond the edge the picture is mirrored. `acrossOrder`, `downOrder`: 0, or 2 for the
+    // second derivative that way.
+    std::vector<float> GaussFiltered(std::vector<float> const& from, int32_t w, int32_t h, double sigma, int32_t channels, int acrossOrder, int downOrder);
 
     // A redrawn window, at the size of the result. One place may come twice, with other pixels and other masks (heads that came out soft take
     // another picture).
@@ -56,7 +67,14 @@ namespace srup_app
         // The broad part of (normal - redrawn), one value for each `step` pixels, with one more on each side
         int32_t step = 0, w = 0, h = 0;
         std::vector<float> tones; // w * h * 3; empty: none
+        std::vector<std::array<float, kGrainBands>> grain; // for each mask, how much of each band is added under it to the lightness, less toward black and
+                                                           // white; where masks overlap, that of the one with the most weight. Empty: none
+        // The same for the soft edge of an ellipse; between kEdgeFrom and kEdgeTo from the middle (in half axes) `grain` goes over into it. With it all grain goes
+        // onto the mix of all windows, so much more of it where old and new are mixed as their own grain loses there: two halves of other grain are weaker
+        // than either. Empty: `grain` alone, onto the drawing, with its weight
+        std::vector<std::array<float, kGrainBands>> edgeGrain;
     };
+    inline constexpr double kEdgeFrom = 0.6, kEdgeTo = 0.8;
     LayFit FitWindow(LayWindow const& window, float const* normal, size_t stride);
 
     struct LayOptions

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -13,6 +14,8 @@
 #include "common.h"
 
 #include "../app/FaceFinder.h"
+#include "../app/FaceFinish.h"
+#include "../app/ForEach.h"
 #include "../app/SmallFaces.h"
 #include "../app/SoftLayer.h"
 #include "../app/SoftSteps.h"
@@ -27,18 +30,79 @@ std::filesystem::path beside_the_program(const wchar_t* name) {
     return std::filesystem::path(exe).parent_path() / name;
 }
 
+using JobOwner = std::unique_ptr<srup_job, srup_status (*)(srup_job*)>;
+
+// The 4x upscale that windows are cut from. For a 2x result a job of its own, of which only the tiles under the windows are made.
+struct Source {
+    JobOwner own{nullptr, srup_job_destroy};
+    const srup_job* job = nullptr;
+    srup_grid grid{};
+    float timestep = 0;            // of the drawings
+    size_t tiles = 0, drawn = 0;   // made of the source, and for the drawings
+    double t_tiles = 0, t_drawn = 0;
+    std::string shares;            // of each window, for the tests: of the upscale there, and of the drawing
+};
+
+srup_status open_source(const SmallFacesJob& in, const srup_job_settings& settings, int32_t scale, Source& out) {
+    float presets[9] = {};
+    int32_t count = 0;
+    if (const srup_status s = srup_get_timesteps(nullptr, srup_app::kSourceScale, presets, 9, &count); s != SRUP_OK) return s;
+    out.timestep = presets[srup_app::kSourceCreativity];
+    out.job = in.job;
+    if (scale != srup_app::kSourceScale) {
+        srup_job* job = nullptr;
+        if (const srup_status s = srup_job_create(in.input, &settings, &job); s != SRUP_OK) return s;
+        out.own.reset(job);
+        out.job = job;
+    }
+    out.grid.size = sizeof out.grid;
+    return srup_job_get_grid(out.job, &out.grid);
+}
+
+srup_status source_pixels(const SmallFacesJob& in, Source& source, srup_app::PixelSize size, const srup_app::PixelRect& cut, std::vector<uint8_t>& part) {
+    const srup_app::PixelRect at = srup_app::SourcePart(cut, size);
+    if (source.own) {
+        std::vector<int32_t> tiles = srup_app::SourceTiles(source.grid, cut, size, srup_grid_tile);
+        std::erase_if(tiles, [&](int32_t t) { return srup_job_tile_done(source.job, t) != 0; });
+        if (!tiles.empty()) {  // (an empty list means all tiles)
+            srup::Stopwatch sw;
+            srup_run_options ro;
+            srup_run_options_init(&ro);
+            ro.tiles = tiles.data(), ro.tile_count = static_cast<int32_t>(tiles.size()), ro.tile_pipeline = in.tile_pipeline;
+            if (const srup_status s = srup_engine_run(in.engine, source.own.get(), &ro, in.cancel); s != SRUP_OK) return s;
+            source.tiles += tiles.size(), source.t_tiles += sw.seconds();
+        }
+    }
+    part.resize(static_cast<size_t>(at.w) * at.h * 3);
+    srup_blend_options bo;
+    srup_blend_options_init(&bo);
+    bo.region = {at.x, at.y, at.w, at.h};
+    bo.mode = SRUP_BLEND_FINAL, bo.format = SRUP_FORMAT_RGB8;
+    bo.pixels = part.data(), bo.stride = static_cast<size_t>(at.w) * 3;
+    return srup_job_blend(source.job, &bo, in.cancel);
+}
+
 // One window drawn again, enlarged first, at the size of the result, as Redrawer (RedrawRun.h) does it. `settings`: those of the upscale, for tiles of a cut-out.
-srup_status draw_window(const SmallFacesJob& in, const srup_job_settings& settings, srup_app::PixelSize size, const srup_app::PixelRect& cut, int32_t scale,
-                        srup_app::RedrawnCut& out) {
-    const srup_app::RedrawSteps steps = srup_app::StepsOf(srup_app::RedrawMethod::Faithful);
-    const std::vector<uint8_t> px = srup_app::CutOut(srup_image_rgb8(in.input), size, cut, steps.enlarge);
-    const int32_t w = cut.w * steps.enlarge, h = cut.h * steps.enlarge;
+srup_status draw_window(const SmallFacesJob& in, const srup_job_settings& upscale, Source& source, srup_app::PixelSize size, const srup_app::PixelRect& cut, int32_t scale,
+                        srup_app::RedrawnCut& out, double& share) {
+    const srup_app::RedrawSteps steps = in.upscaled ? srup_app::kSourceSteps : srup_app::StepsOf(srup_app::RedrawMethod::Faithful);
+    srup_job_settings settings = upscale;
+    std::vector<uint8_t> part, px;
+    int32_t w = cut.w * steps.enlarge, h = cut.h * steps.enlarge;
+    if (in.upscaled) {
+        if (const srup_status s = source_pixels(in, source, size, cut, part); s != SRUP_OK) return s;
+        px = srup_app::EnlargedSource(part, srup_app::SourcePart(cut, size), cut);
+        w *= srup_app::kSourceScale, h *= srup_app::kSourceScale;
+        settings = srup_app::DrawingOf(settings, source.timestep);
+        srup_app::SetRedrawTiles(settings, w, h, srup_grid_compute_ex);
+    } else px = srup_app::CutOut(srup_image_rgb8(in.input), size, cut, steps.enlarge);
+    srup::Stopwatch sw;
     srup_image* img = nullptr;
     if (const srup_status s = srup_image_from_pixels(w, h, SRUP_FORMAT_RGB8, px.data(), static_cast<size_t>(w) * 3, &img); s != SRUP_OK) return s;
     const std::unique_ptr<srup_image, void (*)(srup_image*)> img_owner(img, srup_image_destroy);
     srup_job* job = nullptr;
     if (const srup_status s = srup_job_create(img, &settings, &job); s != SRUP_OK) return s;
-    const std::unique_ptr<srup_job, srup_status (*)(srup_job*)> job_owner(job, srup_job_destroy);
+    const JobOwner job_owner(job, srup_job_destroy);
     srup_run_options ro;
     srup_run_options_init(&ro);
     ro.tile_pipeline = in.tile_pipeline;
@@ -56,8 +120,14 @@ srup_status draw_window(const SmallFacesJob& in, const srup_job_settings& settin
     bo.pixels = large.px.data();
     bo.stride = static_cast<size_t>(large.w) * 12;
     if (const srup_status s = srup_job_blend(job, &bo, in.cancel); s != SRUP_OK) return s;
+    source.drawn += static_cast<size_t>(g.tile_count), source.t_drawn += sw.seconds();
+    if (in.upscaled) {
+        share = srup_app::KeepDrawing(large, part, srup_app::SourcePart(cut, size), cut, scale, out);
+        return SRUP_OK;
+    }
     out.picture = srup_app::Reduced(large, steps.canvas() / scale);
-    out.haze = srup_app::FineShare(scale == 2 ? out.picture : srup_app::Reduced(large, steps.canvas() / 2)) < srup_app::kHazeShare;
+    share = srup_app::FineShare(scale == 2 ? out.picture : srup_app::Reduced(large, steps.canvas() / 2));
+    out.haze = share < srup_app::kHazeShare;
     return SRUP_OK;
 }
 
@@ -145,7 +215,7 @@ std::string soft_text(const Soft& soft) {
 // The windows drawn, and all laid on `rgb`: the soft parts first, then the heads that do not lie in them. `again`: laying the soft parts on has failed, and
 // `rgb` is as it was; without them other heads are rebuilt.
 srup_status draw_faces(const SmallFacesJob& in, const srup_job_settings& settings, srup_app::PixelSize size, int32_t scale, srup_app::SmallFaces faces, double t_search,
-                       Soft& soft, std::vector<float>& rgb, int W, int H, std::string& json, size_t& rebuilt, bool& again);
+                       Soft& soft, Source& source, std::vector<float>& rgb, int W, int H, std::string& json, size_t& rebuilt, bool& again);
 
 }  // namespace
 
@@ -197,7 +267,11 @@ srup_status rebuild_small_faces(const SmallFacesJob& in, std::vector<float>& rgb
         if (!srup_app::FindBlurred(*g_net, photo, how, blurred)) return SRUP_CANCELLED;
         soft.t_look = sw.seconds();
     }
-    const srup_app::SmallFaces faces = srup_app::FacesOf(std::move(first), size, scale, std::move(blurred));
+    srup_app::SmallFaces faces = srup_app::FacesOf(std::move(first), size, scale, std::move(blurred), !in.upscaled);
+    faces.upscaled = in.upscaled;
+    Source source;
+    if (in.upscaled && !faces.windows.empty())
+        if (const srup_status s = open_source(in, settings, scale, source); s != SRUP_OK) return s;
 
     soft.asked = in.soft && scale == 4 && !faces.soft.heads.empty();
     if (soft.asked) {
@@ -209,14 +283,14 @@ srup_status rebuild_small_faces(const SmallFacesJob& in, std::vector<float>& rgb
         soft.t_rest = sw.seconds() - soft.t_tiles;
     }
     for (bool again = true; again;)
-        if (const srup_status s = draw_faces(in, settings, size, scale, faces, t_search, soft, rgb, W, H, json, rebuilt, again); s != SRUP_OK) return s;
+        if (const srup_status s = draw_faces(in, settings, size, scale, faces, t_search, soft, source, rgb, W, H, json, rebuilt, again); s != SRUP_OK) return s;
     return SRUP_OK;
 }
 
 namespace {
 
 srup_status draw_faces(const SmallFacesJob& in, const srup_job_settings& settings, srup_app::PixelSize size, int32_t scale, srup_app::SmallFaces faces, double t_search,
-                       Soft& soft, std::vector<float>& rgb, int W, int H, std::string& json, size_t& rebuilt, bool& again) {
+                       Soft& soft, Source& source, std::vector<float>& rgb, int W, int H, std::string& json, size_t& rebuilt, bool& again) {
     again = false, rebuilt = 0;
     const auto record = [&] { return srup_app::SmallFacesJson(faces, rebuilt, soft.layer ? &soft.layer->Flagged() : nullptr); };
     if (faces.windows.empty()) {
@@ -250,9 +324,16 @@ srup_status draw_faces(const SmallFacesJob& in, const srup_job_settings& setting
             const float* row = rgb.data() + (static_cast<size_t>(w.at.y * scale + y) * W + w.at.x * scale) * 3;
             normal.px.insert(normal.px.end(), row, row + static_cast<size_t>(normal.w) * 3);
         }
+        const double there = srup_app::FineShare(scale > 2 ? srup_app::Reduced(normal, scale / 2) : normal);
         cut->haze = cut->upscaleSoft = srup_app::OutOfFocus(normal, scale);
+        double share = 0;
         if (!cut->haze)
-            if (const srup_status s = draw_window(in, settings, size, w.at, scale, *cut); s != SRUP_OK) return s;
+            if (const srup_status s = draw_window(in, settings, source, size, w.at, scale, *cut, share); s != SRUP_OK) return s;
+        char text[96];
+        std::snprintf(text, sizeof text, "  window %zu at %d,%d: %.2f in the upscale, ", i, w.at.x, w.at.y, there);
+        source.shares += text;
+        if (cut->upscaleSoft) source.shares += "not drawn\n";
+        else std::snprintf(text, sizeof text, "%.2f drawn%s\n", share, cut->haze ? ", haze" : ""), source.shares += text;
         drawn.push_back(std::move(cut));
     }
     const double t_tiles = sw.seconds();
@@ -280,17 +361,17 @@ srup_status draw_faces(const SmallFacesJob& in, const srup_job_settings& setting
     sw = srup::Stopwatch();
     size_t covered = 0;
     places = places_now(&covered);
-    std::vector<srup_app::LayWindow> windows;
+    std::vector<std::optional<srup_app::LayFit>> each(places.size());  // by the plain upscale, as in the application, ...
+    const srup_app::PixelSize whole{static_cast<uint32_t>(W), static_cast<uint32_t>(H)};
+    srup_app::ForEach<char>(places.size(), [&](size_t i, char&) {
+        each[i] = srup_app::FitFaces(places[i], drawn.at(i), scale, whole, {{0, 0, W, H}, rgb.data(), static_cast<size_t>(W) * 3}, {in.softness, in.grain, in.rows, in.ground, in.whole});
+    });
+    std::vector<srup_app::LayFit> fits;
     for (size_t i = 0; i < places.size(); ++i)
-        if (auto w = srup_app::FaceWindowOf(places[i], drawn.at(i), scale)) {
+        if (each[i]) {
             rebuilt += places[i].heads.size();
-            w->whole = in.whole;
-            windows.push_back(std::move(*w));
+            fits.push_back(std::move(*each[i]));
         }
-    srup_app::FloatImage result;
-    result.w = W, result.h = H, result.px = std::move(rgb);
-    const std::vector<srup_app::LayFit> fits = srup_app::FitAll(result, windows);  // by the plain upscale, as in the application, ...
-    rgb = std::move(result.px);
     double t_soft = soft.t_rest;
     if (const auto e = lay_soft(in, soft, rgb, W, H); !e.Ok()) return e.status;
     if (covered && !soft.layer) {
@@ -299,13 +380,16 @@ srup_status draw_faces(const SmallFacesJob& in, const srup_job_settings& setting
     }
     t_soft = soft.t_rest - t_soft;
     if (!fits.empty())  // ... and on top of the soft parts
-        srup_app::LayOn(rgb.data(), static_cast<size_t>(W) * 3, {0, 0, W, H}, {static_cast<uint32_t>(W), static_cast<uint32_t>(H)}, fits);
+        srup_app::LayOn(rgb.data(), static_cast<size_t>(W) * 3, {0, 0, W, H}, whole, fits);
     json = record();
     const std::string beside = covered ? ", " + std::to_string(covered) + " in soft parts" : "";
     std::printf("small faces: %zu rebuilt in %zu windows, %zu left as they are, out of focus%s (%zu faces found, %zu people in crowds, %zu of the small ones in the second search); "
                 "search %.2f s, tiles %.2f s, second search %.2f s, laying back %.2f s%s%s\n",
-                rebuilt, windows.size(), faces.heads.size() - rebuilt - covered, beside.c_str(), faces.known.size(), faces.crowd, faces.heads.size() - faces.first, t_search, t_tiles, t_second,
+                rebuilt, fits.size(), faces.heads.size() - rebuilt - covered, beside.c_str(), faces.known.size(), faces.crowd, faces.heads.size() - faces.first, t_search, t_tiles, t_second,
                 sw.seconds() - t_soft, in.whole ? "; whole windows" : "", soft_text(soft).c_str());
+    std::printf("  drawn from the %s: %zu tiles of a 4x upscale made for them in %.2f s, %zu tiles drawn in %.2f s\n", in.upscaled ? "finished upscale" : "photo",
+                source.tiles, source.t_tiles, source.drawn, source.t_drawn);
+    if (in.shares) std::fputs(source.shares.c_str(), stdout);
     std::fflush(stdout);
     return SRUP_OK;
 }

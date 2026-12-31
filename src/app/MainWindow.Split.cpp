@@ -51,6 +51,7 @@ namespace winrt::SRUpscale::implementation
             else work += WorkOf(p.picture);
         }
         split->here.insert(here.begin(), here.end());
+        for (uint64_t const id : here) m_ultraDone.erase(id); // as in StartRun
         split->pace.Begin(estimate.seconds, work, estimate.tileSeconds);
         return split;
     }
@@ -72,6 +73,18 @@ namespace winrt::SRUpscale::implementation
         if (picture == m_split->pictures.end()) return nullptr;
         QueueItem const* const item = done ? nullptr : const_cast<Queue&>(m_queue).Find(id);
         return done || (item && (Unfinished(item->state) || item->state == ItemState::Saving)) ? picture->second.setup.get() : nullptr;
+    }
+
+    // The scale that Auto beside Output size picks is the one the rented GPU would use; of a picture that was not planned (touched up) it is found here.
+    UpscaleOptions MainWindow::SplitOptions(uint64_t id, RemoteSetup const& shared) const
+    {
+        if (!shared.options.scaleAuto) return shared.options;
+        if (auto const picture = m_split->pictures.find(id); picture != m_split->pictures.end() && picture->second.plan.scale > 0)
+            return shared.OptionsAt(picture->second.plan.scale);
+        if (auto const known = m_sizeById.find(id); known != m_sizeById.end()) return shared.OptionsAt(shared.ScaleOf(known->second));
+        UpscaleOptions o = shared.options;
+        o.scale = 0; // not known yet, as in Resolved
+        return o;
     }
 
     // ---- who has which picture ---------------------------------------------------------------------------------

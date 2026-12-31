@@ -6,8 +6,10 @@
 #include "MainWindow.xaml.h"
 
 #include "AppContext.h"
+#include "OutputSize.h"
 #include "MemoryCheck.h"
 #include "Progress.h"
+#include "Ultra.h"
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -26,6 +28,7 @@ namespace winrt::SRUpscale::implementation
         // it: 6 bytes for each of its pixels, a small part of what an upscale of it takes.)
         uint64_t InputBytes(srup_grid const& g)
         {
+            if (g.shrink > 1) return 0; // Ultra's last pass: PictureBytes, of the one before it
             return uint64_t(g.padded_width) * uint64_t(g.padded_height) * 12 + uint64_t(g.width) * uint64_t(g.height) * 6;
         }
 
@@ -41,7 +44,10 @@ namespace winrt::SRUpscale::implementation
         }
 
         // So many tiles of a plan, each taken for as large as they are on average.
-        uint64_t TileBytes(srup_grid const& g, int32_t tiles) { return g.tile_count > 0 ? uint64_t(g.tile_pixels) * 6 / uint64_t(g.tile_count) * uint64_t(tiles) : 0; }
+        uint64_t TileBytes(srup_grid const& g, int32_t tiles) { return g.tile_count > 0 ? uint64_t(g.tile_pixels) / uint64_t(std::max(1, g.shrink) * std::max(1, g.shrink)) * (g.shrink > 1 ? 7 : 6) / uint64_t(g.tile_count) * uint64_t(tiles) : 0; }
+
+        // The result that Ultra's last pass is made of, which it holds.
+        uint64_t PictureBytes(srup_grid const& g) { return uint64_t(g.output_width) * uint64_t(g.output_height) * 3; }
     }
 
     // ---- the versions ------------------------------------------------------------------------------------------
@@ -58,8 +64,10 @@ namespace winrt::SRUpscale::implementation
         srup_grid const& g = v.job->Grid();
         // (16x after a stroke: nearly all tiles come from the second pass before it, and are in memory)
         int32_t const lacks = v.job->IsPlanned() && v.before && v.before->Grid().tile_count == g.tile_count ? g.tile_count - v.before->TilesDone() : v.job->TilesToCome();
-        return TileBytes(g, lacks) + (v.job->IsPlanned() ? InputBytes(g) : 0) +
+        uint64_t const picture = IsUltra(v) && v.job->IsPlanned() ? 2 * PictureBytes((v.middle ? v.middle : v.first)->Grid()) : 0; // twice while it is made
+        return TileBytes(g, lacks) + (v.job->IsPlanned() ? InputBytes(g) : 0) + picture +
                (v.first ? TileBytes(v.first->Grid(), v.first->TilesToCome()) : 0) +
+               (v.middle ? TileBytes(v.middle->Grid(), v.middle->TilesToCome()) + (v.middle->IsPlanned() ? InputBytes(v.middle->Grid()) : 0) : 0) +
                SavedBytes(uint64_t(g.output_width) * uint64_t(g.output_height));
     }
 
@@ -68,11 +76,76 @@ namespace winrt::SRUpscale::implementation
         return TileBytes(g, g.tile_count) + InputBytes(g) + SavedBytes(uint64_t(g.output_width) * uint64_t(g.output_height));
     }
 
-    // 16x is made of the 4x upscale with the same settings: one goes on where the other is.
-    bool MainWindow::Convert(Version& v, bool twice, std::wstring const& key, std::wstring const& base)
+    bool MainWindow::PlanPasses(Version& v, std::shared_ptr<EngineJob> const& first, EngineError& error, EngineJob const* like)
     {
-        if (!v.job || twice == bool(v.first)) return false;
-        if (twice)
+        std::shared_ptr<EngineJob> middle, last;
+        if (v.options.ultra)
+        {
+            if (v.sized.second && !(middle = EngineJob::Planned(first, error, v.middleBefore.get(), v.pass.scale))) return false;
+            srup_grid const& g = first->Grid();
+            UltraPlan const ultra = PlanUltra({uint32_t(g.width), uint32_t(g.height)}, v.options.scale, v.sized);
+            last = EngineJob::PlannedFiner(middle ? middle : first, int32_t(ultra.result.w), int32_t(ultra.result.h), ultra.shrink, error);
+        }
+        else last = EngineJob::Planned(first, error, like, v.pass.scale);
+        if (!last) return false;
+        v.first = first;
+        v.middle = std::move(middle);
+        v.job = std::move(last);
+        return true;
+    }
+
+    std::wstring MainWindow::ChainText(TrueSizePlan const& p)
+    {
+        return p.Active() ? L"|c" + std::to_wstring(p.input.w) + L"x" + std::to_wstring(p.input.h) + L"x" + std::to_wstring(p.second) : std::wstring(L"|c");
+    }
+
+    // 16x is made of the 4x upscale with the same settings: one goes on where the other is. So is Ultra upscale at any scale, or of both passes of True size
+    // at 4x. `to`: what `v` is to be an upscale of.
+    bool MainWindow::Convert(Version& v, UpscaleOptions const& to, std::wstring const& key, std::wstring const& base)
+    {
+        if (!v.job) return false;
+        bool const ultra = IsUltra(v), reduced = v.sized.Active();
+        if (to.ultra != ultra)
+        {
+            // (what is asked for in pixels can make True size take other passes than these)
+            if (reduced && base.find(ChainText(v.sized)) == std::wstring::npos) return false;
+            if (to.ultra)
+            {
+                if (reduced ? v.options.scale != 4 : v.first || v.job->Grid().scale != 4) return false;
+                UpscaleOptions const was = std::exchange(v.options, to);
+                std::shared_ptr<EngineJob> const second = v.first ? v.job : nullptr, secondBefore = v.first ? v.before : nullptr;
+                v.middleBefore = secondBefore;
+                EngineError e;
+                std::shared_ptr<EngineJob> const passed = v.first ? v.first : v.job;
+                if (!PlanPasses(v, passed, e)) return v.options = was, false;
+                if (second && !second->IsPlanned())
+                {
+                    srup_grid const g = v.job->Grid();
+                    std::shared_ptr<EngineJob> const last = EngineJob::PlannedFiner(second, g.output_width, g.output_height, g.shrink, e);
+                    if (!last) return v.options = was, false;
+                    v.middle = second;
+                    v.job = last;
+                }
+                else if (!second) v.secondOf = nullptr;
+                v.before = nullptr;
+            }
+            else
+            {
+                if (to.scale != 4 || to.twice) return false;
+                v.job = v.middle ? std::exchange(v.middle, nullptr) : std::exchange(v.first, nullptr);
+                v.before = std::exchange(v.middleBefore, nullptr);
+                v.firstView = nullptr;
+                if (!v.first) v.secondOf = nullptr;
+                v.options = to;
+            }
+            v.secondFailed = false;
+            v.key = key;
+            v.base = base;
+            v.family = v.job->Id();
+            return true;
+        }
+        if (ultra || reduced || to.twice == bool(v.first)) return false;
+        if (to.twice)
         {
             EngineError e;
             std::shared_ptr<EngineJob> const planned = EngineJob::Planned(v.job, e);
@@ -87,7 +160,7 @@ namespace winrt::SRUpscale::implementation
         v.secondFailed = false;
         v.secondOf = nullptr;
         v.before = nullptr;
-        v.options.twice = twice;
+        v.options.twice = to.twice;
         v.options.passes = 1; // only a 4x of one pass is paired, and 16x keeps a number that it does not use
         v.pass = {};
         v.sized = {};
@@ -100,7 +173,9 @@ namespace winrt::SRUpscale::implementation
     bool MainWindow::KeepsVersions(uint64_t id)
     {
         QueueItem const* item = m_queue.Find(id);
-        return Ctx().settings.earlierVersions > 0 && item && id == m_current && item->kind == ItemKind::Picture && !item->viewOnly && !m_running && !OtherRun();
+        auto const work = m_work.find(id); // an upscale and its Ultra are both there, whatever the setting says
+        bool const ultra = m_ultraRun == id || (work != m_work.end() && (IsUltra(work->second) || std::any_of(work->second.kept.begin(), work->second.kept.end(), IsUltra)));
+        return (Ctx().settings.earlierVersions > 0 || ultra) && item && id == m_current && item->kind == ItemKind::Picture && !item->viewOnly && !m_running && !OtherRun();
     }
 
     // Called wherever the settings may have changed: the picture's upscale for the settings before goes to its earlier versions,
@@ -114,20 +189,33 @@ namespace winrt::SRUpscale::implementation
         std::wstring const key = JobKey(id);
         if (w.job && w.key == key) return false;
         if (m_previewItem == id) StopPreview(); // of the version before
-        // The 4x upscale for the settings of a 16x one, and the other way round.
-        UpscaleOptions pair = StillOptions(id);
-        bool const twice = pair.twice;
-        bool paired = twice || (pair.scale == 4 && pair.resize.mode != ResizeMode::Auto && pair.resize.mode != ResizeMode::TrueSize);
-        pair.twice = !twice;
-        pair.scale = 4;
-        if (UpscaleOptions const four = twice ? pair : StillOptions(id); EarlierPasses(four) > 0) paired = false; // not a 4x upscale of the photo
-        std::wstring const pairKey = paired ? JobKey(id, pair) : std::wstring();
-        std::wstring const base = JobKeyBase(id), pairBase = paired ? JobKeyBase(id, pair) : std::wstring();
+        // The 4x upscale for the settings of a 16x one, and the other way round. The same for Ultra upscale, which has the upscale at its own scale beside it.
+        UpscaleOptions const asked = StillOptions(id);
+        std::vector<UpscaleOptions> pairs;
+        auto const pair = [&](bool twice, bool ultra, int32_t scale) {
+            UpscaleOptions o = asked.ultra ? BeforeUltra(asked) : asked;
+            o.twice = twice, o.ultra = ultra, o.scale = scale;
+            if (EarlierPasses(o) > 0 || EarlierPasses(asked) > 0) return; // of several passes none is a 4x upscale of the photo
+            pairs.push_back(o);
+        };
+        bool const whole = asked.resize.mode != ResizeMode::Auto && asked.resize.mode != ResizeMode::TrueSize;
+        if (asked.ultra) pair(false, false, 4);
+        else
+        {
+            if (asked.twice || (asked.scale == 4 && whole)) pair(!asked.twice, false, 4);
+            if (!asked.twice && asked.scale == 4 && asked.resize.mode != ResizeMode::Auto) pair(false, true, 4);
+        }
+        std::wstring const base = JobKeyBase(id);
         TouchStatePtr const touch = TouchOf(id);
+        // A finished Ultra upscale of the photo before a stroke stays beside the one after it: undo shows it again, and never computes any of it (UltraOn).
+        auto const finished = [&](Version const& v) {
+            auto const done = m_ultraDone.find(id);
+            return IsUltra(v) && v.job && Whole(*v.job) && done != m_ultraDone.end() && done->second.count(v.key) > 0;
+        };
         if (w.job && TilesHeld(w) > 0)
         {
             // (one of these settings with a touch-up before this one, too: each is there once)
-            std::erase_if(w.kept, [&](Version const& v) { return v.key == w.key || (v.base == w.base && !SameTouch(v.touch, w.touch)); });
+            std::erase_if(w.kept, [&](Version const& v) { return v.key == w.key || (v.base == w.base && !SameTouch(v.touch, w.touch) && !finished(v)); });
             w.kept.push_back(w); // the last one is the newest
             w.job.reset();       // what else belongs to the input stays for the job to come (OnJobPrepared)
             w.first.reset();
@@ -135,6 +223,8 @@ namespace winrt::SRUpscale::implementation
             w.healing.reset();
             w.second.reset();
             w.before.reset();
+            w.middle.reset();
+            w.middleBefore.reset();
             w.input.reset();
             w.touchPicture.reset();
             w.redrawn.reset();
@@ -148,23 +238,50 @@ namespace winrt::SRUpscale::implementation
         // Or one of these settings from before the last strokes: it gets them (TakeTouch), and keeps the tiles they leave as they are.
         auto keptAs = [&](std::wstring const& k, std::wstring const& b) {
             auto const same = std::find_if(w.kept.begin(), w.kept.end(), [&](Version const& v) { return v.key == k; });
+            if (same != w.kept.end()) return same;
             // (Not one of a rented GPU: TouchChanged.)
-            return same != w.kept.end() ? same : std::find_if(w.kept.begin(), w.kept.end(), [&](Version const& v) { return v.base == b && !v.rented && !SameTouch(v.touch, touch); });
+            auto const newest = std::find_if(w.kept.rbegin(), w.kept.rend(), [&](Version const& v) { return v.base == b && !v.rented && !SameTouch(v.touch, touch); });
+            return newest == w.kept.rend() ? w.kept.end() : std::prev(newest.base());
         };
         Version v;
         bool back = false;
         if (auto const found = keptAs(key, base); found != w.kept.end())
         {
-            v = std::move(*found);
-            w.kept.erase(found);
+            if (found->key != key && finished(*found)) v = *found;
+            else
+            {
+                v = std::move(*found);
+                w.kept.erase(found);
+            }
             back = true;
         }
-        if (auto const other = paired ? keptAs(pairKey, pairBase) : w.kept.end(); other != w.kept.end() && !other->rented) // a rented one may lack tones or colours
+        for (UpscaleOptions const& pairOf : pairs)
         {
+            auto other = keptAs(JobKey(id, pairOf), JobKeyBase(id, pairOf));
+            // An Ultra at another scale has the same passes before its last one.
+            if (other == w.kept.end() && pairOf.ultra)
+            {
+                auto const newest = std::find_if(w.kept.rbegin(), w.kept.rend(), [&](Version const& v) { return IsUltra(v) && SameTouch(v.touch, touch) && FirstBase(v) == base; });
+                if (newest != w.kept.rend()) other = std::prev(newest.base());
+            }
+            if (other == w.kept.end() || other->rented) continue; // a rented one may lack tones or colours
+            // (between Ultra and an upscale whose passes are not its own nothing goes over)
+            Version made = *other;
+            bool const fits = Convert(made, asked, key, base);
             if (!back)
             {
-                v = *other;
-                back = Convert(v, twice, key, base);
+                if (!fits) continue;
+                v = std::move(made);
+                back = true;
+            }
+            else if (!fits) continue;
+            else if (asked.ultra && !SameTouch(v.touch, touch) && SameTouch(other->touch, touch))
+            {
+                // It has the passes of the photo as it is now, and the Ultra from before the last strokes the tiles that these leave as they are.
+                if (made.job->IsPlanned()) made.before = v.job->IsPlanned() ? v.before : v.job;
+                if (made.middle && made.middle->IsPlanned() && !made.middleBefore) made.middleBefore = v.middle && !v.middle->IsPlanned() ? v.middle : v.middleBefore;
+                if (!made.secondOf) made.secondOf = v.secondOf;
+                v = std::move(made);
             }
             else if (SameTouch(v.touch, other->touch)) // the colours made since: both have them of the same job
             {
@@ -173,7 +290,9 @@ namespace winrt::SRUpscale::implementation
                 std::erase_if(v.parts, [&](auto const& p) { return v.chroma.count(p.first) > 0; });
                 if (!v.soft && FirstJob(v) == FirstJob(*other)) v.soft = other->soft;
             }
-            if (back && SameTouch(v.touch, other->touch) && (twice || (other->job->IsPlanned() && !other->before))) w.kept.erase(other); // the one taken has all of it
+            // The one taken has all of it. (Not of the 4x upscale beside an Ultra: that one is wanted for itself, with its small faces.)
+            bool const has = asked.ultra ? false : asked.twice || (other->job->IsPlanned() && !other->before && (!other->middle || other->middle->IsPlanned()));
+            if (SameTouch(v.touch, other->touch) && has) w.kept.erase(other);
         }
         if (back)
         {
@@ -211,13 +330,13 @@ namespace winrt::SRUpscale::implementation
                 item->tileDone = TilesHeld(w);
                 // The whole 4x result was the first pass of 16x meanwhile, and its row waited (NoteLostResults).
                 if (item->state == ItemState::Waiting && item->resultKey == w.key && !w.rented && w.job->TilesDone() == w.job->Grid().tile_count &&
-                    (!Ctx().settings.saveAutomatically || item->pasted))
+                    !Ctx().settings.saveAutomatically)
                 {
                     item->state = ItemState::Finished;
                     RefreshRow(id);
                 }
             }
-            if (w.automatic || Ctx().settings.options.resize.mode == ResizeMode::TrueSize) UpdateSizesText();
+            if (w.automatic || Ctx().settings.options.trueSize) UpdateSizesText();
         }
         // The colours being made for the version before stop where they are (Version::parts); a pass is the input's and goes on.
         StopColoring([id, job = FirstJob(w)](ColorRun const& c) { return c.item == id && !c.pass && c.job != job; });
@@ -239,7 +358,7 @@ namespace winrt::SRUpscale::implementation
         auto it = m_work.find(m_current);
         std::shared_ptr<EngineJob> const job = m_afterJob.lock();
         // of this picture, not of the one shown before it
-        auto of = [&](Version const& v) { return v.job == job || v.first == job; };
+        auto of = [&](Version const& v) { return v.job == job || v.first == job || v.middle == job; };
         if (it == m_work.end() || (!of(it->second) && std::none_of(it->second.kept.begin(), it->second.kept.end(), of))) return;
         if (!PartThere(it->second, m_afterPart)) return; // the same settings, whose colours have just been finished
         std::erase_if(m_sides, [&](AfterSide const& s) { return s.signature == m_afterSignature; });
@@ -386,7 +505,7 @@ namespace winrt::SRUpscale::implementation
                 ++it;
                 continue;
             }
-            for (EngineJob const* const job : {w.job.get(), w.first.get()})
+            for (EngineJob const* const job : {w.job.get(), w.first.get(), w.middle.get()})
                 if (job) free += TileBytes(job->Grid(), job->TilesDone()) + (job->IsPlanned() ? 0 : InputBytes(job->Grid()));
             item->tileDone = 0;
             it = m_work.erase(it);
@@ -413,7 +532,8 @@ namespace winrt::SRUpscale::implementation
             GiveUpSides(size_t(gone - m_sides.begin()));
         };
         dropGone();
-        size_t const most = size_t(std::max(0, Ctx().settings.earlierVersions));
+        bool const ultra = IsUltra(w) || std::any_of(w.kept.begin(), w.kept.end(), IsUltra);
+        size_t const most = size_t(std::max(ultra ? 2 : 0, Ctx().settings.earlierVersions));
         if (w.kept.size() > most) w.kept.erase(w.kept.begin(), w.kept.end() - std::ptrdiff_t(most));
         if (m_sides.size() > most) GiveUpSides(m_sides.size() - most);
         HostMemory const memory = ReadHostMemory();
@@ -437,9 +557,12 @@ namespace winrt::SRUpscale::implementation
             while (!w.kept.empty() && free < wanted)
             {
                 Version const& v = w.kept.front();
-                free += TileBytes(v.job->Grid(), v.job->TilesDone()) + (v.job->IsPlanned() ? 0 : InputBytes(v.job->Grid()));
-                if (v.before) free += TileBytes(v.before->Grid(), v.before->TilesDone()) + InputBytes(v.before->Grid());
-                if (v.first && v.first != FirstJob(w)) free += TileBytes(v.first->Grid(), v.first->TilesDone()) + InputBytes(v.first->Grid());
+                auto const has = [](Version const& of, std::shared_ptr<EngineJob> const& job) { return job == of.job || job == of.first || job == of.middle; };
+                for (std::shared_ptr<EngineJob> const& job : {v.job, v.first, v.middle, v.before, v.middleBefore})
+                {
+                    if (!job || job->IsPlanned() || has(w, job) || std::any_of(w.kept.begin() + 1, w.kept.end(), [&](Version const& o) { return has(o, job); })) continue;
+                    free += TileBytes(job->Grid(), job->TilesDone()) + InputBytes(job->Grid()) + (job->IsFiner() ? PictureBytes(job->First()->Grid()) : 0);
+                }
                 for (auto const& [key, chroma] : v.chroma)
                     if (chroma) free += chroma->ab.size() * sizeof(float);
                 for (auto const& [key, part] : v.parts)

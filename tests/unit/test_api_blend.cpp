@@ -10,8 +10,11 @@
 #include <utility>
 #include <vector>
 
+#include "api_internal.h"
 #include "common.h"
+#include "finer.h"
 #include "job.h"
+#include "match_tile.h"
 #include "test.h"
 #include "tiling.h"
 #include "upscaler.h"
@@ -162,6 +165,76 @@ TEST(a_region_of_the_blend_is_that_part_of_the_whole) {
                 CHECK(same_bits(part, want));
             }
         }
+}
+
+// The grain that lies beside the tiles of a picture drawn once more. Here it depends on the place in the result alone, so tiles that overlap have
+// the same, and the blend is that, whatever they weigh: a value read from another place, or of the picture itself, would show.
+TEST(the_grain_of_a_picture_drawn_once_more_is_blended_in_its_place) {
+    const int W = 1500, H = 1100;
+    for (const int shrink : {2, 4}) {
+        auto picture = std::make_shared<srup::RgbImage>();
+        picture->width = W * (shrink / 2), picture->height = H * (shrink / 2);
+        picture->rgb.assign(static_cast<size_t>(3) * picture->width * picture->height, 128);
+        srup_job_settings s;
+        srup_job_settings_init(&s);
+        s.scale = 1, s.timestep = 0.28f;
+        srup::Job job(picture, W, H, shrink, s);
+        job.binding.bound = true, job.binding.vae_precision = SRUP_VAE_BF16, job.binding.transformer.variant = SRUP_VARIANT_4B;
+        const srup::Grid& g = job.grid();
+        CHECK(g.count() > 1 && g.outW == W && g.outH == H);
+        const auto grain_at = [](int x, int y) { return static_cast<int8_t>((x * 7 + y * 13) % 255 - 127); };
+        for (int i = 0; i < g.count(); ++i) {
+            const srup::Rect& t = g.output_rect(i);
+            const size_t n = g.pixels(i);
+            std::shared_ptr<uint16_t[]> kept(new uint16_t[srup::FinerPicture::stored(n)]);
+            std::fill_n(kept.get(), 3 * n, srup::f32_to_bf16(0.5f));
+            int8_t* const grain = reinterpret_cast<int8_t*>(kept.get() + 3 * n);
+            for (int y = 0; y < t.h; ++y)
+                for (int x = 0; x < t.w; ++x) grain[static_cast<size_t>(y) * t.w + x] = grain_at(t.x + x, t.y + y);
+            job.store(i, kept);
+        }
+        for (const srup_rect r : {srup_rect{0, 0, W, H}, srup_rect{W / 2 - 201, H / 2 - 153, 403, 307}})
+            for (const srup_blend_mode mode : {SRUP_BLEND_FINAL, SRUP_BLEND_PARTIAL}) {
+                std::vector<float> out(static_cast<size_t>(3) * r.width * r.height, 9.0f);
+                srup_blend_options o = options(mode, r, SRUP_FORMAT_RGB_F32, out.data(), static_cast<size_t>(r.width) * 12);
+                o.layer = SRUP_LAYER_GRAIN;
+                job.blend(o, nullptr);
+                float off = 0;
+                for (int y = 0; y < r.height; ++y)
+                    for (int x = 0; x < r.width; ++x)
+                        for (int c = 0; c < 3; ++c)
+                            off = std::max(off, std::fabs(out[(static_cast<size_t>(y) * r.width + x) * 3 + c] - grain_at(r.x + x, r.y + y) * srup::kKeptGrainStep));
+                CHECK(off < 1e-6f);
+                // and the picture has nothing of it
+                o.layer = SRUP_LAYER_MODEL;
+                job.blend(o, nullptr);
+                CHECK(std::all_of(out.begin(), out.end(), [](float v) { return std::fabs(v - 0.75f) < 1e-6f; }));
+            }
+    }
+}
+
+TEST(the_grain_is_refused_where_there_is_none) {
+    const auto refused = [](const srup::Job& job, srup_layer layer, srup_pixel_format format) {
+        std::vector<float> out(3 * 16 * 16);
+        srup_blend_options o = options(SRUP_BLEND_PARTIAL, {0, 0, 16, 16}, format, out.data(), 16 * 12);
+        o.layer = layer;
+        try {
+            job.blend(o, nullptr);
+        } catch (const srup::ApiError& e) {
+            return e.status() == SRUP_E_UNSUPPORTED_SETTING;
+        }
+        return false;
+    };
+    CHECK(refused(*bound_job(160, 160, SRUP_TILING_AREA, SRUP_VAE_BF16), SRUP_LAYER_GRAIN, SRUP_FORMAT_RGB_F32));
+    auto picture = std::make_shared<srup::RgbImage>();
+    picture->width = picture->height = 160;
+    picture->rgb.assign(3 * 160 * 160, 128);
+    srup_job_settings s;
+    srup_job_settings_init(&s);
+    s.scale = 1, s.timestep = 0.28f;
+    const srup::Job finer(picture, 160, 160, 2, s);
+    CHECK(refused(finer, SRUP_LAYER_GRAIN, SRUP_FORMAT_RGB8) && refused(finer, SRUP_LAYER_BICUBIC, SRUP_FORMAT_RGB_F32));
+    CHECK(!refused(finer, SRUP_LAYER_GRAIN, SRUP_FORMAT_RGB_F32));
 }
 
 namespace {

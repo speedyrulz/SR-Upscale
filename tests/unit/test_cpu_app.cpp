@@ -10,6 +10,7 @@
 
 #include "Buckets.h"
 #include "ImageOps.h"
+#include "OutputSize.h"
 #include "Queue.h"
 #include "Restore.h"
 #include "test.h"
@@ -80,7 +81,7 @@ TEST(restore_result_of_0_5_0_keeps_its_tiles)
         R"({"upscale":{"scale":2,"creativity":4,"overlap":0.25,"tiling":"fitted-896-1152"},)"
         R"("options":{"fidelity":0,"sharpen":{"amount":0.2,"method":"bilateral"},"resize_back":{"width":640,"height":480},"resize":{"mode":"none"}}})", r));
     CHECK(TilingOf(r, Tiling::Fitted, false) == Tiling::Fitted896 && r.hasOverlap && r.overlap == 0.25);
-    CHECK(r.options.resizeBack && r.options.skinTones == SkinTones::Off);
+    CHECK(r.options.output.mode == OutputMode::Original && r.options.skinTones == SkinTones::Off);
     CHECK(ReadRecordSettings(R"({"upscale":{"scale":2,"overlap":0.25,"tiling":"grid1024"}})", r) && TilingOf(r, Tiling::Fitted, false) == Tiling::Grid1024);
     CHECK(ReadRecordSettings(R"({"upscale":{"scale":2,"overlap":0.1,"tiling":"fitted-area-2"}})", r) && TilingOf(r, Tiling::Grid1024, false) == Tiling::Fitted);
 }
@@ -127,14 +128,46 @@ TEST(resize_back_is_read_from_the_record_and_the_settings_file)
 {
     RecordSettings r;
     CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{"resize_back":{"width":640,"height":480}}})", r));
-    CHECK(r.options.resizeBack);
+    CHECK(r.options.output.mode == OutputMode::Original);
     CHECK(ReadRecordSettings(R"({"upscale":{"scale":2},"options":{}})", r));
-    CHECK(!r.options.resizeBack);
+    CHECK(r.options.output.mode == OutputMode::Upscaled);
 
-    Settings s;
-    CHECK(!ParseSettings(SerializeSettings(s)).options.resizeBack);
-    s.options.resizeBack = true;
-    CHECK(ParseSettings(SerializeSettings(s)).options.resizeBack);
+    // Of 0.5 and before: now it is a choice of Output size. With Advanced off it had no effect, and is not to have one now.
+    CHECK(ParseSettings("advanced = true\nresize_back = true\n").options.output.mode == OutputMode::Original);
+    CHECK(ParseSettings("advanced = false\nresize_back = true\n").options.output.mode == OutputMode::Upscaled);
+    CHECK(ParseSettings("advanced = true\nresize_back = true\noutput_size = width\n").options.output.mode == OutputMode::Width);
+}
+
+TEST(output_size_is_read_from_the_record_and_the_settings_file)
+{
+    for (int i = 0; i < 7; ++i)
+    {
+        Settings s;
+        s.options.output.mode = static_cast<OutputMode>(i);
+        s.options.output.pixels = 2500, s.options.output.area = 1234;
+        s.options.scaleAuto = (i & 1) != 0;
+        s.options.passes = 3;
+        Settings const again = ParseSettings(SerializeSettings(s));
+        CHECK(again.options.output == s.options.output && again.options.scaleAuto == s.options.scaleAuto && again.options.passes == 3);
+        if (!s.options.output.Numbered()) continue;
+        RecordSettings r;
+        CHECK(ReadRecordSettings("{\"upscale\":{\"scale\":2},\"options\":{" + OutputSizeJson(s.options.output, {2500, 1000}) + "}}", r));
+        CHECK(r.options.output.mode == s.options.output.mode && r.options.output.Number() == s.options.output.Number());
+    }
+}
+
+// Auto beside Output size, which a rented GPU's pictures get too: the smallest scale of the model's that reaches it.
+TEST(auto_scale_is_the_smallest_that_reaches_the_size)
+{
+    OutputSettings out;
+    out.mode = OutputMode::LongestSide, out.pixels = 3840;
+    CHECK(PickScale({4000, 3000}, out, 7) == 1);
+    CHECK(PickScale({4000, 3000}, out, 6) == 2); // no 1x
+    CHECK(PickScale({1920, 1080}, out, 7) == 2);
+    CHECK(PickScale({1919, 1080}, out, 7) == 4);
+    CHECK(PickScale({500, 400}, out, 7) == 4); // not reached
+    CHECK((OutputOf({1919, 1080}, {}, out, {1919, 1080}, 4) == PixelSize{3840, 2161}));
+    CHECK((OutputOf({500, 400}, {}, out, {500, 400}, 4) == PixelSize{2000, 1600})); // never enlarged
 }
 
 TEST(resize_back_gives_the_size_of_the_part_shown)

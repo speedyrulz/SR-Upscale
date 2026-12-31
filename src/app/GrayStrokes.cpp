@@ -15,6 +15,7 @@ namespace srup_app
     {
 
         using Ab = std::array<int16_t, 2>;
+        constexpr float kSeen = 0.01f; // of a weight: less is nothing
         bool Gray(TouchAction const& a) { return IsGray({a.a, a.b}); }
 
         TouchDrawn Drawn(std::vector<TouchActionPtr> const& actions, TouchPlace const& place, StopAsked const& stop)
@@ -43,7 +44,7 @@ namespace srup_app
                 Ab const to = color(*list[i], i);
                 if (list[i]->a == to[0] && list[i]->b == to[1]) continue;
                 TouchAction a = *list[i];
-                a.a = to[0], a.b = to[1];
+                a.a = to[0], a.b = to[1], a.light = -1;
                 list[i] = MakeAction(std::move(a));
             }
             return list;
@@ -54,7 +55,7 @@ namespace srup_app
 
     SeenStrokes SeenStrokesOf(std::vector<TouchActionPtr> const& actions, TouchPlace const& place, StopAsked const& stop)
     {
-        constexpr float kSeen = 0.01f, kSeenColor = 0.5f; // CIELAB, as in PaintedColors
+        constexpr float kSeenColor = 0.5f; // CIELAB, as in PaintedColors
         SeenStrokes out;
         size_t const n = size_t(place.input.w) * place.input.h;
         // (By the colors they have: two grays of the user's own are two colors there.)
@@ -147,6 +148,63 @@ namespace srup_app
         if (Stopped(stop) || !out.Any()) return {};
         out.list = std::move(list);
         return out;
+    }
+
+    std::vector<std::vector<float>> SeenByLight(std::vector<TouchActionPtr> const& list, int16_t a, int16_t b, std::vector<int16_t> const& lights, TouchPlace const& place, StopAsked const& stop)
+    {
+        std::vector<std::vector<float>> out;
+        for (int16_t const light : lights)
+        {
+            std::vector<float>& v = out.emplace_back(size_t(place.input.w) * place.input.h);
+            auto const mark = [&](TouchAction const& s, size_t) { return s.a == a && s.b == b && s.light == light ? Ab{int16_t(kGrayMark * 100), 0} : Ab{}; };
+            Each(Drawn(Recolored(list, mark), place, stop), [&](size_t i, float const* c) { v[i] = c[0] / kGrayMark; });
+        }
+        return out;
+    }
+
+    size_t LastStroke::operator()(int16_t a, int16_t b, int16_t light, std::vector<uint8_t> const& piece) const
+    {
+        for (bool const all : {false, true})
+            for (size_t k = m_list.size(); k-- > 0;)
+            {
+                TouchAction const& s = *m_list[k];
+                if (!HasColor(s.tool) || s.light != light || s.a != a || s.b != b) continue;
+                if (s.tool == TouchTool::Fill || all ? Over(k, piece) : Along(s, piece)) return k;
+            }
+        return 0;
+    }
+
+    bool LastStroke::Along(TouchAction const& s, std::vector<uint8_t> const& piece) const
+    {
+        int32_t const w = int32_t(m_place.input.w), h = int32_t(m_place.input.h);
+        double const kx = w / m_place.region.w, ky = h / m_place.region.h;
+        double fromX = 0, fromY = 0;
+        for (size_t i = 0; i < s.points->size(); ++i)
+        {
+            double const x = ((*s.points)[i].x / 4.0 - m_place.region.x) * kx, y = ((*s.points)[i].y / 4.0 - m_place.region.y) * ky;
+            if (i == 0) fromX = x, fromY = y;
+            int32_t const steps = 1 + int32_t(std::min(std::hypot(x - fromX, y - fromY), 1e5));
+            for (int32_t q = 0; q <= steps; ++q)
+            {
+                double const px = std::floor(fromX + (x - fromX) * q / steps), py = std::floor(fromY + (y - fromY) * q / steps);
+                if (px >= 0 && py >= 0 && px < w && py < h && piece[size_t(py) * w + size_t(px)]) return true;
+            }
+            fromX = x, fromY = y;
+        }
+        return false;
+    }
+
+    bool LastStroke::Over(size_t k, std::vector<uint8_t> const& piece) const
+    {
+        std::vector<uint8_t>& cover = m_covers[k];
+        if (cover.empty())
+        {
+            cover.resize(piece.size());
+            Each(Drawn({m_list[k]}, m_place, m_stop), [&](size_t i, float const* c) { cover[i] = c[2] >= kSeen; });
+        }
+        for (size_t i = 0; i < piece.size(); ++i)
+            if (piece[i] && cover[i]) return true;
+        return false;
     }
 
     std::vector<float> TonedPlanes(std::vector<float> const& gray, size_t n, float shown)

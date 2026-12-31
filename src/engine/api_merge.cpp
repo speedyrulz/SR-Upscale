@@ -14,8 +14,6 @@
 
 namespace srup {
 
-namespace {
-
 // Rounded to the nearest, a tie to the even one, as the card does it; for the values of a tile, -1..1.
 uint16_t f32_to_f16(float v) {
     const float a = std::fabs(v);
@@ -25,6 +23,8 @@ uint16_t f32_to_f16(float v) {
     const float m = std::frexp(a, &e);  // 0.5..1
     return static_cast<uint16_t>(sign + ((e + 13) << 10) + std::lrint(m * 2048.0f));  // m's own leading 1 adds 1 to the exponent
 }
+
+namespace {
 
 bool same_tile(const Tile& a, const Tile& b) { return a.out.x == b.out.x && a.out.y == b.out.y && a.out.w == b.out.w && a.out.h == b.out.h; }
 
@@ -65,7 +65,7 @@ void Job::keep_outside(std::shared_ptr<Job> before, std::vector<float> mask, int
     if (before->imported())
         throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "srup_job_keep_outside: the job before has an imported layer: there are no single tiles to keep");
     const Grid &a = grid_, &b = before->grid_;
-    bool same = !before->outside_ && a.tiling == b.tiling && a.W == b.W && a.H == b.H && a.scale == b.scale && a.count() == b.count() && timestep() == before->timestep() &&
+    bool same = !before->outside_ && a.tiling == b.tiling && a.W == b.W && a.H == b.H && a.scale == b.scale && a.shrink == b.shrink && a.count() == b.count() && timestep() == before->timestep() &&
                 set_.own_tones == before->set_.own_tones && set_.attention == before->set_.attention && set_.exact_input == before->set_.exact_input && set_.seed == before->set_.seed &&
                 std::string(set_.upscale_adapter) == before->set_.upscale_adapter && signal_share == before->signal_share && signal_light == before->signal_light;
     for (int i = 0; same && i < a.count(); ++i) same = same_tile(a.tiles[i], b.tiles[i]);
@@ -87,10 +87,14 @@ void Job::mix(int i, uint16_t* px, bool f16) const {
     const std::vector<float> mask = cut_mask(outside_->mask, p);
     const size_t n = static_cast<size_t>(p.tile_w) * p.tile_h;
     auto value = [f16](uint16_t b) { return f16 ? f16_to_f32(b) : bf16_to_f32(b); };
+    auto* const grain = finer_ ? reinterpret_cast<int8_t*>(px + 3 * n) : nullptr;
+    const int8_t* const grain_was = finer_ ? FinerPicture::grain(was.get(), n) : nullptr;
     parallel_strided(p.tile_h, static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 16u)), [&](int y) {
         for (int x = 0; x < p.tile_w; ++x) {
             const float w = mask_weight(p, mask.data(), x, y);
             if (w >= 1.0f) continue;
+            if (const size_t k = static_cast<size_t>(y) * p.tile_w + x; grain)
+                grain[k] = static_cast<int8_t>(std::lrint(grain_was[k] + static_cast<float>(grain[k] - grain_was[k]) * std::max(w, 0.0f)));
             for (size_t k = static_cast<size_t>(y) * p.tile_w + x, c = 0; c < 3; ++c, k += n) {
                 if (w <= 0.0f) {
                     px[k] = was[k];

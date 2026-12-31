@@ -47,6 +47,7 @@ namespace srup_app
     PanelColor PanelColorOf(HintColor hint, double lightness); // L*, 0..100
     Hsv HsvOf(PanelColor const& color);
     Rgb8 RgbOf(PanelColor const& color);
+    int16_t PickedLight(PanelColor const& color); // L* in hundredths, for TouchAction::light; -1 for a gray, which has none
     std::wstring HexOf(Rgb8 color); // "#8B8556"
     // "#8B8556", "8b8556" and "#fa0", with blanks around it. nullopt: no color.
     std::optional<Rgb8> ParseHex(std::wstring_view text);
@@ -89,7 +90,7 @@ namespace srup_app
         int32_t feather = 50, strength = 100;        // Brush; the Eraser has its feather
         int32_t toneFeather = 70, toneStrength = 30; // Dodge, Burn
         int32_t area = 1;                            // Fill: 0 small, 1 medium, 2 large
-        int32_t redrawFeather = 30, method = 0;      // Restore; how: 0 faithful, 1 clean, 2 soft
+        int32_t redrawFeather = 30, method = 0;      // Restore; how: 0 clear, 1 soft
         bool colorsOpen = true, wholeOpen = true; // the two groups
         bool pickerHsl = false;                   // the numbers in the color picker: hue, saturation and lightness, else red, green and blue
         bool operator==(TouchPanel const&) const = default;

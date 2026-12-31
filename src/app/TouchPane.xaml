@@ -257,18 +257,16 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <ToggleButton x:Name="TouchMethodFaithfulButton" x:Uid="TouchMethodFaithfulButton" Grid.Column="0" Tag="0" Click="OnMethodClick"
+                        <ToggleButton x:Name="TouchMethodClearButton" x:Uid="TouchMethodClearButton" Grid.Column="0" Tag="0" Click="OnMethodClick"
                                       HorizontalAlignment="Stretch" MinWidth="0" Padding="0,5,0,6" CornerRadius="4,0,0,4" />
-                        <ToggleButton x:Name="TouchMethodCleanButton" x:Uid="TouchMethodCleanButton" Grid.Column="1" Tag="1" Click="OnMethodClick"
-                                      HorizontalAlignment="Stretch" MinWidth="0" Padding="0,5,0,6" CornerRadius="0" />
-                        <ToggleButton x:Name="TouchMethodSoftButton" x:Uid="TouchMethodSoftButton" Grid.Column="2" Tag="2" Click="OnMethodClick"
-                                      HorizontalAlignment="Stretch" MinWidth="0" Padding="0,5,0,6" CornerRadius="0,4,4,0" />
+                        <!-- Around it for the tooltip, which a button that is dimmed does not show -->
+                        <Grid x:Name="TouchMethodSoftPlace" Grid.Column="1" Background="Transparent">
+                            <ToggleButton x:Name="TouchMethodSoftButton" x:Uid="TouchMethodSoftButton" Tag="1" Click="OnMethodClick"
+                                          HorizontalAlignment="Stretch" MinWidth="0" Padding="0,5,0,6" CornerRadius="0,4,4,0" />
+                        </Grid>
                     </Grid>
                 </Grid>
-                <TextBlock x:Name="TouchMethodHelp" Style="{StaticResource CaptionTextBlockStyle}" Visibility="Collapsed"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 <TextBlock x:Name="TouchRedrawNote" Style="{StaticResource CaptionTextBlockStyle}" Visibility="Collapsed"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 <Grid x:Name="TouchToneStrengthRow" x:Uid="TouchToneStrengthRow" ColumnSpacing="8" Visibility="Collapsed">

@@ -60,7 +60,7 @@ namespace srup_app
             a.b = static_cast<int16_t>(std::clamp(Whole(Number(v, "b", 0) * 100), -12800, 12800));
             a.strength = static_cast<uint8_t>(std::clamp(Whole(Number(v, "strength", 100)), 0, 100));
             a.feather = static_cast<uint8_t>(std::clamp(Whole(Number(v, "feather", 50)), 0, 100));
-            a.method = static_cast<RedrawMethod>(std::clamp(Whole(Number(v, "method", 1)), 1, 3));
+            a.method = static_cast<RedrawMethod>(std::clamp(Whole(Number(v, "method", 1)), 1, 4));
             a.radius = Whole(Number(v, "radius", 0.02) * std::max(photo.w, photo.h) * 64);
             auto const at = [&](double const* p) { return TouchPoint{Whole(p[0] * photo.w * 4), Whole(p[1] * photo.h * 4)}; };
             auto points = std::make_shared<std::vector<TouchPoint>>();

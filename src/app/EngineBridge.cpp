@@ -96,4 +96,17 @@ extern "C"
     {
         return Api().srup_soft_apply(c, layer, rgb, width, height, stride, x, y);
     }
+    srup_status srup_color_match(srup_card* c, const float* rgb, const float* before, const float* after, int32_t width, int32_t height, const srup_match_layer* layers,
+                                 int32_t layer_count, srup_match_piece* pieces, int32_t piece_count, float* planes, float* covered, float* gray, srup_lighter** lighter)
+    {
+        return Api().srup_color_match(c, rgb, before, after, width, height, layers, layer_count, pieces, piece_count, planes, covered, gray, lighter);
+    }
+    void srup_lighter_destroy(srup_lighter* l) { Api().srup_lighter_destroy(l); }
+    srup_status srup_lighter_apply(srup_card* c, const srup_lighter* l, float* rgb, int32_t width, int32_t height, int64_t stride, int32_t x, int32_t y, int32_t full_width,
+                                   int32_t full_height)
+    {
+        return Api().srup_lighter_apply(c, l, rgb, width, height, stride, x, y, full_width, full_height);
+    }
+    void srup_between_init(srup_between* b) { Api().srup_between_init(b); }
+    srup_status srup_between_blur(srup_card* c, const srup_between* b, srup_cancel* cancel) { return Api().srup_between_blur(c, b, cancel); }
 }

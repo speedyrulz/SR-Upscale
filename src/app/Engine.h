@@ -32,6 +32,7 @@
 namespace srup_app
 {
     class ObjectFinder;
+    class SoftCard;
 
     // A decoded source image (srup_image_load or srup_image_from_pixels); immutable, usable from any thread.
     using EngineImage = std::shared_ptr<srup_image const>;
@@ -82,6 +83,11 @@ namespace srup_app
         // The second pass until there is a first result to make it of: its grid, and no tile. `like`: with the tiling of this one.
         // `scale`: the second pass's; 4 for 16x.
         static std::shared_ptr<EngineJob> Planned(std::shared_ptr<EngineJob> const& first, EngineError& error, EngineJob const* like = nullptr, int32_t scale = 4);
+        // The last pass of Ultra upscale (Ultra.h; srup_job_create_finer): `image`, the result of `first`, drawn once more, `shrink` times finer than the
+        // `width` x `height` it comes out at. And its plan, until `first` has a result.
+        static std::shared_ptr<EngineJob> CreateFiner(EngineApi const& api, EngineImage image, srup_job_settings settings, int32_t width, int32_t height, int32_t shrink,
+                                                      EngineError& error, std::shared_ptr<EngineJob> first);
+        static std::shared_ptr<EngineJob> PlannedFiner(std::shared_ptr<EngineJob> const& first, int32_t width, int32_t height, int32_t shrink, EngineError& error);
         ~EngineJob();
         EngineJob(EngineJob const&) = delete;
         EngineJob& operator=(EngineJob const&) = delete;
@@ -89,6 +95,8 @@ namespace srup_app
         srup_job* Get() const { return m_job; } // nullptr while planned
         bool IsPlanned() const { return !m_job; }
         EngineJob const* First() const { return m_first.get(); }
+        EngineJob const& Original() const { return m_first ? m_first->Original() : *this; } // the one whose picture is the photo
+        bool IsFiner() const { return m_grid.shrink > 1; }
         EngineApi const& Api() const { return m_api; }
         srup_grid const& Grid() const { return m_grid; }
         EngineImage const& Image() const { return m_image; }
@@ -283,6 +291,7 @@ namespace srup_app
             std::shared_ptr<srup_selection_photo> seen;
             std::wstring seenBy;
             std::map<PiecePoints, PieceArea> things; // and what it said, for the pieces that were painted last
+            std::vector<float> photo;                // as light as the model saw it, 0..1, at the size of the colors
             std::vector<float> painted, painting;    // the strokes of a color that were on it last, and the colors that the model gave for them
         };
         // The same for its gray strokes (GrayStrokes.h), whatever look it has: the colors that the signal which finds their things gives for the photo in the
@@ -322,6 +331,8 @@ namespace srup_app
             std::wstring grayBy;                   // the file of the signal that finds what gray strokes are on,
             srup_adapter_info grayInfo{};
             std::shared_ptr<GrayPasses> grays;     // and what is kept of that; null: nothing
+            std::shared_ptr<SoftCard> card;        // lays the colors closer to those that were picked, on the first device unless `releases` (SoftCard::Releases)
+            uint64_t releases = 0;                 // is another by then; null: a processor does
             std::shared_ptr<ObjectFinder> finder;  // and who says what thing a stroke is on, with the network
             std::wstring things;                   // in this file; "": there is none
             std::function<void(int32_t done, int32_t total)> step;

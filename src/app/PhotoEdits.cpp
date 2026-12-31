@@ -167,6 +167,8 @@ namespace srup_app
             if (edits.paint)
             {
                 AdapterFields const& p = *edits.paint;
+                if (p.lighter) error.status = p.lighter->Apply(photo.px.data(), photo.w, photo.h, 0, 0, photo.w, photo.h);
+                if (!error.Ok()) return {};
                 error = CaptureError(api, api.srup_paint_apply(&p.info, p.planes.data(), p.width, p.height, &p.curve, photo.px.data(), photo.w, photo.h));
                 if (!error.Ok()) return {};
             }

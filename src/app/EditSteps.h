@@ -37,7 +37,7 @@ namespace srup_app
         Reset,
         Touch,                               // any other change of the touch-up
         Model, Scale, Passes, Creativity, Fidelity, Sharpen, SharpenMethod, ColorFix, RestoreColors, ColorModel, Colors, KeepTone,
-        AutoContrast, FilmGrain, SkinTones, SmallFaces, RedEye, RecoverTones, ToneHighlights, ToneShadows, Resize, Seed,
+        AutoContrast, FilmGrain, SkinTones, SmallFaces, RedEye, RecoverTones, ToneHighlights, ToneShadows, Resize, OutputSize, TrueSize, Seed,
         Settings,                            // several of these, or something that has no row in the left pane
         Count
     };
@@ -56,6 +56,7 @@ namespace srup_app
         std::optional<uint8_t> strength;
         std::optional<uint8_t> area; // of the last fill in the group, and
         std::shared_ptr<FillMap const> map; // what that is: without it the fill stays
+        int16_t light = -1;                 // with a color: TouchAction::light
     };
     // nullopt: nothing is held, or it is so already.
     std::optional<TouchUp> ChangeHeld(TouchUp const& now, HeldChange const& change);

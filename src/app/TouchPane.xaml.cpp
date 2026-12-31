@@ -242,7 +242,7 @@ namespace winrt::SRUpscale::implementation
         {
             // What disappears or is dimmed now (the button for the download, the areas, the methods) must not have the focus: it would leave the panel.
             for (Control const& gone : std::initializer_list<Control>{TouchFillDownload(), TouchAreaSmallButton(), TouchAreaMediumButton(), TouchAreaLargeButton(),
-                                                                      TouchMethodFaithfulButton(), TouchMethodCleanButton(), TouchMethodSoftButton()})
+                                                                      TouchMethodClearButton(), TouchMethodSoftButton()})
                 if (gone.FocusState() != FocusState::Unfocused) Tools()[size_t(Shown())].Focus(gone.FocusState());
             ShowTool();
         }
@@ -257,7 +257,7 @@ namespace winrt::SRUpscale::implementation
         double const all = m_contents ? 1 : kDimmed, color = m_contents && m_colorFits ? 1 : kDimmed;
         for (UIElement const& e : std::initializer_list<UIElement>{TouchOriginalLabel(), TouchAreaLabel(), TouchSizeLabel(), TouchFeatherLabel(), TouchToneStrengthLabel(),
                                                                    TouchColorGroupLabel(), TouchColorSummary(), TouchWholeGroupLabel(), TouchWholeSummary(),
-                                                                   TouchAreaHelp(), TouchFillNote(), TouchFlatNote(), TouchMethodLabel(), TouchMethodHelp(),
+                                                                   TouchAreaHelp(), TouchFillNote(), TouchFlatNote(), TouchMethodLabel(),
                                                                    TouchRedrawNote()})
             e.Opacity(all);
         for (UIElement const& e : std::initializer_list<UIElement>{TouchColorFill(), TouchColorName(), TouchOwnLabel(), TouchHintBrightnessLabel(),
@@ -350,9 +350,15 @@ namespace winrt::SRUpscale::implementation
         std::wstring const off = m_state ? m_state->redrawOff : std::wstring(), softOff = m_state ? m_state->softOff : std::wstring();
         bool const redraws = tool == ViewTool::Redraw && off.empty();
         Show(TouchMethodRow(), redraws);
-        Show(TouchMethodHelp(), redraws);
-        if (std::wstring const& why = off.empty() ? softOff : off; !why.empty()) TouchRedrawNote().Text(why);
-        Show(TouchRedrawNote(), tool == ViewTool::Redraw && !(off.empty() && softOff.empty()));
+        if (!off.empty()) TouchRedrawNote().Text(off);
+        Show(TouchRedrawNote(), tool == ViewTool::Redraw && !off.empty());
+        hstring const what = Str(L"TouchMethodSoftTip"), tip = softOff.empty() ? what : hstring(softOff + L" " + std::wstring(what));
+        if (tip != m_softTip)
+        {
+            m_softTip = tip;
+            Controls::ToolTipService::SetToolTip(TouchMethodSoftPlace(), box_value(tip));
+            Automation::AutomationProperties::SetHelpText(TouchMethodSoftButton(), tip);
+        }
         TouchMethodSoftButton().IsEnabled(softOff.empty());
         // "Strength" needs a wider column, and the three sliders stay in line.
         for (ColumnDefinition const& column : {TouchSizeLabelColumn(), TouchFeatherLabelColumn()})
@@ -387,11 +393,10 @@ namespace winrt::SRUpscale::implementation
         m_setting = false;
         for (ToggleButton const& button : {TouchAreaSmallButton(), TouchAreaMediumButton(), TouchAreaLargeButton()})
             button.IsChecked(TagOf(button) == v.area);
-        // Soft stays remembered where it cannot be used; the first stands in for it (MainWindow::RedrawMethodNow).
-        int32_t const method = v.method == 2 && m_state && !m_state->softOff.empty() ? 0 : v.method;
-        for (ToggleButton const& button : {TouchMethodFaithfulButton(), TouchMethodCleanButton(), TouchMethodSoftButton()})
+        // Soft stays remembered where it cannot be used; Clear stands in for it (MainWindow::RedrawMethodNow).
+        int32_t const method = v.method == 1 && m_state && !m_state->softOff.empty() ? 0 : v.method;
+        for (ToggleButton const& button : {TouchMethodClearButton(), TouchMethodSoftButton()})
             button.IsChecked(TagOf(button) == method);
-        TouchMethodHelp().Text(Str(method == 0 ? L"TouchMethodHelpFaithful" : method == 1 ? L"TouchMethodHelpClean" : L"TouchMethodHelpSoft"));
     }
 
     int32_t& TouchPane::NumberOf(IInspectable const& control)

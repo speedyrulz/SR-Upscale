@@ -27,7 +27,7 @@ namespace srup_app
                     continue;
                 }
                 if (a.feather != b.feather || a.radius != b.radius || !(*a.points == *b.points) || (a.map != b.map && *a.map != *b.map)) return StepName::Touch;
-                if (name != StepName::LastArea) name = a.a != b.a || a.b != b.b ? StepName::HeldColor : name == StepName::None ? StepName::HeldStrength : name;
+                if (name != StepName::LastArea) name = a.a != b.a || a.b != b.b || a.light != b.light ? StepName::HeldColor : name == StepName::None ? StepName::HeldStrength : name;
             }
             return name == StepName::LastArea && others > 1 ? StepName::Touch : name;
         }
@@ -116,7 +116,7 @@ namespace srup_app
             each(each, fields...);
             if (other) name = name == StepName::None ? n : StepName::Settings;
         };
-        row(StepName::Scale, a.scale, b.scale, a.twice, b.twice);
+        row(StepName::Scale, a.scale, b.scale, a.twice, b.twice, a.evenBlur, b.evenBlur, a.scaleAuto, b.scaleAuto);
         row(StepName::Passes, a.passes, b.passes, a.passesResize, b.passesResize);
         row(StepName::Creativity, a.creativity, b.creativity, a.buckets.creativity, b.buckets.creativity);
         row(StepName::Fidelity, a.fidelity, b.fidelity);
@@ -135,7 +135,9 @@ namespace srup_app
         row(StepName::RecoverTones, a.tone, b.tone);
         row(StepName::ToneHighlights, a.toneHighlights, b.toneHighlights);
         row(StepName::ToneShadows, a.toneShadows, b.toneShadows);
-        row(StepName::Resize, a.resize, b.resize, a.resizeBack, b.resizeBack);
+        if (a.resize.keep != b.resize.keep || a.trueSize != b.trueSize) row(StepName::TrueSize, a.trueSize, b.trueSize, a.resize.keep, b.resize.keep);
+        row(StepName::Resize, a.resize, b.resize);
+        row(StepName::OutputSize, a.output, b.output);
         row(StepName::Seed, a.seed, b.seed);
         return rest == to && name != StepName::None ? name : StepName::Settings; // something without a row, also one that is new here
     }
@@ -147,7 +149,7 @@ namespace srup_app
         if (!made) return {};
         TouchUp next = now;
         if (made->tool == TouchTool::Fill && !now.actions.empty())
-            if (TouchAction const& last = *now.actions.back(); last.tool == TouchTool::Fill && last.a == made->a && last.b == made->b)
+            if (TouchAction const& last = *now.actions.back(); last.tool == TouchTool::Fill && last.a == made->a && last.b == made->b && last.light == made->light)
             {
                 if (last.strength == made->strength && *last.map == *made->map) return {}; // (nothing adds up)
                 if (last.area != made->area && Covers(last, made->points->front(), photo)) next.actions.pop_back();
@@ -173,7 +175,7 @@ namespace srup_app
         {
             if (!HasColor((*i)->tool) || (*i)->group != (*first)->group) continue;
             TouchAction a = **i;
-            if (change.color) a.a = change.color->first, a.b = change.color->second;
+            if (change.color) a.a = change.color->first, a.b = change.color->second, a.light = change.light;
             if (change.strength) a.strength = *change.strength;
             if (*i == fill) a.map = change.map, a.area = *change.area;
             TouchActionPtr const made = MakeAction(std::move(a));

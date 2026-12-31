@@ -50,8 +50,10 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/Adapters.cpp
     ${SRUP_ROOT}/src/app/Blur.cpp
     ${SRUP_ROOT}/src/app/Buckets.cpp
+    ${SRUP_ROOT}/src/app/ColorMatch.cpp
     ${SRUP_ROOT}/src/app/Colorize.cpp
     ${SRUP_ROOT}/src/app/FaceFinder.cpp
+    ${SRUP_ROOT}/src/app/FaceFinish.cpp
     ${SRUP_ROOT}/src/app/FaceLanes.cpp
     ${SRUP_ROOT}/src/app/FaceLanes8.cpp
     ${SRUP_ROOT}/src/app/FaceRules.cpp
@@ -63,6 +65,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/LayBack.cpp
     ${SRUP_ROOT}/src/app/Measures.cpp
     ${SRUP_ROOT}/src/app/ObjectFinder.cpp
+    ${SRUP_ROOT}/src/app/OutputSize.cpp
     ${SRUP_ROOT}/src/app/Redraw.cpp
     ${SRUP_ROOT}/src/app/RedrawLayer.cpp
     ${SRUP_ROOT}/src/app/RedrawRun.cpp
@@ -84,6 +87,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/TouchUp.cpp
     ${SRUP_ROOT}/src/app/TouchView.cpp
     ${SRUP_ROOT}/src/app/TrueSize.cpp
+    ${SRUP_ROOT}/src/app/Ultra.cpp
     ${SRUP_ROOT}/src/app/ImageDecode.cpp
     ${SRUP_ROOT}/src/app/Sizes.cpp
     ${SRUP_ROOT}/src/app/EngineApi.cpp
@@ -113,6 +117,7 @@ set_source_files_properties(${SRUP_ROOT}/src/app/FaceLanes8.cpp PROPERTIES COMPI
 # These call the engine by name; EngineBridge.cpp stands for it, as in the app. No test here has an engine for them.
 set_source_files_properties(
     ${SRUP_ROOT}/src/app/EngineBridge.cpp
+    ${SRUP_ROOT}/src/app/ColorMatch.cpp
     ${SRUP_ROOT}/src/app/SoftCard.cpp
     ${SRUP_ROOT}/src/app/SoftSteps.cpp
     ${SRUP_ROOT}/src/app/SoftLayer.cpp

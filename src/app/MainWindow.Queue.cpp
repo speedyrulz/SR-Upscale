@@ -6,6 +6,7 @@
 #include "QueueRow.h"
 
 #include "AppContext.h"
+#include "OutputSize.h"
 #include "ImageInfo.h"
 #include "Pickers.h"
 
@@ -242,6 +243,10 @@ namespace winrt::SRUpscale::implementation
                                                  : std::wstring(StrF(L"StatusCopiesLeftOut", {std::to_wstring(plan.copies.size())}));
         bool const replacing = !PictureRun() && !append && !AnyRentedKept(); // paid results that are not saved stay
         auto added = m_queue.Add(std::move(plan), !replacing);
+#if SRUP_WINDOW_TESTS
+        if (GetEnvironmentVariableW(L"SRUP_TEST_PASTED", nullptr, 0)) // as if they had been pasted: a test leaves the user's clipboard alone
+            for (uint64_t id : added) m_pastedPaths.insert(m_queue.Find(id)->path);
+#endif
         for (uint64_t id : added)
             if (QueueItem* item = m_queue.Find(id); item && m_pastedPaths.count(item->path)) item->pasted = true;
         if (replacing)
@@ -613,8 +618,13 @@ namespace winrt::SRUpscale::implementation
         return static_cast<size_t>(std::count_if(m_queue.Items().begin(), m_queue.Items().end(), [this](QueueItem const& q) {
             auto const it = m_work.find(q.id);
             bool const done = q.state == ItemState::Finished || q.state == ItemState::Failed; // the latter: when it could not be written
-            if (!done || it == m_work.end() || HeldPaid(q.id)) return false;
+            if (it == m_work.end() || HeldPaid(q.id)) return false;
             auto const whole = [](Version const& v) { return v.job && v.job->TilesDone() == v.job->Grid().tile_count; };
+            // The row is that of the upscale without Ultra: whether that one has a file says nothing of this one.
+            auto const ultra = m_ultraUnsaved.find(q.id);
+            auto const lost = [&](Version const& v) { return v.key == ultra->second && whole(v); };
+            if (ultra != m_ultraUnsaved.end() && (lost(it->second) || std::any_of(it->second.kept.begin(), it->second.kept.end(), lost))) return true;
+            if (!done) return false;
             return whole(it->second) || std::any_of(it->second.kept.begin(), it->second.kept.end(), whole);
         }));
     }
@@ -817,6 +827,7 @@ namespace winrt::SRUpscale::implementation
     // The viewer's size line and the pre-resize result line in the options pane, for the current file.
     void MainWindow::UpdateSizesText()
     {
+        ChainResult(m_current);
         UpdateViewerGeometry();
         UpdateSeedUsed();
         QueueItem* item = m_queue.Find(m_current);
@@ -824,8 +835,8 @@ namespace winrt::SRUpscale::implementation
         if (!item)
         {
             ViewerSizeText().Text(L"");
-            ResizeResultText().Text(o.resize.mode == ResizeMode::None ? L"" : Str(L"ResizeResultNoImage"));
-            ShowTrueSize(nullptr, {});
+            ResizeResultText().Text(o.resize.mode == ResizeMode::None || o.resize.mode == ResizeMode::TrueSize ? L"" : Str(L"ResizeResultNoImage"));
+            ShowTrueSize(nullptr, {}, {});
             return;
         }
         std::wstring const name = FileName(item->path);
@@ -833,7 +844,7 @@ namespace winrt::SRUpscale::implementation
         if (known == m_sizeById.end())
         {
             ViewerSizeText().Text(name);
-            ShowTrueSize(nullptr, {}); // the box is of no other photo
+            ShowTrueSize(item, {}, {}); // the box is of no other photo
             return;
         }
         PixelSize const src = known->second;
@@ -841,14 +852,14 @@ namespace winrt::SRUpscale::implementation
         {
             // A video that cannot be read says why on its row.
             ViewerSizeText().Text(item->kind == ItemKind::Video ? hstring(name) : StrF(L"ViewerUnreadable", {name}));
-            ShowTrueSize(nullptr, {});
+            ShowTrueSize(item, {}, {});
             ResizeResultText().Text(L"");
             return;
         }
         if (item->viewOnly)
         {
             ViewerSizeText().Text(StrF(L"ViewerSizeResult", {name, std::to_wstring(src.w), std::to_wstring(src.h)}));
-            ShowTrueSize(nullptr, {});
+            ShowTrueSize(item, {}, {});
             ResizeResultText().Text(L"");
             UpdateRunEstimate();
             return;
@@ -866,10 +877,8 @@ namespace winrt::SRUpscale::implementation
         // Auto: a picture too small for the minimum tier has no result size.
         hstring sizes = plan.skipped ? StrF(L"ViewerSizeSkipped", {name, std::to_wstring(src.w), std::to_wstring(src.h)})
                                      : StrF(L"ViewerSizes", {name, std::to_wstring(src.w), std::to_wstring(src.h), std::to_wstring(out.w), std::to_wstring(out.h)});
-        if (item->kind == ItemKind::Picture && o.resizeBack && !plan.automatic)
+        if (PixelSize const back = item->kind == ItemKind::Picture ? SavedSize(plan, src, o) : PixelSize{}; back.w && (back != out || o.output.mode == OutputMode::Original))
         {
-            PixelSize back = OriginalSize(src, o.resize);
-            if (plan.sized.Active()) back = {std::min(back.w, out.w), std::min(back.h, out.h)};
             sizes = StrF(L"ViewerSizesBack", {std::wstring(sizes), std::to_wstring(back.w), std::to_wstring(back.h)});
         }
         if (ShownOfResult() < 1 && !videoOutput) sizes = StrF(L"ViewerReduced", {sizes, std::to_wstring(std::lround(ShownOfResult() * 100))});
@@ -879,8 +888,8 @@ namespace winrt::SRUpscale::implementation
         if (item->kind == ItemKind::Video)
             if (std::wstring const model = VideoModelName(item->video); !model.empty()) sizes = StrF(L"ViewerSizesModel", {std::wstring(sizes), model});
         ViewerSizeText().Text(sizes);
-        if (ShowTrueSize(item, plan)) {}
-        else if (o.resize.mode == ResizeMode::None) ResizeResultText().Text(L"");
+        ShowTrueSize(item, src, plan);
+        if (o.resize.mode == ResizeMode::None || o.resize.mode == ResizeMode::TrueSize) ResizeResultText().Text(L"");
         else if (plan.automatic)
         {
             // "Crop 1650 x 1100, into the model 896 x 597, result 1152 x 768" (or why it is skipped).

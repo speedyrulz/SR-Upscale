@@ -22,10 +22,11 @@ namespace srup_app
         std::shared_ptr<ImagePyramid const> photo;
         PixelSize size; // of the photo
         TouchPoint point;
-        HintColor color; // these three as they were at the click
+        HintColor color; // these three, and light, as they were at the click
         int32_t strength = 100, area = 1;
         bool again = false; // after the upscaler has given back its working memory
         uint64_t number = 0;
+        int16_t light = -1; // of the color: TouchAction::light
     };
     // The fill, with what was found; nullopt: nothing in the area that was chosen.
     std::optional<TouchAction> FillOf(FillClick const& click, FoundAreas const& areas);
