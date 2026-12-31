@@ -4,13 +4,15 @@ These nodes put the options of the SR Upscale app into a ComfyUI workflow. They 
 installed, with your downloaded models and adapters.
 
 Status: the original author ran them in ComfyUI 0.50.0 on an RTX 5090, with engine API version 12 and the INT8 4B
-model: a plain 2x upscale and Recover Tones gave the same pixels as the command line. This fork's nodes
-(version 0.2.0) ran in ComfyUI 0.50.0 on Windows with SR Upscale 0.6.0 and one card. Compared with the command line and
-the app, they gave the same pixels for the tile choices, Flash, Recover Tones, the color signals, Skin tones, Red eye
-removal, Touch-up, 16x, passes and `resize_back`. Small face fix with the rules of 0.5.1 was compared with the command line
-outside ComfyUI: one or two values in a picture can differ by 1 of 255. Not tried on a card yet: styles, several pictures
-at once, videos, two GPUs, TAEF1, engine versions 15 and 1015 and the earlier engines. The app after 0.6.1 makes Small face fix and
-16x differently, and the nodes do not: see [New in 0.2.0](#new-in-020).
+model: a plain 2x upscale and Recover Tones gave the same pixels as the command line. Version 0.2.0 of this fork's nodes
+ran in ComfyUI 0.50.0 on Windows with SR Upscale 0.6.0 and one card. Compared with the command line and the app, it gave
+the same pixels for the tile choices, Flash, Recover Tones, the color signals, Skin tones, Red eye removal, Touch-up,
+16x and `resize_back`.
+
+**What version 0.3.0 adds or changes has not run on a card yet**: Output size, Auto scale, True size, Ultra upscale, the
+new Small face fix, and 16x with the blur of engine 15. The sizes, the measuring, the finding and the blending of faces
+and the parts that stay soft were compared with the app's own code, without a graphics card. Not tried on a card before
+either: styles, several pictures at once, videos, two GPUs, TAEF1, engine versions 15 and 1015 and the earlier engines.
 
 ## Requirements
 
@@ -19,10 +21,10 @@ at once, videos, two GPUs, TAEF1, engine versions 15 and 1015 and the earlier en
   (SR Upscale 0.4.0), 8, 11 (0.4.1), 12 (0.4.2), 13 (0.5.0), 14 (0.5.1) and 15 (0.5.2), and with this fork's 9 (its 0.5.0),
   1011, 1013, 1014 and 1015 (its 0.6.0 and later). They refuse a newer engine until its version is added to `API_VERSIONS`
   in `api.py`, after the structs there got its new fields.
-- For what version 0.2.0 of the nodes added (Colors and Styles, Skin tones, Small face fix, Touch-up): engine API version
-  13, 14, 15, 1013, 1014 or 1015. With an earlier engine Colors and Styles are not in the list, the others are refused
-  with a message, and all else works as before. Red eye removal and Small face fix also need the face finder that comes
-  with the app (`res/faces`).
+- For Ultra upscale: engine API version 15 or 1015.
+- For Colors and Styles, Skin tones, Small face fix and Touch-up: engine API version 13, 14, 15, 1013, 1014 or 1015.
+  With an earlier engine Colors and Styles are not in the list, the others are refused with a message, and all else
+  works as before. Red eye removal and Small face fix also need the face finder that comes with the app (`res/faces`).
 - A GeForce RTX 30-series card or newer.
 
 ## Install
@@ -48,8 +50,10 @@ ComfyUI, then pick your picture and your model.
 | Fused INT8 kernels | SR Upscale: Model | `int8_path` (dequantized: switched off in the app) |
 | Overlap tile stages | SR Upscale: Model | `overlap_tile_stages` |
 | Scale | SR Upscale | `scale` (1x, 2x, 4x, 16x) |
-| Passes, Resize to original size between passes | SR Upscale | `passes`, `resize_between_passes` |
-| Output size > Same as original | SR Upscale | `resize_back` |
+| Output size | SR Upscale | `output_size`, `output_pixels` (`resize_back` is *Same as original* too) |
+| Auto, next to Output size | SR Upscale | `scale` (Auto) |
+| True size, Shrink to (%) | SR Upscale | `true_size`, `shrink_to` (0: as measured) |
+| Ultra upscale | SR Upscale | `ultra_upscale` |
 | Videos: HD, Full HD | SR Upscale | `scale` (HD, Full HD) |
 | Creativity | SR Upscale | `creativity` |
 | Fidelity | SR Upscale | `fidelity` |
@@ -76,7 +80,7 @@ ComfyUI, then pick your picture and your model.
 - **SR Upscale: Model** picks the model and how it runs. The model loads at the first upscale.
   `free_comfy_vram` unloads ComfyUI's own models first.
 - **SR Upscale** upscales a picture or a batch of frames. Transparency is dropped. Red eyes are removed first, then
-  Resize Before is done; `resize_back` comes last.
+  Resize Before or True size is done; `output_size` comes last.
 - **SR Upscale: Recover Tones** recovers blown highlights and clipped shadows. Connect it to `tones`.
 - **SR Upscale: Restore Colors** restores faded colors or colorizes black-and-white pictures. Connect it to `colors`.
 - **SR Upscale: Touch-up** has the app's Touch-up sliders for the whole photo: light, contrast and colors. They change the
@@ -85,6 +89,39 @@ ComfyUI, then pick your picture and your model.
   shortest side, `width` is the size.
 - **SR Upscale: Save** writes PNG, JPEG or lossless WebP into ComfyUI's output folder. With `save_automatically`
   off it only shows a preview. Only PNG stores the workflow. WebP holds at most 16383 pixels a side.
+
+## New in 0.3.0
+
+These are the features of SR Upscale 0.5.1 and 0.5.2 of the original. The new inputs are at the end of SR Upscale and off.
+
+- **Output size** is the size of the finished picture. *Longest side*, *Shortest side*, *Width* and *Height* take
+  `output_pixels` as it is; *Area* takes it as the side of a square, so 1024 means as many pixels as 1024 x 1024. The
+  shape stays, and no number enlarges a picture beyond the upscale. *Same as original* is what `resize_back` does, which
+  stays for workflows that have it. If Resize Before crops the picture, it means the part that was kept.
+- **Auto** as `scale` takes the smallest of 1x, 2x and 4x that reaches `output_pixels`, never 16x.
+- **True size** is for soft scans. It measures how much detail the photo really holds, shrinks it to that size and
+  upscales it from there, with a second pass where one does not reach the size asked for. A photo that is sharp already
+  is upscaled as always. `shrink_to` sets the percentage by hand. It takes the place of Resize Before. In a batch every
+  picture is measured; all get the size of the smallest result, which can be a few percent less than without True size.
+- **Ultra upscale** upscales the photo to 4x, draws all of it once more and shrinks it to the scale you chose. It is
+  slow and needs a lot of memory. It redraws small faces along with everything else, so `small_face_fix` is left out
+  with it.
+- **Small face fix** works at 2x, 4x and 16x now. As in the app, it draws the faces from the finished upscale and gives
+  them the softness and the grain of the picture around them. Results at 2x are therefore not those of 0.2.0. Faces that
+  are out of focus stay soft at 4x and 16x (engine 14 and later).
+- **16x** blurs more where the photo is soft before its second pass (engine 15 and 1015).
+- True size, Ultra upscale and Small face fix need the 4B model. True size and Ultra upscale do not go with 16x, and
+  none of these is for HD and Full HD.
+
+### Passes is gone
+
+SR Upscale no longer has Passes, and neither do the nodes: `passes` and `resize_between_passes` are taken out. For a
+larger picture there is `scale` up to 16x, for cleaner detail `ultra_upscale`.
+
+- A workflow saved with 0.2.0 opens with all its other settings as they were. If it used more than one pass, it now
+  upscales once, and ComfyUI shows a notice that says so.
+- A workflow in API format that asks for more than one pass is refused with a message, so that it does not make a
+  smaller picture than expected without a word. Take `passes` out of it.
 
 ## New in 0.2.0
 
@@ -98,15 +135,10 @@ what the app makes of a photo. One result can change by itself: with Flash and `
   `recolor_strength` are for these; `keep_tone` is not. With `color_fix` on Wavelet only the lightness is taken from the
   original then, as in the app.
 - **Skin tones** tones down oversaturated skin after the colors.
-- **Small face fix** works at 2x only, with the 4B model. In a crowd everybody is drawn again together. The app after
-  0.6.1 also does it at 4x and 16x, draws the faces from the finished upscale and gives them the softness and the grain of
-  the picture around them. The nodes still draw them from the photo, so their faces are not the app's.
-- **16x** is 4x, a slight blur, and a weak second 4x. The app after 0.6.1 blurs more where the photo is soft; the nodes
-  blur the same everywhere. With 16x and with several passes the result gets large quickly: a 1024 x 1024 picture at 16x
-  has 16384 x 16384 pixels. ComfyUI keeps pictures as floats, 12 bytes a pixel, so that is 3 GB, and about three times as
+- **Small face fix**: in a crowd everybody is drawn again together.
+- **16x** is 4x, a slight blur, and a weak second 4x. The result gets large quickly: a 1024 x 1024 picture at 16x has
+  16384 x 16384 pixels. ComfyUI keeps pictures as floats, 12 bytes a pixel, so that is 3 GB, and about three times as
   much while it is made. What cannot fit in this PC's memory is refused first.
-- **Passes** upscales a picture up to 5 times. Color fix is applied to each pass, all else once at the end. Not with 16x.
-- Passes, `resize_back` and Small face fix are for pictures, not for HD and Full HD.
 
 ## Adapters
 
@@ -178,8 +210,7 @@ workflow runs out of memory, turn it off.
 ## Not included
 
 - Touch-up on a part of the photo: Brush, Fill, Dodge, Burn and Redraw. Paint in the app, or in another node before this one.
-- True size, Ultra upscale, an *Output size* in pixels and its *Auto*, and *Input size* > Auto (training buckets).
-- Small face fix at 4x and 16x.
+- *Input size* > Auto (training buckets).
 - 16-bit files: ComfyUI's pictures reach the engine with 8 bits a color, as in the app's own upscale, but the app takes the
   film grain from the file itself.
 - The rented GPU.

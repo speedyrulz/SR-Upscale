@@ -669,7 +669,7 @@ class NodeTests(unittest.TestCase):
                  dict(widgets_values=first + last + new, inputs=socket[:1]),  # of today
                  dict(widgets_values=first[:7]),  # of 0.1.0
                  dict(widgets_values={"scale": "2x", "passes": 3, "resize_between_passes": False}),
-                 dict(widgets_values=first + [2, True] + last, inputs=[{"name": "passes", "link": 5}]),
+                 dict(widgets_values=first + [1, True] + last, inputs=[{"name": "passes", "link": 5}]),
                  {}]
         path = self.tmp / "passes.mjs"
         path.write_text(script, encoding="utf-8")
@@ -682,10 +682,9 @@ class NodeTests(unittest.TestCase):
         self.assertEqual([o["info"].get("widgets_values") for o in out],
                          [first + last, first + last, first + last + new, first[:7], {"scale": "2x"}, first + last, None])
         self.assertEqual([i["name"] for i in out[0]["info"]["inputs"]], ["image"])
-        self.assertEqual([i["name"] for i in out[5]["info"]["inputs"]], ["passes"])  # the node tells it, see above
+        self.assertEqual([i["name"] for i in out[5]["info"]["inputs"]], ["passes"])  # the node refuses it, see above
         self.assertEqual([len(o["told"]) for o in out], [1, 0, 0, 0, 1, 1, 0])
-        self.assertIn("used 2 passes", out[0]["told"][0])
-        self.assertIn("used 3 passes", out[4]["told"][0])
+        self.assertIn("warnThis workflow used Passes.", out[0]["told"][0])
 
     # upscale
 
