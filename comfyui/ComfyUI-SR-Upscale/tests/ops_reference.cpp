@@ -1,5 +1,5 @@
 // Test driver over the app's own ImageOps.cpp, Sizes.cpp, Grey.cpp and Modes.cpp, for test_ops.py. Images are raw
-// files (float32 or uint8, interleaved RGB). The .inc files are parts of Compose.cpp and TwoPasses.cpp, cut out by the
+// files (float32 or uint8, interleaved RGB). The .inc files are parts of Compose.cpp, cut out by the
 // test; the few types they need are stood in for here.
 #include <algorithm>
 #include <cmath>
@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "Blur.h"
 #include "Grey.h"
 #include "ImageOps.h"
 #include "Modes.h"
@@ -56,7 +57,8 @@ namespace srup_app
         bool TileDone(int32_t) const { return true; }
         EngineJob const* First() const { return first; }
         EngineJob const& Original() const { return first ? first->Original() : *this; }
-        bool IsFiner() const { return false; } // Ultra upscale's last pass: not in the nodes
+        bool finer = false; // Ultra upscale's last pass
+        bool IsFiner() const { return finer; }
     };
 
     struct EngineError { bool Ok() const { return true; } };
@@ -74,8 +76,6 @@ namespace srup_app
 #include "original_into.inc" // OriginalInto
 #include "reducer.inc"       // Reducer
 #include "measure_stats.inc" // MeasureColorStats
-#include "mirror.inc"        // Mirror
-#include "blur.inc"          // BlurReach, Blur
 }
 
 template <class T>
@@ -137,28 +137,39 @@ int main(int argc, char** argv)
         BwMeasure const m = MeasureBlackAndWhite(rgb.data(), w, h, size_t(w) * 3);
         std::printf("%.17g %.17g %d %d %d\n", m.residue, m.bandResidue, m.blackAndWhite, m.colourless, m.neutral);
     }
-    else if (cmd == "blur") // w h image out: between the passes of 16x
+    else if (cmd == "blur") // w h sigma floats? image out: between two passes
     {
         int const w = integer(2), h = integer(3);
-        FloatImage const image{w, h, Load<float>(argv[4], size_t(w) * h * 3)};
-        std::vector<uint8_t> out(size_t(w) * h * 3);
-        Blur([&](int32_t y) { return image.Row(y); }, [](float v) { return std::clamp(v, 0.0f, 1.0f) * 255.0f; }, w, h, 0, h, 1.0, out);
-        Save(argv[5], out);
+        size_t const n = size_t(w) * h * 3;
+        std::vector<uint8_t> out(n);
+        if (integer(5))
+        {
+            FloatImage const image{w, h, Load<float>(argv[6], n)};
+            BlurRows(image, 0, h, 0, h, num(4), out);
+        }
+        else
+            out = BlurRgb8(Load<uint8_t>(argv[6], n), w, h, num(4));
+        Save(argv[7], out);
     }
-    else if (cmd == "enlarge") // w h image out: the original of 16x, from the first pass's
+    else if (cmd == "enlarge") // w h finer? width height image out: the original of a second pass, or of Ultra upscale's last one
     {
-        int const w = integer(2), h = integer(3);
-        auto const small = Load<float>(argv[4], size_t(w) * h * 3);
-        EngineJob first{{}, {}, {}, small.data()}, job{};
-        first.grid.output_width = w;
-        first.grid.output_height = h;
-        job.grid.scale = 4;
-        job.grid.output_width = w * 4; // OriginalInto takes the factor from the two sizes
-        job.grid.output_height = h * 4;
+        int const w = integer(2), h = integer(3), width = integer(5), height = integer(6);
+        size_t const n = size_t(w) * h * 3;
+        bool const finer = integer(4) != 0;
+        std::vector<float> small;
+        std::vector<uint8_t> photo;
+        if (finer) photo = Load<uint8_t>(argv[7], n);
+        else small = Load<float>(argv[7], n);
+        EngineJob first{{}, {w, h, photo.data()}, {}, small.data()}, job{};
+        first.grid.width = first.grid.output_width = w;
+        first.grid.height = first.grid.output_height = h;
+        job.grid.output_width = width; // OriginalInto takes the factor from the two sizes
+        job.grid.output_height = height;
         job.first = &first;
+        job.finer = finer;
         FloatImage out;
-        OriginalInto(job, {0, 0, w * 4, h * 4}, SRUP_BLEND_FINAL, out, nullptr);
-        Save(argv[5], out.px);
+        OriginalInto(job, {0, 0, width, height}, SRUP_BLEND_FINAL, out, nullptr);
+        Save(argv[8], out.px);
     }
     else if (cmd == "reduce") // w h longest image out
     {
@@ -188,6 +199,7 @@ int main(int argc, char** argv)
         // As MainWindow.Run.cpp: the source itself when nothing changes.
         if (in == size && region.x == 0 && region.y == 0 && region.w == size.w && region.h == size.h) Save(argv[10], rgb);
         else Save(argv[10], ResizeRgb8(rgb.data(), sw, sh, region, int32_t(in.w), int32_t(in.h)));
+        Save(argv[11], ResizeRgbF(rgb.data(), sw, sh, region, int32_t(in.w), int32_t(in.h)).px);
     }
     else if (cmd == "plan") // stdin: w h mode
     {
