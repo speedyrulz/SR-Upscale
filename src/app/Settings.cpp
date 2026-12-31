@@ -2,6 +2,7 @@
 
 #include "Gpus.h"
 #include "OldColor.h"
+#include "OutputSize.h"
 #include "ResultNames.h"
 
 #include <windows.h>
@@ -105,10 +106,8 @@ namespace srup_app
         o.skinTones = SkinTones::Off;
         o.smallFaces = false;
         o.redEye = false;
-        o.passes = 1;
         o.tone = false;
         o.resize.mode = ResizeMode::None;
-        o.resizeBack = false;
         return o;
     }
 
@@ -116,7 +115,11 @@ namespace srup_app
     {
         to.scale = from.scale;
         to.twice = from.twice;
+        to.evenBlur = from.evenBlur;
         to.creativity = from.creativity;
+        to.output = from.output;
+        to.scaleAuto = from.scaleAuto;
+        to.trueSize = from.trueSize;
         to.seed = from.seed;
     }
 
@@ -126,7 +129,6 @@ namespace srup_app
         if (look != Look::Standard && look != Look::Ink) look = Look::Ink;
         if (static_cast<int>(accent) < 0 || static_cast<int>(accent) > 4) accent = Accent::Red;
         if (options.scale != 1 && options.scale != 2 && options.scale != 4) options.scale = 2;
-        options.passes = std::clamp(options.passes, 1, kMaxPasses);
         options.creativity = std::clamp(options.creativity, 0, 8);
         if (options.seed < -1) options.seed = -1;
         options.fidelity = showFidelity ? SnapToStep(options.fidelity, 0.0, 1.0, 0.05) : 0.0;
@@ -149,6 +151,10 @@ namespace srup_app
                 id->clear();
         auto& r = options.resize;
         if (static_cast<int>(r.mode) < 0 || static_cast<int>(r.mode) > 7) r.mode = ResizeMode::None;
+        if (r.mode == ResizeMode::TrueSize) r.mode = ResizeMode::None, options.trueSize = true;
+        if (static_cast<int>(options.output.mode) < 0 || static_cast<int>(options.output.mode) > 6) options.output.mode = OutputMode::Upscaled;
+        options.output.pixels = std::clamp(options.output.pixels, 16, 65536);
+        options.output.area = std::clamp(options.output.area, 16, 65536);
         r.keep = r.keep > 0 ? std::clamp(r.keep, 1.0, 100.0) : 0.0;
         auto& bk = options.buckets;
         auto isTier = [](int32_t t) { return t == 2048 || t == 1536 || t == 1280 || t == 1024 || t == 768 || t == 512; };
@@ -267,7 +273,6 @@ namespace srup_app
             case ResizeMode::LongestSide: return "longest_side";
             case ResizeMode::ShortestSide: return "shortest_side";
             case ResizeMode::Auto: return "auto";
-            case ResizeMode::TrueSize: return "true_size";
             default: return "none";
             }
         }
@@ -325,8 +330,6 @@ namespace srup_app
         kb("advanced", s.advanced);
         kw("model", s.model);
         ki("scale", s.options.scale);
-        ki("passes", s.options.passes);
-        kb("passes_resize", s.options.passesResize);
         ki("creativity", s.options.creativity);
         ki("seed", s.options.seed);
         kd("fidelity", s.options.fidelity);
@@ -351,7 +354,11 @@ namespace srup_app
         ki("resize_height", s.options.resize.height);
         kv("resize_fit", FitName(s.options.resize.fit));
         kv("resize_condition", ConditionName(s.options.resize.condition));
-        kb("resize_back", s.options.resizeBack);
+        kv("output_size", OutputModeKey(s.options.output.mode));
+        ki("output_pixels", s.options.output.pixels);
+        ki("output_area", s.options.output.area);
+        kb("scale_auto", s.options.scaleAuto);
+        kb("true_size", s.options.trueSize);
         kb("resize_expanded", s.resizeExpanded);
         kb("stills_open", s.stillsOpen);
         kb("videos_open", s.videosOpen);
@@ -429,6 +436,7 @@ namespace srup_app
     {
         Settings s;
         bool overlapKnown = false;
+        bool sizesKnown = false, earlierBack = false; // "resize_back" of 0.5 and before
         double earlierOverlap = 0.25; // "overlap", written by every version before 0.4.1: 0.25 was its default, not a choice
         if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF && static_cast<unsigned char>(text[1]) == 0xBB &&
             static_cast<unsigned char>(text[2]) == 0xBF)
@@ -455,8 +463,6 @@ namespace srup_app
             else if (key == "advanced") b(s.advanced);
             else if (key == "model") s.model = FromUtf8(v);
             else if (key == "scale" && ParseInt(v, i)) s.options.scale = static_cast<int32_t>(i);
-            else if (key == "passes" && ParseInt(v, i)) s.options.passes = static_cast<int32_t>(std::clamp<int64_t>(i, 1, kMaxPasses));
-            else if (key == "passes_resize") b(s.options.passesResize);
             else if (key == "creativity" && ParseInt(v, i)) s.options.creativity = static_cast<int32_t>(std::clamp<int64_t>(i, -1, 99));
             else if (key == "seed" && ParseInt(v, i)) s.options.seed = i;
             else if (key == "fidelity" && ParseDouble(v, d)) s.options.fidelity = d;
@@ -481,7 +487,12 @@ namespace srup_app
             else if (key == "resize_height" && ParseInt(v, i)) s.options.resize.height = static_cast<int32_t>(std::clamp<int64_t>(i, 0, 1 << 20));
             else if (key == "resize_fit") ParseEnum(v, s.options.resize.fit, kFit);
             else if (key == "resize_condition") ParseEnum(v, s.options.resize.condition, kCondition);
-            else if (key == "resize_back") b(s.options.resizeBack);
+            else if (key == "resize_back") b(earlierBack);
+            else if (key == "output_size") sizesKnown = true, ParseOutputMode(v, s.options.output.mode);
+            else if (key == "output_pixels" && ParseInt(v, i)) s.options.output.pixels = static_cast<int32_t>(std::clamp<int64_t>(i, 0, 1 << 20));
+            else if (key == "output_area" && ParseInt(v, i)) s.options.output.area = static_cast<int32_t>(std::clamp<int64_t>(i, 0, 1 << 20));
+            else if (key == "scale_auto") b(s.options.scaleAuto);
+            else if (key == "true_size") b(s.options.trueSize);
             else if (key == "resize_expanded") b(s.resizeExpanded);
             else if (key == "stills_open") b(s.stillsOpen);
             else if (key == "videos_open") b(s.videosOpen);
@@ -575,6 +586,14 @@ namespace srup_app
                 if (e != std::string_view::npos && e > 0 && ParseDouble(v.substr(e + 1), d))
                     s.secondsPerTile[FromUtf8(v.substr(0, e))] = d;
             }
+        }
+        // Until 0.5 these two were among what Advanced hides: with it off they had no effect, and an update does not switch them on.
+        bool const earlierSize = s.options.resize.mode == ResizeMode::TrueSize;
+        if (earlierSize) s.options.resize.mode = ResizeMode::None;
+        if (!sizesKnown && s.advanced)
+        {
+            if (earlierSize) s.options.trueSize = true;
+            if (earlierBack) s.options.output.mode = OutputMode::Original;
         }
         if (!overlapKnown && std::abs(earlierOverlap - 0.25) > 1e-6) s.overlap = earlierOverlap;
         s.Normalize();

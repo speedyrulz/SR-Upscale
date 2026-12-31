@@ -1,6 +1,7 @@
-// C interface of what works on finished pictures without a model (srup.h, "soft parts"; soft_mix.h).
+// C interface of what works on finished pictures without a model (srup.h, "soft parts", "color match", "the blur between two passes"; soft_mix.h, color_match.h, between_blur.h).
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstddef>
 #include <memory>
@@ -8,6 +9,8 @@
 #include <vector>
 
 #include "api_internal.h"
+#include "between_blur.h"
+#include "color_match.h"
 #include "device.h"
 #include "soft_mix.h"
 
@@ -15,10 +18,18 @@ struct srup_card {
     std::unique_ptr<srup::SoftCard> card;  // none: the processor, which needs no locks
     std::mutex seeing;                     // blur and compare; the growth gate is waited for with it held
     std::mutex laying;                     // apply, which must not wait for those
+    std::mutex matching;                   // the color match
+    std::mutex lightening;                 // the lightness, which must not wait for that
+    std::mutex between;                    // the blur between two passes
+    std::unique_ptr<srup::MatchCard> match; // from the first match on; with both of these held it changes
     std::atomic<bool> lost{false};         // the device: every later call says so at once
     std::mutex door;                       // the calls that have begun: srup_card_destroy waits for those that wait for a lock above, too
     std::condition_variable empty;
     int inside = 0;
+};
+
+struct srup_lighter {
+    srup::Lighter by;
 };
 
 using namespace srup;
@@ -101,6 +112,7 @@ void srup_card_destroy(srup_card* c) {
             // Whatever they say: on a lost card too the memory must be let go of, and leave the figures.
             cudaSetDevice(c->card->device());
             cudaGetLastError();
+            c->match.reset();
             c->card.reset();
             cudaGetLastError();
         }
@@ -194,6 +206,111 @@ srup_status srup_soft_apply(srup_card* c, const srup_soft_layer* layer, float* r
             on_device(*c, c->laying, [&](SoftCard& card) { card.lay(l, width, height); });
         else
             soft_lay(l, width, height);
+        return SRUP_OK;
+    });
+}
+
+srup_status srup_color_match(srup_card* c, const float* rgb, const float* before, const float* after, int32_t width, int32_t height, const srup_match_layer* layers,
+                             int32_t layer_count, srup_match_piece* pieces, int32_t piece_count, float* planes, float* covered, float* gray, srup_lighter** lighter) {
+    return api_guard([&] {
+        constexpr const char* wrong = "srup_color_match: bad argument";
+        if (lighter) *lighter = nullptr;
+        if (!c || !rgb || !before || !after || width < 1 || height < 1 || width > kMostMatchSide || height > kMostMatchSide || layer_count < 0 || piece_count < 0 ||
+            (layer_count && !layers) || (piece_count && !pieces) || !planes || !covered || !gray || !lighter)
+            bad(wrong);
+        std::vector<MatchLayer> l;
+        std::vector<MatchPiece> p;
+        for (int32_t i = 0; i < layer_count; ++i) {
+            if (layers[i].size != sizeof(srup_match_layer) || !layers[i].mask) bad(wrong);
+            l.push_back({layers[i].mask, layers[i].gray != 0});
+        }
+        for (int32_t i = 0; i < piece_count; ++i) {
+            const srup_match_piece& q = pieces[i];
+            if (q.size != sizeof(srup_match_piece) || !q.thing || !q.stroke || q.layer < 0 || q.layer >= layer_count || l[q.layer].gray || !std::isfinite(q.a) || !std::isfinite(q.b) ||
+                !std::isfinite(q.light))
+                bad(wrong);
+            p.push_back({q.layer, q.thing, q.stroke, q.a, q.b, std::min(q.light, 100.0f)});
+        }
+        const Inside inside(*c);
+        const MatchPlanes in{rgb, before, after, width, height};
+        MatchMade r;
+        if (c->card)
+            on_device(*c, c->matching, [&](SoftCard& card) {
+                if (!c->match) {
+                    auto made = std::make_unique<MatchCard>(card.device());
+                    const std::lock_guard<std::mutex> lock(c->lightening);
+                    c->match = std::move(made);
+                }
+                r = c->match->match(in, l, p);
+            });
+        else
+            r = color_match(in, l, p);
+        std::unique_ptr<srup_lighter> made;
+        if (!r.lighter.pieces.empty()) made = std::make_unique<srup_lighter>(srup_lighter{std::move(r.lighter)});
+        std::copy(r.planes.begin(), r.planes.end(), planes);
+        std::copy(r.covered.begin(), r.covered.end(), covered);
+        std::copy(r.gray.begin(), r.gray.end(), gray);
+        for (int32_t i = 0; i < piece_count; ++i) pieces[i].answer = p[i].answer, pieces[i].moved = p[i].moved, pieces[i].lighter = p[i].lighter;
+        *lighter = made.release();
+        return SRUP_OK;
+    });
+}
+
+void srup_lighter_destroy(srup_lighter* l) { delete l; }
+
+srup_status srup_lighter_apply(srup_card* c, const srup_lighter* l, float* rgb, int32_t width, int32_t height, int64_t stride, int32_t x, int32_t y, int32_t full_width,
+                               int32_t full_height) {
+    return api_guard([&] {
+        constexpr const char* wrong = "srup_lighter_apply: bad argument";
+        if (!c || !l || !rgb || width < 1 || height < 1 || x < 0 || y < 0 || full_width > kMostSide || full_height > kMostSide || width > full_width - x || height > full_height - y)
+            bad(wrong);
+        const LightPart part{rgb, stride_of(stride, static_cast<int64_t>(width) * 3, wrong), width, height, x, y, full_width, full_height};
+        const Inside inside(*c);
+        int done = 0;
+        if (c->card) try {
+                on_device(*c, c->lightening, [&](SoftCard&) {
+                    if (c->match) c->match->lighten(l->by, part, done);
+                });
+            } catch (const std::exception&) {  // a lost card is noted
+                cudaGetLastError();
+            }
+        lighten(l->by, part, done);
+        if (c->lost) throw ApiError(SRUP_E_DEVICE_LOST, "the device was lost; the processor has done the rest");
+        return SRUP_OK;
+    });
+}
+
+void srup_between_init(srup_between* b) {
+    if (!b) return;
+    *b = {};
+    b->size = sizeof(*b);
+    b->format = SRUP_FORMAT_RGB8;
+}
+
+srup_status srup_between_blur(srup_card* c, const srup_between* between, srup_cancel* cancel) {
+    return api_guard([&] {
+        constexpr const char* wrong = "srup_between_blur: bad argument";
+        if (!c || !size_ok(between)) bad(wrong);
+        srup_between defaults;
+        srup_between_init(&defaults);
+        const srup_between a = read_struct(between, defaults);
+        if (!a.photo || !a.first || !a.out || a.width < 1 || a.height < 1 || a.width > kMostSide / 4 || a.height > kMostSide / 4) bad(wrong);
+        if (a.format != SRUP_FORMAT_RGB8 && a.format != SRUP_FORMAT_RGB_F32) bad(wrong);
+        const int32_t whole = 4 * a.height;
+        if (a.y < 0 || a.count < 1 || a.count > whole - a.y || a.top < 0 || a.rows < 1 || a.rows > whole - a.top) bad(wrong);
+        if (a.top > std::max(0, a.y - kBetweenReach) || a.top + a.rows < std::min(whole, a.y + a.count + kBetweenReach))
+            bad("srup_between_blur: the rows of the first result do not reach round those to be made");
+        BetweenBlur b;
+        b.photo = a.photo, b.photo_w = a.width, b.photo_h = a.height;
+        if (a.format == SRUP_FORMAT_RGB8) b.bytes = static_cast<const uint8_t*>(a.first);
+        else b.floats = static_cast<const float*>(a.first);
+        b.top = a.top, b.rows = a.rows, b.from = a.y, b.count = a.count, b.out = a.out, b.map = a.map;
+        const std::atomic<int>* const flag = cancel ? &cancel->flag : nullptr;
+        const Inside inside(*c);
+        if (c->card)
+            on_device(*c, c->between, [&](SoftCard& card) { between_blur_on(card.device(), b, flag, static_cast<size_t>(a.most_bytes)); });
+        else
+            between_blur(b, flag);
         return SRUP_OK;
     });
 }

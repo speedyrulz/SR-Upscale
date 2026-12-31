@@ -68,11 +68,4 @@ namespace srup_app
         SourceRect const region = SourceRegion(s, r);
         return {Round(region.w), Round(region.h)};
     }
-
-    PixelSize PassInput(PixelSize first, int32_t pass, UpscaleOptions const& o)
-    {
-        // (65536 pixels, 4x and five passes: 2^24, far within 32 bits)
-        for (int32_t p = 0; p < pass && !o.passesResize; ++p) first = Upscaled(first, o.scale);
-        return first;
-    }
 }

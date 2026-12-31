@@ -68,9 +68,9 @@ namespace winrt::SRUpscale::implementation
         if (ActiveTool() != ViewTool::Fill || !FillReady() || !place.Ok() || !Reaches(place, at, {})) return; // without the model the panel says what is missing
         // The second click of a double-click is no other fill, and it may have moved by a pixel, to a point with an area a little different.
         TouchPanel const& values = Ctx().settings.touch;
-        FillPress const press{GetTickCount64(), m_current, at, values.color.hint, HintStrength(), values.area};
+        FillPress const press{GetTickCount64(), m_current, at, values.color.hint, PickedLight(values.color), HintStrength(), values.area};
         double const reach = 6 * ViewerPanel().CompositionScaleX();
-        bool const twice = m_fillPress && press.ms - m_fillPress->ms <= GetDoubleClickTime() && m_fillPress->item == press.item && m_fillPress->color == press.color &&
+        bool const twice = m_fillPress && press.ms - m_fillPress->ms <= GetDoubleClickTime() && m_fillPress->item == press.item && m_fillPress->color == press.color && m_fillPress->light == press.light &&
                            m_fillPress->strength == press.strength && m_fillPress->area == press.area && std::hypot(at.x - m_fillPress->at.x, at.y - m_fillPress->at.y) <= reach;
         m_fillPress = press;
         if (twice) return;
@@ -81,7 +81,9 @@ namespace winrt::SRUpscale::implementation
         TouchPoint point = TouchPointAt(place, at);
         point.x = std::clamp(point.x, 0, int32_t(4 * size.w) - 1); // the right and the bottom edge belong to the last pixel
         point.y = std::clamp(point.y, 0, int32_t(4 * size.h) - 1);
-        FillClick const& click = m_fills.Add({m_current, m_image, size, point, values.color.hint, press.strength, values.area}, TouchSeen().actions, Steps().Last());
+        FillClick asked{m_current, m_image, size, point, values.color.hint, press.strength, values.area};
+        asked.light = press.light;
+        FillClick const& click = m_fills.Add(std::move(asked), TouchSeen().actions, Steps().Last());
         TouchNote("a click of Fill");
         FindObject(click);
         UpdateToolPointer();

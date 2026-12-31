@@ -517,7 +517,7 @@ namespace winrt::SRUpscale::implementation
         s.style.tool = tool == ViewTool::Brush ? TouchTool::Brush : tool == ViewTool::Eraser ? TouchTool::Eraser : tool == ViewTool::Dodge ? TouchTool::Dodge :
                        tool == ViewTool::Redraw ? TouchTool::Redraw : TouchTool::Burn;
         if (tool == ViewTool::Redraw) s.style.method = RedrawMethodNow();
-        if (tool == ViewTool::Brush) s.style.a = values.color.hint.a, s.style.b = values.color.hint.b;
+        if (tool == ViewTool::Brush) s.style.a = values.color.hint.a, s.style.b = values.color.hint.b, s.style.light = PickedLight(values.color);
         s.style.strength = uint8_t(tones ? values.toneStrength : tool == ViewTool::Brush ? HintStrength() : 100);
         s.style.feather = uint8_t(values.FeatherOf(tool));
         s.style.radius = RadiusFor(place, values.size, ViewerPanel().CompositionScaleX());
@@ -550,7 +550,7 @@ namespace winrt::SRUpscale::implementation
                 m_live.Set({}, place);
                 TouchAction style = s.style;
                 if (style.tool == TouchTool::Eraser || style.tool == TouchTool::Redraw) // on nothing: how much it takes away (TouchLive.h), or its mask
-                    style.tool = TouchTool::Brush, style.a = style.b = 0, style.strength = 100;
+                    style.tool = TouchTool::Brush, style.a = style.b = 0, style.light = -1, style.strength = 100;
                 if (HasColor(style.tool)) style.strength = 100; // (LayStroke)
                 m_live.Begin(style);
                 s.place = place;

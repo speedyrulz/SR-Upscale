@@ -20,6 +20,7 @@ namespace srup_app
     enum class ColorFix { None = 0, Wavelet = 1, AdaIN = 2 };
     enum class SharpenMethod { Bilateral = 0, Unsharp = 1, Deconvolution = 2, HighPass = 3, Wavelet = 4 };
     // Auto: "Auto (training buckets)", each picture cropped and sized for its training bucket (Buckets.h).
+    // TrueSize: in effect only (MainWindow::InEffect); the setting is UpscaleOptions::trueSize.
     enum class ResizeMode { None = 0, Width = 1, Height = 2, WidthAndHeight = 3, LongestSide = 4, ShortestSide = 5, Auto = 6, TrueSize = 7 };
     enum class FitMode { Proportional = 0, Stretch = 1, Crop = 2 };
     enum class ResizeCondition { Always = 0, OnlyIfLarger = 1, OnlyIfSmaller = 2 };
@@ -49,6 +50,19 @@ namespace srup_app
         bool valid = false;
         int32_t x = 0, y = 0, width = 0, height = 0; // physical pixels, outer window rectangle
         bool maximized = false;
+    };
+
+    // "Output size" (OutputSize.h): how large a result is saved. Original: "Same as original".
+    enum class OutputMode { Upscaled = 0, Original = 1, LongestSide = 2, ShortestSide = 3, Width = 4, Height = 5, Area = 6 };
+    struct OutputSettings
+    {
+        OutputMode mode = OutputMode::Upscaled;
+        int32_t pixels = 1920; // of a side
+        int32_t area = 1024;   // of Area: as many pixels as a square with this side
+        bool SameAs(OutputSettings const& o) const { return mode == o.mode && (!Numbered() || Number() == o.Number()); }
+        bool Numbered() const { return mode >= OutputMode::LongestSide; }
+        int32_t Number() const { return mode == OutputMode::Area ? area : pixels; }
+        bool operator==(OutputSettings const&) const = default;
     };
 
     // The pre-resize settings (AGSoft's set, UI design section 3.3).
@@ -95,14 +109,12 @@ namespace srup_app
     ColorInput ColorInputFromKey(std::string_view key, ColorInput otherwise);
 
     // Options that change pixels and travel in the parameter record (with the engine choices).
-    constexpr int32_t kMaxPasses = 5;
-
     struct UpscaleOptions
     {
         int32_t scale = 2;       // 1, 2 or 4
+        bool ultra = false;      // Ultra upscale (Ultra.h). No setting: the window says when an upscale is one (MainWindow::InEffect)
         bool twice = false;      // 16x: 4x, and that result 4x again (TwoPasses.h). Not kept: `scale` holds the choice it goes back to
-        int32_t passes = 1;      // 1..kMaxPasses: a picture is upscaled so many times, each time from the result before (Sizes.h: EarlierPasses)
-        bool passesResize = false; // that result brought back to the first pass's input size before it is upscaled again
+        bool evenBlur = false;   // 16x as it was made before its blur followed the photo: for a picture opened again. Not kept either
         int32_t creativity = 4;  // 0..8
         int64_t seed = 42;       // -1 = new random seed per upscale
         double fidelity = 0.0;   // 0..1, step 0.05; 0 while its slider is hidden (Settings::showFidelity)
@@ -123,14 +135,16 @@ namespace srup_app
         std::string toneModel;   // the tone adapter a result was made with, from its record; not a setting: the latest version here is used
         double toneHighlights = 1.0, toneShadows = 1.0; // 0..1.5, step 0.05
         ResizeSettings resize;
-        bool resizeBack = false; // the finished result reduced to the original's size before it is saved; not in Auto (Sizes.h)
+        OutputSettings output;   // the last step, after Sharpen; not in Auto (training buckets)
+        bool scaleAuto = false;  // Auto of Scale, with a size that has a number: MainWindow::InEffect puts each photo's own into `scale`
+        bool trueSize = false;   // True size (TrueSize.h): `resize` is not used then
         BucketSettings buckets; // with resize.mode Auto
         bool operator==(UpscaleOptions const&) const = default;
     };
-    // The same without what the Advanced button hides: an upscale by model, scale and Creativity alone. What only says how one of these steps is
+    // The same without what the Advanced button hides: an upscale by model, scale, Creativity and size alone. What only says how one of these steps is
     // done stays as it is, for with the step off it does nothing; so this is what switching each of them off by hand gives.
     UpscaleOptions SimpleOptions(UpscaleOptions o);
-    // The ones that are on screen then, for the steps of undo: scale, 16x, Creativity, and the seed.
+    // The ones that are on screen then, for the steps of undo: scale, 16x, Creativity, the sizes, and the seed.
     void TakeSimpleOptions(UpscaleOptions& to, UpscaleOptions const& from);
 
     // Settings > Video (video plan, section 5, work package V5). How an upscaled video is encoded; the output mode (HD,
@@ -181,7 +195,7 @@ namespace srup_app
         std::wstring model; // the selected checkpoint's full path
         UpscaleOptions options;
         int32_t filesInParallel = 2; // 1..8
-        bool saveAutomatically = true;
+        bool saveAutomatically = true; // off: a result waits for Save as
         bool resizeExpanded = false;
         // The options pane's groups (PaneGroups.h): open or closed as last left; at the first start Stills open.
         bool stillsOpen = true;
@@ -261,6 +275,7 @@ namespace srup_app
     };
 
     inline constexpr bool kAdvancedAtFirstStart = false; // `advanced` when there is no settings file at all
+    inline constexpr std::string_view kUltraQuestion = "ultra_upscale"; // before an Ultra upscale, which takes long
     inline constexpr std::string_view kTouchLossQuestion = "lose_touch_ups"; // before touch-ups that are in no saved picture are gone
 
     // Serialisation. Unknown keys and malformed lines are ignored; missing keys keep their defaults.

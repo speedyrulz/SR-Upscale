@@ -46,7 +46,6 @@ namespace srup_app
         EngineImage file, input; // the same one when nothing resizes or crops it; `file` may be missing: `input` is all there is, then
         SourceRect region;       // the part of `file` that `input` shows; when they are the same one, not set
         bool automatic = false;  // Auto (training buckets): its own filters
-        bool upscaled = false;   // several passes: `input` is the result of the one before the last, so its pixels are not to be had from `file`
         std::shared_ptr<std::vector<uint8_t> const> alpha; // in Auto, of a photo with transparency: the file's, which goes over white
     };
     // `o` and `measures`: what `input` was made with.

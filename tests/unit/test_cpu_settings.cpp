@@ -97,11 +97,24 @@ TEST(settings_of_0_5_0)
                              "vae_precision = bf16\ntile_pipeline = true\noverlap = 0.25\ntiling = fitted\ntile_cap = 0\ngpus = \nupscale_on = rented_gpu\n"
                              "remote_max_per_hour = 0.8\nremote_max_per_run = 3\nremote_ignored_file = C:\\ignored.txt\n";
     Settings s = ParseSettings(file);
-    CHECK(s.options.scale == 4 && s.options.creativity == 6 && s.options.sharpen == 0.35 && s.options.resizeBack && s.vaePrecision == VaePrecision::Bf16);
+    CHECK(s.options.scale == 4 && s.options.creativity == 6 && s.options.sharpen == 0.35 && s.options.output.mode == OutputMode::Original && s.vaePrecision == VaePrecision::Bf16);
     CHECK(s.remote.upscaleOn == UpscaleOn::RentedGpu && s.remote.maxPerHour == 0.8 && s.remote.maxPerRun == 3 && s.remote.ignoredFile == L"C:\\ignored.txt");
     CHECK(s.tiling == Tiling::Fitted && s.overlap == Settings{}.overlap && s.options.skinTones == SkinTones::Auto);
     Settings const again = ParseSettings(SerializeSettings(s));
     CHECK(again.options == s.options && again.remote == s.remote && again.tiling == s.tiling && again.overlap == s.overlap);
+
+    // "Resize back" is Output size "Same as original" from now on, at every scale; it stays so when the file is written again.
+    for (char const* const scale : {"1", "2", "4"})
+    {
+        s = ParseSettings(std::string("scale = ") + scale + "\nresize_mode = none\nresize_back = true\nsave_automatically = true\n");
+        CHECK(s.options.output.mode == OutputMode::Original && s.saveAutomatically);
+        CHECK(ParseSettings(SerializeSettings(s)).options == s.options);
+    }
+    CHECK(ParseSettings("resize_back = false\n").options.output.mode == OutputMode::Upscaled);
+
+    // Saving by itself can be off, which is kept.
+    s = ParseSettings("save_automatically = false\n");
+    CHECK(!s.saveAutomatically && !ParseSettings(SerializeSettings(s)).saveAutomatically && Settings{}.saveAutomatically);
 
     s = ParseSettings("overlap = 0.4\ntiling = grid1024\n");
     CHECK(s.tiling == Tiling::Grid1024 && s.overlap == 0.4);

@@ -66,6 +66,15 @@ namespace srup_app
     // pixel, by srup_tone_apply (on the picture, before the upscale) or srup_restore_apply (on the upscale). No GPU: a control's
     // change needs no new pass.
     struct PaintedStrokes; // StrokeWishes.h
+    // Makes the things that strokes are on lighter or darker, on the photo in sRGB, before its colors are laid on it (ColorMatch.h). For any thread but the one that
+    // draws. The rows have no gap; x, y, the full size: where it lies in the photo.
+    class PhotoLighter
+    {
+    public:
+        virtual ~PhotoLighter() = default;
+        virtual srup_status Apply(float* rgb, int32_t w, int32_t h, int32_t x, int32_t y, int32_t fullWidth, int32_t fullHeight) const = 0;
+    };
+
     struct AdapterFields
     {
         srup_adapter_info info{};   // the adapter's: its id, its recipe and the recipe's numbers
@@ -92,6 +101,8 @@ namespace srup_app
         // made of, the same object from one stroke to the next. nullptr: nothing differs.
         std::shared_ptr<AdapterFields const> without, unpainted;
         std::vector<float> around;
+        std::shared_ptr<PhotoLighter const> lighter; // then too: for the photo that the planes are laid on; nullptr: it stays as light. `without` has none
+        std::string matched;                    // and how far the colors were moved, for the log
         bool thingsMissed = false; // the network was to say what things they are on and could not
         // How long that took, for the log: without the strokes, with them, finding the things, the mask, drawing, laying together. Milliseconds.
         std::array<float, 6> strokesTook{};
@@ -119,6 +130,7 @@ namespace srup_app
     struct ColorStep
     {
         ToneStep tone; // first, and by itself; only on the source, shown where no tile is yet: the upscale is made of it healed
+        std::shared_ptr<PhotoLighter const> lighter; // right after it, also only on the source
         ColorApplyFn apply = nullptr; // the engine's srup_color_apply; nullptr = off
         srup_color_transform transform{};
         ColorizeApplyFn colorize = nullptr;              // set instead of `apply` for a colorizer

@@ -29,7 +29,8 @@ void fill_grid(Grid& g, const std::vector<int>& lefts, const std::vector<int>& t
                                shared(lefts, c - 1, w), shared(lefts, c, w)});
 }
 
-void fill_area(Grid& g) {
+// align: every tile lies at a multiple of so many output pixels; a multiple of the scale.
+void fill_area(Grid& g, int align) {
     if (static_cast<double>(g.outW) * g.outH / kAreaMax > static_cast<double>(kMaxTiles)) throw std::invalid_argument("too many tiles");
     const AreaPlan plan = plan_area(g.outW, g.outH, g.overlap);
     int64_t count = 0;
@@ -38,14 +39,15 @@ void fill_area(Grid& g) {
     if (count > kMaxTiles) throw std::invalid_argument("too many tiles; lower the overlap");
     g.rows = static_cast<int>(plan.strips.size());
     g.tiles.reserve(static_cast<size_t>(count));
-    const int along = plan.columns ? g.outH : g.outW, across = plan.columns ? g.outW : g.outH;
+    const auto up = [align](int length) { return (length + align - 1) / align * align; };
+    const int along = up(plan.columns ? g.outH : g.outW), across = up(plan.columns ? g.outW : g.outH);
     const int seam = area_min_overlap(g.overlap);
-    const std::vector<int> begin = area_origins(across, thickness, g.scale, seam);
+    const std::vector<int> begin = area_origins(across, thickness, align, seam);
     int64_t largest = 0;
     int step = 0;  // the largest between two origins, output pixels
     for (int i = 0; i < g.rows; ++i) {
         const AreaStrip& s = plan.strips[i];
-        const std::vector<int> pos = area_origins(along, std::vector<int>(static_cast<size_t>(s.count), s.length), g.scale, seam);
+        const std::vector<int> pos = area_origins(along, std::vector<int>(static_cast<size_t>(s.count), s.length), align, seam);
         const int before = i > 0 ? begin[i - 1] + thickness[i - 1] - begin[i] : 0;
         const int after = i + 1 < g.rows ? begin[i] + s.thickness - begin[i + 1] : 0;
         if (i > 0) step = std::max(step, begin[i] - begin[i - 1]);
@@ -113,8 +115,8 @@ AxisPlan fit_axis(int L, int scale, int min_overlap, int floor, int ceiling) {
     }
 }
 
-Grid make_grid(int W, int H, int scale, double overlap, Tiling tiling) {
-    if (scale != 1 && scale != 2 && scale != 4) throw std::invalid_argument("scale must be 1, 2 or 4");
+namespace {
+Grid plan_grid(int W, int H, int scale, double overlap, Tiling tiling, int align = 0) {
     // Not 0: tiles that only touch leave a seam, because the blend weight of a tile's first row and column is 0.
     if (!(overlap > 0.0 && overlap < 1.0)) throw std::invalid_argument("overlap must lie in (0, 1)");
     if (W < 1 || H < 1) throw std::invalid_argument("image size must be at least 1 x 1");
@@ -135,7 +137,7 @@ Grid make_grid(int W, int H, int scale, double overlap, Tiling tiling) {
     }
     if (tiling == Tiling::Area) {
         g.overlap = std::max(overlap, kAreaMinOverlap);
-        fill_area(g);
+        fill_area(g, align ? align : scale);
         return g;
     }
     if (tiling == Tiling::Fitted) {
@@ -176,17 +178,38 @@ Grid make_grid(int W, int H, int scale, double overlap, Tiling tiling) {
     fill_grid(g, tile_positions(g.Wp, lq, g.stride), tile_positions(g.Hp, lq, g.stride), kTileOut, kTileOut);
     return g;
 }
+}  // namespace
 
-std::shared_ptr<const Grid> shared_grid(int W, int H, int scale, double overlap, Tiling tiling) {
-    using Key = std::tuple<int, int, int, double, Tiling>;
+Grid make_grid(int W, int H, int scale, double overlap, Tiling tiling) {
+    if (scale != 1 && scale != 2 && scale != 4) throw std::invalid_argument("scale must be 1, 2 or 4");
+    return plan_grid(W, H, scale, overlap, tiling);
+}
+
+Grid finer_grid(int W, int H, int by, double overlap) { return plan_grid(W, H, by, overlap, Tiling::Area, 8); }
+
+Grid shrunk_grid(const Grid& from) {
+    Grid g = from;
+    const int by = g.scale;
+    for (Tile& t : g.tiles) {
+        t.out = {t.out.x / by, t.out.y / by, t.out.w / by, t.out.h / by};
+        t.top /= by, t.bottom /= by, t.left /= by, t.right /= by;
+    }
+    g.tile_w /= by, g.tile_h /= by;
+    g.scale = 1, g.shrink = by;
+    g.outW = g.W, g.outH = g.H;
+    return g;
+}
+
+std::shared_ptr<const Grid> shared_grid(int W, int H, int scale, double overlap, Tiling tiling, int shrink) {
+    using Key = std::tuple<int, int, int, double, Tiling, int>;
     static std::mutex m;
     static std::vector<std::pair<Key, std::shared_ptr<const Grid>>> kept;  // the latest first
     constexpr size_t kKept = 4;
-    const Key key{W, H, scale, overlap, tiling};
+    const Key key{W, H, scale, overlap, tiling, shrink};
     std::lock_guard lk(m);
     auto it = std::find_if(kept.begin(), kept.end(), [&](const auto& k) { return k.first == key; });
     if (it == kept.end()) {
-        auto g = std::make_shared<const Grid>(make_grid(W, H, scale, overlap, tiling));
+        auto g = std::make_shared<const Grid>(shrink > 1 ? shrunk_grid(finer_grid(W, H, shrink, overlap)) : make_grid(W, H, scale, overlap, tiling));
         if (kept.size() == kKept) kept.pop_back();
         it = kept.insert(kept.begin(), {key, std::move(g)});
     }

@@ -62,6 +62,12 @@ public:
     // The picture that the weights are of, map_w x map_h, lies over the whole result. `input`: the job's, planar r, g, b with `stride`
     // values from row to row and `plane` from color to color.
     HintHold(int map_w, int map_h, const std::vector<Part>& parts, const Grid& g, const float* input, size_t stride, size_t plane);
+    // `picture`: the input at whatever size, interleaved r, g, b in 8 bits, in the place of the other (finer.h).
+    struct Picture {
+        const uint8_t* rgb = nullptr;
+        int w = 0, h = 0;
+    };
+    HintHold(int map_w, int map_h, const std::vector<Part>& parts, const Grid& g, const Picture& picture);
 
     using RowSink = ColorHold::RowSink;
     using Blend = ColorHold::Blend;
@@ -80,6 +86,7 @@ public:
     bool row(const Now& now, int y, int x0, int n, float* add) const;
 
 private:
+    HintHold(int map_w, int map_h, const std::vector<Part>& parts, const Grid& g, const float* input, size_t stride, size_t plane, const Picture& picture);
     static constexpr int kSide = Now::kSide;
     static constexpr int kSigma = 32;  // pixels of the result
     std::shared_ptr<Now::Square> even(int sx, int sy, const ColorHold* broad, const ColorHold::Now* known) const;

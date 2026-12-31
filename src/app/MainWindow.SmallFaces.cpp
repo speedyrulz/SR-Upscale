@@ -6,7 +6,7 @@
 
 #include "AppContext.h"
 #include "FaceFinder.h"
-#include "FaceLab.h"
+#include "FacesAt.h"
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -21,7 +21,7 @@ namespace winrt::SRUpscale::implementation
         m_loading = true;
         QueueItem const* const item = m_queue.Find(m_current);
         hstring off = item && item->kind == ItemKind::Video ? Str(L"SmallFacesNoteVideo") : hstring(RedrawOff().first);
-        if (int32_t const scale = ScaleShown(); off.empty() && scale && !FacesAt(scale))
+        if (int32_t const scale = ScaleShown(); off.empty() && scale && !FacesAt(scale)) // (where True size makes the photo smaller it is 4)
         {
             // A saved picture that was opened again has no job until something is to be made of it: then its record alone says that it has faces.
             auto const w = m_work.find(m_current);
@@ -30,9 +30,7 @@ namespace winrt::SRUpscale::implementation
             bool const ofRecord = job ? SmallFacesOfRecord(m_current) != nullptr
                                       : made != m_dropped.end() && made->second.applied && made->second.settings.smallFaces &&
                                             made->second.settings.FirstScale() == scale;
-            // With True size the photo itself goes through at 4x, also when 2x is chosen.
-            UpscaleOptions const o = InEffect(m_current);
-            if (!ofRecord) off = Str(o.resize.mode == ResizeMode::TrueSize && !o.twice && FacesAt(o.scale) ? L"SmallFacesNoteTrueSize" : L"SmallFacesNoteScale");
+            if (!ofRecord) off = Str(L"SmallFacesNoteScale");
         }
         SmallFacesSwitch().IsEnabled(off.empty());
         SmallFacesSwitch().IsOn(off.empty() && Ctx().settings.options.smallFaces);
@@ -102,11 +100,13 @@ namespace winrt::SRUpscale::implementation
         return item && item->kind == ItemKind::Picture && OptionsFor(id).smallFaces && SmallFacesHere(id) && RedrawWorks();
     }
 
-    // Whether this build rebuilds them at the scale of its job. At the others only those of a saved picture that was opened again.
+    // Whether they are rebuilt at the scale of its job. Else only those of a saved picture that was opened again. Never for Ultra upscale, which does the same
+    // to the whole picture.
     bool MainWindow::SmallFacesHere(uint64_t id)
     {
         auto const it = m_work.find(id);
-        return FacesAt(it != m_work.end() && it->second.job ? FirstJob(it->second)->Grid().scale : JobScale(id)) || SmallFacesOfRecord(id);
+        if (it != m_work.end() && it->second.job ? IsUltra(it->second) : InEffect(id).ultra) return false;
+        return FacesAt(it != m_work.end() && it->second.job ? AskedScale(it->second) : JobScale(id)) || SmallFacesOfRecord(id);
     }
 
     // The faces that a saved picture was made with, when it was opened again and its photo has the same size and scale as then. Else, or for
@@ -120,7 +120,8 @@ namespace winrt::SRUpscale::implementation
         RecordSettings const& r = made->second.settings;
         srup_grid const& g = FirstJob(w)->Grid();
         PixelSize const input{uint32_t(g.width), uint32_t(g.height)};
-        bool const same = r.FirstScale() == g.scale && r.smallFaces->input == input && r.options.resize == w.options.resize &&
+        bool const reduced = w.options.resize.mode == ResizeMode::TrueSize; // (by how much: `input`)
+        bool const same = r.passes == 1 && r.FirstScale() == g.scale && r.smallFaces->input == input && r.options.trueSize == reduced && (reduced || r.options.resize == w.options.resize) &&
                           (r.options.resize.mode != ResizeMode::Auto || r.options.buckets == w.options.buckets);
         return same && !made->second.own.contains(FacesMadeWith(w)) ? r.smallFaces : nullptr;
     }

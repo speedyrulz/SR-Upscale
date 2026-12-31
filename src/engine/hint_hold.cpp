@@ -68,6 +68,12 @@ bool meet(const Rect& a, const Rect& b) { return a.x < b.x + b.w && b.x < a.x + 
 }  // namespace
 
 HintHold::HintHold(int map_w, int map_h, const std::vector<Part>& parts, const Grid& g, const float* input, size_t stride, size_t plane)
+    : HintHold(map_w, map_h, parts, g, input, stride, plane, {}) {}
+
+HintHold::HintHold(int map_w, int map_h, const std::vector<Part>& parts, const Grid& g, const Picture& picture)
+    : HintHold(map_w, map_h, parts, g, nullptr, 0, 0, picture) {}
+
+HintHold::HintHold(int map_w, int map_h, const std::vector<Part>& parts, const Grid& g, const float* input, size_t stride, size_t plane, const Picture& picture)
     : W_(g.outW), H_(g.outH), cell_(std::max(2, g.scale)), reach_(5 * kSigma / (2 * cell_)), gauss_(2 * static_cast<size_t>(reach_) + 1), weight_(map_w, map_h) {
     const int k = cell_;
     for (int d = -reach_; d <= reach_; ++d) {
@@ -156,6 +162,20 @@ HintHold::HintHold(int map_w, int map_h, const std::vector<Part>& parts, const G
                 (*share)[at] = m * m * m * m + 1e-3f * w;
                 ++open;
                 double a = 0, b = 0;
+                if (picture.rgb) {  // what of it lies under the cell
+                    const int px0 = static_cast<int>(int64_t(cx) * k * picture.w / W_), px1 = std::clamp(static_cast<int>((int64_t(cx + 1) * k * picture.w + W_ - 1) / W_), px0 + 1, picture.w);
+                    const int py0 = static_cast<int>(int64_t(cy) * k * picture.h / H_), py1 = std::clamp(static_cast<int>((int64_t(cy + 1) * k * picture.h + H_ - 1) / H_), py0 + 1, picture.h);
+                    for (int y = py0; y < py1; ++y)
+                        for (int x = px0; x < px1; ++x) {
+                            const uint8_t* p = picture.rgb + (static_cast<size_t>(y) * picture.w + x) * 3;
+                            float fy, pa, pb;
+                            lab_from_srgb(p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f, fy, pa, pb);
+                            a += pa, b += pb;
+                        }
+                    const double n = static_cast<double>(py1 - py0) * (px1 - px0);
+                    (*want)[2 * at] = packed(a / n), (*want)[2 * at + 1] = packed(b / n);
+                    continue;
+                }
                 const int x0 = cx * k / g.scale, x1 = std::min(g.W, (cx * k + k + g.scale - 1) / g.scale);
                 for (int y = y0; y < y1; ++y)
                     for (int x = x0; x < x1; ++x) {

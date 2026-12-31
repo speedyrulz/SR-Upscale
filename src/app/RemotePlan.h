@@ -45,7 +45,7 @@ namespace srup_app
     GpuSteps GpuStepsOf(UpscaleOptions const& o, RemoteColor kind); // by the settings, whatever models are installed
     UpscaleOptions WithoutGpuSteps(UpscaleOptions o, GpuSteps steps);
     // Ways to upscale that only this PC has, of the options in effect: nothing is rented for them. In this order.
-    enum class LocalOnly { None, Passes, Sixteen, TrueSize };
+    enum class LocalOnly { None, Sixteen, TrueSize };
     LocalOnly LocalOnlyOf(UpscaleOptions const& o);
     // Skin tones is made here, of the result: off without a card for it (`device` negative). True: it was on.
     bool WithoutSkin(UpscaleOptions& o, int32_t device);
@@ -190,11 +190,11 @@ namespace srup_app
         Stays,  // it is not saved by itself: Save as
         Ask     // it is of other settings, and would be replaced
     };
-    PaidStep PaidStepOf(PaidKind kind, bool sameSettings, bool saveAutomatically, bool pasted);
+    PaidStep PaidStepOf(PaidKind kind, bool sameSettings, bool saveAutomatically);
 
     // Whether those of other settings can be saved before they are replaced. Not in a copy of the folder tree: its names are fixed,
     // so the old result would have the name of the new one.
-    bool SaveFirstOffered(bool saveAutomatically, bool anyPasted, bool treeCopy);
+    bool SaveFirstOffered(bool saveAutomatically, bool treeCopy);
 
     using PaidKeys = std::map<uint64_t, std::wstring>; // paid results, by picture: the JobKey each was made with
     // Whether the user has agreed to lose this one, and each of these: the result asked about, not a later one of the picture.

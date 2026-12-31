@@ -76,6 +76,7 @@ namespace winrt::SRUpscale::implementation
         state.reset = look.contents && !touch.Empty();
         state.tones = touch.tones;
         std::tie(state.redrawOff, state.softOff) = RedrawOff();
+        if (state.redrawOff.empty()) state.redrawOff = RestoreOffHere();
         ShowTouchState(std::move(state), back, again);
     }
 
@@ -89,13 +90,20 @@ namespace winrt::SRUpscale::implementation
         return {};
     }
 
+    // Why there is nothing to paint for it here, though strokes of a saved picture are drawn: at 1x.
+    std::wstring MainWindow::RestoreOffHere()
+    {
+        int32_t const scale = ScaleShown();
+        return scale && !ClearAt(scale) ? std::wstring(Str(L"SmallFacesNoteScale")) : std::wstring();
+    }
+
     // The scale of the job of the photo shown; before there is one for these settings the one that is set. With Auto and
     // True size each photo gets its own, not known until then: 0.
     int32_t MainWindow::ScaleShown()
     {
         auto const w = m_work.find(m_current);
         bool const made = w != m_work.end() && w->second.job && w->second.base == JobKeyBase(m_current);
-        if (made) return FirstJob(w->second)->Grid().scale;
+        if (made) return AskedScale(w->second);
         UpscaleOptions const o = InEffect(m_current);
         if (o.resize.mode == ResizeMode::Auto) return 0;
         if (o.resize.mode == ResizeMode::TrueSize) // at 4x if it shrinks the photo, which the measure tells
@@ -113,14 +121,13 @@ namespace winrt::SRUpscale::implementation
     bool MainWindow::ToolDraws()
     {
         ViewTool const tool = ActiveTool();
-        return Draws(tool) && (tool != ViewTool::Redraw || RedrawWorks());
+        return Draws(tool) && (tool != ViewTool::Redraw || (RedrawWorks() && RestoreOffHere().empty()));
     }
 
     // What the next stroke is redrawn with.
     RedrawMethod MainWindow::RedrawMethodNow()
     {
-        int32_t const method = Ctx().settings.touch.method;
-        return method == 1 ? RedrawMethod::Clean : method == 2 && RedrawOff().second.empty() ? RedrawMethod::Soft : RedrawMethod::Faithful;
+        return Ctx().settings.touch.method == 1 && RedrawOff().second.empty() ? RedrawMethod::Soft : RedrawMethod::Clear;
     }
 
     // The tool that works on the photo now; Move wherever they have nothing to do.

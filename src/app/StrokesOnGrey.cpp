@@ -165,7 +165,7 @@ namespace srup_app
                 {
                     if (!covers[j]) continue;
                     bool const eraser = actions[j]->tool == TouchTool::Eraser;
-                    if (!eraser && actions[j]->a == mine.a && actions[j]->b == mine.b) continue;
+                    if (!eraser && actions[j]->a == mine.a && actions[j]->b == mine.b && actions[j]->light == mine.light) continue;
                     Cover::Cell const* const over = covers[j]->Find(c.x, c.y);
                     if (!over) continue;
                     std::vector<float>& of = eraser ? stays : open;
@@ -199,7 +199,7 @@ namespace srup_app
         if (kept.Find(actions, photo, out)) return out;
 
         std::vector<uint8_t> goes(actions.size());
-        if (std::any_of(first, actions.end(), [&](TouchActionPtr const& a) { return lies(a) && (a->a != (*first)->a || a->b != (*first)->b); }))
+        if (std::any_of(first, actions.end(), [&](TouchActionPtr const& a) { return lies(a) && (a->a != (*first)->a || a->b != (*first)->b || a->light != (*first)->light); }))
         {
             std::vector<CoverPtr> covers(actions.size());
             for (size_t k = 0; k < actions.size(); ++k) // (each is drawn by several threads)

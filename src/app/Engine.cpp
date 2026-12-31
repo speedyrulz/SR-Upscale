@@ -5,6 +5,7 @@
 #include <set>
 
 #include "Adapters.h"
+#include "ColorMatch.h"
 #include "Engine.h"
 #include "ObjectFinder.h"
 #include "GrayStrokes.h"
@@ -179,6 +180,31 @@ namespace srup_app
         return error.Ok() ? job : nullptr;
     }
 
+    std::shared_ptr<EngineJob> EngineJob::CreateFiner(EngineApi const& api, EngineImage image, srup_job_settings settings, int32_t width, int32_t height, int32_t shrink,
+                                                      EngineError& error, std::shared_ptr<EngineJob> first)
+    {
+        std::shared_ptr<EngineJob> job(new EngineJob(api));
+        settings.scale = 1;
+        settings.tiling = SRUP_TILING_AREA;
+        settings.upscale_adapter[0] = 0;
+        error = CaptureError(api, api.srup_job_create_finer(image.get(), &settings, width, height, shrink, &job->m_job));
+        if (!error.Ok()) return {};
+        job->m_image = std::move(image);
+        job->m_first = std::move(first);
+        job->m_grid.size = sizeof(srup_grid);
+        error = CaptureError(api, api.srup_job_get_grid(job->m_job, &job->m_grid));
+        return error.Ok() ? job : nullptr;
+    }
+
+    std::shared_ptr<EngineJob> EngineJob::PlannedFiner(std::shared_ptr<EngineJob> const& first, int32_t width, int32_t height, int32_t shrink, EngineError& error)
+    {
+        std::shared_ptr<EngineJob> job(new EngineJob(first->m_api));
+        job->m_first = first;
+        job->m_grid.size = sizeof(srup_grid);
+        error = CaptureError(first->m_api, first->m_api.srup_grid_compute_finer(width, height, shrink, first->m_grid.overlap, &job->m_grid));
+        return error.Ok() ? job : nullptr;
+    }
+
     EngineError EngineJob::HoldColors(AdapterFields const& paint, srup_adapter_info const* tiles, std::vector<float> const* held)
     {
         srup_color_hold hold{};
@@ -272,7 +298,7 @@ namespace srup_app
         srup_tile_info info{};
         info.size = sizeof(info);
         if (m_api.srup_grid_tile(&m_grid, index, 0, &info) != SRUP_OK) return 0;
-        return uint64_t(info.output.width) * uint64_t(info.output.height) * 6;
+        return uint64_t(info.output.width) * uint64_t(info.output.height) * (IsFiner() ? 7 : 6); // (its grain)
     }
 
     EngineError EngineJob::Blend(srup_blend_options const& options, srup_cancel* cancel) const
@@ -1029,17 +1055,87 @@ namespace srup_app
         for (TouchActionPtr const& a : strokes.list)
             if (PlaneColor const c{a->a / 100.0f, a->b / 100.0f}; HasColor(a->tool) && !IsGray({a->a, a->b}) && std::find(colors.begin(), colors.end(), c) == colors.end()) colors.push_back(c);
         std::vector<PlaneColor> const gray{{kGrayMark, 0}};
+        // How light each of them was picked: mostly one lightness for a color, the first one first.
+        std::vector<std::vector<int16_t>> lights(colors.size());
+        std::vector<std::vector<std::vector<float>>> seenBy(colors.size());
+        bool match = false;
+        for (TouchActionPtr const& a : strokes.list)
+            if (auto const c = std::find(colors.begin(), colors.end(), PlaneColor{a->a / 100.0f, a->b / 100.0f}); HasColor(a->tool) && c != colors.end())
+                if (auto& of = lights[size_t(c - colors.begin())]; std::find(of.begin(), of.end(), a->light) == of.end()) of.push_back(a->light), match = match || a->light >= 0;
+        LastStroke const last_on(strokes.list, place, stop);
         std::vector<PaintedPiece> pieces;
         std::vector<LaidPiece> lie;
+        std::vector<PickedColor> picked;
         for (size_t t = 0; t < strokes.turns.size(); ++t)
-            for (PaintedPiece& p : PiecesOf(strokes.turns[t].planes, w, h, strokes.turns[t].gray ? gray : colors))
-                pieces.push_back(std::move(p)), lie.push_back({{}, strokes.turns[t].gray, int32_t(t)});
+        {
+            bool const g = strokes.turns[t].gray;
+            std::vector<size_t> which, lasts; // of the pieces from `begins` on
+            size_t const begins = pieces.size();
+            std::vector<PaintedPiece> found = PiecesOf(strokes.turns[t].planes, w, h, g ? gray : colors, &which);
+            for (size_t k = 0; k < found.size(); ++k)
+            {
+                auto const add = [&](PaintedPiece&& p, int16_t light) {
+                    PickedColor const c = g ? PickedColor{} : PickedColor{colors[which[k]].a, colors[which[k]].b, light < 0 ? -1.0f : light / 100.0f};
+                    // Of two that are on one thing the one that was painted last wins.
+                    size_t const last = match && !g ? last_on(int16_t(std::lround(colors[which[k]].a * 100)), int16_t(std::lround(colors[which[k]].b * 100)), light, p) : 0;
+                    size_t at = pieces.size();
+                    for (; at > begins && lasts[at - 1 - begins] > last; --at) {}
+                    lasts.insert(lasts.begin() + ptrdiff_t(at - begins), last);
+                    pieces.insert(pieces.begin() + ptrdiff_t(at), std::move(p)), picked.insert(picked.begin() + ptrdiff_t(at), c), lie.push_back({{}, g, int32_t(t)});
+                };
+                if (g || lights[which[k]].size() < 2)
+                {
+                    add(std::move(found[k]), g ? int16_t(-1) : lights[which[k]].front());
+                    continue;
+                }
+                // Several: each part by itself, a trace of one with the largest.
+                std::vector<int16_t> const& of = lights[which[k]];
+                std::vector<std::vector<float>>& seen = seenBy[which[k]];
+                if (seen.empty()) seen = SeenByLight(strokes.list, int16_t(std::lround(colors[which[k]].a * 100)), int16_t(std::lround(colors[which[k]].b * 100)), of, place, stop);
+                std::vector<PaintedPiece> parts(of.size(), PaintedPiece(n));
+                std::vector<size_t> count(of.size());
+                for (size_t i = 0; i < n; ++i)
+                {
+                    if (!found[k][i]) continue;
+                    size_t best = 0;
+                    for (size_t l = 1; l < of.size(); ++l)
+                        if (seen[l][i] > seen[best][i]) best = l;
+                    parts[best][i] = 1, ++count[best];
+                }
+                size_t const most = size_t(std::max_element(count.begin(), count.end()) - count.begin());
+                for (size_t l = 0; l < of.size(); ++l)
+                    if (l != most && count[l] && count[l] < 8)
+                        for (size_t i = 0; i < n; ++i) parts[most][i] |= std::exchange(parts[l][i], uint8_t(0));
+                for (size_t l = 0; l < of.size(); ++l)
+                    if (l == most || count[l] >= 8) add(std::move(parts[l]), of[l]);
+            }
+        }
         std::vector<PieceArea> areas;
         if (e = ThingsOnWorker(request, pieces, w, h, areas, stop); !e.Ok()) return e;
         lap(2);
         for (size_t i = 0; i < pieces.size(); ++i) lie[i].covers = std::move(pieces[i]);
-        LaidInOrder const laid = LayInOrder(before.planes.data(), kept->painting.data(), grays->without.empty() ? nullptr : grays->without.data(), grays->with.data(), w, h, lie, areas, stop);
+        LaidInOrder laid = LayInOrder(before.planes.data(), kept->painting.data(), grays->without.empty() ? nullptr : grays->without.data(), grays->with.data(), w, h, lie, areas, stop, match);
         if (laid.planes.empty() || stop()) return CaptureError(m_api, SRUP_CANCELLED);
+        std::shared_ptr<PhotoLighter const> lighter;
+        std::string matched;
+        if (match)
+        {
+            if (kept->photo.empty())
+            {
+                std::vector<uint8_t> const small = ResizeRgb8(m_api.srup_image_rgb8(request.picture.get()), m_api.srup_image_width(request.picture.get()), m_api.srup_image_height(request.picture.get()),
+                                                              {0, 0, double(m_api.srup_image_width(request.picture.get())), double(m_api.srup_image_height(request.picture.get()))}, w, h);
+                std::vector<float> photo(small.size());
+                std::transform(small.begin(), small.end(), photo.begin(), [](uint8_t v) { return v / 255.0f; });
+                if (request.tone.valid())
+                    if (Fields const tone = request.tone.get()) HealInFull(m_api, tone, photo, w, h);
+                if (e = TouchTones(m_api, request, photo, w, h); !e.Ok()) return e;
+                Cut(photo);
+                kept->photo = std::move(photo);
+            }
+            std::shared_ptr<SoftCard> const card = request.card ? request.card : std::make_shared<SoftCard>();
+            if (request.card && !m_devices.empty()) (void)card->Open(m_devices.front(), request.releases); // (when that fails, a processor does it)
+            if (e = MatchColors(card, kept->photo.data(), before.planes.data(), kept->painting.data(), w, h, lie, picked, laid, lighter, &matched); !e.Ok()) return e;
+        }
         std::vector<float> const& mask = laid.mask;
         lap(3);
         fields.strokesTook = took;
@@ -1057,6 +1153,7 @@ namespace srup_app
             fields.unpainted = kept->fields;
         }
         std::copy_n(laid.planes.data(), 2 * n, fields.planes.data());
+        fields.lighter = lighter, fields.matched = std::move(matched);
         if (!draws) return e;
 
         fields.drawn = nullptr;
@@ -1202,6 +1299,8 @@ namespace srup_app
         {
             if (!e.Ok() || photo->empty()) continue;
             AdapterFields const& by = photo == &plain ? measuredBy : fields;
+            if (by.lighter) e.status = by.lighter->Apply(photo->data(), w, h, 0, 0, w, h);
+            if (!e.Ok()) return e;
             e = CaptureError(m_api, m_api.srup_paint_apply(&by.info, by.planes.data(), by.width, by.height, &by.curve, photo->data(), w, h));
             Cut(*photo); // for srup_engine_draw_toned_photo
         }
@@ -1258,6 +1357,7 @@ namespace srup_app
                     if (Fields const tone = request.tone.get())
                         ApplyToneStep({m_api.srup_tone_apply, tone, request.highlights, request.shadows}, photo.data(), gw, gh, {});
                 e = TouchTones(m_api, request, photo, gw, gh);
+                if (e.Ok() && fields.lighter) e.status = fields.lighter->Apply(photo.data(), gw, gh, 0, 0, gw, gh);
                 if (!e.Ok()) return e;
                 e = CaptureError(m_api, m_api.srup_paint_apply(&fields.info, fields.planes.data(), fields.width, fields.height, &fields.curve, photo.data(), gw, gh));
                 if (!e.Ok()) return e;

@@ -399,15 +399,18 @@ def _rounded(head):
     return Head(*(math.copysign(math.floor(abs(v) * 4 + 0.5), v) / 4 for v in head))  # to quarters
 
 
-def in_crowd(found):
+def in_crowd(found, scale):
     """Which finds of the first search are people in a crowd, also far too blurred ones to be found alone: at least five
-    others about as large lie within two heads' heights, with some certainty together, and three sure faces within five."""
+    others about as large lie within two heads' heights, with some certainty together, and three sure faces within five.
+    Only a sure face not much larger than a head that is drawn again is one of the three: larger ones say nothing about
+    finds far smaller than the real people, which were hair, coats and flowers."""
     if not found:
         return []
     heads = np.array([head_of(f) for f in found], np.float64)
     score = np.array([f.score for f in found], np.float64)
     x, y, h = (heads[:, 0] + heads[:, 2]) / 2, (heads[:, 1] + heads[:, 3]) / 2, heads[:, 3] - heads[:, 1]
     counts = (h > 0) & (h <= 60)
+    witness = 1.2 * small_head(scale) / scale  # in pixels of the photo
     certain, sure = np.floor(np.minimum(score, SURE_FACE) * 1e6 + 0.5), score >= SURE_FACE
     out = []
     for i in range(len(found)):
@@ -418,7 +421,8 @@ def in_crowd(found):
         away = ((x - x[i]) ** 2 + (y - y[i]) ** 2) / np.maximum(h, h[i]) ** 2
         like &= away > 0.35 * 0.35  # nearer it is the same head
         near = like & (away < 2 * 2)
-        out.append(bool(near.sum() >= 5 and certain[near].sum() >= 800000 and (like & sure & (away < 5 * 5)).sum() >= 3))
+        vouch = like & sure & (away < 5 * 5) & (h < witness)
+        out.append(bool(near.sum() >= 5 and certain[near].sum() >= 800000 and vouch.sum() >= 3))
     return out
 
 
@@ -606,7 +610,7 @@ class SmallFaces:
         # Surely found, and not to be drawn again, or nearly so large
         large = [h for h in (_rounded(head_of(f)) for f in self.known) if h.height * scale >= 0.8 * small_head(scale)]
         people, heads = [], []
-        for f, crowd in zip(found, in_crowd(found)):
+        for f, crowd in zip(found, in_crowd(found, scale)):
             h = _rounded(head_of(f))
             if not (self._small(h) and h.width > 0 and h.height > 0):
                 continue

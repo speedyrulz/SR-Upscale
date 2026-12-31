@@ -122,6 +122,7 @@ namespace winrt::SRUpscale::implementation
         srup_app::ViewTool m_before = srup_app::ViewTool::Move; // the one that comes back after the eyedropper
         std::optional<srup_app::TouchPaneState> m_state; // as shown last
         srup_app::ToneSliders m_tones;                   // in the controls; ahead of m_state while a slider moves
+        winrt::hstring m_softTip;                       // of the button Soft: with why it is off
         srup_app::LookPalette m_swatches;                // what the preset swatches show now, Gray first; those left over are hidden
         std::optional<srup_app::PanelColor> m_beforeGray; // the color that was chosen before Gray
         bool m_grayAsked = false;                         // Gray was clicked where it is not offered, and no color since

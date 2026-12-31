@@ -121,6 +121,7 @@ namespace srup_app
     // What is to be redrawn of a job's result: here, and only here, the strokes and the small faces become places.
     struct RedrawAsk
     {
+        int32_t asked = 0; // the scale asked for, where the job has another (Ultra upscale): a method that is not there at it is left out. 0: the job's
         std::vector<TouchActionPtr> actions;     // the touch-up's
         TouchPlace place;                        // how the job's picture lies on the photo
         std::shared_ptr<SmallFaces const> faces; // nullptr: none

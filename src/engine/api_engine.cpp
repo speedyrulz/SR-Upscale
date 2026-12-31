@@ -39,6 +39,7 @@
 #if SRUP_OLD_COLOR
 #include "adapter_colorize.h"
 #endif
+#include "finish_tile.h"
 
 namespace srup {
 
@@ -73,6 +74,7 @@ struct EngineSlot {
     // On its way to d_mix of both, also pinned: a copy from other memory waits for all that its stream has to do.
     void* h_mix[2] = {nullptr, nullptr};
     size_t h_mix_bytes[2] = {0, 0};
+    FinisherOnCard finisher;  // for the tiles of a picture drawn once more
     void free_mix() {
         for (int k = 0; k < 2; ++k) {
             if (h_mix[k]) cudaFreeHost(h_mix[k]);
@@ -355,6 +357,8 @@ AttentionKind resolve_attention(srup_attention a, std::string* name) {
     throw ApiError(SRUP_E_INVALID_ARGUMENT, "unknown attention kernel");
 }
 
+}  // namespace
+
 void validate_settings(const srup_job_settings& s) {
     if (s.scale != 1 && s.scale != 2 && s.scale != 4) throw ApiError(SRUP_E_INVALID_ARGUMENT, "scale must be 1, 2 or 4");
     if (s.timestep <= 0.0f && (s.creativity < 0 || s.creativity > 8))
@@ -368,6 +372,8 @@ void validate_settings(const srup_job_settings& s) {
     if (!std::memchr(s.upscale_adapter, 0, sizeof s.upscale_adapter))
         throw ApiError(SRUP_E_INVALID_ARGUMENT, "upscale_adapter is not a text");
 }
+
+namespace {
 
 // Whether the tiles of the job run with the engine's upscale adapter.
 AdapterUse tile_use(const Job& job) { return job.settings().upscale_adapter[0] ? AdapterUse::Tiles : AdapterUse::None; }
@@ -436,10 +442,10 @@ void require_or_drop_spare(srup_engine& e, EngineSlot& sl, uint64_t bytes) {
 // asked for, a tiled plan, and its extra memory free; otherwise the stages run one at a time, with the pipeline's
 // memory freed. Then allocates the first tile's buffers.
 bool prepare_memory(srup_engine& e, EngineSlot& sl, const Job& job, srup_attention attention, bool pipeline) {
-    const Grid& g = job.grid();
+    const Grid& g = job.work();
     const bool fused = e.int8 == 1;
     const bool lora = tile_use(job) == AdapterUse::Tiles && e.upscale && e.upscale->info.form == AdapterForm::Lora;
-    const uint64_t extra = sl.ran ? 0 : run_extra_bytes(fused);
+    const uint64_t extra = (sl.ran ? 0 : run_extra_bytes(fused)) + (job.finer() ? FinisherOnCard::table_bytes() : 0);
     constexpr uint64_t kGrowth = 64 * (1ull << 20);  // below this, an allocation is not a growth worth checking
     auto held = [&] { return mem_stats(sl.device).current - sl.weights - other_bytes(sl.device); };
     bool pipe = pipeline && g.tiling != Tiling::Whole && tick_ms() >= sl.no_pipe_until;
@@ -477,6 +483,7 @@ void free_scratch(EngineSlot& sl) {
     release_pipeline(sl);
     sl.up->transformer()->release_scratch();
     sl.up->vae()->release_scratch();
+    sl.finisher.free();
     if (sl.color_vae) sl.color_vae->release_scratch();
     sl.buf.free();
 }
@@ -657,7 +664,7 @@ srup_tile_result tile_result(const Grid& g, int idx, int device) {
 
 // The tile just decoded into buffers `k` of the slot: outside the mask it is the one of the job before (Job::keep_outside), which has it by now.
 void mix_outside(EngineSlot& sl, int k, const Job& job, int idx, cudaStream_t s) {
-    if (!job.before()) return;
+    if (!job.before() || job.finer()) return;  // (that one's tiles are smaller by now: Job::finished)
     TileBuffers& b = k == 0 ? sl.buf : sl.buf2;
     const MaskPart p = mask_part(job.grid(), job.grid().output_rect(idx), job.outside()->w, job.outside()->h);
     const std::vector<float> mask = cut_mask(job.outside()->mask, p);
@@ -678,6 +685,19 @@ void mix_outside(EngineSlot& sl, int k, const Job& job, int idx, cudaStream_t s)
     mix_tile(d, reinterpret_cast<const float*>(d + tile / 2), p, b.d_out.as<uint16_t>(), sl.up->vae()->precision() == VaePrecision::Fp16, s);
 }
 
+// The tile just decoded into buffers `k`, of a job that draws a picture once more: finished in place, on the card. False: there is no room, a processor is to do it.
+bool finish_on_card(EngineSlot& sl, int k, const Job& job, int idx, cudaStream_t s) {
+    if (!job.finer()) return false;
+    uint16_t* const px = (k == 0 ? sl.buf : sl.buf2).d_out.as<uint16_t>();
+    try {
+        sl.finisher.finish(job.finer()->to_finish(idx), px, sl.up->vae()->precision() == VaePrecision::Fp16, px, k, sl.up->vae()->arena(), s);
+        return true;
+    } catch (const DeviceOutOfMemory&) {
+        (void)cudaGetLastError();
+        return false;
+    }
+}
+
 // A whole picture through Flash: the one tile, through flash_upscale (after speedyrulz's fork, v0.2.5).
 std::unique_ptr<uint16_t[]> compute_whole(EngineSlot& e, const Job& job, float t, srup_tile_result& res) {
     const Grid& g = job.grid();
@@ -694,14 +714,13 @@ std::unique_ptr<uint16_t[]> compute_whole(EngineSlot& e, const Job& job, float t
 // Runs one tile through bicubic, encode, predict and decode; returns its BF16 pixels.
 std::unique_ptr<uint16_t[]> compute_tile(EngineSlot& e, const Job& job, int idx, float t, srup_tile_result& res,
                                          CancelFlag cancel) {
-    const Grid& g = job.grid();
+    const Grid& g = job.work();
     if (g.tiling == Tiling::Whole) return compute_whole(e, job, t, res);
     cudaStream_t s = nullptr;
-    const Rect in = g.input_rect(idx);
     const int TW = g.output_rect(idx).w, TH = g.output_rect(idx).h;
     const size_t tile_elems = 3 * g.pixels(idx), lat_elems = static_cast<size_t>(16) * (TW / 8) * (TH / 8);
     Stopwatch sw;
-    bicubic_tile(job.padded().data(), g.Hp, g.Wp, in.y, in.x, in.w, in.h, TW, TH, e.buf.h_tile.data());
+    job.input_tile(idx, e.buf.h_tile.data());
     SRUP_CUDA(cudaMemcpyAsync(e.buf.d_tile.get(), e.buf.h_tile.data(), tile_elems * 4, cudaMemcpyHostToDevice, s));
     SRUP_CUDA(cudaStreamSynchronize(s));
     res.bicubic_ms = 1e3 * sw.seconds();
@@ -721,11 +740,13 @@ std::unique_ptr<uint16_t[]> compute_tile(EngineSlot& e, const Job& job, int idx,
     sw.reset();
     e.up->vae()->decode(e.buf.d_corr.as<float>(), TH / 8, TW / 8, nullptr, s, e.buf.d_out.as<bf16>());
     mix_outside(e, 0, job, idx, s);
-    auto out = std::make_unique<uint16_t[]>(tile_elems);
-    SRUP_CUDA(cudaMemcpyAsync(out.get(), e.buf.d_out.get(), tile_elems * 2, cudaMemcpyDeviceToHost, s));
+    const bool finished = finish_on_card(e, 0, job, idx, s);
+    const size_t out_elems = finished ? FinerPicture::stored(job.grid().pixels(idx)) : tile_elems;
+    auto out = std::make_unique<uint16_t[]>(out_elems);
+    SRUP_CUDA(cudaMemcpyAsync(out.get(), e.buf.d_out.get(), out_elems * 2, cudaMemcpyDeviceToHost, s));
     SRUP_CUDA(cudaStreamSynchronize(s));
     res.decode_ms = 1e3 * sw.seconds();
-    return out;
+    return job.finished(idx, std::move(out), e.up->vae()->precision() == VaePrecision::Fp16, finished);
 }
 
 // The tile pipeline on one device: the transformer predicts a tile on one stream while the VAE, on another, decodes
@@ -755,6 +776,7 @@ void run_pipeline(EngineSlot& sl, const Job& job, float t, int first, const std:
     // per tile in flight, by its sequence number n: buffers n % 2, events n % 3
     int index[3] = {-1, -1, -1};
     double bicubic_ms[3] = {};
+    bool finished[3] = {};  // on the card
     // the size of the tile n
     struct Size {
         int w, h;
@@ -763,18 +785,19 @@ void run_pipeline(EngineSlot& sl, const Job& job, float t, int first, const std:
     const int count = g.count();
     auto of = [&](long long n) -> const Job& { return index[n % 3] < count ? job : *job.before(); };
     auto size = [&](long long n) {
-        const Rect& o = g.output_rect(index[n % 3] % count);
+        const Rect& o = job.work().output_rect(index[n % 3] % count);
         const size_t px = static_cast<size_t>(o.w) * o.h;
         return Size{o.w, o.h, 3 * px, 16 * (px / 64)};
     };
+    // the values that come from the card
+    auto kept = [&](long long n) { return finished[n % 3] ? FinerPicture::stored(g.pixels(index[n % 3] % count)) : size(n).elems; };
     auto encode = [&](long long n, int idx) {
         TileBuffers& b = *bufs[n % 2];
         cudaEvent_t* ev = sl.ev[n % 3];
         index[n % 3] = idx;
         const Size z = size(n);
-        const Rect in = g.input_rect(idx % count);
         Stopwatch sw;
-        bicubic_tile(of(n).padded().data(), g.Hp, g.Wp, in.y, in.x, in.w, in.h, z.w, z.h, b.h_tile.data());
+        of(n).input_tile(idx % count, b.h_tile.data());
         bicubic_ms[n % 3] = 1e3 * sw.seconds();
         SRUP_CUDA(cudaEventRecord(ev[0], B));
         SRUP_CUDA(cudaMemcpyAsync(b.d_tile.get(), b.h_tile.data(), z.elems * 4, cudaMemcpyHostToDevice, B));
@@ -799,7 +822,8 @@ void run_pipeline(EngineSlot& sl, const Job& job, float t, int first, const std:
         SRUP_CUDA(cudaEventRecord(ev[4], B));
         vae.decode(b.d_corr.as<float>(), z.h / 8, z.w / 8, nullptr, B, b.d_out.as<bf16>());
         mix_outside(sl, static_cast<int>(n % 2), of(n), index[n % 3] % count, B);  // (the job before's own tile has been collected)
-        SRUP_CUDA(cudaMemcpyAsync(sl.h_out[n % 2], b.d_out.get(), z.elems * 2, cudaMemcpyDeviceToHost, B));
+        finished[n % 3] = finish_on_card(sl, static_cast<int>(n % 2), of(n), index[n % 3] % count, B);
+        SRUP_CUDA(cudaMemcpyAsync(sl.h_out[n % 2], b.d_out.get(), kept(n) * 2, cudaMemcpyDeviceToHost, B));
         SRUP_CUDA(cudaEventRecord(ev[5], B));
     };
     auto collect = [&](long long n) {
@@ -814,10 +838,10 @@ void run_pipeline(EngineSlot& sl, const Job& job, float t, int first, const std:
         res.index = index[n % 3];
         res.bicubic_ms = bicubic_ms[n % 3];
         res.encode_ms = ms(ev[0], ev[1]), res.predict_ms = ms(ev[2], ev[3]), res.decode_ms = ms(ev[4], ev[5]);
-        const size_t elems = size(n).elems;
+        const size_t elems = kept(n);
         auto out = std::make_unique<uint16_t[]>(elems);
         std::memcpy(out.get(), sl.h_out[n % 2], elems * 2);
-        done(res, std::move(out));
+        done(res, of(n).finished(index[n % 3] % count, std::move(out), vae.precision() == VaePrecision::Fp16, finished[n % 3]));
     };
     // next() without the tiles in progress (n - 1 and n while tile n is predicted)
     auto take = [&](long long n) -> int {
@@ -1368,6 +1392,8 @@ srup_status srup_job_import_layer(srup_job* job, const srup_layer_source* source
         // a painted photo's tiles run with an adapter here, and the hold works on tiles, not on a finished layer
         if (J.settings().upscale_adapter[0] || J.holds_colors())
             throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "a layer cannot be imported into the job of a painted photo");
+        // each tile of it is matched to the picture, and has its grain beside it
+        if (J.finer()) throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "a layer cannot be imported into a job of srup_job_create_finer");
         // these work on tiles too
         if (J.holds_hints() || J.outside())
             throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "a layer cannot be imported into a job that holds hints or keeps the tiles of another job");
@@ -1437,7 +1463,8 @@ srup_status srup_job_hold_hints(srup_job* job, const srup_hint_hold* hold) {
             parts.push_back({{r.x, r.y, r.width, r.height}, h.parts[i].weight});
         }
         // (seconds for hints all over a large picture: a blend may have begun by then)
-        auto made = std::make_unique<HintHold>(h.width, h.height, parts, g, J.padded().data() + static_cast<size_t>(g.padY) * g.Wp + g.padX,
+        auto made = J.finer() ? std::make_unique<HintHold>(h.width, h.height, parts, g, HintHold::Picture{J.finer()->from().rgb.data(), J.finer()->from().width, J.finer()->from().height})
+                              : std::make_unique<HintHold>(h.width, h.height, parts, g, J.padded().data() + static_cast<size_t>(g.padY) * g.Wp + g.padX,
                                                static_cast<size_t>(g.Wp), static_cast<size_t>(g.Hp) * g.Wp);
         if (J.users.load() > 0) throw ApiError(SRUP_E_BUSY, "the job is in use by another call");
         J.hold_hints(std::move(made));
@@ -1805,6 +1832,7 @@ srup_status srup_engine_run(srup_engine* e, srup_job* job, const srup_run_option
         std::string att_name;
         const AttentionKind att = resolve_attention(s.attention, &att_name);
         check_upscale_adapter(J, *e);
+        if (J.finer() && e->tinfo.variant == SRUP_VARIANT_FLASH) throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "a job of srup_job_create_finer does not run with Flash");
         if (J.holds_colors() && e->tinfo.variant == SRUP_VARIANT_FLASH)
             throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "the colours of an upscale with Flash are not held (srup_job_hold_colors)");
         for (Job* const job_of : {&J, J.before()}) {

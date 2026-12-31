@@ -14,7 +14,10 @@ namespace srup_app
     // spaces and dots trimmed; "upscaled" when nothing is left.
     std::wstring CleanSuffix(std::wstring_view suffix);
 
-    // A file name (with or without folder) whose stem ends in "_<suffix>" or "_<suffix>_<n>", ignoring case:
+    // What the name of an Ultra upscale has after the suffix: "photo_upscaled_ultra.png", "photo_upscaled_ultra_2.png".
+    inline constexpr wchar_t kUltraName[] = L"_ultra";
+
+    // A file name (with or without folder) whose stem ends in "_<suffix>" or "_<suffix>_<n>", or in these with kUltraName before the number, ignoring case:
     // the name of an earlier result. An empty suffix matches nothing.
     bool IsEarlierResultName(std::wstring_view fileName, std::wstring_view suffix);
 

@@ -66,13 +66,17 @@ namespace srup_app
         // options.small_faces: the faces that were drawn again, with those left as they were (out of focus), for the scale of `options`; nullptr with options.smallFaces on: no model looked for them.
         // Without the entry the switch is off: a picture made before there was such a thing comes out as it was.
         std::shared_ptr<SmallFaces const> smallFaces;
+        int32_t passes = 1; // options.passes, of the fork's 0.6.1: upscaled so many times in a row, which there is no setting for any more
         bool redEyesFixed = false; // options.red_eye: there were some
         // options.true_size: the size the photo was reduced to, and the scale of the second pass, 0 for none. Without it (0): not reduced.
         PixelSize trueInput;
         int32_t trueSecond = 0;
         double trueShare = 0, trueBlur = 0, trueTimestep = 0; // of the reduction, and of the second pass
+        PixelSize truePhoto, trueAim;                         // the photo's size and the one asked for, where one was
         double trueFirstTimestep = 0;                         // of the first one, where it was no Creativity (the command line's --t)
-        int32_t FirstScale() const { return options.twice || trueInput.w > 0 ? 4 : options.scale; } // of the pass the photo itself went through
+        bool ultra = false;                      // made with Ultra upscale: the options are those of the upscale without it
+        int32_t ultraRecipe = 0;                 // ... and by which of its recipes (Ultra.h)
+        int32_t FirstScale() const { return options.twice || ultra || trueInput.w > 0 ? 4 : options.scale; } // of the pass the photo itself went through
     };
     // False when a required field is missing (the engine's reader has checked the rest).
     bool ReadRecordSettings(std::string_view json, RecordSettings& out);

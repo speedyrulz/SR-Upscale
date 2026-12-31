@@ -315,10 +315,10 @@ namespace srup_app
         return JudgeEdges(edges, width, height);
     }
 
-    TrueSizePlan PlanTrueSize(PixelSize photo, int32_t scale, TrueSizeMeasure const& measure, double share, TrueSizeTuning const& tuning)
+    TrueSizePlan PlanTrueSize(PixelSize photo, int32_t scale, TrueSizeMeasure const& measure, double share, TrueSizeTuning const& tuning, PixelSize aim)
     {
         TrueSizePlan p;
-        p.input = photo;
+        p.photo = p.input = photo;
         p.made = p.result = Upscaled(photo, scale);
         bool const byHand = share > 0;
         if (!byHand && measure.edges < tuning.leastEdges) return p; // Unknown
@@ -328,18 +328,33 @@ namespace srup_app
         p.why = TrueSizeWhy::Active;
         p.asked = wanted;
         constexpr double kRound = 1e-9;
-        double const least = tuning.closeEnough * scale;
-        p.share = std::max(wanted, least / 16);
-        p.raised = p.share > wanted + kRound;
+        bool const aimed = aim.w > 0 && aim.h > 0;
+        double const times = aimed ? std::max(double(aim.w) / photo.w, double(aim.h) / photo.h) : scale;
+        double const least = tuning.closeEnough * times;
+        p.share = std::max(wanted, (aimed ? times : least) / 16);
         int32_t const factor = tuning.second >= 0 ? 4 * std::max(1, tuning.second) : p.share * 4 >= least - kRound ? 4 : p.share * 8 >= least - kRound ? 8 : 16;
         p.second = factor / 4 == 1 ? 0 : factor / 4;
+        if (aimed) p.aim = aim, p.share = std::max(p.share, std::min(1.0, times / factor));
+        p.raised = p.share > wanted + kRound;
         if (p.second) p.blur = p.second == 2 ? tuning.blur2 : tuning.blur4, p.timestep = p.second == 2 ? tuning.timestep2 : tuning.timestep4;
-        auto const side = [&](uint32_t n) { return std::max(1u, uint32_t(std::lround(n * p.share))); };
-        p.input = {side(photo.w), side(photo.h)};
+        // (rounded up where the size asked for would come out a pixel short)
+        auto const side = [&](uint32_t n, uint32_t to) { return std::max({1u, uint32_t(std::lround(n * p.share)), std::min(n, (to + factor - 1) / factor)}); };
+        p.input = {side(photo.w, p.aim.w), side(photo.h, p.aim.h)};
         p.made = Upscaled(p.input, factor);
         // Smaller to exactly the size asked for, but never larger: a side that came out short stays as it is.
+        if (aimed) p.result = aim;
         p.result = {std::min(p.made.w, p.result.w), std::min(p.made.h, p.result.h)};
         return p;
+    }
+
+    std::string FirstPassJson(TrueSizeFirst const& first)
+    {
+        // The tiles as the engine's own record names them.
+        char const* const tiling = first.tiling == SRUP_TILING_WHOLE ? "whole" : first.tiling == SRUP_TILING_GRID1024 ? "grid1024" : first.tiling == SRUP_TILING_FITTED ? "fitted-896-1152" : "fitted-area-2";
+        char buf[64];
+        if (first.timestep > 0) std::snprintf(buf, sizeof buf, ", \"t\": %.6g", first.timestep);
+        else std::snprintf(buf, sizeof buf, ", \"creativity\": %d", first.creativity);
+        return std::string("{\"scale\": 4") + buf + ", \"tiling\": \"" + tiling + "\"" + (first.adapter.empty() ? "" : ", \"adapter\": \"" + first.adapter + "\"") + "}";
     }
 
     std::string TrueSizeJson(TrueSizePlan const& p, TrueSizeMeasure const& m, int32_t scale, bool byHand, TrueSizeFirst const& first, float secondTimestep)
@@ -349,17 +364,12 @@ namespace srup_app
             std::snprintf(buf, sizeof buf, format, values...);
             return std::string(buf);
         };
-        // The tiles as the engine's own record names them.
-        char const* const tiling = first.tiling == SRUP_TILING_WHOLE ? "whole" : first.tiling == SRUP_TILING_GRID1024 ? "grid1024" : first.tiling == SRUP_TILING_FITTED ? "fitted-896-1152" : "fitted-area-2";
         std::string j = text("\"true_size\": {\"scale\": %d, \"keep\": %.6g, \"by_hand\": %s", scale, p.share, byHand ? "true" : "false");
         if (byHand && p.raised) j += text(", \"asked\": %.6g", p.asked);
         if (m.edges > 0) j += text(", \"measured\": %.5g, \"edges\": %d", m.share, m.edges);
-        j += text(", \"input\": [%u, %u], \"first\": {\"scale\": 4", p.input.w, p.input.h);
-        j += first.timestep > 0 ? text(", \"t\": %.6g", first.timestep) : text(", \"creativity\": %d", first.creativity);
-        j += text(", \"tiling\": \"%s\"", tiling);
-        if (!first.adapter.empty()) j += ", \"adapter\": \"" + first.adapter + "\"";
-        j += "}";
+        j += text(", \"input\": [%u, %u], \"first\": ", p.input.w, p.input.h) + FirstPassJson(first);
         if (p.second) j += text(", \"second\": {\"scale\": %d, \"blur\": %.4g, \"t\": %.6g}", p.second, p.blur, secondTimestep);
+        if (p.aim.w) j += text(", \"photo\": [%u, %u], \"aim\": [%u, %u]", p.photo.w, p.photo.h, p.aim.w, p.aim.h);
         return j + text(", \"result\": [%u, %u]}", p.result.w, p.result.h);
     }
 }

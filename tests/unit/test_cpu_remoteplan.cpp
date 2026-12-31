@@ -336,8 +336,11 @@ TEST(plan_low_bits_when_something_is_done_to_the_result)
     CHECK(LowBitsFor(o, OutputFormat::Png) == 8);
     o = plain, o.colorRestore = ColorRestoreMode::Auto;
     CHECK(LowBitsFor(o, OutputFormat::Png) == 8);
-    o = plain, o.resizeBack = true;
-    CHECK(LowBitsFor(o, OutputFormat::Png) == 8);
+    for (OutputMode const mode : {OutputMode::Original, OutputMode::LongestSide, OutputMode::ShortestSide, OutputMode::Width, OutputMode::Height, OutputMode::Area})
+    {
+        o = plain, o.output.mode = mode; // made smaller here
+        CHECK(LowBitsFor(o, OutputFormat::Png) == 8);
+    }
     o = plain, o.resize.mode = ResizeMode::Auto;
     CHECK(LowBitsFor(o, OutputFormat::Png) == 8);
     o = plain, o.resize.mode = ResizeMode::Width;
@@ -352,7 +355,7 @@ TEST(plan_no_low_bits_for_a_jpeg)
 {
     UpscaleOptions o;
     CHECK(LowBitsFor(o, OutputFormat::Jpeg) == 0 && LowBitsFor(o, OutputFormat::Webp) == 8);
-    o.fidelity = 0.5, o.colorFix = ColorFix::Wavelet, o.resizeBack = true;
+    o.fidelity = 0.5, o.colorFix = ColorFix::Wavelet, o.output.mode = OutputMode::Original;
     CHECK(LowBitsFor(o, OutputFormat::Jpeg) == 0 && LowBitsFor(o, OutputFormat::Webp) == 8);
 
     PictureChoices choices{0.1, SRUP_ATTENTION_FLASH2, SRUP_TILING_AREA, true, 0, OutputFormat::Jpeg};
@@ -461,14 +464,14 @@ TEST(plan_import_that_failed_for_memory_is_kept)
 
 TEST(plan_what_a_click_does_with_a_paid_result)
 {
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 4; ++i)
     {
-        bool const same = (i & 1) != 0, automatic = (i & 2) != 0, pasted = (i & 4) != 0;
-        CHECK(PaidStepOf(PaidKind::None, same, automatic, pasted) == PaidStep::None);
+        bool const same = (i & 1) != 0, automatic = (i & 2) != 0;
+        CHECK(PaidStepOf(PaidKind::None, same, automatic) == PaidStep::None);
         // Other settings: always asked, however it is held.
-        CHECK(PaidStepOf(PaidKind::Job, same, automatic, pasted) == (!same ? PaidStep::Ask : automatic && !pasted ? PaidStep::Write : PaidStep::Stays));
-        CHECK(PaidStepOf(PaidKind::Raw, same, automatic, pasted) == (!same ? PaidStep::Ask : PaidStep::Import)); // also for Save as
-        CHECK(SaveFirstOffered(automatic, pasted, false) == (automatic && !pasted) && !SaveFirstOffered(automatic, pasted, true));
+        CHECK(PaidStepOf(PaidKind::Job, same, automatic) == (!same ? PaidStep::Ask : automatic ? PaidStep::Write : PaidStep::Stays));
+        CHECK(PaidStepOf(PaidKind::Raw, same, automatic) == (!same ? PaidStep::Ask : PaidStep::Import)); // also for Save as
+        CHECK(SaveFirstOffered(automatic, false) == automatic && !SaveFirstOffered(automatic, true));
     }
 }
 
@@ -800,6 +803,7 @@ TEST(plan_test_mode_saves_no_choice_about_renting)
     ofFile.ignoredFile = L"C:\\never.txt";
     Settings now;
     now.suffix = L"mine";
+    now.jpegQuality = 77;
     now.saveAutomatically = false;
     now.remote.upscaleOn = UpscaleOn::RentedGpu;
     now.remote.maxPerHour = 10;
@@ -808,10 +812,10 @@ TEST(plan_test_mode_saves_no_choice_about_renting)
 
     Settings const test = SettingsToSave(now, ofFile, true);
     CHECK(test.remote == ofFile);
-    CHECK(test.suffix == L"mine" && !test.saveAutomatically); // the rest is saved as ever
+    CHECK(test.suffix == L"mine" && test.jpegQuality == 77 && !test.saveAutomatically); // the rest is saved as ever
     CHECK(now.remote == tried);                               // and the window goes on with what was chosen
     Settings const real = SettingsToSave(now, ofFile, false);
-    CHECK(real.remote == tried && real.suffix == L"mine" && !real.saveAutomatically);
+    CHECK(real.remote == tried && real.suffix == L"mine" && real.jpegQuality == 77 && !real.saveAutomatically);
 }
 
 TEST(plan_looks_again_unless_only_another_key_helps)

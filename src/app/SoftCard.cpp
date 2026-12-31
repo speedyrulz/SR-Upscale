@@ -121,16 +121,58 @@ namespace srup_app
             e.message = "a test wants it to fail";
             return e;
         }
+        return Here([&](srup_card* c) { return srup_soft_apply(c, &layer, rgb, w, h, stride, x, y); });
+    }
+
+    EngineError SoftCard::Match(float const* rgb, float const* before, float const* after, int32_t w, int32_t h, std::vector<srup_match_layer> const& layers, std::vector<srup_match_piece>& pieces,
+                                std::vector<float>& planes, std::vector<float>& covered, std::vector<float>& gray, srup_lighter*& made)
+    {
+        size_t const n = size_t(w) * h;
+        planes.resize(2 * n), covered.resize(n), gray.resize(n);
+        return Here([&](srup_card* c) {
+            return srup_color_match(c, rgb, before, after, w, h, layers.data(), int32_t(layers.size()), pieces.data(), int32_t(pieces.size()), planes.data(), covered.data(), gray.data(), &made);
+        });
+    }
+
+    EngineError SoftCard::Lighten(srup_lighter const& by, float* rgb, int32_t w, int32_t h, int32_t x, int32_t y, int32_t fullWidth, int32_t fullHeight)
+    {
+        // Not a second time when it fails: part of the rows may be done. It goes on on the processor by itself, and a lost card is only noted.
         if (Use const use(*this); use.Card())
-            if (Measured(srup_soft_apply(use.Card(), &layer, rgb, w, h, stride, x, y)).Ok()) return {}; // (it writes nothing when it fails)
-        srup_card* processor = nullptr;
         {
-            std::lock_guard<std::mutex> guard(m_lock);
-            if (!m_processor)
-                if (srup_status const s = srup_card_create(-1, &m_processor); s != SRUP_OK) return SoftError(s);
-            processor = m_processor;
+            EngineError const e = Measured(srup_lighter_apply(use.Card(), &by, rgb, w, h, 0, x, y, fullWidth, fullHeight));
+            return e.status == SRUP_E_DEVICE_LOST ? EngineError{} : e;
         }
-        return SoftError(srup_soft_apply(processor, &layer, rgb, w, h, stride, x, y));
+        EngineError e;
+        srup_card* const processor = Processor(e);
+        return processor ? SoftError(srup_lighter_apply(processor, &by, rgb, w, h, 0, x, y, fullWidth, fullHeight)) : e;
+    }
+
+    EngineError SoftCard::Between(srup_between const& between, srup_cancel* cancel, bool& byProcessor)
+    {
+        byProcessor = false;
+        if (Use const use(*this); use.Card())
+            if (EngineError const e = Measured(srup_between_blur(use.Card(), &between, cancel)); e.Ok() || e.Cancelled()) return e;
+        byProcessor = true;
+        EngineError e;
+        srup_card* const processor = Processor(e);
+        return processor ? SoftError(srup_between_blur(processor, &between, cancel)) : e;
+    }
+
+    EngineError SoftCard::Here(std::function<srup_status(srup_card*)> const& fn)
+    {
+        if (Use const use(*this); use.Card())
+            if (Measured(fn(use.Card())).Ok()) return {}; // (they write nothing when they fail)
+        EngineError e;
+        srup_card* const processor = Processor(e);
+        return processor ? SoftError(fn(processor)) : e;
+    }
+
+    srup_card* SoftCard::Processor(EngineError& error)
+    {
+        std::lock_guard<std::mutex> guard(m_lock);
+        if (!m_processor)
+            if (srup_status const s = srup_card_create(-1, &m_processor); s != SRUP_OK) error = SoftError(s);
+        return m_processor;
     }
 
     void SoftCard::Release()

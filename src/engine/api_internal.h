@@ -39,6 +39,8 @@ void select_device(int device);
 // The C struct of an engine grid.
 struct Grid;
 srup_grid grid_struct(const Grid& g);
+// Throws for a setting out of its range.
+void validate_settings(const srup_job_settings& s);
 
 // Runs f (returning srup_status) with every exception mapped to a status.
 template <typename F>

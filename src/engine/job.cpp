@@ -77,10 +77,10 @@ std::vector<float> window_weights(int T, bool first_one, bool second_one) {
 // worst it has, and the mean of two tiles is softer than either, so a narrow step far from the edges keeps the most
 // texture. The steps of two neighbours add up to 1.
 constexpr int kBlendBand = 64;
-std::vector<float> band_weights(int T, int before, int after) {
+std::vector<float> band_weights(int T, int before, int after, int most) {
     // the step over an overlap of n pixels, at the centre of its pixel i
-    auto step = [](int i, int n) {
-        const int band = std::min(kBlendBand, n);
+    auto step = [most](int i, int n) {
+        const int band = std::min(most, n);
         const double u = std::clamp((i + 0.5 - (n - band) * 0.5) / band, 0.0, 1.0);
         return static_cast<float>(u * u * (3.0 - 2.0 * u));
     };
@@ -254,6 +254,43 @@ Job::Job(const uint8_t* rgb, int W, int H, const srup_job_settings& s) : set_(s)
                       : s.tiling == SRUP_TILING_WHOLE  ? Tiling::Whole
                       : s.tiling == SRUP_TILING_AREA   ? Tiling::Area
                                                        : Tiling::Fitted);
+    plan_blend();
+    // planar float32 v / 255 (as the reference's NumPy conversion), padded to hold every tile
+    float unit[256];
+    for (int v = 0; v < 256; ++v) unit[v] = static_cast<float>(v) / 255.0f;
+    const int reach = grid_.tiling == Tiling::Area ? kAreaOver / grid_.scale : 0;
+    const std::vector<int> xs = pad_places(grid_.padX, W, grid_.Wp, reach), ys = pad_places(grid_.padY, H, grid_.Hp, reach);
+    padded_.resize(static_cast<size_t>(3) * grid_.Hp * grid_.Wp);
+    parallel_for(grid_.Hp, [&](int y) {
+        const uint8_t* row = rgb + static_cast<size_t>(ys[y]) * W * 3;
+        for (int c = 0; c < 3; ++c) {
+            float* to = padded_.data() + (static_cast<size_t>(c) * grid_.Hp + y) * grid_.Wp;
+            for (int x = 0; x < grid_.Wp; ++x) to[x] = unit[row[static_cast<size_t>(xs[x]) * 3 + c]];
+        }
+    });
+}
+
+Job::Job(std::shared_ptr<const RgbImage> from, int W, int H, int shrink, const srup_job_settings& s) : set_(s) {
+    finer_ = std::make_unique<const FinerPicture>(std::move(from), W, H, shrink, s.overlap);
+    grid_ = shrunk_grid(finer_->work());
+    plan_blend();
+}
+
+void Job::input_tile(int i, float* out) const {
+    if (finer_) return finer_->tile(i, out);
+    const Rect in = grid_.input_rect(i), &o = grid_.output_rect(i);
+    bicubic_tile(padded_.data(), grid_.Hp, grid_.Wp, in.y, in.x, in.w, in.h, o.w, o.h, out);
+}
+
+std::unique_ptr<uint16_t[]> Job::finished(int i, std::unique_ptr<uint16_t[]> px, bool f16, bool matched) const {
+    if (!finer_) return px;
+    if (!matched) px = finer_->finished(i, px.get(), f16);
+    if (outside_) mix(i, px.get(), f16);
+    return px;
+}
+
+void Job::plan_blend() {
+    band_ = kBlendBand / grid_.shrink;
     // (the grids' weights depend on which sides have a neighbour, not on how far it overlaps)
     const bool area = grid_.tiling == Tiling::Area;
     std::map<std::array<int, 3>, int> made;
@@ -262,7 +299,7 @@ Job::Job(const uint8_t* rgb, int W, int H, const srup_job_settings& s) : set_(s)
         const auto [it, fresh] = made.try_emplace({T, before, after}, static_cast<int>(profiles_.size()));
         if (fresh) {
             Profile p;
-            p.w = area ? band_weights(T, before, after) : window_weights(T, !before, !after);
+            p.w = area ? band_weights(T, before, after, band_) : window_weights(T, !before, !after);
             p.hi = T;
             while (p.lo < p.hi && p.w[p.lo] == 0.0f) ++p.lo;
             while (p.hi > p.lo && p.w[p.hi - 1] == 0.0f) --p.hi;
@@ -288,25 +325,12 @@ Job::Job(const uint8_t* rgb, int W, int H, const srup_job_settings& s) : set_(s)
                 if (standing) put(b.x - k, 0, a.x + a.w + k, all.h);
                 else put(0, b.y - k, all.w, a.y + a.h + k);
             } else if (standing) {
-                put(t.left ? a.x + kBlendBand + k : a.x, b.y - k, t.right ? a.x + a.w - kBlendBand - k : a.x + a.w, a.y + a.h + k);
+                put(t.left ? a.x + band_ + k : a.x, b.y - k, t.right ? a.x + a.w - band_ - k : a.x + a.w, a.y + a.h + k);
             } else {
-                put(b.x - k, t.top ? a.y + kBlendBand + k : a.y, a.x + a.w + k, t.bottom ? a.y + a.h - kBlendBand - k : a.y + a.h);
+                put(b.x - k, t.top ? a.y + band_ + k : a.y, a.x + a.w + k, t.bottom ? a.y + a.h - band_ - k : a.y + a.h);
             }
         }
     }
-    // planar float32 v / 255 (as the reference's NumPy conversion), padded to hold every tile
-    float unit[256];
-    for (int v = 0; v < 256; ++v) unit[v] = static_cast<float>(v) / 255.0f;
-    const int reach = area ? kAreaOver / grid_.scale : 0;
-    const std::vector<int> xs = pad_places(grid_.padX, W, grid_.Wp, reach), ys = pad_places(grid_.padY, H, grid_.Hp, reach);
-    padded_.resize(static_cast<size_t>(3) * grid_.Hp * grid_.Wp);
-    parallel_for(grid_.Hp, [&](int y) {
-        const uint8_t* row = rgb + static_cast<size_t>(ys[y]) * W * 3;
-        for (int c = 0; c < 3; ++c) {
-            float* to = padded_.data() + (static_cast<size_t>(c) * grid_.Hp + y) * grid_.Wp;
-            for (int x = 0; x < grid_.Wp; ++x) to[x] = unit[row[static_cast<size_t>(xs[x]) * 3 + c]];
-        }
-    });
     tiles_.resize(grid_.count());
     tones_.resize(grid_.count());
 }
@@ -381,7 +405,7 @@ bool Job::tiles_f16() const {
 }
 
 bool Job::evens_tones() const {
-    if (grid_.tiling != Tiling::Area || grid_.count() < 2 || set_.own_tones || imported()) return false;
+    if (finer_ || grid_.tiling != Tiling::Area || grid_.count() < 2 || set_.own_tones || imported()) return false;
     std::lock_guard lk(binding_mutex);
     return binding.bound && binding.transformer.variant != SRUP_VARIANT_FLASH;
 }
@@ -475,8 +499,11 @@ void Job::blend(const srup_blend_options& options, CancelFlag cancel) const {
         throw ApiError(SRUP_E_INVALID_ARGUMENT, "coverage stride too small");
     if (o.mode != SRUP_BLEND_FINAL && o.mode != SRUP_BLEND_PARTIAL)
         throw ApiError(SRUP_E_INVALID_ARGUMENT, "unknown blend mode");
-    if (o.layer != SRUP_LAYER_MODEL && o.layer != SRUP_LAYER_BICUBIC)
+    if (o.layer != SRUP_LAYER_MODEL && o.layer != SRUP_LAYER_BICUBIC && o.layer != SRUP_LAYER_GRAIN)
         throw ApiError(SRUP_E_INVALID_ARGUMENT, "unknown layer");
+    if (o.layer == SRUP_LAYER_GRAIN && (!finer_ || o.format != SRUP_FORMAT_RGB_F32))
+        throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "SRUP_LAYER_GRAIN is for a job of srup_job_create_finer, in SRUP_FORMAT_RGB_F32");
+    if (finer_ && o.layer == SRUP_LAYER_BICUBIC) throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "this job has no bicubic layer (srup_job_create_finer)");
     const bool bicubic = o.layer == SRUP_LAYER_BICUBIC;
     // Looked up once: an import during this call then changes nothing for it (below, only stored tiles count).
     const Layer* const imported = layer();
@@ -504,7 +531,7 @@ void Job::blend(const srup_blend_options& options, CancelFlag cancel) const {
         for (int i = 0; i < g.count(); ++i)
             if (const Rect c = common(g.output_rect(i), reads); c.w > 0 && c.h > 0 && !tile(i)) wavelet = false;
     }
-    if (bicubic || (!hold_ && !hints_)) return blend_out(o, r, wavelet, cancel, {});
+    if (bicubic || o.layer == SRUP_LAYER_GRAIN || (!hold_ && !hints_)) return blend_out(o, r, wavelet, cancel, {});
 
     std::vector<Rect> tiles(g.count());
     for (int i = 0; i < g.count(); ++i) tiles[i] = g.visible_rect(i);
@@ -556,7 +583,7 @@ void Job::blend_out(const srup_blend_options& o, const Rect& r, bool wavelet, Ca
         }
     };
     if (wavelet) blend_wavelet(r, false, cancel, out);
-    else blend_rows(r, o.mode == SRUP_BLEND_PARTIAL, o.layer == SRUP_LAYER_BICUBIC, cancel, out);
+    else blend_rows(r, o.mode == SRUP_BLEND_PARTIAL, o.layer == SRUP_LAYER_BICUBIC, cancel, out, o.layer != SRUP_LAYER_GRAIN, o.layer == SRUP_LAYER_GRAIN);
 }
 
 // An imported layer's pixels as they are: the blend and Flash's wavelet step were done where it was computed.
@@ -663,7 +690,7 @@ void Job::blend_seam(const Rect& r, const std::vector<int>& tiles, const std::ve
     raise_texture(sum, all, r, wanted, rgb);
 }
 
-void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cancel, const RowSink& sink, bool texture) const {
+void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cancel, const RowSink& sink, bool texture, bool grain) const {
     const Grid& g = grid_;
     // Area's weights add up to 1 where every tile is there, and are 0 over much of an overlap; the grids' are divided by
     // their sum, and every tile takes part in it with whatever weight it has.
@@ -765,6 +792,10 @@ void Job::blend_rows(const Rect& r, bool partial, bool bicubic, CancelFlag cance
                     it = m.enlarged.try_emplace(idx, padded_.data() + static_cast<size_t>(in.y) * g.Wp + in.x, g.Hp, g.Wp, taps.at({in.w, t.w}).data() + (xa - t.x), n).first;
                 }
                 it->second.row(taps.at({g.input_rect(idx).h, t.h})[ty], m.part.data(), plane);
+            } else if (grain) {
+                const int8_t* gt = FinerPicture::grain(stored[idx], g.pixels(idx)) + static_cast<size_t>(ty) * t.w + (xa - t.x);
+                for (int x = 0; x < n; ++x) m.part[x] = static_cast<float>(gt[x]) * kKeptGrainStep;
+                for (int c = 1; c < 3; ++c) std::copy_n(m.part.data(), n, m.part.data() + c * plane);
             } else {
                 const uint16_t* st = stored[idx] + static_cast<size_t>(ty) * t.w + (xa - t.x);
                 for (int c = 0; c < 3; ++c) tile_values(st + c * g.pixels(idx), f16, n, m.part.data() + c * plane);

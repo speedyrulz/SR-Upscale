@@ -488,6 +488,7 @@ namespace srup_app
     {
         if (!rgb || width < 1 || height < 1) return;
         ApplyToneStep(color.tone, rgb, width, height, place);
+        if (color.lighter) color.lighter->Apply(rgb, width, height, place.x, place.y, place.fullWidth > 0 ? place.fullWidth : width, place.fullHeight > 0 ? place.fullHeight : height);
         if (color.Tones())
         {
             AdapterFields const& f = *color.tones;

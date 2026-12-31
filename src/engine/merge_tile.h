@@ -37,6 +37,9 @@ SRUP_BOTH float mask_weight(const MaskPart& p, const float* values, int px, int 
     return top + (bottom - top) * fy;
 }
 
+// To FP16, for a value of -1..1.
+uint16_t f32_to_f16(float v);
+
 // tile, planar [3, tile_h, tile_w], BF16 or FP16 (f16): mixed with `before`, of the same form, on the card. All three on the device.
 void mix_tile(const uint16_t* before, const float* mask, const MaskPart& part, uint16_t* tile, bool f16, cudaStream_t stream);
 

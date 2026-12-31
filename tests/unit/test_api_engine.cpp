@@ -267,7 +267,7 @@ TEST(grid_with_too_many_tiles_is_rejected_quickly) {
 // ---- the version, and tiles fitted by their area (SRUP_TILING_AREA) -------------------------------------------------
 
 TEST(the_api_version_is_upstreams_and_1000) {
-    static_assert(SRUP_API_VERSION == 1000 + SRUP_UPSTREAM_API_VERSION && SRUP_UPSTREAM_API_VERSION == 14);
+    static_assert(SRUP_API_VERSION == 1000 + SRUP_UPSTREAM_API_VERSION && SRUP_UPSTREAM_API_VERSION == 15);
     CHECK(srup_api_version() == SRUP_API_VERSION);
 }
 
@@ -1265,6 +1265,25 @@ TEST(hints_and_an_imported_layer_do_not_go_together) {
     CHECK(refused(srup_job_hold_hints(job, &hold), SRUP_E_UNSUPPORTED_SETTING, "hints of an imported layer"));
     CHECK(!job->job->holds_hints() && srup_job_hold_hints(job, nullptr) == SRUP_OK);
     CHECK(still_imported(job));
+    CHECK(srup_job_destroy(job) == SRUP_OK);
+}
+
+TEST(a_job_of_a_picture_drawn_once_more_takes_no_imported_layer) {
+    const int W = 700, H = 500;
+    const std::vector<uint8_t> grey(static_cast<size_t>(3) * W * H, 128);
+    srup_image* img = nullptr;
+    CHECK(srup_image_from_pixels(W, H, SRUP_FORMAT_RGB8, grey.data(), static_cast<size_t>(W) * 3, &img) == SRUP_OK);
+    srup_job_settings s;
+    srup_job_settings_init(&s);
+    s.scale = 1, s.timestep = 0.28f;
+    srup_job* job = nullptr;
+    CHECK(srup_job_create_finer(img, &s, W, H, 2, &job) == SRUP_OK);
+    srup_image_destroy(img);  // the job keeps the pixels
+    AnySource source(SRUP_VARIANT_4B);
+    source.timestep = s.timestep;
+    const std::vector<uint16_t> px(static_cast<size_t>(3) * W * H, 0x8000);
+    CHECK(refused(srup_job_import_layer(job, &source, px.data(), static_cast<size_t>(W) * 6, 0, nullptr), SRUP_E_UNSUPPORTED_SETTING, "srup_job_create_finer"));
+    CHECK(srup_job_tiles_done(job) == 0 && !job->job->binding.bound && !job->job->imported() && !job->job->running);
     CHECK(srup_job_destroy(job) == SRUP_OK);
 }
 

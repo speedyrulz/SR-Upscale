@@ -53,7 +53,7 @@
   <data name="BeforeButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Click to swap the sides. Hold B to see only the original. Right-click the picture to see only the upscale.</value></data>
   <data name="BeforeButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Swaps the sides.</value></data>
   <data name="BucketsHeader.Text" xml:space="preserve"><value>Training buckets</value></data>
-  <data name="BucketsIntro.Text" xml:space="preserve"><value>Used when Resize before is Auto (training buckets).</value></data>
+  <data name="BucketsIntro.Text" xml:space="preserve"><value>Used when Input size is Auto (training buckets).</value></data>
   <data name="CancelButtonText" xml:space="preserve"><value>Cancel</value></data>
   <data name="CancelTip" xml:space="preserve"><value>Cancel (Esc)</value></data>
   <data name="CancelJobAsk" xml:space="preserve"><value>The video can then not be continued: upscaling it again starts from the first frame. The part made so far is kept as a video file.</value></data>
@@ -81,8 +81,7 @@
   <data name="ToneTip" xml:space="preserve"><value>Generative recovery of blown-out highlights and clipped shadows.</value></data>
   <data name="ToneTipAdapter" xml:space="preserve"><value>{0} Adapter: {1}.</value></data>
   <data name="SmallFacesNoteVideo" xml:space="preserve"><value>For photos, not for videos.</value></data>
-  <data name="SmallFacesNoteScale" xml:space="preserve"><value>Only at 2x.</value></data>
-  <data name="SmallFacesNoteTrueSize" xml:space="preserve"><value>Not with True size.</value></data>
+  <data name="SmallFacesNoteScale" xml:space="preserve"><value>Not at 1x.</value></data>
   <data name="SmallFacesNoteTime" xml:space="preserve"><value>Slower with many faces.</value></data>
   <data name="SmallFacesLabel.Text" xml:space="preserve"><value>Small face fix</value></data>
   <data name="SmallFacesTip" xml:space="preserve"><value>Rebuilds faces too small to come out well. A rebuilt face is a guess.</value></data>
@@ -239,7 +238,6 @@
   <data name="EngineVersionMessage" xml:space="preserve"><value>srupengine.dll is version {0}; this SR Upscale needs {1}. Copy the whole SR Upscale folder again.</value></data>
   <data name="ErrorNoGraphicsMemory" xml:space="preserve"><value>not enough graphics memory</value></data>
   <data name="Error16xMemory" xml:space="preserve"><value>16x of this picture needs about {0} of memory, {1} available</value></data>
-  <data name="ErrorPassesMemory" xml:space="preserve"><value>the last pass makes {0} x {1} pixels and needs about {2} of memory, {3} available</value></data>
   <data name="ErrorNoHostMemory" xml:space="preserve"><value>the system is out of memory</value></data>
   <data name="ErrorNoModel" xml:space="preserve"><value>no model loaded</value></data>
   <data name="ErrorSameResultName" xml:space="preserve"><value>not upscaled: {0} has the same result name ({1})</value></data>
@@ -471,6 +469,7 @@
   <data name="MsgTilingGrid1024" xml:space="preserve"><value> Tiles set to 1024 grid (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgRecolorStrength" xml:space="preserve"><value> Recolor strength set to {0} (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgTrueSizeOther" xml:space="preserve"><value> It is made again: True size differs.</value></data>
+  <data name="MsgPassesGone" xml:space="preserve"><value> It was upscaled {0} times in a row, which this version cannot do: made again, it is upscaled once.</value></data>
   <data name="MsgTilesUneven" xml:space="preserve"><value> It is made again: tiles now get the photo's brightness, so no edges show between them.</value></data>
   <data name="MsgSmallFacesOff" xml:space="preserve"><value> Small face fix is now off to match it.</value></data>
   <data name="MsgTreeCopyAllDone" xml:space="preserve"><value>Already done: {0}. Nothing is left to upscale. Delete a result to upscale it again.</value></data>
@@ -544,7 +543,6 @@
   <data name="QueueStateCancelled" xml:space="preserve"><value>Cancelled</value></data>
   <data name="QueueStateDecoded" xml:space="preserve"><value>Decoded, waiting</value></data>
   <data name="QueueStateDecoding" xml:space="preserve"><value>Decoding</value></data>
-  <data name="QueueStatePass" xml:space="preserve"><value>Pass {0} of {1}</value></data>
   <data name="QueueStateDoneEarlier" xml:space="preserve"><value>Done earlier</value></data>
   <data name="QueueStateFailed" xml:space="preserve"><value>Failed: {0}</value></data>
   <data name="QueueStateFinished" xml:space="preserve"><value>Done, not saved</value></data>
@@ -594,18 +592,15 @@
   <data name="ResizeAutoSummary" xml:space="preserve"><value>{0}, {1} px; change in Settings &gt; Advanced</value></data>
   <data name="ResizeConditionCombo.Header" xml:space="preserve"><value>When</value></data>
   <data name="ResizeConditionCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Resize condition</value></data>
-  <data name="ResizeExpander.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Resize before upscaling</value></data>
   <data name="ResizeFitCombo.Header" xml:space="preserve"><value>Fit</value></data>
   <data name="ResizeFitCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Fit mode</value></data>
   <data name="ResizeFitCombo.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Proportional keeps the shape, Stretch fills the size, Crop fills it and trims the edges.</value></data>
-  <data name="ResizeHeader.Text" xml:space="preserve"><value>Resize before</value></data>
   <data name="ResizeHeader.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Resize the source before it is upscaled</value></data>
   <data name="ResizeHeight.Content" xml:space="preserve"><value>Height</value></data>
   <data name="ResizeHeightBox.Header" xml:space="preserve"><value>Height</value></data>
   <data name="ResizeHeightBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Target height in pixels</value></data>
   <data name="ResizeLongestSide.Content" xml:space="preserve"><value>Longest side</value></data>
   <data name="ResizeModeCombo.Header" xml:space="preserve"><value>Mode</value></data>
-  <data name="ResizeModeCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Resize mode</value></data>
   <data name="ResizeNone.Content" xml:space="preserve"><value>None</value></data>
   <data name="ResizeResult" xml:space="preserve"><value>{0}, resized to {1}, upscaled to {2}</value></data>
   <data name="ResizeResultAuto" xml:space="preserve"><value>Crop {0}, into the model {1}, result {2}</value></data>
@@ -620,20 +615,11 @@
   <data name="ResizeStateNone" xml:space="preserve"><value>None</value></data>
   <data name="ResizeStateShortest" xml:space="preserve"><value>Shortest {0}</value></data>
   <data name="ResizeStateWidth" xml:space="preserve"><value>Width {0}</value></data>
-  <data name="ResizeTrueSize.Content" xml:space="preserve"><value>True size</value></data>
-  <data name="ResizeTrueSize.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>For soft scans: shrinks the photo to its real detail, then upscales it.</value></data>
   <data name="ResizeStateTrueSize" xml:space="preserve"><value>True size</value></data>
-  <data name="TrueSizeKeepBox.Header" xml:space="preserve"><value>Shrink to (%)</value></data>
   <data name="TrueSizeKeepBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Shrink to, percent of the width and height</value></data>
-  <data name="TrueSizeKeepBox.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Size before the upscale. 100: not shrunk. Empty: measure again.</value></data>
-  <data name="TrueSizeActive" xml:space="preserve"><value>Shrunk to {0}, upscaled to {1}</value></data>
-  <data name="TrueSizeSharp" xml:space="preserve"><value>Already sharp, upscaled to {0}</value></data>
-  <data name="TrueSizeWhole" xml:space="preserve"><value>Not shrunk, upscaled to {0}</value></data>
-  <data name="TrueSizeUnknown" xml:space="preserve"><value>Can't be measured, upscaled to {0}</value></data>
   <data name="TrueSizeMeasuring" xml:space="preserve"><value>Measuring…</value></data>
   <data name="TrueSizeFailed" xml:space="preserve"><value>Can't be measured</value></data>
   <data name="TrueSizeOff16x" xml:space="preserve"><value>Not used at 16x</value></data>
-  <data name="TrueSizeOffPasses" xml:space="preserve"><value>Not used with more than one pass</value></data>
   <data name="TrueSizeOffVideo" xml:space="preserve"><value>For photos only</value></data>
   <data name="TrueSizeOffFlash" xml:space="preserve"><value>Needs the 4B model</value></data>
   <data name="TrueSizeOffRedraws" xml:space="preserve"><value>Not used with {0}</value></data>
@@ -682,6 +668,8 @@
   <data name="RedrawTooLargeOne" xml:space="preserve"><value>1 restore stroke left out: too large.</value></data>
   <data name="RedrawSoftOff" xml:space="preserve"><value>{0} restore strokes left out: Soft works at 4x and 16x.</value></data>
   <data name="RedrawSoftOffOne" xml:space="preserve"><value>1 restore stroke left out: Soft works at 4x and 16x.</value></data>
+  <data name="RedrawScaleOff" xml:space="preserve"><value>{0} restore strokes left out: not at 1x.</value></data>
+  <data name="RedrawScaleOffOne" xml:space="preserve"><value>1 restore stroke left out: not at 1x.</value></data>
   <data name="RunProgress.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Progress</value></data>
   <data name="RunStatusCancelled" xml:space="preserve"><value>Cancelled</value></data>
   <data name="RunStatusRestoring" xml:space="preserve"><value>{0}: restoring colors</value></data>
@@ -707,8 +695,6 @@
   <data name="RunStatusUpscalingLeft" xml:space="preserve"><value>{0}: upscaling, about {1} left</value></data>
   <data name="RunStatusTile" xml:space="preserve"><value>{0}: tile {1} of {2}</value></data>
   <data name="RunStatusTileLeft" xml:space="preserve"><value>{0}: tile {1} of {2}, about {3} left</value></data>
-  <data name="RunStatusPass" xml:space="preserve"><value>{0}: pass {1} of {2}</value></data>
-  <data name="RunStatusPassLeft" xml:space="preserve"><value>{0}: pass {1} of {2}, about {3} left</value></data>
   <data name="RunStatusVideo" xml:space="preserve"><value>{0}: frame {1} of {2}, {3} frames/s, about {4} left</value></data>
   <data name="RunStatusVideoDone" xml:space="preserve"><value>{0}: done</value></data>
   <data name="RunStatusVideoFailed" xml:space="preserve"><value>{0}: {1}</value></data>
@@ -719,14 +705,21 @@
   <data name="SaveAsButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Save as</value></data>
   <data name="SaveAsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Save the shown result to a file (Ctrl+S)</value></data>
   <data name="SaveAsButtonText.Text" xml:space="preserve"><value>Save as</value></data>
+  <data name="UltraButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Ultra upscale</value></data>
+  <data name="UltraButtonText.Text" xml:space="preserve"><value>Ultra upscale</value></data>
+  <data name="UltraTip" xml:space="preserve"><value>Upscales, then redraws the whole photo. Slow.</value></data>
+  <data name="UltraTitle" xml:space="preserve"><value>Ultra upscale</value></data>
+  <data name="UltraText" xml:space="preserve"><value>Redraws the whole photo for cleaner detail and small faces. Saved as a separate file. Time: {0}.</value></data>
+  <data name="UltraTextNoTime" xml:space="preserve"><value>Redraws the whole photo for cleaner detail and small faces. Saved as a separate file.</value></data>
+  <data name="UltraStart" xml:space="preserve"><value>Start</value></data>
+  <data name="UltraOffPhoto" xml:space="preserve"><value>No photo</value></data>
+  <data name="UltraOffRunning" xml:space="preserve"><value>Busy</value></data>
+  <data name="UltraOffModel" xml:space="preserve"><value>No model</value></data>
+  <data name="UltraOffRented" xml:space="preserve"><value>Only on this PC: set Upscale on to This PC</value></data>
+  <data name="UltraOffAuto" xml:space="preserve"><value>Not with training buckets</value></data>
+  <data name="ErrorUltraMemory" xml:space="preserve"><value>needs about {0} of memory, {1} available</value></data>
+  <data name="MsgUltraFailed" xml:space="preserve"><value>Ultra upscale failed: {0}</value></data>
   <data name="SaveAsTitle" xml:space="preserve"><value>Save the upscaled image</value></data>
-  <data name="ResizeBackLabel.Text" xml:space="preserve"><value>Resize back to original size</value></data>
-  <data name="ResizeBackRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Saves and copies the result at the original's pixel dimensions. Not with Auto (training buckets).</value></data>
-  <data name="ResizeBackSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
-  <data name="ResizeBackSwitch.OnContent" xml:space="preserve"><value>On</value></data>
-  <data name="ResizeBackSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Saves and copies the result at the original's pixel dimensions. Not with Auto (training buckets).</value></data>
-  <data name="ResizeBackSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Resize back to original size</value></data>
-  <data name="ResizeBackAutoNote.Text" xml:space="preserve"><value>Off in Auto (training buckets): each result has its bucket's size.</value></data>
   <data name="SaveAutoSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
   <data name="SaveAutoSwitch.OnContent" xml:space="preserve"><value>On</value></data>
   <data name="SaveAutoSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Save automatically</value></data>
@@ -738,18 +731,6 @@
   <data name="Scale2Button.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale 2x</value></data>
   <data name="Scale4Button.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale 4x</value></data>
   <data name="ScaleAutoNote.Text" xml:space="preserve"><value>Set for each picture by Auto (training buckets).</value></data>
-  <data name="PassesLabel.Text" xml:space="preserve"><value>Passes</value></data>
-  <data name="PassesRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Upscales the picture this many times, each time from the result before. 2x with 2 passes makes 4x. Every pass has the same Creativity.</value></data>
-  <data name="PassesSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Upscales the picture this many times, each time from the result before. 2x with 2 passes makes 4x. Every pass has the same Creativity.</value></data>
-  <data name="PassesSlider.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Passes</value></data>
-  <data name="PassesValueBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Passes value</value></data>
-  <data name="PassesResizeLabel.Text" xml:space="preserve"><value>Resize to original size between passes</value></data>
-  <data name="PassesResizeRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Shrinks each pass's result to the size the first pass started from before it is upscaled again. The last result keeps its upscaled size.</value></data>
-  <data name="PassesResizeSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
-  <data name="PassesResizeSwitch.OnContent" xml:space="preserve"><value>On</value></data>
-  <data name="PassesResizeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Shrinks each pass's result to the size the first pass started from before it is upscaled again. The last result keeps its upscaled size.</value></data>
-  <data name="PassesResizeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Resize to original size between passes</value></data>
-  <data name="PassesNote.Text" xml:space="preserve"><value>No preview with more than one pass: click Upscale to see the result.</value></data>
   <data name="ScaleLabel.Text" xml:space="preserve"><value>Scale</value></data>
   <data name="ScaleRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>1x keeps the size and restores detail. 2x and 4x enlarge.</value></data>
   <data name="ScaleSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Scale</value></data>
@@ -801,7 +782,6 @@
   <data name="StillsGroupLabel.Text" xml:space="preserve"><value>Stills</value></data>
   <data name="StillsSummaryAuto" xml:space="preserve"><value>Auto</value></data>
   <data name="StillsSummaryScale" xml:space="preserve"><value>{0}x</value></data>
-  <data name="StillsSummaryPasses" xml:space="preserve"><value>{0}x, {1} passes</value></data>
   <data name="SuffixBox.Header" xml:space="preserve"><value>Suffix</value></data>
   <data name="SuffixBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>File name suffix</value></data>
   <data name="SuffixExample" xml:space="preserve"><value>photo.jpg becomes photo_{0}{1}, then photo_{0}_2{1}. Files ending in _{0} are skipped in folders.</value></data>
@@ -1027,8 +1007,7 @@
   <data name="RemoteStepsBoth" xml:space="preserve"><value>Recover tones and Restore colors with the chosen model</value></data>
   <data name="RemoteStepsGo" xml:space="preserve"><value>Continue without it</value></data>
   <data name="Remote16xHere" xml:space="preserve"><value>16x is possible only on this PC. For the rented GPU, choose 1x, 2x or 4x.</value></data>
-  <data name="RemotePassesHere" xml:space="preserve"><value>More than one pass is possible only on this PC. For the rented GPU, set Passes to 1.</value></data>
-  <data name="RemoteTrueSizeHere" xml:space="preserve"><value>True size is possible only on this PC. For the rented GPU, choose another Resize before.</value></data>
+  <data name="RemoteTrueSizeHere" xml:space="preserve"><value>True size is possible only on this PC. For the rented GPU, switch it off.</value></data>
   <data name="RemoteTilesHere" xml:space="preserve"><value>The rented GPU cannot make the fitted tiles of this version yet. Set Tiles to "Fitted, 0.4.0 and earlier" or "1024 grid" (Settings &gt; Advanced), or upscale on this PC.</value></data>
   <data name="RemoteSkinHere" xml:space="preserve"><value>Skin tones needs an NVIDIA graphics card in this PC, so the results are made without it.</value></data>
   <data name="RemoteFacesHere" xml:space="preserve"><value>Small face fix works only on this PC, so the results are made without it.</value></data>
@@ -1054,6 +1033,8 @@
   <data name="RemoteAskLimit" xml:space="preserve"><value>The run ends at {0} or after {1} at the latest, also when pictures are left. The amount is set in Settings &gt; Remote.</value></data>
   <data name="RemoteAskOther" xml:space="preserve"><value>If this GPU is taken or does not work, another one is used: at most {0} an hour, and by its estimate at most {1} in all.</value></data>
   <data name="RemoteAskEnd" xml:space="preserve"><value>The GPU is destroyed right after the last picture.</value></data>
+  <data name="RemoteAskNotSaved" xml:space="preserve"><value>Automatic saving is off: the results stay in memory until you save them.</value></data>
+  <data name="RemoteKept" xml:space="preserve"><value>The result is there already and not saved. Use Save as.</value></data>
   <data name="RemoteAskPrivacy" xml:space="preserve"><value>Your pictures are sent to a computer that belongs to someone else, who could look at them. File names and photo details such as place and date are not sent.</value></data>
   <data name="RemoteAskIgnored" xml:space="preserve"><value>Machines on your ignore list: {0}.</value></data>
   <data name="RemoteAskModel" xml:space="preserve"><value>Model on the rented GPU</value></data>
@@ -1061,8 +1042,6 @@
   <data name="RemoteAskModelOther" xml:space="preserve"><value>The model selected on this PC cannot be used on a rented GPU.</value></data>
   <data name="RemoteAskLeftOut" xml:space="preserve"><value>Pictures that cannot be sent: {0}. The list says why.</value></data>
   <data name="RemoteAskNoneLeft" xml:space="preserve"><value>None of the pictures can be upscaled on a rented GPU. The list says why.</value></data>
-  <data name="RemoteAskNotSaved" xml:space="preserve"><value>Automatic saving is off: the results stay in memory until you save them.</value></data>
-  <data name="RemoteAskPasted" xml:space="preserve"><value>Pasted pictures are not saved by themselves: their results stay in memory until you use Save as.</value></data>
   <data name="RemoteAskAgain" xml:space="preserve"><value>Search again</value></data>
   <data name="RemoteAskGo" xml:space="preserve"><value>Rent and upscale</value></data>
   <data name="RemoteAskTestGo" xml:space="preserve"><value>Start the test</value></data>
@@ -1089,7 +1068,6 @@
   <data name="RemoteLate" xml:space="preserve"><value>The run is ending. Pictures added now wait for the next one.</value></data>
   <data name="RemoteStepsLate" xml:space="preserve"><value>Only possible on this PC: {0}. The pictures just added wait.</value></data>
   <data name="RemoteModelLate" xml:space="preserve"><value>The model was changed. The pictures just added wait for the next run.</value></data>
-  <data name="RemoteKept" xml:space="preserve"><value>The result is there already and not saved. Use Save as.</value></data>
   <data name="RemoteHeld" xml:space="preserve"><value>Not enough memory on this PC for the result. It is kept: free some memory and click Upscale, or remove the picture.</value></data>
   <data name="RemoteHeldOther" xml:space="preserve"><value>The result from the rented GPU made with other settings is kept: set those settings again and click Upscale, or remove the picture.</value></data>
   <data name="RemoteHeldFirst" xml:space="preserve"><value>This PC does not have the memory for a result from the rented GPU. It is kept while SR Upscale is open: close other programs and click Upscale after the run. Nothing is rented for it again.</value></data>
@@ -1322,18 +1300,13 @@
   <data name="TouchRedrawButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Draw small faces and details anew, larger. The new detail is a guess. Soft keeps blurred faces soft.</value></data>
   <data name="TouchRedrawButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Draw small faces and details anew, larger. The new detail is a guess. Soft keeps blurred faces soft.</value></data>
   <data name="TouchMethodLabel.Text" xml:space="preserve"><value>Method</value></data>
-  <data name="TouchMethodFaithfulButton.Content" xml:space="preserve"><value>Faithful</value></data>
-  <data name="TouchMethodFaithfulButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Method: faithful</value></data>
-  <data name="TouchMethodFaithfulButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Closest to the photo. Some faces may stay soft.</value></data>
-  <data name="TouchMethodHelpFaithful" xml:space="preserve"><value>Closest to the photo. Some faces may stay soft.</value></data>
-  <data name="TouchMethodCleanButton.Content" xml:space="preserve"><value>Clean</value></data>
-  <data name="TouchMethodCleanButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Method: clean</value></data>
-  <data name="TouchMethodCleanButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Clearest eyes and skin. May lose small things such as glasses.</value></data>
-  <data name="TouchMethodHelpClean" xml:space="preserve"><value>Clearest eyes and skin. May lose small things such as glasses.</value></data>
+  <data name="TouchMethodClearButton.Content" xml:space="preserve"><value>Clear</value></data>
+  <data name="TouchMethodClearButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Method: clear</value></data>
+  <data name="TouchMethodClearButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Redraws with clear detail.</value></data>
+  <data name="TouchMethodClearButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Redraws with clear detail.</value></data>
   <data name="TouchMethodSoftButton.Content" xml:space="preserve"><value>Soft</value></data>
   <data name="TouchMethodSoftButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Method: soft</value></data>
-  <data name="TouchMethodSoftButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>For faces out of focus. Keeps them soft and natural.</value></data>
-  <data name="TouchMethodHelpSoft" xml:space="preserve"><value>For faces out of focus. Keeps them soft and natural.</value></data>
+  <data name="TouchMethodSoftTip" xml:space="preserve"><value>For faces out of focus. Keeps them soft and natural.</value></data>
   <data name="TouchAreaLabel.Text" xml:space="preserve"><value>Area</value></data>
   <data name="TouchAreaSmallButton.Content" xml:space="preserve"><value>Small</value></data>
   <data name="TouchAreaSmallButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Area: small</value></data>
@@ -1486,7 +1459,6 @@
   <data name="StepTouch" xml:space="preserve"><value>touch-up</value></data>
   <data name="StepModel" xml:space="preserve"><value>model</value></data>
   <data name="StepScale" xml:space="preserve"><value>scale</value></data>
-  <data name="StepPasses" xml:space="preserve"><value>passes</value></data>
   <data name="StepCreativity" xml:space="preserve"><value>creativity</value></data>
   <data name="StepFidelity" xml:space="preserve"><value>fidelity</value></data>
   <data name="StepSharpen" xml:space="preserve"><value>sharpen</value></data>
@@ -1508,4 +1480,39 @@
   <data name="StepSeed" xml:space="preserve"><value>seed</value></data>
   <data name="StepSettings" xml:space="preserve"><value>settings</value></data>
   <data name="PreviewTilesChanged" xml:space="preserve"><value>Preview: {0} of {1} tiles changed</value></data>
+  <data name="ResizeHeader.Text" xml:space="preserve"><value>Input size</value></data>
+  <data name="ResizeExpander.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Input size</value></data>
+  <data name="ResizeModeCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Input size mode</value></data>
+  <data name="TrueSizeLabel.Text" xml:space="preserve"><value>True size</value></data>
+  <data name="TrueSizeSwitch.OnContent" xml:space="preserve"><value>On</value></data>
+  <data name="TrueSizeSwitch.OffContent" xml:space="preserve"><value>Off</value></data>
+  <data name="TrueSizeSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>True size</value></data>
+  <data name="TrueSizeTip" xml:space="preserve"><value>For soft scans: shrinks the photo to its real detail, then upscales it.</value></data>
+  <data name="TrueSizeShare" xml:space="preserve"><value>{0} %</value></data>
+  <data name="TrueSizeSharp" xml:space="preserve"><value>Already sharp</value></data>
+  <data name="TrueSizeSoft" xml:space="preserve"><value>Soft scan</value></data>
+  <data name="TrueSizeSoftTip" xml:space="preserve"><value>True size may help.</value></data>
+  <data name="TrueSizeKeepLabel.Text" xml:space="preserve"><value>Shrink to (%)</value></data>
+  <data name="TrueSizeKeepRow.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Size before the upscale. 100: not shrunk. Empty: measure again.</value></data>
+  <data name="TrueSizeKeepBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Size before the upscale. 100: not shrunk. Empty: measure again.</value></data>
+  <data name="NotWithBuckets" xml:space="preserve"><value>Not with training buckets</value></data>
+  <data name="OutputSizeLabel.Text" xml:space="preserve"><value>Output size</value></data>
+  <data name="OutputSizeTip" xml:space="preserve"><value>Size of the saved picture. Never enlarged beyond the upscale.</value></data>
+  <data name="OutputModeCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Output size</value></data>
+  <data name="OutputUpscaled.Content" xml:space="preserve"><value>As upscaled</value></data>
+  <data name="OutputOriginal.Content" xml:space="preserve"><value>Same as original</value></data>
+  <data name="OutputLongestSide.Content" xml:space="preserve"><value>Longest side</value></data>
+  <data name="OutputShortestSide.Content" xml:space="preserve"><value>Shortest side</value></data>
+  <data name="OutputWidth.Content" xml:space="preserve"><value>Width</value></data>
+  <data name="OutputHeight.Content" xml:space="preserve"><value>Height</value></data>
+  <data name="OutputArea.Content" xml:space="preserve"><value>Area</value></data>
+  <data name="OutputNumberCombo.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Output size in pixels</value></data>
+  <data name="OutputAreaTip" xml:space="preserve"><value>1024: as many pixels as 1024 x 1024.</value></data>
+  <data name="OutputOnly" xml:space="preserve"><value>Only {0}</value></data>
+  <data name="OutputOnlyTip" xml:space="preserve"><value>Choose a larger scale or Auto.</value></data>
+  <data name="ScaleAutoButton.Content" xml:space="preserve"><value>Auto</value></data>
+  <data name="ScaleAutoTip" xml:space="preserve"><value>Auto scale: the smallest that reaches this size.</value></data>
+  <data name="ScaleAutoTipHere" xml:space="preserve"><value>Auto scale: the smallest that reaches this size. Here: {0}x.</value></data>
+  <data name="StepOutputSize" xml:space="preserve"><value>output size</value></data>
+  <data name="StepTrueSize" xml:space="preserve"><value>true size</value></data>
 </root>

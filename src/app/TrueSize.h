@@ -56,6 +56,8 @@ namespace srup_app
         double share = 1;        // that is kept, after the rule has had its say
         double asked = 1;        // that was measured, or set by hand
         bool raised = false;     // it is more than was measured or asked for: two passes at 4x would not reach the size
+        PixelSize photo;         // as it is
+        PixelSize aim;           // the size asked for, where one was (OutputSize.h)
         PixelSize input;         // the photo reduced
         int32_t second = 0;      // the scale of the second pass, 2 or 4; 0: there is none. (The first is always 4x.)
         double blur = 0;         // before it
@@ -65,7 +67,8 @@ namespace srup_app
         bool Active() const { return why == TrueSizeWhy::Active; }
     };
     // For a result `scale` (1, 2, 4) times the photo's size. `share`: set by hand, else 0 for the measured one.
-    TrueSizePlan PlanTrueSize(PixelSize photo, int32_t scale, TrueSizeMeasure const& measure, double share = 0, TrueSizeTuning const& tuning = {});
+    // `aim`: the result is to have this size instead, no larger than that (TrueSizeAim). It is met exactly: a share that is nearly enough for it is raised a little.
+    TrueSizePlan PlanTrueSize(PixelSize photo, int32_t scale, TrueSizeMeasure const& measure, double share = 0, TrueSizeTuning const& tuning = {}, PixelSize aim = {});
 
     // What a result's record says of it, "true_size": {...}, so that it can be made again: how much was kept, who said so, and the chain. The rest of
     // the record tells of the last pass.
@@ -76,5 +79,6 @@ namespace srup_app
         srup_tiling tiling = SRUP_TILING_AREA;
         std::string adapter;
     };
+    std::string FirstPassJson(TrueSizeFirst const& first); // {...}
     std::string TrueSizeJson(TrueSizePlan const& plan, TrueSizeMeasure const& measure, int32_t scale, bool byHand, TrueSizeFirst const& first, float secondTimestep);
 }

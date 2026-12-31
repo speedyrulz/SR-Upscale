@@ -215,9 +215,9 @@ namespace srup_app
 
     std::wstring OutputPathFor(QueueItem const& item, Settings const& settings,
                                std::function<bool(std::wstring const&)> const& exists, std::set<std::wstring>& reserved,
-                               std::wstring const& extension)
+                               std::wstring const& extension, std::wstring const& tail)
     {
-        std::wstring const base = OutputStemFor(item, settings);
+        std::wstring const base = OutputStemFor(item, settings) + tail;
         for (int n = 1;; ++n)
         {
             std::wstring full = NumberedResultName(base, n, extension.empty() ? std::wstring(OutputExtension(settings.outputFormat)) : extension);
@@ -228,6 +228,14 @@ namespace srup_app
                 return full;
             }
         }
+    }
+
+    Settings SettingsForPasted(Settings settings, std::wstring const& pictures)
+    {
+        if (settings.outputLocation == OutputLocation::Folder && !settings.outputFolder.empty()) return settings;
+        settings.outputLocation = OutputLocation::Folder;
+        settings.outputFolder = pictures;
+        return settings;
     }
 
     std::wstring FreeResultName(std::wstring const& path, std::function<bool(std::wstring const&)> const& exists, std::set<std::wstring>& reserved)

@@ -480,7 +480,7 @@ namespace srup_app
         }
     }
 
-    std::vector<PaintedPiece> PiecesOf(std::vector<float> const& painted, int32_t w, int32_t h, std::vector<PlaneColor> const& colors)
+    std::vector<PaintedPiece> PiecesOf(std::vector<float> const& painted, int32_t w, int32_t h, std::vector<PlaneColor> const& colors, std::vector<size_t>* colorOf)
     {
         constexpr size_t kMost = 96, kLeast = 4; // pieces; pixels of one
         Size const s{w, h};
@@ -593,6 +593,8 @@ namespace srup_app
             }
         }
         pieces.assign(std::min(order.size(), kMost), PaintedPiece(n));
+        if (colorOf)
+            for (size_t k = 0; k < pieces.size(); ++k) colorOf->push_back(found[order[k]].color);
         for (size_t i = 0; i < n; ++i)
             if (size_t const p = to[size_t(which[i])]; which[i] && p < pieces.size()) pieces[p][i] = 1;
         return pieces;
@@ -701,7 +703,7 @@ namespace srup_app
     }
 
     LaidInOrder LayInOrder(float const* plain, float const* colored, float const* without, float const* with, int32_t w, int32_t h, std::vector<LaidPiece> const& pieces,
-                           std::vector<PieceArea> const& areas, StopAsked const& stop)
+                           std::vector<PieceArea> const& areas, StopAsked const& stop, bool apart)
     {
         Size const s{w, h};
         size_t const n = s.N();
@@ -716,6 +718,9 @@ namespace srup_app
                 if (pieces[later].covers[i]) ++all, there += took[i] > 0.5f;
             return there * 5 >= all;
         };
+        std::vector<PaintedPiece> took(apart ? pieces.size() : 0); // what each has for itself
+        std::vector<size_t> leader(pieces.size()); // the piece at which its layer is
+        for (size_t i = 0; i < pieces.size(); ++i) leader[i] = i;
         std::vector<std::vector<float>> taken(pieces.size()); // for each piece; of those in color of one turn together, at the first of them
         if (!grays.empty())
         {
@@ -739,6 +744,7 @@ namespace srup_app
                 for (size_t const g : grays)
                     if (pieces[g].turn < pieces[colors[k]].turn && !masks[k].empty() && !on(colors[k], taken[g]))
                         for (size_t i = 0; i < n; ++i) masks[k][i] &= taken[g][i] <= 0.5f;
+            for (size_t k = 0; apart && k < colors.size(); ++k) took[colors[k]] = masks[k];
             for (size_t k = 0; k < colors.size(); ++k)
             {
                 if (masks[k].empty()) continue; // it is with an earlier one
@@ -747,6 +753,7 @@ namespace srup_app
                     if (pieces[colors[j]].turn != pieces[colors[k]].turn) continue;
                     for (size_t i = 0; i < n; ++i) masks[k][i] |= masks[j][i];
                     masks[j].clear();
+                    leader[colors[j]] = colors[k];
                 }
                 taken[colors[k]] = Faded(masks[k], s);
                 for (size_t const g : grays)
@@ -760,6 +767,21 @@ namespace srup_app
             if (!taken[i].empty()) order.push_back(i);
         std::stable_sort(order.begin(), order.end(), [&](size_t p, size_t q) { return pieces[p].turn < pieces[q].turn; });
         LaidInOrder out{std::vector<float>(plain, plain + 2 * n), std::vector<float>(n), std::vector<float>(n)};
+        if (apart)
+        {
+            std::vector<int32_t> at(pieces.size(), -1);
+            for (size_t k = 0; k < order.size(); ++k)
+            {
+                LaidPiece const& p = pieces[order[k]];
+                if (p.gray && k > 0 && pieces[order[k - 1]].gray && pieces[order[k - 1]].turn == p.turn)
+                    for (size_t i = 0; i < n; ++i) out.layers.back().mask[i] = std::max(out.layers.back().mask[i], taken[order[k]][i]);
+                else out.layers.push_back({std::move(taken[order[k]]), p.gray});
+                at[order[k]] = int32_t(out.layers.size()) - 1;
+            }
+            out.things = std::move(took);
+            for (size_t const i : leader) out.layer.push_back(at[i]);
+            return out;
+        }
         std::vector<float> most(n); // of the gray ones of one turn
         for (size_t k = 0; k < order.size(); ++k)
         {

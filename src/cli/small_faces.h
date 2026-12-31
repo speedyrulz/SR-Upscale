@@ -1,6 +1,6 @@
 // --small-faces: "Small face fix" of the application for the picture command, over the engine's C interface. Which faces, which windows and how
 // they are laid back is the application's own code (src/app/SmallFaces.h), and so are the soft parts at 4x (src/app/SoftSteps.h); here the windows
-// and the 2x tiles are made, one after another.
+// and the tiles beside them are made, one after another.
 #pragma once
 
 #include <string>
@@ -15,6 +15,9 @@ struct SmallFacesJob {
     const srup_image* photo = nullptr;  // is looked through for faces: the photo as it was read
     const srup_image* input = nullptr;  // what the job is made of: the same, or with its tones recovered, or painted
     int32_t tile_pipeline = 1;
+    bool upscaled = true;  // the windows are cut from the finished 4x upscale; false, for a test: from the photo, as until 0.5.0
+    bool softness = true, grain = true, rows = true, ground = true;  // tests: FaceSteps
+    bool shares = false;  // a test: prints how fine each window is, in the upscale and drawn
     bool whole = false;  // a test: all of each redrawn window is laid back, not the heads alone
     bool soft = false;   // at 4x: blurred faces, and the blurred background around them, are kept as soft as the 2x upscale has them
     uint32_t adapter_scales = 0;  // of the upscale adapter that the job has (srup_adapter_info.scales); 0: none

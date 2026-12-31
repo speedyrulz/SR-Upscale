@@ -16,6 +16,7 @@ namespace srup_app
     {
         constexpr int32_t kFarthest = 1 << 22; // of a point, in quarter pixels, and of a radius, in 1/64
         constexpr int32_t kMostColor = 12800;
+        constexpr int16_t kMostLight = 10000;
 
         bool IsStroke(TouchTool t) { return t != TouchTool::Fill; }
         bool Known(TouchTool t) { return t >= TouchTool::Brush && t <= TouchTool::Redraw; }
@@ -30,17 +31,19 @@ namespace srup_app
             TouchAction const d;
             a.a = HasColor(a.tool) ? std::clamp<int16_t>(a.a, -kMostColor, kMostColor) : d.a;
             a.b = HasColor(a.tool) ? std::clamp<int16_t>(a.b, -kMostColor, kMostColor) : d.b;
+            a.light = HasColor(a.tool) && a.light >= 0 ? std::min<int16_t>(a.light, kMostLight) : d.light;
             a.strength = HasStrength(a.tool) ? std::min<uint8_t>(a.strength, 100) : d.strength;
             a.feather = IsStroke(a.tool) ? std::min<uint8_t>(a.feather, 100) : d.feather;
             a.radius = IsStroke(a.tool) ? std::clamp(a.radius, 1, kFarthest) : d.radius;
             a.area = IsStroke(a.tool) ? d.area : std::min<uint8_t>(a.area, 2);
             a.group = HasColor(a.tool) ? a.group : d.group;
-            a.method = a.tool == TouchTool::Redraw && a.method >= RedrawMethod::Faithful && a.method <= RedrawMethod::Soft ? a.method : d.method;
+            a.method = a.tool == TouchTool::Redraw && a.method >= RedrawMethod::Faithful && a.method <= RedrawMethod::Clear ? a.method : d.method;
         }
 
         // ---- bytes: whole numbers with 7 bits in each byte, the low ones first; signed ones with the sign in the lowest bit ----
 
         constexpr uint8_t kBytesVersion = 1;
+        constexpr uint8_t kWithLight = 8; // beside the number of a tool that has a color: the lightness of that follows it
 
         void Put(std::vector<uint8_t>& out, uint64_t v)
         {
@@ -51,8 +54,10 @@ namespace srup_app
 
         void PutAction(std::vector<uint8_t>& out, TouchAction const& a)
         {
-            out.push_back(static_cast<uint8_t>(a.tool));
+            bool const light = HasColor(a.tool) && a.light >= 0;
+            out.push_back(static_cast<uint8_t>(static_cast<uint8_t>(a.tool) | (light ? kWithLight : 0)));
             if (HasColor(a.tool)) PutSigned(out, a.a), PutSigned(out, a.b);
+            if (light) Put(out, static_cast<uint64_t>(a.light));
             if (HasStrength(a.tool)) out.push_back(a.strength);
             if (a.tool == TouchTool::Redraw) out.push_back(static_cast<uint8_t>(a.method));
             if (IsStroke(a.tool))
@@ -123,16 +128,23 @@ namespace srup_app
         {
             TouchAction a;
             uint8_t tool = 0;
-            if (!in.Byte(tool, 6) || tool == 0) return nullptr;
+            if (!in.Byte(tool, kWithLight | 6)) return nullptr;
+            bool const light = (tool & kWithLight) != 0;
+            tool &= ~kWithLight;
+            if (tool == 0 || tool > 6) return nullptr;
             a.tool = static_cast<TouchTool>(tool);
+            if (light && !HasColor(a.tool)) return nullptr;
             int64_t ca = 0, cb = 0;
             if (HasColor(a.tool) && (!in.Signed(ca, kMostColor) || !in.Signed(cb, kMostColor))) return nullptr;
             a.a = static_cast<int16_t>(ca), a.b = static_cast<int16_t>(cb);
+            uint64_t l = 0;
+            if (light && !in.Number(l, kMostLight)) return nullptr;
+            if (light) a.light = static_cast<int16_t>(l);
             if (HasStrength(a.tool) && !in.Byte(a.strength, 100)) return nullptr;
             if (a.tool == TouchTool::Redraw)
             {
                 uint8_t method = 0;
-                if (!in.Byte(method, 3) || method == 0) return nullptr;
+                if (!in.Byte(method, 4) || method == 0) return nullptr;
                 a.method = static_cast<RedrawMethod>(method);
             }
             uint64_t radius = 0, count = 1;
@@ -223,7 +235,7 @@ namespace srup_app
         auto const last = std::find_if(before.rbegin(), before.rend(), [](TouchActionPtr const& a) { return HasColor(a->tool); });
         if (last == before.rend()) return 1;
         TouchAction const& a = **last; // no other has a higher number
-        return a.a == next.a && a.b == next.b ? a.group : a.group + 1;
+        return a.a == next.a && a.b == next.b && a.light == next.light ? a.group : a.group + 1;
     }
 
     bool TouchUp::Empty() const { return actions.empty() && tones == ToneSliders{}; }

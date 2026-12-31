@@ -212,6 +212,7 @@ namespace winrt::SRUpscale::implementation
             if (color.curve || color.strength != 1) color.contrasted = Ctx().engine.srup_contrast_apply_kept;
             return;
         }
+        color.lighter = paint->lighter;
         color.grey = true;
         color.colorize = Ctx().engine.srup_colorize_apply;
         color.chroma = overlay;

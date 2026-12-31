@@ -34,6 +34,9 @@ namespace srup_app
     // the name matches the sidecars. Empty when the copy root is.
     std::wstring TreeCopyTarget(QueueItem const& item, Settings const& settings);
 
+    // Whether a file beside `source` has the name of `result`, whatever its extension: added to the queue later, that one's own result would be `result`.
+    bool StemInFolderOf(std::wstring const& source, std::wstring const& result);
+
     enum class TreeCopyProblem
     {
         None,
@@ -121,7 +124,7 @@ namespace srup_app
 
     // Decides each file of a run at its start. `queue` is every item in queue order: the first file that claims a
     // result name has it, whether or not it is part of this run; `run` are the ids of the run. Items that are only
-    // viewed or pasted are left out (a pasted picture is not saved automatically), and so are videos (OutputPathFor
+    // viewed or pasted are left out (a pasted picture lies in no tree), and so are videos (OutputPathFor
     // names theirs). `sources` lists the source folders (for sidecars), `targets` the folders of the copy (for results
     // already there).
     std::vector<TreeCopyStep> PlanTreeCopy(std::vector<QueueItem> const& queue, std::vector<uint64_t> const& run,

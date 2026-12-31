@@ -213,7 +213,7 @@ namespace winrt::SRUpscale::implementation
 
         if (m_modelState == ModelState::Scanning) m_modelState = ModelState::NotLoaded;
         CheckScaleForModel();
-        if (Ctx().settings.options.resize.mode == ResizeMode::TrueSize) UpdateSizesText(); // not with every model
+        if (Ctx().settings.options.trueSize) UpdateSizesText(); // not with every model
         UpdateColorUi(); // a colour adapter runs on the 4B model only
         UpdateModelUi();
         // Video rows name their job's model as the list does, and estimate with the chosen one.
@@ -303,7 +303,7 @@ namespace winrt::SRUpscale::implementation
         UpdateScaleButtons(); // enabled as the model allows (and not at all in Auto)
         if (m && !SupportsScale(m->info, o.scale))
         {
-            m_scaleNote = StrF(L"ModelScaleFallback", {std::to_wstring(o.scale) + L"x"});
+            if (!Asked(!Ctx().settings.advanced).scaleAuto) m_scaleNote = StrF(L"ModelScaleFallback", {std::to_wstring(o.scale) + L"x"});
             o.scale = 2;
             UpdateScaleButtons();
             UpdateResizeUi();

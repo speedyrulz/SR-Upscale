@@ -9,7 +9,7 @@
 #include "Announce.h"
 #include "AppContext.h"
 #include "CrashLog.h"
-#include "FaceLab.h"
+#include "FacesAt.h"
 #include "ImageInfo.h"
 #include "RemoteHost.h"
 #include "RemoteImport.h"
@@ -34,7 +34,7 @@ namespace winrt::SRUpscale::implementation
         std::shared_ptr<RemoteSetup const> setup;
         std::shared_ptr<std::atomic<bool>> stop = std::make_shared<std::atomic<bool>>(false); // the dialog is closed: no more planning
         size_t count = 0, read = 0; // pictures
-        bool planned = false, pasted = false;
+        bool planned = false;
         std::vector<PlannedItem> plans;
         std::optional<RemoteModel> model; // the one selected on this PC, or chosen here
         bool chooseModel = false;
@@ -513,17 +513,17 @@ namespace winrt::SRUpscale::implementation
     {
         UpscaleOptions const o = InEffect();
         GpuSteps steps = GpuStepsOf(o, static_cast<RemoteColor>(SelectedColorKind()));
-        steps.faces = steps.faces && RedrawWorks() && (o.resize.mode == ResizeMode::Auto || FacesAt(o.scale)); // (Auto finds the scale for each photo)
+        steps.faces = steps.faces && RedrawWorks() && (o.resize.mode == ResizeMode::Auto || o.scaleAuto || FacesAt(o.scale)); // (either Auto finds the scale for each photo)
         return steps;
     }
 
-    // 16x is made of a finished 4x result, several passes of one another's, and True size of a second look at the photo, on this PC only. Whether
+    // 16x is made of a finished 4x result, and True size of a second look at the photo, on this PC only. Whether
     // the settings ask for one of them; then it is said. True size that is chosen but off (TrueSizeOff) is no reason: a run here does without it too.
     bool MainWindow::SixteenHere()
     {
         LocalOnly const only = LocalOnlyOf(InEffect());
         if (only == LocalOnly::None) return false;
-        ShowMessage(Str(only == LocalOnly::Passes ? L"RemotePassesHere" : only == LocalOnly::TrueSize ? L"RemoteTrueSizeHere" : L"Remote16xHere"), InfoBarSeverity::Informational);
+        ShowMessage(Str(only == LocalOnly::TrueSize ? L"RemoteTrueSizeHere" : L"Remote16xHere"), InfoBarSeverity::Informational);
         return true;
     }
 
@@ -558,8 +558,9 @@ namespace winrt::SRUpscale::implementation
         setup->options = InEffect(); // with Advanced off: only the model, the scale and Creativity
         setup->simple = !s.advanced;
         setup->split = s.remote.upscaleOn == UpscaleOn::Both;
+        setup->options.trueSize = false; // chosen but off (SixteenHere): it is to stay so, whatever model is chosen when a result is saved
         setup->options.twice = false; // of Auto, which does not use it (SixteenHere)
-        setup->options.passes = 1;    // nor this
+        setup->scales = ScalesHere();
         setup->skinLeftOut = WithoutSkin(setup->options, ColorizeDevice());
         setup->steps = GpuStepsNow();
         setup->js = JobSettingsNow(setup->options);
@@ -580,7 +581,19 @@ namespace winrt::SRUpscale::implementation
         if (setup->options.colorRestore != ColorRestoreMode::Never) setup->colorModels = m_colorModels;
         setup->colorThreads = s.threadCount;
         for (uint64_t id : ids)
-            if (QueueItem const* item = m_queue.Find(id)) setup->pictures[id] = {item->path, JobKeyBase(id), item->pasted, TouchWanted(id)};
+            if (QueueItem const* item = m_queue.Find(id))
+            {
+                RemoteSetup::Picture& picture = setup->pictures[id] = {item->path, {}, TouchWanted(id)};
+                UpscaleOptions o = InEffect(id);
+                o.ultra = false; // of the upscale without it, whichever is shown
+                if (!setup->options.scaleAuto) picture.keys[0] = JobKeyBase(id, o);
+                else // which scale it is, is known when its size is (PlanRemotePicture)
+                    for (int32_t const scale : {1, 2, 4})
+                    {
+                        o.scale = scale;
+                        picture.keys[scale] = JobKeyBase(id, o);
+                    }
+            }
         return setup;
     }
 
@@ -628,7 +641,9 @@ namespace winrt::SRUpscale::implementation
                 size = {static_cast<uint32_t>(Ctx().engine.srup_image_width(image.get())), static_cast<uint32_t>(Ctx().engine.srup_image_height(image.get()))};
             }
             if (size.w == 0 || size.h == 0) return made;
-            plan = PlanInput(size, options);
+            options = setup.OptionsAt(setup.ScaleOf(size));
+            made.size = size;
+            plan = PlanInput(size, WithoutGpuSteps(options, setup.steps));
         }
         p.width = static_cast<int>(plan.input.w);
         p.height = static_cast<int>(plan.input.h);
@@ -685,7 +700,12 @@ namespace winrt::SRUpscale::implementation
                 });
             }
             dispatcher.TryEnqueue([weak, stop, planned, plans = std::move(plans)] {
-                if (auto self = weak.get(); self && !self->m_closing && self->m_remote && !stop->load()) planned(plans);
+                if (auto self = weak.get(); self && !self->m_closing && self->m_remote && !stop->load())
+                {
+                    for (PlannedItem const& p : plans) // by it each has its scale in what is asked of the settings from now on (Resolved)
+                        if (p.size.w && self->m_queue.Find(p.picture.id)) self->m_sizeById.insert_or_assign(p.picture.id, p.size); // (over one read without the rotation in a WebP)
+                    planned(plans);
+                }
             });
         }(get_weak(), DispatcherQueue(), std::move(setup), ids, std::move(stop), std::move(progress), std::move(planned));
     }
@@ -828,7 +848,6 @@ namespace winrt::SRUpscale::implementation
         auto d = std::make_shared<RemoteDialog>();
         d->setup = setup;
         d->count = setup->pictures.size();
-        d->pasted = std::any_of(setup->pictures.begin(), setup->pictures.end(), [](auto const& p) { return p.second.pasted; });
         d->model = setup->remoteModel;
         if (!d->model)
         {
@@ -888,7 +907,6 @@ namespace winrt::SRUpscale::implementation
         d->touched = Text({}, true);
         add(d->touched);
         if (!setup->saveAutomatically) add(Text(Str(L"RemoteAskNotSaved"), true));
-        else if (d->pasted) add(Text(Str(L"RemoteAskPasted"), true));
         add(Text(Str(L"RemoteAskEnd"), true));
         add(Text(Str(L"RemoteAskPrivacy"), true));
         d->ignoredNote = Text({}, true);
@@ -1140,6 +1158,7 @@ namespace winrt::SRUpscale::implementation
         for (auto const& [id, r] : m_remoteItems)
         {
             m_remoteTiles += r.plan.tiles;
+            Try([&] { m_ultraDone.erase(id); }); // as in StartRun
             if (auto const w = m_work.find(id); w != m_work.end()) w->second.begunSimple.reset(); // of a run here: the options go with the picture
             DropPaid(id); // an earlier result of a rented GPU: saved, or for other settings. It is made anew
             if (QueueItem* item = m_queue.Find(id))
@@ -1175,8 +1194,8 @@ namespace winrt::SRUpscale::implementation
     RunPicture MainWindow::MakeRunPicture(PlannedPicture const& plan, RemoteSetup const& setup, RemoteItem& item)
     {
         RemoteSetup::Picture const& picture = setup.pictures.at(plan.id);
-        item.key = picture.key;
-        item.options = WithoutGpuSteps(setup.options, setup.steps);
+        item.key = picture.Key(plan.scale);
+        item.options = WithoutGpuSteps(setup.OptionsAt(plan.scale), setup.steps);
         item.without = setup.steps;
         item.colorLeftOut = setup.steps.color ? ColorSetting(setup.options) : std::string();
         item.file = setup.file;
@@ -1188,6 +1207,7 @@ namespace winrt::SRUpscale::implementation
         request.withJob = false; // it is made for the import: a job holds a copy of the picture as floats
         request.path = picture.path;
         request.js = setup.js;
+        request.js.scale = item.options.scale; // (training buckets have another, which PreparePicture finds)
         request.js.upscale_adapter[0] = '\0'; // no colours before the upscale there: `paintId` and the rest stay empty too
         // Each tile of a rented GPU keeps its own tones: the published worker does not know the newer ways. The job that takes the result is to
         // say so of it, in the record.
@@ -1200,9 +1220,7 @@ namespace winrt::SRUpscale::implementation
         RunPicture made;
         made.id = plan.id;
         made.tiles = plan.tiles;
-        PictureChoices choices = setup.choices;
-        if (picture.pasted) choices.jpegQuality = 0; // never saved by itself: as without saveAutomatically
-        made.picture = PictureFor(plan, choices, item.options);
+        made.picture = PictureFor(plan, setup.choices, item.options);
         // On a thread of the session, and again if the machine lost the picture. It holds no window.
         made.picture.pixels = [request, plan, stash = item.stash]() -> RemotePixels {
             Prepared p = PreparePicture(request);
@@ -1242,7 +1260,7 @@ namespace winrt::SRUpscale::implementation
                     Prepared made;
                     made.js = setup.js;
                     made.automatic = p.automatic;
-                    TakePrepared(m_work[id], id, setup.pictures.at(id).key, setup.options, made);
+                    TakePrepared(m_work[id], id, setup.pictures.at(id).Key(0), setup.options, made); // (of training buckets)
                     item->state = ItemState::Skipped;
                 }
                 if (tooSmall) ++m_remoteSkipped;
@@ -1512,7 +1530,7 @@ namespace winrt::SRUpscale::implementation
             auto const& s = Ctx().settings;
             QueueItem* const item = m_queue.Find(id);
             PaidKind const kind = !HeldPaid(id) ? PaidKind::None : m_work[id].held ? PaidKind::Raw : PaidKind::Job;
-            PaidStep const step = PaidStepOf(kind, PaidStands(id), s.saveAutomatically, item && item->pasted);
+            PaidStep const step = PaidStepOf(kind, PaidStands(id), s.saveAutomatically);
             if (!item || step == PaidStep::None || step == PaidStep::Ask) return false; // for other settings: it is upscaled anew
             std::wstring savedAs;
             bool const asBought = Switched(id); // as SavePaidFirst does, under its own key
@@ -1906,11 +1924,7 @@ namespace winrt::SRUpscale::implementation
                 UpdateQueueSummary();
             }
             auto const& s = Ctx().settings;
-            bool const pasted = std::any_of(paid.begin(), paid.end(), [this](auto const& p) {
-                QueueItem const* const item = m_queue.Find(p.first);
-                return item && item->pasted;
-            });
-            bool const offered = SaveFirstOffered(s.saveAutomatically, pasted, s.outputLocation == OutputLocation::TreeCopy);
+            bool const offered = SaveFirstOffered(s.saveAutomatically, s.outputLocation == OutputLocation::TreeCopy);
             std::wstring text(StrF(L"RemoteReplaceText", {std::to_wstring(paid.size())}));
             if (!offered) AddTo(text, std::wstring(Str(L"RemoteReplaceKeep")), L" ");
             ContentDialog const dialog = MakeRemoteDialog(Str(L"RemoteReplaceTitle"), hstring(text));

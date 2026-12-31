@@ -1,10 +1,9 @@
 @echo off
 rem Builds the SR Upscale desktop application (WinUI 3, C++/WinRT, unpackaged and self-contained) and its launcher.
-rem Usage: build-app.cmd [Release|Debug] [old-color|window-tests|face-lab]   (default Release)
+rem Usage: build-app.cmd [Release|Debug] [old-color|window-tests]   (default Release)
 rem old-color: with the earlier color methods as well (SRUP_OLD_COLOR), for comparison. It takes the engine of
 rem build.cmd release-old-color and has folders of its own: build\app\<Configuration>-old-color, RELEASE-old-color.
 rem window-tests: a build that tests of its window can steer (SRUP_WINDOW_TESTS). It goes to the usual folders and must not be released.
-rem face-lab: with Small face fix at every scale and the Restore brush (SRUP_FACE_LAB). The usual folders; must not be released.
 rem Output: build\app\<Configuration>\SRUpscale.App.exe and build\launcher\<Configuration>\SRUpscale.exe under the
 rem repository root. A Release build is then laid out in RELEASE\ at the repository root, the portable folder that
 rem becomes the release: the launcher SRUpscale.exe and licenses\ at the top, the application and everything it loads
@@ -16,14 +15,11 @@ if "%CONFIG%"=="" set "CONFIG=Release"
 set "OLD="
 set "OLDCOLOR=0"
 set "WINDOWTESTS=0"
-set "FACELAB=0"
 if /i "%~2"=="old-color" (
     set "OLD=-old-color"
     set "OLDCOLOR=1"
 ) else if /i "%~2"=="window-tests" (
     set "WINDOWTESTS=1"
-) else if /i "%~2"=="face-lab" (
-    set "FACELAB=1"
 ) else if not "%~2"=="" (
     echo Unknown option: %~2
     exit /b 1
@@ -71,7 +67,7 @@ rem would otherwise go into res\.
 for %%f in (SRUpscale.exe SRUpscale.pdb SRUpscale.exp SRUpscale.lib SRUpscale.pri cublasLt64_13.dll) do if exist "%OUT%\%%f" del /q "%OUT%\%%f"
 
 echo Building %CONFIG%%OLD%...
-"%MSBUILD%" "%APPDIR%SRUpscale.vcxproj" -t:Build -p:Configuration=%CONFIG% -p:Platform=x64 -p:SRUP_OLD_COLOR=%OLDCOLOR% -p:SRUP_WINDOW_TESTS=%WINDOWTESTS% -p:SRUP_FACE_LAB=%FACELAB% -m -nologo -v:m
+"%MSBUILD%" "%APPDIR%SRUpscale.vcxproj" -t:Build -p:Configuration=%CONFIG% -p:Platform=x64 -p:SRUP_OLD_COLOR=%OLDCOLOR% -p:SRUP_WINDOW_TESTS=%WINDOWTESTS% -m -nologo -v:m
 if errorlevel 1 exit /b 1
 
 echo Building the launcher...

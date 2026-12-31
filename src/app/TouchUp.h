@@ -39,6 +39,7 @@ namespace srup_app
         Faithful = 1, // enlarged 2x plainly, then upscaled 4x: the closest to the photo; keeps glasses and mustaches
         Clean = 2,    // upscaled 4x, halved, upscaled 4x again: the clearest eyes and skin; it draws the first pass's mistakes well
         Soft = 3,     // nothing is drawn: the place gets the lightness of the 2x upscale (SoftParts.h), at 4x and 16x. Up to 0.5.0 the number of another way
+        Clear = 4,    // cut from the finished 4x upscale and drawn as small faces are (FaceFinish.h), at 2x, 4x and 16x. The first two are only in saved pictures by now
     };
 
     struct TouchPoint // in quarters of a pixel of the original photo: 0, 0 is the outer corner of its first pixel
@@ -67,6 +68,9 @@ namespace srup_app
     {
         TouchTool tool = TouchTool::Brush;
         int16_t a = 0, b = 0;   // Brush, Fill: a* and b* in hundredths, -12800..12800
+        // Brush, Fill: L* of the picked color in hundredths, 0..10000, for a photo that is colored from black and white (ColorMatch.h). -1: none, as of all
+        // from before there was this and of gray ones; such an action is in a record what it always was.
+        int16_t light = -1;
         uint8_t strength = 100; // 0..100; the Eraser's and that of Redraw are always 100. Of a color how much of it there is; it covers what is below all the same
         uint8_t feather = 50;   // 0..100; not of a Fill
         int32_t radius = 0;     // in 1/64 pixel of the original photo, at least 1; not of a Fill

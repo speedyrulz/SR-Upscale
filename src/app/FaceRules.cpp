@@ -94,7 +94,7 @@ namespace srup_app
         return {cx - 0.62 * h, cy - 0.7 * h, cx + 0.62 * h, cy + 0.7 * h};
     }
 
-    std::vector<bool> InCrowd(std::vector<FaceBox> const& finds)
+    std::vector<bool> InCrowd(std::vector<FaceBox> const& finds, double witness)
     {
         constexpr double kLargest = 60, kLike = 2, kSelf = 0.35, kNear = 2, kFar = 5, kCertain = 0.8; // of a head's height; nearer than kSelf it is the same head
         constexpr int kNeighbors = 5, kSure = 3;
@@ -123,7 +123,7 @@ namespace srup_app
                 double const d2 = (dx * dx + dy * dy) / (large * large);
                 if (!(d2 > kSelf * kSelf)) continue;
                 if (d2 < kNear * kNear) ++around, certain += std::llround(std::min(b->score, double(kSureFace)) * 1e6);
-                if (d2 < kFar * kFar && b->score >= kSureFace) ++sure;
+                if (d2 < kFar * kFar && b->score >= kSureFace && b->h < witness) ++sure;
             }
             out[a.of] = around >= kNeighbors && certain >= std::llround(kCertain * 1e6) && sure >= kSure;
         }

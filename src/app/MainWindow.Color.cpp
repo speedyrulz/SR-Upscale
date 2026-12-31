@@ -626,6 +626,7 @@ namespace winrt::SRUpscale::implementation
                 if (!w.grays || w.graysKey != grays || w.graysOf != w.overlayInput) // (that stays while the pixels do)
                     w.grays = std::make_shared<Engine::GrayPasses>(), w.graysKey = grays, w.graysOf = w.overlayInput;
                 request.grayBy = finder.path, request.grayInfo = finder.info, request.grays = w.grays;
+                request.card = m_softCard, request.releases = m_softCard ? m_softCard->Releases() : 0;
                 request.finder = m_objects;
                 request.things = w.job ? w.things : SelectionModelFile();
             }
@@ -642,7 +643,7 @@ namespace winrt::SRUpscale::implementation
                 request.finder = m_objects;
                 request.things = w.job ? w.things : SelectionModelFile();
             }
-            if (QueueItem const* const item = m_queue.Find(id); item && item->kind == ItemKind::Picture && w.source && w.source != w.input && !EarlierPasses(w.options))
+            if (QueueItem const* const item = m_queue.Find(id); item && item->kind == ItemKind::Picture && w.source && w.source != w.input)
             {
                 EngineApi const& api = Ctx().engine;
                 SourceRect const region =
@@ -682,6 +683,7 @@ namespace winrt::SRUpscale::implementation
                 if (auto const& t = fields->strokesTook; !fields->strokesBy.empty())
                     TouchNote("with strokes, ms: photo without them " + std::to_string(int(t[0])) + ", with them " + std::to_string(int(t[1])) + ", things " + std::to_string(int(t[2])) + ", mask " +
                               std::to_string(int(t[3])) + ", drawing " + std::to_string(int(t[4])) + ", laid together " + std::to_string(int(t[5])) + (fields->thingsMissed ? "; the network could not say what they are on" : ""));
+                if (!fields->matched.empty()) TouchNote("colors matched: " + fields->matched);
                 if (fields->info.kind == SRUP_ADAPTER_STROKES)
                     TouchNote("strokes, ms: the model " + std::to_string(int(fields->strokesTook[1])) + ", things " + std::to_string(int(fields->strokesTook[2])) + ", their edges " +
                               std::to_string(int(fields->strokesTook[3])) + (fields->thingsMissed ? "; the network could not say what they are on" : ""));
@@ -879,7 +881,7 @@ namespace winrt::SRUpscale::implementation
             });
         }(get_weak(), DispatcherQueue(), id, healing, w.source, w.input, w.options, w.measures, w.alpha,
           InputEdits{tones, w.options.toneHighlights, w.options.toneShadows, w.greyed, paint, paint ? PaintStrength(w, paint->info, w.options) : 1.0, w.touch, w.light, strokes, std::move(layers.drawn)},
-          w.touchPicture, tiles ? std::optional(tiles->info) : std::nullopt, inputStands, undo, keepTiling, w.base, unpainted);
+          w.touchPicture, tiles ? std::optional(tiles->info) : std::nullopt, inputStands, undo, keepTiling, FirstBase(w), unpainted);
     }
 
     void MainWindow::OnJobHealed(uint64_t id, std::shared_ptr<Healing> const& healing, std::shared_ptr<EngineJob> const& job, InputEdits const& edits,
@@ -897,9 +899,10 @@ namespace winrt::SRUpscale::implementation
             if (result.Ok())
             {
                 bool const otherInput = InputWaits(w);
-                if (otherInput && id == m_current) m_undoTiles->Replace(*healing->job, taken, w.base);
+                if (otherInput && id == m_current) m_undoTiles->Replace(*healing->job, taken, FirstBase(w));
                 if (id == m_current) m_touchLineJob = taken.before.empty() && taken.kept.empty() ? 0 : job->Id();
                 if (otherInput && w.first && !w.job->IsPlanned()) w.before = w.job;
+                if (otherInput && w.middle && !w.middle->IsPlanned()) w.middleBefore = w.middle;
                 TouchNote("the job is there: " + std::to_string(taken.before.size()) + " tiles from the one before, " + std::to_string(taken.kept.size()) + " from undo, of " +
                           std::to_string(job->Grid().tile_count));
                 if (job->Crowded()) NoteTilesInstead("Other programs hold too much graphics memory for one pass: the picture is made in tiles.");
@@ -916,10 +919,11 @@ namespace winrt::SRUpscale::implementation
                 }
                 (w.first ? w.first : w.job) = job;
                 if (EngineError none; w.first && (w.job->IsPlanned() || otherInput)) // its tiles go by the first pass's, and it is made of that one's result
-                    if (auto const planned = EngineJob::Planned(job, none, w.before.get(), w.pass.scale))
+                    if (Version passes = w; PlanPasses(passes, job, none, w.before.get()))
                     {
-                        if (w.before && id == m_current) StepAfter(*w.job, *w.before, *planned, {}); // what is on screen waits for the second one
-                        w.job = planned;
+                        if (w.before && id == m_current) StepAfter(*w.job, *w.before, *passes.job, {}); // what is on screen waits for the second one
+                        w.job = passes.job;
+                        w.middle = passes.middle;
                         w.firstView = nullptr;
                         w.second = nullptr;
                         w.secondFailed = false;
@@ -1159,8 +1163,9 @@ namespace winrt::SRUpscale::implementation
         srup_grid const& g = it->second.job->Grid();
         if (it->second.first) // 16x: the rectangle is of the first pass's result
         {
-            int32_t const by = g.scale;
-            changed = {changed.x * by, changed.y * by, changed.width * by, changed.height * by};
+            double const by = double(g.output_width) / FirstJob(it->second)->Grid().output_width; // (Ultra upscale: less than 1)
+            int32_t const x0 = int32_t(std::floor(changed.x * by)), y0 = int32_t(std::floor(changed.y * by));
+            changed = {x0, y0, std::min(g.output_width, int32_t(std::ceil((changed.x + changed.width) * by))) - x0, std::min(g.output_height, int32_t(std::ceil((changed.y + changed.height) * by))) - y0};
         }
         // A step that goes on: what it had is on screen already, but for a tile that came as it was stopped.
         bool const whole = changed.width >= g.output_width && changed.height >= g.output_height;
@@ -1233,7 +1238,7 @@ namespace winrt::SRUpscale::implementation
             }
             if (w.job && w.job->TilesDone() < w.job->Grid().tile_count) color.skin = w.skinStep;
             // Where the colors depend on the light, or on other colors, the sliders have to be below them: those that have settled.
-            if (!second && settled && !(settled->touch.tones == ToneSliders{}) && (color.Tones() || color.curve || color.restored || color.apply || color.skin.Active()))
+            if (!second && settled && !(settled->touch.tones == ToneSliders{}) && (color.Tones() || color.curve || color.lighter || color.restored || color.apply || color.skin.Active()))
                 touch.state = StateOf(TouchUp{settled->touch.tones, {}});
             if (second && w.touchPicture) color.hints = w.touchPicture->hints; // `place` tells it from that of another touch-up
             region = PlanInput({m_image->Width(), m_image->Height()}, o).region;

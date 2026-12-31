@@ -24,7 +24,8 @@ namespace srup_app
     // `painted`: a*, then b*, planes of w x h, each the color times how far it covers (PaintedColors); `colors`: those that were painted with.
     // One that is thinner than the pixels here is there as well, with all that it touches. Never more than 32: then the smallest go with the nearest one
     // of their color.
-    std::vector<PaintedPiece> PiecesOf(std::vector<float> const& painted, int32_t w, int32_t h, std::vector<PlaneColor> const& colors);
+    // `colorOf`: for each piece the number of its color in `colors`.
+    std::vector<PaintedPiece> PiecesOf(std::vector<float> const& painted, int32_t w, int32_t h, std::vector<PlaneColor> const& colors, std::vector<size_t>* colorOf = nullptr);
 
     // Where the network is asked about a piece: 0..1 from the left and the top edge, all of them on it.
     using PiecePoints = std::array<std::array<float, 2>, 9>;
@@ -58,9 +59,19 @@ namespace srup_app
         std::vector<float> planes; // a*, then b*. Told to stop: empty
         std::vector<float> mask;   // where they are not `plain`, 0..1
         std::vector<float> gray;   // where a gray stroke has the last word, 0..1
+        // With `apart`: planes are `plain`, mask and gray are 0, and here is what would have been laid on them, the lowest first, for MatchColors to do it. For
+        // each piece what it takes, 0 or 1, and the number of its layer, -1 without one.
+        struct Layer
+        {
+            std::vector<float> mask;
+            bool gray = false;
+        };
+        std::vector<Layer> layers;
+        std::vector<PaintedPiece> things;
+        std::vector<int32_t> layer;
     };
     LaidInOrder LayInOrder(float const* plain, float const* colored, float const* without, float const* with, int32_t w, int32_t h,
-                           std::vector<LaidPiece> const& pieces, std::vector<PieceArea> const& areas, StopAsked const& stop = {});
+                           std::vector<LaidPiece> const& pieces, std::vector<PieceArea> const& areas, StopAsked const& stop = {}, bool apart = false);
 
     // A color photo, where a signal answers with a layer over the photo's own colors (StrokesOnWorker): the layer ends where the thing does that each piece
     // is on. `layer`: a* and b*, each times the weight, and the weight, planes of w x h. `areas`: for each piece all three of the network's, from the

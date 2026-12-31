@@ -49,6 +49,15 @@
                         <TextBlock x:Uid="SaveAsButtonText" />
                     </StackPanel>
                 </Button>
+                <!-- Its host has the tooltip, with why it is dimmed (MainWindow.Ultra.cpp) -->
+                <Grid x:Name="UltraHost" Background="Transparent">
+                    <Button x:Name="UltraButton" x:Uid="UltraButton" Click="OnUltraClick" AccessKey="R" IsEnabled="False" VerticalAlignment="Stretch">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE734;" FontSize="16" />
+                            <TextBlock x:Name="UltraText" x:Uid="UltraButtonText" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
                 <!-- Its tooltip says what a click would do (MainWindow.Advanced.cpp) -->
@@ -238,33 +247,47 @@
                                 <TextBlock x:Name="ScaleAutoNote" x:Uid="ScaleAutoNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                                            Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
 
+                                <Grid x:Name="TrueSizeRow" ColumnSpacing="8" Background="Transparent">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="TrueSizeLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ToggleSwitch x:Name="TrueSizeSwitch" x:Uid="TrueSizeSwitch" Grid.Column="1" MinWidth="0" Toggled="OnTrueSizeToggled" />
+                                    <TextBlock x:Name="TrueSizeText" Grid.Column="2" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                               AutomationProperties.LiveSetting="Polite" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                                <Grid x:Name="OutputSizeRow" ColumnSpacing="8" Background="Transparent">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="108" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Uid="OutputSizeLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ComboBox x:Name="OutputModeCombo" x:Uid="OutputModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnComboChanged">
+                                        <ComboBoxItem x:Uid="OutputUpscaled" />
+                                        <ComboBoxItem x:Uid="OutputOriginal" />
+                                        <ComboBoxItem x:Uid="OutputLongestSide" />
+                                        <ComboBoxItem x:Uid="OutputShortestSide" />
+                                        <ComboBoxItem x:Uid="OutputWidth" />
+                                        <ComboBoxItem x:Uid="OutputHeight" />
+                                        <ComboBoxItem x:Uid="OutputArea" />
+                                    </ComboBox>
+                                </Grid>
+                                <Grid x:Name="OutputNumberRow" ColumnSpacing="8" Margin="116,0,0,0" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="OutputNumberCombo" x:Uid="OutputNumberCombo" IsEditable="True" HorizontalAlignment="Stretch"
+                                              SelectionChanged="OnOutputNumberPicked" TextSubmitted="OnOutputNumberTyped" GotFocus="OnOutputNumberFocus" />
+                                    <ToggleButton x:Name="ScaleAutoButton" x:Uid="ScaleAutoButton" Grid.Column="1" Click="OnScaleAutoClick" MinWidth="42" Padding="8,5,8,6" />
+                                </Grid>
+                                <TextBlock x:Name="OutputText" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Visibility="Collapsed"
+                                           AutomationProperties.LiveSetting="Polite" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="116,-4,0,0" />
+
                                 <!-- What the Advanced button hides, all together: each row has reasons of its own to be there or not -->
                                 <StackPanel x:Name="AdvancedRows" Spacing="6">
-                                    <Grid x:Uid="PassesRow" ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="108" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="64" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock x:Uid="PassesLabel" VerticalAlignment="Center" />
-                                        <Slider x:Name="PassesSlider" x:Uid="PassesSlider" Grid.Column="1" Minimum="1" Maximum="5" StepFrequency="1"
-                                                SmallChange="1" LargeChange="1" TickFrequency="1" TickPlacement="Outside" SnapsTo="StepValues"
-                                                ValueChanged="OnSliderChanged" />
-                                        <NumberBox x:Name="PassesValueBox" x:Uid="PassesValueBox" Grid.Column="2" Minimum="1" Maximum="5" SmallChange="1" LargeChange="1"
-                                                   SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten"
-                                                   ValueChanged="OnValueBoxChanged" />
-                                    </Grid>
-                                    <Grid x:Uid="PassesResizeRow" ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock x:Uid="PassesResizeLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                        <ToggleSwitch x:Name="PassesResizeSwitch" x:Uid="PassesResizeSwitch" Grid.Column="1" MinWidth="0" Toggled="OnPassesResizeToggled" />
-                                    </Grid>
-                                    <TextBlock x:Name="PassesNote" x:Uid="PassesNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
-                                               Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-
                                     <Grid x:Name="SeedRow" ColumnSpacing="8" Visibility="Collapsed">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="108" />
@@ -496,6 +519,16 @@
                                         </ComboBox>
                                     </Grid>
 
+                                    <Grid x:Name="TrueSizeKeepRow" x:Uid="TrueSizeKeepRow" ColumnSpacing="8" Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="108" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Uid="TrueSizeKeepLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <NumberBox x:Name="TrueSizeKeepBox" x:Uid="TrueSizeKeepBox" Grid.Column="1" Minimum="5" Maximum="100" SmallChange="1" LargeChange="5"
+                                                   SpinButtonPlacementMode="Compact" ValueChanged="OnTrueSizeKeepChanged" />
+                                    </Grid>
+
                                     <Expander x:Name="ResizeExpander" x:Uid="ResizeExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                               Margin="0,6,0,0" Expanding="OnResizeExpanding" Collapsed="OnResizeCollapsed">
                                         <Expander.Header>
@@ -518,7 +551,6 @@
                                                 <ComboBoxItem x:Uid="ResizeLongestSide" />
                                                 <ComboBoxItem x:Uid="ResizeShortestSide" />
                                                 <ComboBoxItem x:Uid="ResizeAuto" />
-                                                <ComboBoxItem x:Uid="ResizeTrueSize" />
                                             </ComboBox>
                                             <TextBlock x:Name="ResizeAutoSummary" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Visibility="Collapsed"
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -526,8 +558,6 @@
                                                        SpinButtonPlacementMode="Compact" ValueChanged="OnResizeNumberChanged" />
                                             <NumberBox x:Name="ResizeHeightBox" x:Uid="ResizeHeightBox" Minimum="16" Maximum="65536" SmallChange="1" LargeChange="64"
                                                        SpinButtonPlacementMode="Compact" ValueChanged="OnResizeNumberChanged" />
-                                            <NumberBox x:Name="TrueSizeKeepBox" x:Uid="TrueSizeKeepBox" Minimum="5" Maximum="100" SmallChange="1" LargeChange="5" Visibility="Collapsed"
-                                                       SpinButtonPlacementMode="Compact" ValueChanged="OnTrueSizeKeepChanged" />
                                             <ComboBox x:Name="ResizeFitCombo" x:Uid="ResizeFitCombo" HorizontalAlignment="Stretch" SelectionChanged="OnComboChanged">
                                                 <ComboBoxItem x:Uid="FitProportional" />
                                                 <ComboBoxItem x:Uid="FitStretch" />
@@ -542,17 +572,6 @@
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
                                     </Expander>
-
-                                    <Grid x:Uid="ResizeBackRow" ColumnSpacing="8" Margin="0,6,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock x:Uid="ResizeBackLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                        <ToggleSwitch x:Name="ResizeBackSwitch" x:Uid="ResizeBackSwitch" Grid.Column="1" MinWidth="0" Toggled="OnResizeBackToggled" />
-                                    </Grid>
-                                    <TextBlock x:Name="ResizeBackAutoNote" x:Uid="ResizeBackAutoNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
-                                               Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
                                     <Grid x:Uid="ParallelRow" ColumnSpacing="8" Margin="0,6,0,0">
                                         <Grid.ColumnDefinitions>

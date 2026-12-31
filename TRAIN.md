@@ -17,7 +17,7 @@ SR Upscale can prepare a set of pictures for training a LoRA: upscale it into a 
 
 ![Settings, Advanced](img/settings-advanced.png)
 
-**Training buckets** apply when Resize before is *Auto (training buckets)*:
+**Training buckets** apply when Input size is *Auto (training buckets)*:
 
 - **Trainer:** AI Toolkit or Musubi Tuner: whose bucket sizes the pictures are cropped to.
 - **Resolution:** 2048, 1536, 1280, 1024 (the default), 768 or 512: the tier each picture aims for.
@@ -28,7 +28,7 @@ SR Upscale can prepare a set of pictures for training a LoRA: upscale it into a 
 
 ## Training buckets
 
-*Resize before > Auto (training buckets)* prepares a set for training a LoRA. Resize before is there while the **Advanced** button in the top row is on. Each picture goes to the family of aspect ratios nearest its own (9:16, 2:3, 4:5, 1:1, 5:4, 3:2 or 16:9) and is cropped to the bucket the trainer would use for it, so the trainer does not crop or rescale it again. The crop is centred, or a third from the top for portrait buckets.
+*Input size > Auto (training buckets)* prepares a set for training a LoRA. Input size is there while the **Advanced** button in the top row is on. Each picture goes to the family of aspect ratios nearest its own (9:16, 2:3, 4:5, 1:1, 5:4, 3:2 or 16:9) and is cropped to the bucket the trainer would use for it, so the trainer does not crop or rescale it again. The crop is centred, or a third from the top for portrait buckets.
 
 - **Which tier:** from the resolution set in Settings > Advanced down to the minimum tier, the first whose bucket the crop reaches at x2 (within 3 %), or at x4 when *4x, then lower tier* is chosen. Tiers below the resolution go into the same folders. A source too small for the minimum tier is skipped, not failed: its row says *Skipped: too small for 512*.
 - **Which recipe:** each picture gets one of two. The *cheap* one gives the model half the bucket and takes the model's x2 output as it is: the fastest, and it smooths what lies below the model's input size, which is what removes the dots of a printed screen. The *faithful* one gives the model more of the source (see *Faithful recipe* above), so fine detail and film grain survive. Three numbers, measured on each picture before it goes to the model, decide:
@@ -40,3 +40,5 @@ SR Upscale can prepare a set of pictures for training a LoRA: upscale it into a 
 - **In the window:** Scale is set per picture and greyed out; Sharpen is off (it does not belong in a training set); Creativity is the mode's own (1 by default) and the ordinary one comes back when you leave the mode. The line under the mode names the trainer and resolution. A saved row reads *Saved; 1152 x 768, faithful* or *Saved; 1152 x 768, cheap*, with *at tier 768* when a lower tier was used. The viewer's *before* is the crop.
 - **The report:** with *In a copy of the folder tree*, the copy's top folder gets `_sr-upscale-report.csv` (UTF-8, comma-separated, one header): one line per picture saved, skipped or failed, written as each one finishes. It lists the source and result, the source size, the trainer, resolution and tier, the bucket, the crop box, the scale, the recipe and the model's input size, the tiles, Creativity, whether the picture is black and white, the screen score and its period in pixels, top and grain (for a crop at least as large as its bucket), the slider, and with Restore colors on the share of the colour correction applied and the colour change the model measured; a saved row's note says why it got its recipe (*screened*, *detail*, *grain*, *plain*, *smaller than its bucket*). A resumed run adds lines for the new pictures only. Other output locations write no report.
 - Each result's stored settings include the mode, its settings and what it did with the picture, so opening a result restores the mode.
+
+Only want the pictures at a certain size, with no cropping? Leave the mode off, and set *Output size* to *Area* and 1024. Your trainer does the buckets.

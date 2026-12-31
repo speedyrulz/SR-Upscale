@@ -19,6 +19,7 @@ namespace srup_app
     struct HeadBox // with the hair; it may reach past the edge of the photo
     {
         double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        bool crowd = false; // of a RedrawPlace: this is a CrowdBox
         double Width() const { return x1 - x0; }
         double Height() const { return y1 - y0; }
     };
@@ -34,8 +35,11 @@ namespace srup_app
     constexpr float kSureFace = 0.5f, kWeakFace = 0.05f;
     // Which finds of the first search are people in a crowd, also far too blurred ones to be found alone: at least five others about as large lie within two
     // heads' heights, with some certainty together, and three sure faces within five. Without these three, leaves, windows and flowered cloth are crowds, too.
+    // `witness`: how high a sure face must be at most to be one of the three, in pixels of the photo (WitnessHead). Larger ones say nothing about finds far
+    // smaller than the real people: those were hair, coats and flowers.
     // In 90 photos that had no part in the making of the rule it marked 24: groups of people in 20 of them, small spots in the other four.
-    std::vector<bool> InCrowd(std::vector<FaceBox> const& finds);
+    std::vector<bool> InCrowd(std::vector<FaceBox> const& finds, double witness);
+    constexpr double WitnessHead(double scale) { return 1.2 * SmallHead(scale) / scale; }
     // What is drawn again of one of them: more than the head, so that those side by side go over into each other and nothing garbled is left between them.
     HeadBox CrowdBox(HeadBox const& head);
 

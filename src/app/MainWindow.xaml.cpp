@@ -263,9 +263,8 @@ namespace winrt::SRUpscale::implementation
         StillsGroup().IsExpanded(s.stillsOpen);
         VideoQualityCombo().SelectedIndex(static_cast<int32_t>(s.video.quality));
         ParallelBox().Value(s.filesInParallel);
-        ResizeBackSwitch().IsOn(o.resizeBack);
-        RedEyeSwitch().IsOn(o.redEye);
         SaveAutoSwitch().IsOn(s.saveAutomatically);
+        RedEyeSwitch().IsOn(o.redEye);
         UpscaleOnCombo().SelectedIndex(static_cast<int32_t>(s.remote.upscaleOn));
         FileFormatCombo().SelectedIndex(static_cast<int32_t>(s.outputFormat));
         SizeStatusLine();
@@ -598,7 +597,6 @@ namespace winrt::SRUpscale::implementation
         int32_t const creativity = automatic ? o.buckets.creativity : o.creativity;
         CreativitySlider().Value(creativity);
         CreativityValueBox().Value(creativity);
-        UpdatePassesUi();
         FidelityRow().Visibility(Ctx().settings.showFidelity ? Visibility::Visible : Visibility::Collapsed); // Settings > Advanced
         FidelitySlider().Value(o.fidelity);
         FidelityValueBox().Value(o.fidelity);
@@ -627,7 +625,8 @@ namespace winrt::SRUpscale::implementation
     {
         auto const& o = Ctx().settings.options;
         bool const automatic = InEffect().resize.mode == ResizeMode::Auto;
-        int32_t const sc = o.twice ? 0 : o.scale;
+        bool const picked = Asked(!Ctx().settings.advanced).scaleAuto; // Auto beside Output size
+        int32_t const sc = o.twice || picked ? 0 : o.scale;
         ModelFile const* m = SelectedModel();
         Scale1Button().IsChecked(!automatic && sc == 1);
         Scale2Button().IsChecked(!automatic && sc == 2);
@@ -636,51 +635,19 @@ namespace winrt::SRUpscale::implementation
         Scale2Button().IsEnabled(!automatic && (!m || SupportsScale(m->info, 2)));
         Scale4Button().IsEnabled(!automatic && (!m || SupportsScale(m->info, 4)));
         Scale16Button().IsChecked(!automatic && o.twice);
+        ScaleAutoButton().IsChecked(picked);
         Scale16Button().IsEnabled(Scale4Button().IsEnabled());
         ScaleAutoNote().Visibility(automatic ? Visibility::Visible : Visibility::Collapsed);
-        UpdatePassesUi();
         UpdatePaneSummaries();
-    }
-
-    // Passes: one in Auto (training buckets), and with 16x, which has two of its own; the choice is there again after them.
-    void MainWindow::UpdatePassesUi()
-    {
-        bool const was = std::exchange(m_loading, true);
-        auto const& o = Ctx().settings.options;
-        bool const own = o.twice || o.resize.mode == ResizeMode::Auto;
-        int32_t const passes = EarlierPasses(o) + 1;
-        PassesSlider().Value(passes);
-        PassesValueBox().Value(passes);
-        PassesSlider().IsEnabled(!own);
-        PassesValueBox().IsEnabled(!own);
-        PassesResizeSwitch().IsOn(o.passesResize);
-        PassesResizeSwitch().IsEnabled(passes > 1);
-        PassesNote().Visibility(passes > 1 ? Visibility::Visible : Visibility::Collapsed);
-        m_loading = was;
-    }
-
-    // Another size of the result, and other tiles.
-    void MainWindow::OnPassesChanged()
-    {
-        UpdatePassesUi();
-        UpdatePaneSummaries();
-        UpdateResizeUi();
-        OnJobOptionsChanged();
-    }
-
-    void MainWindow::OnPassesResizeToggled(IInspectable const&, RoutedEventArgs const&)
-    {
-        if (m_loading) return;
-        Ctx().settings.options.passesResize = PassesResizeSwitch().IsOn();
-        OnPassesChanged();
     }
 
     void MainWindow::OnScaleClick(IInspectable const& sender, RoutedEventArgs const&)
     {
         auto tag = unbox_value<hstring>(sender.as<FrameworkElement>().Tag());
         auto& o = Ctx().settings.options;
-        o.twice = tag == L"16" && !o.twice; // a second click: back to the scale before
-        if (tag != L"16") o.scale = tag == L"1" ? 1 : tag == L"4" ? 4 : 2;
+        o.twice = tag == L"16" && !o.twice; // a second click: back to the scale before, or to Auto
+        o.evenBlur = false;
+        if (tag != L"16") o.scaleAuto = false, o.scale = tag == L"1" ? 1 : tag == L"4" ? 4 : 2;
         m_scaleNote.clear();
         UpdateScaleButtons();
         UpdateResizeUi();
@@ -694,11 +661,6 @@ namespace winrt::SRUpscale::implementation
         auto& o = Ctx().settings.options;
         auto slider = sender.as<Slider>();
         double v = e.NewValue();
-        if (slider == PassesSlider())
-        {
-            o.passes = std::clamp(static_cast<int32_t>(std::lround(v)), 1, kMaxPasses);
-            return OnPassesChanged();
-        }
         if (slider == CreativitySlider())
             (InEffect().resize.mode == ResizeMode::Auto ? o.buckets.creativity : o.creativity) = std::clamp(static_cast<int32_t>(std::lround(v)), 0, 8);
         else if (slider == FidelitySlider()) o.fidelity = SnapToStep(v, 0, 1, 0.05);
@@ -725,16 +687,6 @@ namespace winrt::SRUpscale::implementation
         if (m_loading) return;
         auto& o = Ctx().settings.options;
         double const v = e.NewValue();
-        if (box == PassesValueBox())
-        {
-            // Posted, as below.
-            DispatcherQueue().TryEnqueue([weak = get_weak()] {
-                if (auto self = weak.get()) self->UpdatePassesUi();
-            });
-            int32_t const passes = std::isfinite(v) ? std::clamp(static_cast<int32_t>(std::lround(v)), 1, kMaxPasses) : o.passes;
-            if (std::exchange(o.passes, passes) != passes) OnPassesChanged();
-            return;
-        }
         if (std::isfinite(v))
         {
             if (box == CreativityValueBox())
@@ -832,8 +784,9 @@ namespace winrt::SRUpscale::implementation
         double const text = Windows::UI::ViewManagement::UISettings().TextScaleFactor();
         auto const give = [&](UIElement const& of, double width) { of.Visibility(BodyGrid().ActualWidth() < ToolbarWidth(width, text) ? Visibility::Collapsed : Visibility::Visible); };
         give(DownloadModelsText(), kFullToolbar);
-        give(TouchUpText(), kShortToolbar);
-        give(AdvancedText(), kLeastToolbar);
+        give(TouchUpText(), kMiddleToolbar);
+        give(AdvancedText(), kShortToolbar);
+        give(UltraText(), kLeastToolbar);
     }
 
     void MainWindow::OnSplitterPressed(IInspectable const& sender, Input::PointerRoutedEventArgs const& e)
@@ -975,11 +928,16 @@ namespace winrt::SRUpscale::implementation
                 OnPostOptionsChanged();
             }
         }
+        else if (combo == OutputModeCombo())
+        {
+            o.output.mode = static_cast<OutputMode>(i);
+            UpdateScaleButtons(); // Auto is there for a size with a number
+            UpdateSmallFacesUi();
+        }
         else if (combo == ResizeFitCombo()) o.resize.fit = static_cast<FitMode>(i);
         else if (combo == ResizeConditionCombo()) o.resize.condition = static_cast<ResizeCondition>(i);
         UpdateResizeUi();
-        if (combo == ColorFixCombo() && EarlierPasses(o) > 0) OnJobOptionsChanged(); // it is in the passes before the last one
-        else if (combo == SharpenMethodCombo() || combo == ColorFixCombo() || combo == SkinTonesCombo()) OnPostOptionsChanged(true);
+        if (combo == SharpenMethodCombo() || combo == ColorFixCombo() || combo == SkinTonesCombo()) OnPostOptionsChanged(true);
         else OnJobOptionsChanged();
     }
 
@@ -1035,16 +993,13 @@ namespace winrt::SRUpscale::implementation
         auto const& r = Ctx().settings.options.resize;
         auto const& b = Ctx().settings.options.buckets;
         bool const automatic = r.mode == ResizeMode::Auto;
-        bool none = r.mode == ResizeMode::None || automatic || r.mode == ResizeMode::TrueSize; // Auto: the width, height, fit and condition do not apply
+        bool none = r.mode == ResizeMode::None || automatic; // Auto: the width, height, fit and condition do not apply
         bool side = r.mode == ResizeMode::LongestSide || r.mode == ResizeMode::ShortestSide;
         // Fields that do not apply are hidden (UI design 3.3).
         ResizeWidthBox().Visibility(r.mode == ResizeMode::Width || r.mode == ResizeMode::WidthAndHeight || side ? Visibility::Visible : Visibility::Collapsed);
         ResizeWidthBox().Header(box_value(side ? Str(L"ResizeSideHeader") : Str(L"ResizeWidthHeader")));
         ResizeHeightBox().Visibility(r.mode == ResizeMode::Height || r.mode == ResizeMode::WidthAndHeight ? Visibility::Visible : Visibility::Collapsed);
         ResizeFitCombo().Visibility(r.mode == ResizeMode::WidthAndHeight ? Visibility::Visible : Visibility::Collapsed);
-        ResizeBackSwitch().IsEnabled(!automatic); // Auto: the result is exactly its bucket
-        ResizeBackAutoNote().Visibility(automatic ? Visibility::Visible : Visibility::Collapsed);
-        TrueSizeKeepBox().Visibility(r.mode == ResizeMode::TrueSize ? Visibility::Visible : Visibility::Collapsed);
         ResizeConditionCombo().Visibility(none ? Visibility::Collapsed : Visibility::Visible);
 
         std::wstring state;
@@ -1058,12 +1013,16 @@ namespace winrt::SRUpscale::implementation
         case ResizeMode::ShortestSide: state = StrF(L"ResizeStateShortest", {std::to_wstring(r.width)}); break;
         case ResizeMode::Auto: state = StrF(L"ResizeStateAuto", {std::to_wstring(b.resolution)}); break;
         }
-        if (r.mode == ResizeMode::TrueSize) state = Str(L"ResizeStateTrueSize");
+        // True size sets the size that goes in: what is set here waits until it is off.
+        bool const sized = Ctx().settings.options.trueSize && !automatic;
+        if (sized) state = Str(L"ResizeStateTrueSize");
+        ResizeExpander().IsEnabled(!sized);
         ResizeStateText().Text(state);
         ResizeAutoSummary().Visibility(automatic ? Visibility::Visible : Visibility::Collapsed);
         if (automatic)
             ResizeAutoSummary().Text(StrF(L"ResizeAutoSummary", {std::wstring(Str(b.trainer == Trainer::Musubi ? L"TrainerMusubi/Content" : L"TrainerAiToolkit/Content")),
                                                                   std::to_wstring(b.resolution)}));
+        UpdateOutputUi();
         UpdateSizesText();
     }
 
@@ -1077,6 +1036,11 @@ namespace winrt::SRUpscale::implementation
         if (!m_loading) Ctx().settings.resizeExpanded = false;
     }
 
+    void MainWindow::OnSaveAutoToggled(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (!m_loading) Ctx().settings.saveAutomatically = SaveAutoSwitch().IsOn();
+    }
+
     void MainWindow::OnParallelChanged(NumberBox const& box, NumberBoxValueChangedEventArgs const& e)
     {
         if (m_loading) return;
@@ -1087,20 +1051,6 @@ namespace winrt::SRUpscale::implementation
             return;
         }
         Ctx().settings.filesInParallel = std::clamp(static_cast<int32_t>(std::lround(v)), 1, 8);
-    }
-
-    // Only what is saved or copied changes: the viewer goes on showing the upscale at its full size.
-    void MainWindow::OnResizeBackToggled(IInspectable const&, RoutedEventArgs const&)
-    {
-        if (m_loading) return;
-        Ctx().settings.options.resizeBack = ResizeBackSwitch().IsOn();
-        UpdateSizesText();
-        NoteStep();
-    }
-
-    void MainWindow::OnSaveAutoToggled(IInspectable const&, RoutedEventArgs const&)
-    {
-        if (!m_loading) Ctx().settings.saveAutomatically = SaveAutoSwitch().IsOn();
     }
 
     // ---- settings dialog ---------------------------------------------------------------------------------------

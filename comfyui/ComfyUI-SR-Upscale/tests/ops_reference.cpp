@@ -55,6 +55,8 @@ namespace srup_app
         srup_grid const& Grid() const { return grid; }
         bool TileDone(int32_t) const { return true; }
         EngineJob const* First() const { return first; }
+        EngineJob const& Original() const { return first ? first->Original() : *this; }
+        bool IsFiner() const { return false; } // Ultra upscale's last pass: not in the nodes
     };
 
     struct EngineError { bool Ok() const { return true; } };
@@ -151,6 +153,8 @@ int main(int argc, char** argv)
         first.grid.output_width = w;
         first.grid.output_height = h;
         job.grid.scale = 4;
+        job.grid.output_width = w * 4; // OriginalInto takes the factor from the two sizes
+        job.grid.output_height = h * 4;
         job.first = &first;
         FloatImage out;
         OriginalInto(job, {0, 0, w * 4, h * 4}, SRUP_BLEND_FINAL, out, nullptr);

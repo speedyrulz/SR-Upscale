@@ -74,7 +74,7 @@ namespace srup_app
         // And of those that color what the touch-up's strokes and fills ask for (StrokeWishes.h).
         Entry const* LatestStrokes() const { return Latest(SRUP_ADAPTER_STROKES, true); }
 
-        // The signal that finds what a gray stroke is on (GrayStrokes.h), for all looks one: its own file, or Modern colors 4, or `look` itself.
+        // The signal that finds what a gray stroke is on (GrayStrokes.h), for all looks one: its own file, or Modern colors 5, or `look` itself.
         Entry const* GrayHelper(Entry const& look) const;
 
         // The file's SHA-256 for the parameter record, read once (about 300 MB: not on the UI thread). Any thread.
