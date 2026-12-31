@@ -8,6 +8,7 @@
 
 #include "api_internal.h"
 #include "api_objects.h"
+#include "area_parts.h"
 #include "job.h"
 #include "merge_tile.h"
 #include "parallel.h"
@@ -60,19 +61,24 @@ bool mask_touches(const std::vector<float>& mask, const MaskPart& p) {
     return false;
 }
 
-void Job::keep_outside(std::shared_ptr<Job> before, std::vector<float> mask, int w, int h) {
-    if (done() > 0 || outside_) throw ApiError(SRUP_E_INVALID_ARGUMENT, "srup_job_keep_outside: the job has tiles or was given another already");
-    if (before->imported())
-        throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "srup_job_keep_outside: the job before has an imported layer: there are no single tiles to keep");
+bool Job::same_plan(const Job& other) const {
+    const Job* const before = &other;
     const Grid &a = grid_, &b = before->grid_;
-    bool same = !before->outside_ && a.tiling == b.tiling && a.W == b.W && a.H == b.H && a.scale == b.scale && a.shrink == b.shrink && a.count() == b.count() && timestep() == before->timestep() &&
+    bool same = a.tiling == b.tiling && a.W == b.W && a.H == b.H && a.scale == b.scale && a.shrink == b.shrink && a.count() == b.count() && timestep() == before->timestep() &&
                 set_.own_tones == before->set_.own_tones && set_.attention == before->set_.attention && set_.exact_input == before->set_.exact_input && set_.seed == before->set_.seed &&
                 std::string(set_.upscale_adapter) == before->set_.upscale_adapter && signal_share == before->signal_share && signal_light == before->signal_light;
     for (int i = 0; same && i < a.count(); ++i) same = same_tile(a.tiles[i], b.tiles[i]);
-    if (!same) throw ApiError(SRUP_E_MISMATCH, "srup_job_keep_outside: the other job has another plan or other settings");
+    return same;
+}
+
+void Job::keep_outside(std::shared_ptr<Job> before, std::vector<float> mask, int w, int h) {
+    if (done() > 0 || outside_) throw ApiError(SRUP_E_INVALID_ARGUMENT, "srup_job_keep_outside: the job has tiles or was given another already");
+    const Grid& a = grid_;
+    if (before->outside_ || !same_plan(*before)) throw ApiError(SRUP_E_MISMATCH, "srup_job_keep_outside: the other job has another plan or other settings");
     auto o = std::make_unique<Outside>();
     o->before = std::move(before), o->mask = std::move(mask), o->w = w, o->h = h;
     for (int i = 0; i < a.count(); ++i) o->touched.push_back(mask_touches(o->mask, mask_part(a, a.output_rect(i), w, h)));
+    if (a.tiling == Tiling::Whole) o->parts = whole_parts(a, cells_of_mask(a, o->mask, w, h));
     outside_ = std::move(o);
 }
 
@@ -112,6 +118,28 @@ void Job::mix(int i, uint16_t* px, bool f16) const {
 using namespace srup;
 
 extern "C" {
+
+srup_status srup_job_tile_share(const srup_job* job, int32_t index, double* share) {
+    return api_guard([&] {
+        if (!job || !share || index < 0 || index >= job->job->grid().count()) throw ApiError(SRUP_E_INVALID_ARGUMENT, "srup_job_tile_share: bad argument");
+        const Job::Outside* const o = job->job->outside();
+        *share = !o ? 1.0 : job->job->grid().tiling == Tiling::Area ? [&] { const AreaParts a = job->job->area_parts(0, false); return a.any() && a.tiles[index] ? a.share : 1.0; }() : o->from && o->parts.empty() ? 0.0 : parts_share(job->job->grid(), o->parts);
+        return SRUP_OK;
+    });
+}
+
+srup_status srup_job_go_on(srup_job* job, const srup_job* earlier, int32_t* tiles) {
+    return api_guard([&] {
+        if (!job || !earlier || job == earlier) throw ApiError(SRUP_E_INVALID_ARGUMENT, "srup_job_go_on: bad argument");
+        Job& J = *job->job;
+        BusyFlag jb(J.running, "the job");
+        if (J.users.load() > 0) throw ApiError(SRUP_E_BUSY, "the job is in use by another call");
+        UserCount u(earlier->job->users);
+        const int n = J.go_on(*earlier->job);
+        if (tiles) *tiles = n;
+        return SRUP_OK;
+    });
+}
 
 srup_status srup_job_keep_outside(srup_job* job, srup_job* before, const float* mask, int32_t mask_width, int32_t mask_height) {
     return api_guard([&] {

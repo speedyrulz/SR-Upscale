@@ -144,7 +144,7 @@ namespace winrt::SRUpscale::implementation
         if (r.unread) return std::wstring(Str(L"MsgTouchUnread"));
         QueueItem const* item = m_queue.Find(id);
         if (!item || item->kind != ItemKind::Picture || kOldColor) return {};
-        TouchStatePtr const before = TouchOf(id), next = r.touch.Empty() ? nullptr : StateOf(r.touch);
+        TouchStatePtr const before = TouchOf(id), next = r.touch.Empty() ? nullptr : StateNow(r.touch);
         if (item->viewOnly || d.original.empty()) return next ? std::wstring(Str(L"MsgTouchNoOriginal")) : std::wstring();
         if (!SameTouch(before, next))
         {

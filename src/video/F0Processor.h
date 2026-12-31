@@ -8,6 +8,7 @@
 // srupengine.dll); a project outside CMake adds F0Processor.cpp itself.
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -19,6 +20,10 @@
 
 namespace srup_video
 {
+// Joins the tiles of a frame: srup_job_blend, or what the application and the command line put here (src/app/TileJoin.h).
+using JoinCall = srup_status (*)(const srup_job*, const srup_blend_options*, srup_cancel*);
+inline std::atomic<JoinCall> g_join{nullptr};
+
     struct F0Settings
     {
         int32_t creativity = 4; // 0..8

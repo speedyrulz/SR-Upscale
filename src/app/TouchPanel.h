@@ -59,9 +59,12 @@ namespace srup_app
     };
     std::array<HintPreset, 12> const& HintPresets(); // Gray is the first
 
-    // Whether a hint says nothing on a photo that is colored from black and white: the model is shown a thin layer of it on a gray photo, and of so little
-    // color nothing is left to see.
-    bool IsGray(HintColor hint);
+    // Whether a color means gray, on a photo that is colored from black and white: Saturation 0. Any other is a color, however dull; many things on old photos
+    // are. (Black has no hue at any saturation.)
+    bool IsGray(PanelColor const& color);
+    // The same of a stroke or fill (TouchAction). One of so little color without a lightness is a gray: PickedLight gives it none, and before there was a
+    // lightness such colors were taken for gray.
+    bool IsGray(HintColor hint, int16_t light);
 
     // The colors that a look brings for its strokes (srup_adapter_palette): they are shown after Gray, in place of the other presets.
     struct LookColor

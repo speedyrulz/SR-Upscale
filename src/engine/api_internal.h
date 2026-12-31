@@ -115,6 +115,7 @@ AdapterInfo open_adapter(const wchar_t* path, SafeTensors& st);
 // The caller's curve, checked; fn: whose argument it is.
 struct RestoreCurve;
 RestoreCurve read_curve(const srup_restore_curve* c, const char* fn);
+srup_adapter_info painting_adapter(const srup_adapter_info* info, const char* fn);  // SRUP_E_MISMATCH: it does not paint
 
 }  // namespace srup
 

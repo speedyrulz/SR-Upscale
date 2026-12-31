@@ -158,6 +158,43 @@ namespace srup_app
         return processor ? SoftError(srup_between_blur(processor, &between, cancel)) : e;
     }
 
+    srup_status SoftCard::Join(srup_status (*engine)(srup_job const*, srup_blend_options const*, srup_cancel*), srup_job const* job, srup_blend_options const* options, srup_cancel* cancel)
+    {
+        if (Use const use(*this); use.Card() && options && !failsForTests)
+        {
+            srup_blend_options on = *options;
+            on.card = use.Card();
+            srup_status const s = engine(job, &on, cancel);
+            if (s == SRUP_OK || s == SRUP_CANCELLED || s == SRUP_E_TILES_MISSING) return s;
+            Measured(s);
+        }
+        return engine(job, options, cancel); // all of it: some pixels may have been written
+    }
+
+    bool SoftCard::Resize(uint8_t const* pixels, int32_t w, int32_t h, int64_t stride, int32_t channels, srup_resize_side const& across, srup_resize_side const& down, uint8_t* out)
+    {
+        Use const use(*this);
+        return use.Card() && !failsForTests && Measured(srup_resize8(use.Card(), pixels, w, h, stride, channels, &across, &down, out, 0)).Ok();
+    }
+
+    bool SoftCard::Finish(srup_finish const& finish, float* rgb, int32_t w, int32_t h)
+    {
+        Use const use(*this);
+        return use.Card() && !failsForTests && Measured(srup_finish_apply(use.Card(), &finish, rgb, w, h)).Ok();
+    }
+
+    bool SoftCard::Mask(srup_mask_step& step)
+    {
+        Use const use(*this);
+        return use.Card() && !failsForTests && Measured(srup_mask_do(use.Card(), &step)).Ok();
+    }
+
+    bool SoftCard::Paint(srup_photo_paint const& paint, int32_t w, int32_t h, srup_image*& out)
+    {
+        Use const use(*this);
+        return use.Card() && !failsForTests && Measured(srup_photo_paint_make(use.Card(), &paint, w, h, &out)).Ok();
+    }
+
     EngineError SoftCard::Here(std::function<srup_status(srup_card*)> const& fn)
     {
         if (Use const use(*this); use.Card())

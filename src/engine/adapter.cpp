@@ -13,7 +13,7 @@ namespace srup {
 namespace {
 
 constexpr int kFormat = 1;
-constexpr const char* kArch = "kandinsky-imagesr-2.0-4b";
+constexpr const char *kArch = "kandinsky-imagesr-2.0-4b", *kArchFlash = "kandinsky-imagesr-2.0-flash";
 
 struct KnownRecipe {
     const char* name;
@@ -232,9 +232,10 @@ AdapterInfo read_adapter_info(const SafeTensors& st) {
     const std::string format = meta(st, "srup.format");
     if (format != std::to_string(kFormat)) unknown("format \"" + format + "\" needs a newer version of the program");
     const std::string arch = meta(st, "srup.arch");
-    if (arch != kArch) unknown("made for the model \"" + arch + "\", not for " + kArch);
+    if (arch != kArch && arch != kArchFlash) unknown("made for the model \"" + arch + "\", not for " + kArch + " or " + kArchFlash);
 
     AdapterInfo a;
+    a.flash = arch == kArchFlash;
     a.id = meta(st, "id");
     if (a.id.empty() || a.id.size() > 63 ||
         a.id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") != std::string::npos)
@@ -260,6 +261,7 @@ AdapterInfo read_adapter_info(const SafeTensors& st) {
         return a;
     }
 
+    if (a.flash) unknown("only signals are run with the 2B model");
     if (!kOldColor && a.recipe.kind != AdapterKind::Paint)
         unknown("\"" + a.id + "\" is for one of the earlier color methods (\"" + a.recipe.name + "\"), which this version does not have");
 

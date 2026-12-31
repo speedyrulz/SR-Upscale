@@ -16,5 +16,13 @@ constexpr float kGrainStep = 8.0f;  // a photo's grain is kept in eighths of L*
 void film_grain(const float* photo, int w, int h, const float* drawn, int dw, int dh, int8_t* grain);
 // Lays it (gw x gh, stretched over the whole picture) on the lightness of the rectangle `rgb`. amount: 1 as strong as it was.
 void lay_grain(const int8_t* grain, int gw, int gh, float amount, float* rgb, const FieldRect& r);
+// What each of the n rows (or columns) from `first` on, of a side `to` long, is made of there: the grain's first one, how many, and their shares, `wide` places
+// for each.
+struct GrainLines {
+    std::vector<int> first, count;
+    std::vector<float> share;
+    int wide = 0;
+};
+GrainLines grain_lines(int from, int to, int first, int n);
 
 }  // namespace srup

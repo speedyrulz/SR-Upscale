@@ -50,6 +50,8 @@ EXPORTS
     srup_job_share_tile
     srup_job_take_tile
     srup_job_keep_outside
+    srup_job_go_on
+    srup_job_tile_share
     srup_tile_destroy
     srup_engine_options_init
     srup_engine_load
@@ -169,6 +171,13 @@ EXPORTS
     srup_lighter_apply
     srup_between_init
     srup_between_blur
+    srup_resize8
+    srup_finish_init
+    srup_mask_do
+    srup_photo_paint_init
+    srup_photo_paint_make
+    srup_finish_colors_init
+    srup_finish_apply
     srup_record_extra_init
     srup_job_record
     srup_record_json

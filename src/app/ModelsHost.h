@@ -39,6 +39,7 @@ namespace srup_app
         virtual std::optional<Downloader::Status> DownloadState(DownloadFile const& f) const = 0;
         virtual std::vector<Downloader::Status> Downloads() const = 0; // every one there is
         virtual DownloadFile const* Needed(DownloadFile const& f) const = 0; // the file it needs that is missing (the VAE), or null
+        virtual bool HasModel(int32_t variant) const = 0; // a file of the 4B or the 2B model is here
         virtual PageView const& Page() const = 0;
         virtual void ReadPage() = 0; // in the background; the listener hears of its end
         virtual void StartDownload(DownloadFile const& f) = 0;   // fetches Needed() too

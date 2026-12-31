@@ -8,6 +8,12 @@
 #include "EngineBridge.h"
 #include "CrashLog.h"
 #include "MemoryCheck.h"
+#include "TileJoin.h"
+#if SRUP_HAVE_VIDEO_MODULE
+#include "video/F0Processor.h"
+#endif
+
+#include <thread>
 
 #include <shlobj_core.h>
 
@@ -116,6 +122,10 @@ namespace winrt::SRUpscale::implementation
             m_engine = std::make_unique<Engine>(Ctx().engine, post);
             m_redrawer = std::make_unique<Redrawer>(*m_engine, post, m_redrawStore);
             m_softCard = std::make_shared<SoftCard>();
+            JoinOn(m_softCard);
+#if SRUP_HAVE_VIDEO_MODULE
+            srup_video::g_join = JoinTiles;
+#endif
             m_softRun = std::make_unique<SoftRun>(*m_engine, post, m_softCard);
             // A lost graphics device unloads the model by itself, in a run, a preview or a video's frame: it is loaded no more,
             // and Upscale loads it again.
@@ -214,7 +224,7 @@ namespace winrt::SRUpscale::implementation
         if (m_modelState == ModelState::Scanning) m_modelState = ModelState::NotLoaded;
         CheckScaleForModel();
         if (Ctx().settings.options.trueSize) UpdateSizesText(); // not with every model
-        UpdateColorUi(); // a colour adapter runs on the 4B model only
+        UpdateColorUi(); // the signals go by the model
         UpdateModelUi();
         // Video rows name their job's model as the list does, and estimate with the chosen one.
         if (std::any_of(m_queue.Items().begin(), m_queue.Items().end(), [](QueueItem const& q) { return q.kind == ItemKind::Video; }))
@@ -269,6 +279,7 @@ namespace winrt::SRUpscale::implementation
         ModelFile const* m = SelectedModel();
         if (!m) return;
         Ctx().settings.model = m->path;
+        if (m_adapters) m_adapters->UseModel(ModelForAdapters());
         CheckScaleForModel();
         StopColoring([](ColorRun const& c) { return !c.ofRun; }); // of upscales the old model made
         if (!m_running) StopRedraw(0);
@@ -277,7 +288,7 @@ namespace winrt::SRUpscale::implementation
             StopRedrawRun(0); // the new model must not go on with it; the run hears of that (StepRedraw)
             CancelRedraws(false);
         }
-        UpdateColorUi(); // a colour adapter runs on the 4B model only
+        UpdateColorUi(); // the signals go by the model
         RenewTrueSize();
         SwitchVersion(m_current); // what the model chosen now had made of the picture is there again
         // Switching is an unload and a load (UI design 10.1).
@@ -428,6 +439,8 @@ namespace winrt::SRUpscale::implementation
             m_modelVram = 0;
             m_modelDevices.clear();
             ok = true;
+            // From now on the card joins the tiles, and does the other work on finished pictures. Making the handle waits for the card.
+            std::thread([card = m_softCard, device = ColorizeDevice(), releases = m_softCard->Releases()] { card->Open(device, releases); }).detach();
             RefreshModelMemory();
             ReestimateVideos(); // a video's estimate is the speed measured with this model
         }

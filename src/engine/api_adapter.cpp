@@ -93,6 +93,13 @@ void check_buffers(const float* fields, int32_t fw, int32_t fh, const float* rgb
 
 }  // namespace
 
+srup_adapter_info srup::painting_adapter(const srup_adapter_info* info, const char* fn) {
+    const srup_adapter_info i = checked(info, true);
+    if (i.kind != SRUP_ADAPTER_PAINT) throw ApiError(SRUP_E_MISMATCH, std::string(fn) + ": the adapter does not paint");
+    (void)draws(i);  // its numbers
+    return i;
+}
+
 RestoreCurve srup::read_curve(const srup_restore_curve* c, const char* fn) {
     srup_restore_curve n;
     srup_restore_curve_init(&n);

@@ -115,6 +115,11 @@ namespace srup_app
         // Its photo is that of `before` but for where `mask` (w x h, 0..1, of the whole picture) is above 0, and so are its tiles to be, whatever the model
         // makes of them there (srup_job_keep_outside). Before it has any. Those that `before` lacks are computed with its own.
         EngineError KeepOutside(std::shared_ptr<EngineJob> before, std::vector<float> const& mask, int32_t w, int32_t h);
+        // The next stroke: what comes out as in that job, whose Before is this one's, is taken from there (srup_job_go_on). After KeepOutside and the tiles
+        // that are taken; so many tiles took something.
+        int32_t GoOn(EngineJob const& earlier);
+        // How much of the picture a run computes, 0 to 1, when it is one tile and only a part of it changes; 1 for all others.
+        double Share() const { return m_share; }
         std::shared_ptr<EngineJob> const& Before() const { return m_before; } // that one, or nullptr
         struct Mask
         {
@@ -160,6 +165,7 @@ namespace srup_app
         std::shared_ptr<EngineJob> m_first, m_before;
         Mask m_around;
         std::vector<uint8_t> m_touched; // each tile, by that
+        double m_share = 1;
         std::shared_ptr<TileChooser const> m_chooser;
         mutable std::atomic<uint64_t> m_decided{0}; // the chooser's Decisions its tiles were found right at
         bool m_crowded = false;

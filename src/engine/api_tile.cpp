@@ -35,6 +35,7 @@ std::string make_key(const Job& job, int i) {
     put(s.seed);
     put(job.signal_share);
     put(static_cast<int>(job.signal_light));
+    if (g.tiling == Tiling::Whole && job.holds_colors()) put(1);  // the one tile has no wavelet step in it then
     const std::string adapter = s.upscale_adapter;
     put(static_cast<int>(adapter.size()));
     h.update(adapter.data(), adapter.size());
@@ -58,10 +59,14 @@ std::string make_key(const Job& job, int i) {
 }
 
 // Whether tiles of both may be in one job: what srup_engine_run asks of a job that has tiles, and what the settings leave open.
+}  // namespace
+
 bool same_model(const ModelBinding& a, const ModelBinding& b) {
     return a.transformer_fp == b.transformer_fp && a.vae_fp == b.vae_fp && a.int8_path == b.int8_path && a.vae_precision == b.vae_precision &&
            a.attention == b.attention && a.timestep == b.timestep && a.upscale_adapter_sha256 == b.upscale_adapter_sha256;
 }
+
+namespace {
 
 void check_index(const Job& job, int i) {
     if (i < 0 || i >= job.grid().count()) throw ApiError(SRUP_E_INVALID_ARGUMENT, "tile index " + std::to_string(i) + " out of range");
@@ -90,6 +95,7 @@ SharedTile Job::share(int i) const {
         t.made_with = binding;
     }
     t.key = tile_key(i);
+    t.drift = drift(i);
     if (outside_ && touched(i) && evens_tones()) t.tones = tones({i})[i];
     return t;
 }
@@ -99,10 +105,8 @@ void Job::take(int i, const SharedTile& t) {
     if (imported()) throw ApiError(SRUP_E_EXISTS, "the job has an imported layer, which takes no tiles");
     if (t.key != tile_key(i))
         throw ApiError(SRUP_E_MISMATCH, "the tile was made of other pixels, for another place or with other settings than tile " + std::to_string(i));
-    if (hold_ && t.made_with.transformer.variant == SRUP_VARIANT_FLASH)  // as a run says
-        throw ApiError(SRUP_E_UNSUPPORTED_SETTING, "the colours of an upscale with Flash are not held (srup_job_hold_colors)");
     const bool with_tones = !finer_ && outside_ && touched(i) && grid_.tiling == Tiling::Area && grid_.count() > 1 && !set_.own_tones &&
-                            t.made_with.transformer.variant != SRUP_VARIANT_FLASH;
+                            (t.made_with.transformer.variant != SRUP_VARIANT_FLASH || t.tones);  // (Flash's: with the colors held)
     if (with_tones && !t.tones) throw ApiError(SRUP_E_MISMATCH, "the tile comes without its tones");
     {
         ModelBinding theirs = t.made_with;  // (copied first: bound to all of it or not at all when memory runs out)
@@ -114,6 +118,7 @@ void Job::take(int i, const SharedTile& t) {
         std::lock_guard lk(tones_m_);
         if (!has(i)) tones_[i] = t.tones;
     }
+    if (t.drift && !has(i)) set_drift(i, t.drift);
     store(i, t.pixels);
 }
 

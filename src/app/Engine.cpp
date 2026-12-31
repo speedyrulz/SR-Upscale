@@ -12,6 +12,7 @@
 #include "StrokesOnGrey.h"
 #include "StrokeWishes.h"
 #include "TouchPanel.h" // IsGray
+#include "TileJoin.h"
 
 namespace srup_app
 {
@@ -46,15 +47,22 @@ namespace srup_app
         std::vector<float> FloatPixels(EngineApi const& api, srup_image const* image)
         {
             uint8_t const* bytes = api.srup_image_rgb8(image);
-            std::vector<float> rgb(size_t(api.srup_image_width(image)) * api.srup_image_height(image) * 3);
-            for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = float(bytes[i]) / 255.0f;
+            int32_t const h = api.srup_image_height(image);
+            size_t const row = size_t(api.srup_image_width(image)) * 3;
+            std::vector<float> rgb(row * h);
+            ParallelFor(h, [&](int32_t a, int32_t b) {
+                for (size_t i = a * row, end = b * row; i < end; ++i) rgb[i] = float(bytes[i]) / 255.0f;
+            });
             return rgb;
         }
 
         // What a network looks at ends at black and at white; the steps before it go on past them.
         void Cut(std::vector<float>& rgb)
         {
-            for (float& v : rgb) v = std::clamp(v, 0.0f, 1.0f);
+            constexpr size_t kPart = size_t(1) << 14;
+            ParallelFor(int32_t((rgb.size() + kPart - 1) / kPart), [&](int32_t a, int32_t b) {
+                for (size_t i = a * kPart, end = std::min(b * kPart, rgb.size()); i < end; ++i) rgb[i] = std::clamp(rgb[i], 0.0f, 1.0f);
+            });
         }
 
         // What the colorizers are given: the tones as the adapter recovers them, whatever the sliders say, so that a slider
@@ -101,7 +109,9 @@ namespace srup_app
         HealInFull(api, tone, rgb, w, h);
         Cut(rgb);
         std::vector<uint8_t> bytes(rgb.size());
-        for (size_t i = 0; i < rgb.size(); ++i) bytes[i] = uint8_t(std::clamp(rgb[i] * 255.0f + 0.5f, 0.0f, 255.0f));
+        ParallelFor(h, [&](int32_t a, int32_t b) {
+            for (size_t i = size_t(a) * w * 3, end = size_t(b) * w * 3; i < end; ++i) bytes[i] = uint8_t(std::clamp(rgb[i] * 255.0f + 0.5f, 0.0f, 255.0f));
+        });
         return EngineImageFromPixels(api, w, h, SRUP_FORMAT_RGB8, bytes.data(), size_t(w) * 3, error);
     }
 
@@ -268,6 +278,7 @@ namespace srup_app
         if (!e.Ok()) return e;
         m_before = std::move(before);
         m_around = {mask, w, h};
+        if (m_grid.tiling == SRUP_TILING_WHOLE && m_api.srup_job_tile_share(m_job, 0, &m_share) != SRUP_OK) m_share = 1;
         m_touched.assign(size_t(m_grid.tile_count), 0);
         for (int32_t i = 0; i < m_grid.tile_count; ++i)
         {
@@ -281,6 +292,17 @@ namespace srup_app
                 for (int32_t x = from(r.x, m_grid.output_width, w), x1 = to(r.x + r.width, m_grid.output_width, w); x < x1; ++x) m_touched[i] |= mask[size_t(y) * w + x] > 0;
         }
         return e;
+    }
+
+    int32_t EngineJob::GoOn(EngineJob const& earlier)
+    {
+        int32_t tiles = 0;
+        if (!m_job || !m_before || TilesDone() == m_grid.tile_count) return 0;
+        if (earlier.m_job && earlier.m_before && m_api.srup_job_go_on(m_job, earlier.m_job, &tiles) != SRUP_OK) tiles = 0;
+        m_share = 1;
+        for (int32_t i = 0; i < m_grid.tile_count && m_share == 1; ++i)
+            if (!TileDone(i) && m_api.srup_job_tile_share(m_job, i, &m_share) != SRUP_OK) m_share = 1;
+        return tiles;
     }
 
     int32_t EngineJob::TilesFor(int32_t index) const { return TileDone(index) ? 0 : m_before && m_touched[size_t(index)] && !m_before->TileDone(index) ? 2 : 1; }
@@ -303,7 +325,7 @@ namespace srup_app
 
     EngineError EngineJob::Blend(srup_blend_options const& options, srup_cancel* cancel) const
     {
-        return CaptureError(m_api, m_api.srup_job_blend(m_job, &options, cancel));
+        return CaptureError(m_api, JoinTilesBy(m_api.srup_job_blend, m_job, &options, cancel));
     }
 
     EngineError EngineJob::Import(srup_layer_source const& source, uint16_t const* pixels, size_t strideBytes, int32_t lowBits,
@@ -1006,7 +1028,8 @@ namespace srup_app
         if (e = CaptureError(m_api, m_api.srup_adapter_first_size(&request.info, m_api.srup_image_width(request.picture.get()), m_api.srup_image_height(request.picture.get()), &w, &h)); !e.Ok())
             return e;
         place.input = {uint32_t(w), uint32_t(h)};
-        SeenStrokes const strokes = SeenStrokesOf(request.touch->touch.actions, place, stop);
+        FoundAs const painted = Findable(request.touch->touch.actions);
+        SeenStrokes const strokes = SeenStrokesOf(painted.actions, place, stop);
         if (stop()) return CaptureError(m_api, SRUP_CANCELLED);
         if (!strokes.Any()) return e; // nothing of them can be seen
         // The colors that a signal gives for the photo with these planes on it (srup_engine_paint_strokes), only as one that paints.
@@ -1027,11 +1050,15 @@ namespace srup_app
             return {};
         };
         // Those of a color on the photo as it is, by the look itself.
-        if (!strokes.colors.empty() && (kept->painting.empty() || kept->painted != strokes.colors))
+        // Pale ones are asked for stronger, by one that has learned strokes; everything else goes by the picked colors.
+        bool const raises = !strokes.colors.empty() && request.info.strokes_shown > 0 && AnyRaised(strokes.list);
+        std::vector<float> const asked = raises ? SeenStrokesOf(Raised(painted.actions), place, stop).colors : strokes.colors;
+        if (stop()) return CaptureError(m_api, SRUP_CANCELLED);
+        if (!asked.empty() && (kept->painting.empty() || kept->painted != asked))
         {
             kept->painting.clear();
-            if (e = answer(request.adapter, request.info, strokes.colors, kept->painting); !e.Ok()) return e;
-            kept->painted = strokes.colors;
+            if (e = answer(request.adapter, request.info, asked, kept->painting); !e.Ok()) return e;
+            kept->painted = asked;
         }
         // Gray ones on the photo in the tone, by the signal that finds what they are on.
         std::shared_ptr<GrayPasses> const grays = request.grays ? request.grays : std::make_shared<GrayPasses>();
@@ -1053,7 +1080,7 @@ namespace srup_app
 
         std::vector<PlaneColor> colors;
         for (TouchActionPtr const& a : strokes.list)
-            if (PlaneColor const c{a->a / 100.0f, a->b / 100.0f}; HasColor(a->tool) && !IsGray({a->a, a->b}) && std::find(colors.begin(), colors.end(), c) == colors.end()) colors.push_back(c);
+            if (PlaneColor const c{a->a / 100.0f, a->b / 100.0f}; HasColor(a->tool) && !IsGray({a->a, a->b}, a->light) && std::find(colors.begin(), colors.end(), c) == colors.end()) colors.push_back(c);
         std::vector<PlaneColor> const gray{{kGrayMark, 0}};
         // How light each of them was picked: mostly one lightness for a color, the first one first.
         std::vector<std::vector<int16_t>> lights(colors.size());
@@ -1075,7 +1102,13 @@ namespace srup_app
             for (size_t k = 0; k < found.size(); ++k)
             {
                 auto const add = [&](PaintedPiece&& p, int16_t light) {
-                    PickedColor const c = g ? PickedColor{} : PickedColor{colors[which[k]].a, colors[which[k]].b, light < 0 ? -1.0f : light / 100.0f};
+                    PickedColor c = g ? PickedColor{} : PickedColor{colors[which[k]].a, colors[which[k]].b, light < 0 ? -1.0f : light / 100.0f};
+                    if (!g)
+                    {
+                        auto const [a, b] = painted.Picked(int16_t(std::lround(c.a * 100)), int16_t(std::lround(c.b * 100)));
+                        c.a = a / 100.0f, c.b = b / 100.0f;
+                        if (raises) c.raise = RaiseOf(a, b, light);
+                    }
                     // Of two that are on one thing the one that was painted last wins.
                     size_t const last = match && !g ? last_on(int16_t(std::lround(colors[which[k]].a * 100)), int16_t(std::lround(colors[which[k]].b * 100)), light, p) : 0;
                     size_t at = pieces.size();
@@ -1114,11 +1147,12 @@ namespace srup_app
         if (e = ThingsOnWorker(request, pieces, w, h, areas, stop); !e.Ok()) return e;
         lap(2);
         for (size_t i = 0; i < pieces.size(); ++i) lie[i].covers = std::move(pieces[i]);
-        LaidInOrder laid = LayInOrder(before.planes.data(), kept->painting.data(), grays->without.empty() ? nullptr : grays->without.data(), grays->with.data(), w, h, lie, areas, stop, match);
+        bool const lays = match || !strokes.gray.empty(); // gray ones leave a line around the thing, too
+        LaidInOrder laid = LayInOrder(before.planes.data(), kept->painting.data(), grays->without.empty() ? nullptr : grays->without.data(), grays->with.data(), w, h, lie, areas, stop, lays, MasksOnCard());
         if (laid.planes.empty() || stop()) return CaptureError(m_api, SRUP_CANCELLED);
         std::shared_ptr<PhotoLighter const> lighter;
         std::string matched;
-        if (match)
+        if (lays)
         {
             if (kept->photo.empty())
             {
@@ -1134,7 +1168,7 @@ namespace srup_app
             }
             std::shared_ptr<SoftCard> const card = request.card ? request.card : std::make_shared<SoftCard>();
             if (request.card && !m_devices.empty()) (void)card->Open(m_devices.front(), request.releases); // (when that fails, a processor does it)
-            if (e = MatchColors(card, kept->photo.data(), before.planes.data(), kept->painting.data(), w, h, lie, picked, laid, lighter, &matched); !e.Ok()) return e;
+            if (e = MatchColors(card, kept->photo.data(), before.planes.data(), kept->painting.data(), w, h, lie, picked, request.touch->edge, laid, lighter, &matched); !e.Ok()) return e;
         }
         std::vector<float> const& mask = laid.mask;
         lap(3);
@@ -1143,8 +1177,8 @@ namespace srup_app
         fields.thingsMissed = request.finder && !request.things.empty() && std::any_of(areas.begin(), areas.end(), [](PieceArea const& a) { return a.empty(); });
         if (std::all_of(mask.begin(), mask.end(), [](float v) { return v <= 0; })) return e; // nothing came of them
         // Over the whole edge of the colors the drawing is the one that was made with them, and over the whole edge of that the upscale.
-        std::vector<float> const around = AroundMask(mask, w, h);
-        fields.around = draws ? AroundMask(around, w, h) : around;
+        std::vector<float> const around = AroundMask(mask, w, h, MasksOnCard());
+        fields.around = draws ? AroundMask(around, w, h, MasksOnCard()) : around;
         {
             auto without = std::make_shared<AdapterFields>(before);
             without->strokes = fields.strokes;
@@ -1276,7 +1310,7 @@ namespace srup_app
         std::vector<uint8_t> const small = ResizeRgb8(m_api.srup_image_rgb8(request.picture.get()), w, h, {0, 0, double(w), double(h)}, fields.width, fields.height);
         std::vector<float> photo(small.size());
         std::transform(small.begin(), small.end(), photo.begin(), [](uint8_t v) { return v / 255.0f; });
-        if (!LimitLayer(fields.planes, fields.width, fields.height, pieces, areas, stop, photo)) return CaptureError(m_api, SRUP_CANCELLED);
+        if (!LimitLayer(fields.planes, fields.width, fields.height, pieces, areas, stop, photo, MasksOnCard(), request.touch->edge)) return CaptureError(m_api, SRUP_CANCELLED);
         lap(3);
         return e;
     }

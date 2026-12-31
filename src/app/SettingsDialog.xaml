@@ -343,6 +343,17 @@
                            HorizontalAlignment="Left" SpinButtonPlacementMode="Inline" ValueChanged="OnRecolorStrengthChanged" />
                 <TextBlock x:Uid="RecolorStrengthNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <!-- How the colors of strokes and fills end (MaskEdge.h) -->
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <NumberBox x:Name="MaskExpansionBox" x:Uid="MaskExpansionBox" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" Width="220"
+                               SpinButtonPlacementMode="Inline" ValueChanged="OnMaskEdgeChanged" />
+                    <CheckBox x:Name="MaskExpansionAuto" x:Uid="MaskExpansionAuto" VerticalAlignment="Bottom" Click="OnMaskEdgeAuto" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <NumberBox x:Name="MaskFeatheringBox" x:Uid="MaskFeatheringBox" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5" Width="220"
+                               SpinButtonPlacementMode="Inline" ValueChanged="OnMaskEdgeChanged" />
+                    <CheckBox x:Name="MaskFeatheringAuto" x:Uid="MaskFeatheringAuto" VerticalAlignment="Bottom" Click="OnMaskEdgeAuto" />
+                </StackPanel>
                 <!-- The Fidelity slider of the options pane (Settings.h: showFidelity); hidden, Fidelity is 0 -->
                 <ToggleSwitch x:Name="ShowFidelitySwitch" x:Uid="ShowFidelitySwitch" Toggled="OnShowFidelityToggled" />
                 <TextBlock x:Uid="ShowFidelityNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="0,-8,0,0"

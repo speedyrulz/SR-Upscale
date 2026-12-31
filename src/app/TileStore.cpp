@@ -48,7 +48,7 @@ namespace srup_app
             std::erase_if(m_kept, [&](Kept const& k) { return std::find(taken.kept.begin(), taken.kept.end(), k.tile) != taken.kept.end(); });
             for (Kept& k : more) m_kept.push_back(std::move(k));
         }
-        Trim(kMost);
+        Trim(m_most);
     }
 
     void TileStore::Trim(uint64_t most)

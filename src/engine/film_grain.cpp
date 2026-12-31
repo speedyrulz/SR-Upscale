@@ -159,6 +159,15 @@ void film_grain(const float* photo, int w, int h, const float* drawn, int dw, in
     });
 }
 
+GrainLines grain_lines(int from, int to, int first, int n) {
+    const std::vector<Taps> t = taps(from, to, first, n);
+    GrainLines g;
+    for (const Taps& i : t) g.first.push_back(i.first), g.count.push_back(static_cast<int>(i.k.size())), g.wide = std::max(g.wide, g.count.back());
+    g.share.assign(static_cast<size_t>(g.wide) * n, 0.0f);
+    for (int i = 0; i < n; ++i) std::copy(t[i].k.begin(), t[i].k.end(), g.share.begin() + static_cast<size_t>(i) * g.wide);
+    return g;
+}
+
 void lay_grain(const int8_t* grain, int gw, int gh, float amount, float* rgb, const FieldRect& r) {
     if (r.w < 1 || r.h < 1 || amount == 0.0f) return;
     const std::vector<Taps> tx = taps(gw, r.full_w, r.x, r.w), ty = taps(gh, r.full_h, r.y, r.h);

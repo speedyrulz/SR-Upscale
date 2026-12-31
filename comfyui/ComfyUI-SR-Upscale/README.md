@@ -21,11 +21,11 @@ and the other engine versions with version 0.3.0.
 
 - ComfyUI running natively on Windows. WSL and Linux do not work.
 - SR Upscale, installed, with at least one model downloaded in the app. The nodes run with engine API versions 7
-  (SR Upscale 0.4.0), 8, 11 (0.4.1), 12 (0.4.2), 13 (0.5.0), 14 (0.5.1) and 15 (0.5.2), and with this fork's 9 (its 0.5.0),
-  1011, 1013, 1014 and 1015 (its 0.6.0 and later). They refuse a newer engine until its version is added to `API_VERSIONS`
+  (SR Upscale 0.4.0), 8, 11 (0.4.1), 12 (0.4.2), 13 (0.5.0), 14 (0.5.1), 15 (0.5.2) and 16 (0.5.3), and with this fork's 9 (its 0.5.0),
+  1011, 1013, 1014, 1015 and 1016 (its 0.6.0 and later). They refuse a newer engine until its version is added to `API_VERSIONS`
   in `api.py`, after the structs there got its new fields.
-- For Ultra upscale: engine API version 15 or 1015.
-- For Colors and Styles, Skin tones, Small face fix and Touch-up: engine API version 13, 14, 15, 1013, 1014 or 1015.
+- For Ultra upscale: engine API version 15, 16, 1015 or 1016.
+- For Colors and Styles, Skin tones, Small face fix and Touch-up: engine API version 13 to 16, or 1013 to 1016.
   With an earlier engine Colors and Styles are not in the list, the others are refused with a message, and all else
   works as before. Red eye removal and Small face fix also need the face finder that comes with the app (`res/faces`).
 - A GeForce RTX 30-series card or newer.
@@ -112,7 +112,7 @@ These are the features of SR Upscale 0.5.1 and 0.5.2 of the original. The new in
 - **Small face fix** works at 2x, 4x and 16x now. As in the app, it draws the faces from the finished upscale and gives
   them the softness and the grain of the picture around them. Results at 2x are therefore not those of 0.2.0. Faces that
   are out of focus stay soft at 4x and 16x (engine 14 and later).
-- **16x** blurs more where the photo is soft before its second pass (engine 15 and 1015).
+- **16x** blurs more where the photo is soft before its second pass (engine 15, 16, 1015 and 1016).
 - True size, Ultra upscale and Small face fix need the 4B model. True size and Ultra upscale do not go with 16x, and
   none of these is for HD and Full HD.
 

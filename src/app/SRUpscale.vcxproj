@@ -227,6 +227,7 @@
     <ClInclude Include="RedEyes.h" />
     <ClInclude Include="SoftParts.h" />
     <ClInclude Include="SoftCard.h" />
+    <ClInclude Include="TileJoin.h" />
     <ClInclude Include="SoftSteps.h" />
     <ClInclude Include="SoftLayer.h" />
     <ClInclude Include="SoftRun.h" />
@@ -261,6 +262,7 @@
     <ClInclude Include="RedrawVeil.h" />
     <ClInclude Include="TouchPaneMath.h" />
     <ClInclude Include="ColorMix.h" />
+    <ClInclude Include="DropRules.h" />
     <ClInclude Include="PaneLayout.h" />
     <ClInclude Include="StepText.h" />
     <ClInclude Include="EditSteps.h" />
@@ -463,6 +465,7 @@
     <ClCompile Include="SoftParts.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <!-- These call the engine by name (EngineBridge.cpp), as the command line does, which has them too. -->
     <ClCompile Include="SoftCard.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><PreprocessorDefinitions>SRUP_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+    <ClCompile Include="TileJoin.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><PreprocessorDefinitions>SRUP_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
     <ClCompile Include="ColorMatch.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><PreprocessorDefinitions>SRUP_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
     <ClCompile Include="SoftSteps.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><PreprocessorDefinitions>SRUP_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
     <ClCompile Include="SoftLayer.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><PreprocessorDefinitions>SRUP_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>

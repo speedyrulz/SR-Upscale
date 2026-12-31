@@ -16,7 +16,7 @@ namespace srup_app
 
         using Ab = std::array<int16_t, 2>;
         constexpr float kSeen = 0.01f; // of a weight: less is nothing
-        bool Gray(TouchAction const& a) { return IsGray({a.a, a.b}); }
+        bool Gray(TouchAction const& a) { return IsGray({a.a, a.b}, a.light); }
 
         TouchDrawn Drawn(std::vector<TouchActionPtr> const& actions, TouchPlace const& place, StopAsked const& stop)
         {
@@ -51,6 +51,66 @@ namespace srup_app
         }
 
         bool Like(TouchAction const& a, TouchAction const& b) { return Gray(a) == Gray(b) && (Gray(a) || (a.a == b.a && a.b == b.b)); }
+    }
+
+    float RaiseOf(int16_t a, int16_t b, int16_t light)
+    {
+        float const c = std::hypot(float(a), float(b)) / 100.0f;
+        return light < 0 || IsGray({a, b}, light) || c >= kFaintest ? 1.0f : kFaintest / c;
+    }
+
+    std::array<int16_t, 2> FoundAs::Picked(int16_t a, int16_t b) const
+    {
+        for (auto const& d : dull)
+            if (d[0] == a && d[1] == b) return {d[2], d[3]};
+        return {a, b};
+    }
+
+    FoundAs Findable(std::vector<TouchActionPtr> actions)
+    {
+        constexpr double kFound = 500; // hundredths
+        FoundAs out;
+        auto const is_dull = [](TouchAction const& a) { return HasColor(a.tool) && !Gray(a) && std::hypot(double(a.a), double(a.b)) < kFound; };
+        std::vector<Ab> taken;
+        for (TouchActionPtr const& p : actions)
+            if (HasColor(p->tool) && !is_dull(*p)) taken.push_back({p->a, p->b});
+        for (TouchActionPtr& p : actions)
+        {
+            if (!is_dull(*p)) continue;
+            auto known = std::find_if(out.dull.begin(), out.dull.end(), [&](auto const& d) { return d[2] == p->a && d[3] == p->b; });
+            if (known == out.dull.end())
+            {
+                Ab as{};
+                for (double by = kFound / std::hypot(double(p->a), double(p->b));; by *= 1.1)
+                    if (as = {int16_t(std::lround(p->a * by)), int16_t(std::lround(p->b * by))}; std::find(taken.begin(), taken.end(), as) == taken.end() || std::hypot(double(as[0]), double(as[1])) > 5000) break;
+                taken.push_back(as);
+                known = out.dull.insert(out.dull.end(), {as[0], as[1], p->a, p->b});
+            }
+            TouchAction a = *p;
+            a.a = (*known)[0], a.b = (*known)[1];
+            p = MakeAction(std::move(a));
+        }
+        out.actions = std::move(actions);
+        return out;
+    }
+
+    bool AnyRaised(std::vector<TouchActionPtr> const& actions)
+    {
+        return std::any_of(actions.begin(), actions.end(), [](TouchActionPtr const& a) { return HasColor(a->tool) && RaiseOf(a->a, a->b, a->light) > 1; });
+    }
+
+    std::vector<TouchActionPtr> Raised(std::vector<TouchActionPtr> actions)
+    {
+        for (TouchActionPtr& p : actions)
+        {
+            if (!HasColor(p->tool)) continue;
+            float const by = RaiseOf(p->a, p->b, p->light);
+            if (by <= 1) continue;
+            TouchAction a = *p;
+            a.a = int16_t(std::lround(a.a * by)), a.b = int16_t(std::lround(a.b * by));
+            p = MakeAction(std::move(a));
+        }
+        return actions;
     }
 
     SeenStrokes SeenStrokesOf(std::vector<TouchActionPtr> const& actions, TouchPlace const& place, StopAsked const& stop)

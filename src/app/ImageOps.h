@@ -36,6 +36,7 @@ namespace srup_app
         bool valid = false;
         double targetMean[3]{}, targetStd[3]{};
         double sourceMean[3]{}, sourceStd[3]{};
+        void Shift(float (&scale)[3], float (&shift)[3]) const; // a value of the model times scale plus shift
     };
 
     // Restore colors: the picture's colour transform, applied pixel by pixel by the engine (srup_color_apply); or,
@@ -73,6 +74,7 @@ namespace srup_app
     public:
         virtual ~PhotoLighter() = default;
         virtual srup_status Apply(float* rgb, int32_t w, int32_t h, int32_t x, int32_t y, int32_t fullWidth, int32_t fullHeight) const = 0;
+        virtual srup_lighter const* Made() const { return nullptr; } // the engine's, for the card (PaintOnCard)
     };
 
     struct AdapterFields
@@ -219,6 +221,15 @@ namespace srup_app
     // `place`: where the image lies in the whole picture.
     void ApplyOperations(PostOptions const& post, FloatImage& image, FloatImage const& bicubic, FloatImage* beforeColor = nullptr,
                          ImagePlace const& place = {});
+
+    // The operations by something faster (TileJoin.cpp: the graphics card): Color fix, Fidelity and Sharpen with the same bits, the colors and the grain to within
+    // rounding. `parts`: which of them; kFinishColors only where ColorsOnCard says so. False: nothing was done, and the processor does it. `before`, when given,
+    // gets the image before the colors.
+    enum FinishParts { kFinishBefore = 1, kFinishColors = 2, kFinishSharpen = 4 };
+    using FinishCall = bool (*)(PostOptions const& post, int parts, FloatImage& image, FloatImage const& bicubic, FloatImage* before, ImagePlace const& place);
+    FinishCall FinishNow();
+    bool ColorsOnCard(ColorStep const& color); // not those of the older color models, nor what is only for the source
+    void FinishWith(FinishCall call); // nullptr: nothing is faster. Any thread
 
     // Where `covered` is 0, takes the nearest covered pixel of the row, else of the column: keeps the filters from
     // reading undefined pixels next to tiles not computed yet. All zero leaves the image as it is.

@@ -15,10 +15,7 @@ struct srup_skin_model {
     std::unique_ptr<srup::SkinFinder> finder;
     std::mutex busy;  // one picture at a time
 };
-struct srup_skin_map {
-    srup::SkinMap map;
-    srup_skin_map_info info{};
-};
+#include "api_skin_map.h"
 
 using namespace srup;
 

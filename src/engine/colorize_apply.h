@@ -13,5 +13,7 @@ struct RestoreCurve;
 // (x0, y0) of a picture full_width x full_height, so patches give the same pixels as the whole. Several CPU threads.
 void colorize_apply(const float* ab, int ab_width, int ab_height, float strength, float* rgb, int width, int height,
                     int x0, int y0, int full_width, int full_height, const RestoreCurve* curve = nullptr);
+// One pixel of a picture, without a curve: the same bits.
+void colorize_at(const float* ab, int aw, int ah, float strength, float* p, int x, int y, int full_width, int full_height);
 
 }  // namespace srup

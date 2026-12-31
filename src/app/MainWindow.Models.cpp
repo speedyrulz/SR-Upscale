@@ -378,15 +378,17 @@ namespace winrt::SRUpscale::implementation
         return m_downloader->Find(DownloadKey(f));
     }
 
-    // A signal or a style for the 4B model runs on any of those: with one there, the model it names is not needed too.
+    // A signal or a style runs on any file of its model: with one there, the model it names is not needed too.
     DownloadFile const* MainWindow::Needed(DownloadFile const& f) const
     {
         DownloadFile const* need = f.needs ? FindDownload(f.needs) : nullptr;
         if (!need || Installed(*need)) return nullptr;
-        if (f.variant == SRUP_VARIANT_4B && std::any_of(m_catalog.transformers.begin(), m_catalog.transformers.end(),
-                                                           [](ModelFile const& m) { return m.info.variant == SRUP_VARIANT_4B; }))
-            return nullptr;
-        return need;
+        return HasModel(f.variant) ? nullptr : need;
+    }
+
+    bool MainWindow::HasModel(int32_t variant) const
+    {
+        return HasSignals(variant) && std::any_of(m_catalog.transformers.begin(), m_catalog.transformers.end(), [&](ModelFile const& m) { return m.info.variant == variant; });
     }
 
     // The project's page, read when its list is opened and never before: the application goes online only when asked.

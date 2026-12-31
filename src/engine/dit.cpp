@@ -368,7 +368,9 @@ void Transformer::signal_rows(Signal& s, int idx, float share, bool light) {
 }
 
 std::unique_ptr<Transformer::AdapterWeights> Transformer::read_adapter(const SafeTensors& st, const AdapterInfo& info) {
-    if (info_.flash) throw AdapterUnsupported("adapter: made for the 4B model, not for Flash");
+    if (info_.flash != info.flash)
+        throw AdapterUnsupported(std::string("adapter: made for the ") + (info.flash ? "2B" : "4B") + " model, not for the " + (info_.flash ? "2B" : "4B"));
+    if (info.flash && info.form != AdapterForm::Signal) throw AdapterUnsupported("adapter: only signals are run with the 2B model");
     if (info.recipe.whole_photo()) timestep_index(info.recipe.first_t);
     if (info.recipe.two_passes()) timestep_index(info.recipe.tile_t);
     static std::atomic<uint64_t> serial{0};
@@ -585,14 +587,20 @@ void Transformer::tile_linear(const bf16* X, const bf16* W, const bf16* bias, bf
     gemm_.linear(X, W, bias, Y, L, N, K, stream);
 }
 
+// What a pass of this kind runs with, or nothing; the blocks read its rows, if it is a signal (mod_of, bias_of), and the model's own otherwise.
+Transformer::AdapterWeights* Transformer::use_signal(AdapterUse use, int idx, float share, bool light) {
+    AdapterWeights* const with = use == AdapterUse::Photo ? adapter_.get() : use == AdapterUse::Tiles ? tiles_.get() : nullptr;
+    SRUP_REQUIRE(use == AdapterUse::None || with, "transformer: no adapter is loaded");
+    signal_ = with ? with->signal.get() : nullptr;
+    if (signal_) signal_rows(*with->signal, idx, share, light);
+    return with;
+}
+
 void Transformer::predict(const float* lq, int lh, int lw, float t, float* pred, cudaStream_t stream, AdapterUse use,
                           float share, bool light) {
     const int idx = timestep_index(t);
-    AdapterWeights* const with = use == AdapterUse::Photo ? adapter_.get() : use == AdapterUse::Tiles ? tiles_.get() : nullptr;
-    SRUP_REQUIRE(use == AdapterUse::None || with, "transformer: no adapter is loaded");
+    const AdapterWeights* const with = use_signal(use, idx, share, light);
     active_ = with && !with->signal ? with : nullptr;
-    signal_ = with ? with->signal.get() : nullptr;
-    if (signal_) signal_rows(*with->signal, idx, share, light);
     SRUP_REQUIRE(fits(lh, lw), "transformer: latent sides must be even and at most " + std::to_string(kMaxLatent) + ", and their product at most " +
                                    std::to_string(4 * kMaxTokens));
     rope_for(lh / 2, lw / 2, stream);
@@ -849,7 +857,7 @@ void Transformer::flash_blocks(int th, int tw, int idx, const bf16* final_mod, c
             flash_bridge_add(x, att, bridge_b_.as<bf16>(), L, D, stream);
             tap("bridge_out", x, DType::F32, {1, L, D}, LD * 4, stream);
         }
-        const bf16* m = B.mod.as<bf16>() + static_cast<size_t>(idx) * 6 * D;
+        const bf16* m = mod_of(bi, idx);
         const bool tp = bi == 0 && dbg_;
         if (!h_ready) flash_ln_modulate(x, h, L, D, m, m + D, kLnEps, stream);
         h_ready = false;
@@ -864,7 +872,7 @@ void Transformer::flash_blocks(int th, int tw, int idx, const bf16* final_mod, c
         if (tp) tap("b0_attn_core", att, DType::BF16, {1, L, I}, LI * 2, stream);
         linear(att, B.o_w, B.o_q, B.o_s, B.o_b.as<bf16>(), h, L, D, I, stream);
         if (tp) tap("b0_attn_out", h, DType::BF16, {1, L, D}, LD * 2, stream);
-        flash_gated_add_ln_modulate(x, h, m + 2 * D, B.xbias.as<float>() + static_cast<size_t>(idx) * D, h, L, D,
+        flash_gated_add_ln_modulate(x, h, m + 2 * D, bias_of(bi, idx), h, L, D,
                                     m + 3 * D, m + 4 * D, kLnEps, stream);
         if (tp) tap("b0_ff_in", h, DType::BF16, {1, L, D}, LD * 2, stream);
         linear_gelu(h, B.ff_in, B.ffi_q, B.ffi_s, ff, L, Fb, D, stream);
@@ -874,7 +882,7 @@ void Transformer::flash_blocks(int th, int tw, int idx, const bf16* final_mod, c
         if (bi + 1 == nblocks)
             next_mod = final_mod;
         else if (bi + 1 != kFlashBridgeBlock)
-            next_mod = blocks_[bi + 1].mod.as<bf16>() + static_cast<size_t>(idx) * 6 * D;
+            next_mod = mod_of(bi + 1, idx);
         if (next_mod) {
             flash_gated_add_ln_modulate(x, h, m + 5 * D, nullptr, h, L, D, next_mod, next_mod + D, kLnEps, stream);
             h_ready = true;
@@ -936,11 +944,12 @@ uint64_t Transformer::flash_scratch_bytes(const TransformerInfo& info, int lh, i
     return flash_whole_layout(info, lh, lw, w8a8).total;
 }
 
-void Transformer::predict_whole(const float* lq, int lh, int lw, float t, float* pred, cudaStream_t stream) {
+void Transformer::predict_whole(const float* lq, int lh, int lw, float t, float* pred, cudaStream_t stream, AdapterUse use, float share, bool light) {
     SRUP_REQUIRE(info_.flash, "predict_whole is for Flash transformers");
     SRUP_REQUIRE(lh >= 2 && lw >= 2 && lh % 2 == 0 && lw % 2 == 0 && lh <= kFlashMaxLatent && lw <= kFlashMaxLatent,
                  "predict_whole: the latent's sides must be even and at most " + std::to_string(kFlashMaxLatent));
     const int idx = timestep_index(t);
+    use_signal(use, idx, share, light);
     const int gh = lh / 2, gw = lw / 2, L = gh * gw, D = D_;
     const size_t LD = static_cast<size_t>(L) * D;
     const FlashWholeScratch fs = flash_whole_layout(info_, lh, lw, w8a8_);
@@ -977,14 +986,14 @@ void Transformer::predict_whole(const float* lq, int lh, int lw, float t, float*
             tile_linear(h, bridge_w_.as<bf16>(), nullptr, att, L, D, D, stream);
             flash_bridge_add(x, att, bridge_b_.as<bf16>(), L, D, stream);
         }
-        const bf16* m = B.mod.as<bf16>() + static_cast<size_t>(idx) * 6 * D;
+        const bf16* m = mod_of(bi, idx);
         flash_ln_modulate(x, h, L, D, m, m + D, kLnEps, stream);
         linear(h, B.qkv_w, B.qkv_q, B.qkv_s, B.qkv_b.as<bf16>(), qkv, L, 3 * I, D, stream);
         dit_qk_norm_rope(qkv, L, B.heads, 3 * I, B.q_norm.as<bf16>(), B.k_norm.as<bf16>(), rope, FLT_EPSILON, stream);
         (attention_ == AttentionKind::Naive ? na2d_naive_bf16 : na2d_fast_bf16)(
             qkv, qkv + I, qkv + 2 * I, 3 * static_cast<int64_t>(I), att, I, gh, gw, B.heads, win, att_scale, stream);
         linear(att, B.o_w, B.o_q, B.o_s, B.o_b.as<bf16>(), h, L, D, I, stream);
-        flash_gated_add(x, h, m + 2 * D, B.xbias.as<float>() + static_cast<size_t>(idx) * D, L, D, stream);
+        flash_gated_add(x, h, m + 2 * D, bias_of(bi, idx), L, D, stream);
         for (int r0 = 0; r0 < L; r0 += C) {
             const int rows = std::min(C, L - r0);
             float* xr = x + static_cast<size_t>(r0) * D;

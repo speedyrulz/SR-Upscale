@@ -10,15 +10,19 @@
 
 namespace srup_app
 {
-    TouchStatePtr StateOf(TouchUp touch)
+    TouchStatePtr StateOf(TouchUp touch, MaskEdge const& edge)
     {
         if (touch.Empty()) return nullptr;
         auto s = std::make_shared<TouchState>();
         s->key = KeyOf(touch);
+        s->wishes = WishKey(touch.actions);
+        s->edge = edge;
+        if (s->wishes && !edge.Automatic())
+            for (uint64_t* const key : {&s->key.local, &s->wishes})
+                for (float const v : {edge.grow, edge.feather}) *key = std::max<uint64_t>((*key ^ uint64_t(std::lround(v) + 1)) * 1099511628211ull, 1);
         s->text = s->key.Text();
         s->whole = TouchKey{s->key.tones, s->key.colors, 0}.Text();
         if (s->key.tones) s->tones = TouchKey{s->key.tones, 0, 0}.Text().substr(0, 16);
-        s->wishes = WishKey(touch.actions);
         s->touch = std::move(touch);
         return s;
     }

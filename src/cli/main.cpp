@@ -54,6 +54,7 @@
 #include "../app/AiUse.h"
 #include "../app/Blur.h"
 #include "../app/SoftCard.h"
+#include "../app/TileJoin.h"
 #include "../app/ImageOps.h"
 #include "../app/OutputSize.h"
 #include "../app/TrueSize.h"
@@ -1245,8 +1246,14 @@ UpscaleSetup upscale_setup(const Opts& o) {
     return s;
 }
 
+// The options that the application has for the 4B and the 2B (Flash) model. (What is no model at all is refused at the load.)
+void draws_once_more(const srup_file_info& info, const char* option) {
+    if (info.variant != SRUP_VARIANT_4B && info.variant != SRUP_VARIANT_FLASH && info.variant != SRUP_VARIANT_NONE)
+        throw UsageError(std::string(option) + " works with the 4B and the 2B (Flash) model only", false);
+}
+
 // --small-faces: where it does not work it is refused before any work, not left out. --small-faces-test (not in the help): whole lays all of each
-// redrawn window back, flash lets the Flash model draw them; photo draws them from the photo, as 0.5.0 did; no-grain leaves the grain out, no-match also
+// redrawn window back, flash draws them from the photo without the soft parts; photo draws them from the photo, as 0.5.0 did; no-grain leaves the grain out, no-match also
 // what makes the heads softer; no-rows leaves in lines that only the drawing has, no-ground lays the background of the heads on as well; shares changes nothing,
 // but as each of these prints how fine every window is; soft-fails and soft-lay-fails let the soft parts fail at their first 2x tiles or as they are laid on.
 // Those of no-... may be several, with commas.
@@ -1272,8 +1279,7 @@ void check_small_faces(const Opts& o, const UpscaleSetup& s) {
     srup_file_info info;
     srup_file_info_init(&info);
     api_check(srup_identify_file(upath(o.need("transformer")).wstring().c_str(), &info), "transformer");
-    if (info.variant != SRUP_VARIANT_4B && info.variant != SRUP_VARIANT_NONE && test != "flash")  // (what is no model at all is refused at the load)
-        throw UsageError("--small-faces works with the 4B model only, as in the application, not with Flash", false);
+    draws_once_more(info, "--small-faces");
     load_face_finder();
 }
 
@@ -1320,7 +1326,7 @@ void check_ultra(const Opts& o) {
     srup_file_info info;
     srup_file_info_init(&info);
     api_check(srup_identify_file(upath(o.get("transformer")).wstring().c_str(), &info), "transformer");
-    if (info.variant != SRUP_VARIANT_4B && info.variant != SRUP_VARIANT_NONE) throw UsageError("--ultra works with the 4B model only, not with Flash", false);
+    draws_once_more(info, "--ultra");
 }
 
 // --true-size: a soft scan is reduced to the size its detail needs and upscaled from there, by the application's rule (src/app/TrueSize.h).
@@ -1363,7 +1369,7 @@ void check_true_size(const Opts& o) {
         srup_file_info info;
         srup_file_info_init(&info);
         api_check(srup_identify_file(upath(o.get("transformer")).wstring().c_str(), &info), "transformer");
-        if (info.variant != SRUP_VARIANT_4B && info.variant != SRUP_VARIANT_NONE) throw UsageError("--true-size works with the 4B model only, not with Flash", false);
+        draws_once_more(info, "--true-size");
         // (the INT8 file has a list, and the engine would refuse another one only after the whole first pass)
         const float t = static_cast<float>(real_opt(o, "true-size-t", 0, 0.001, 1));
         const std::vector<float> baked = baked_timesteps(o);
@@ -1451,6 +1457,7 @@ struct Prepared {
     std::unique_ptr<srup_job, srup_status (*)(srup_job*)> job{nullptr, srup_job_destroy};
     std::vector<srup_app::RedEye> eyes;  // --red-eye: those that were taken out of `healed`
     bool remade = false;  // `healed` is of a step on the photo (remake_job), not of --red-eye alone, which is no edit in the application either
+    std::function<void(srup_job*)> hold;  // the colors of a painted photo, for a job that is made anew with another tiling
     int W0 = 0, H0 = 0;
     std::shared_ptr<TrueSizeRun> sized;  // --true-size, where it does something: `img` is the photo reduced
     std::string twice;  // --twice: "photo", or "even" for the blur of before
@@ -1627,13 +1634,19 @@ void paint_prepared(Prepared& p, const SourceChroma& c, const srup_adapter_info*
     srup_color_hold_init(&h);
     h.ab = c.first_ab.data(), h.width = c.first_w, h.height = c.first_h;
     if (tiles) h.sigma = tiles->numbers[0], h.gain = tiles->numbers[1];
-    api_check(srup_job_hold_colors(p.job.get(), &h), "hold the colours");
+    p.hold = [h, ab = c.first_ab](srup_job* job) {
+        srup_color_hold mine = h;
+        mine.ab = ab.data();
+        api_check(srup_job_hold_colors(job, &mine), "hold the colours");
+    };
+    p.hold(p.job.get());
     std::printf("colorize: laid on the photo before the upscale in %.1f ms\n", sw.seconds() * 1e3);
 }
 
 struct LoadedEngine {
     std::unique_ptr<srup_engine, srup_status (*)(srup_engine*)> eng{nullptr, srup_engine_destroy};
     double t_load = 0;
+    std::unique_ptr<srup_app::JoinHere> join;  // the card joins the tiles, too
 };
 
 // Loads both models on the devices of `s` and prints the "transformer:" line.
@@ -1656,6 +1669,7 @@ LoadedEngine load_engine(const Opts& o, const UpscaleSetup& s) {
     srup_engine* eng = nullptr;
     api_check(srup_engine_load(&eo, g_ctrl_c, &eng), "engine");
     le.eng.reset(eng);
+    le.join = std::make_unique<srup_app::JoinHere>(s.gpus[0]);
     srup_file_info tinfo;
     srup_file_info_init(&tinfo);
     api_check(srup_engine_get_file_info(eng, &tinfo, nullptr), "file info");
@@ -1723,7 +1737,7 @@ SmallFacesJob small_faces_job(const Opts& o, srup_engine* eng, srup_job* job, co
     f.tile_pipeline = tile_pipeline, f.cancel = cancel;
     const std::string test = o.get("small-faces-test");
     f.whole = test == "whole", f.shares = !test.empty();
-    f.upscaled = test != "photo" && test != "flash";  // (Flash has not the timestep of the drawings)
+    f.upscaled = test != "photo" && test != "flash";
     f.softness = !small_faces_test(o, "no-match"), f.grain = f.softness && !small_faces_test(o, "no-grain");
     f.rows = !small_faces_test(o, "no-rows"), f.ground = !small_faces_test(o, "no-ground");
     f.soft = g.scale == 4 && test != "flash";
@@ -1830,6 +1844,10 @@ JobOwner second_pass(const Opts& o, srup_engine* eng, const Prepared& p, int32_t
     js.creativity = 0;
     js.upscale_adapter[0] = 0;  // a painted photo has its colors by now
     js.timestep = o.has("true-size-t") ? plan.timestep : baked_or_none(o, plan.timestep);
+    if (js.tiling == SRUP_TILING_WHOLE && o.get("tiling", "auto") == "auto") {  // chosen for the first pass; this one is larger
+        js.tiling = SRUP_TILING_AREA;
+        api_check(srup_engine_choose_tiling(eng, W, H, js.scale, SRUP_TILING_AREA, &js.tiling), "tiling");
+    }
     srup_job* job = nullptr;
     api_check(srup_job_create(img, &js, &job), "job of the second pass");
     if (!p.sized) std::printf("between the passes: %.0f ms\n", (whole.seconds() - faces_s) * 1e3), std::fflush(stdout);
@@ -1900,6 +1918,7 @@ UpscaleResult upscale_picture(const Opts& o, srup_engine* eng, bool auto_tiling,
             srup_job* whole = nullptr;
             api_check(srup_job_create(p.healed ? p.healed.get() : img, &js, &whole), "job");
             p.job.reset(whole);
+            if (p.hold) p.hold(whole);
         }
         r.whole = plan == SRUP_TILING_WHOLE;
     }
@@ -3641,13 +3660,13 @@ void usage() {
         "      tile plan of versions up to 0.4.0, whose default overlap was 0.25 (name both to repeat an old result);\n"
         "      grid1024 is the reference's grid of 1024-pixel tiles.\n"
         "      --small-faces: finds faces too small to come out well and draws them again, larger, as Small face fix in\n"
-        "      the app; everything around the heads stays as it is. A rebuilt face is a guess. With the 4B model,\n"
-        "      at 2x and 4x. At 4x, blurred faces and the blurred background around them stay soft.\n"
+        "      the app; everything around the heads stays as it is. A rebuilt face is a guess. At 2x\n"
+        "      and 4x. At 4x, blurred faces and the blurred background around them stay soft.\n"
         "      --red-eye: makes pupils that the flash has turned red dark again, before the upscale, as Red eye removal in\n"
         "      the app. Only in faces. Works at every scale and with every model.\n"
         "      --true-size: for soft scans. Measures how much detail the photo really holds, reduces it to that size and\n"
         "      upscales it from there, with a second pass where one does not reach --scale times the file; a sharp photo is\n"
-        "      upscaled as always. --true-size-keep: the share of the side length to keep, by hand. With the 4B model.\n"
+        "      upscaled as always. --true-size-keep: the share of the side length to keep, by hand.\n"
         "      --output-size: the size of the saved picture, by default its longest side; area 1024 is as many pixels as\n"
         "      1024 x 1024; original is the size of the input. The result is never enlarged beyond the upscale. --scale auto\n"
         "      picks the smallest scale that reaches the size, for each picture.\n"
@@ -3697,7 +3716,7 @@ void usage() {
         "                    [--weight 0..1] [--keep-tint 0..1] [the options of tone below, except --grey]\n"
         "                    the same with a restoration adapter of the 4B model\n"
 #else
-        "      --colorize: a signal or a style of the 4B model paints the photo in one step, seen small and as a whole, before\n"
+        "      --colorize: a signal made for the model (or a style, 4B only) paints the photo in one step, seen small, before\n"
         "      the upscale, whose tiles fit the paint to the borders of things. --colorize-strength: how strong the colors\n"
         "      are (default 1). --contrast: how much of the contrast the first look proposes the photo takes (default 0.5; 0\n"
         "      for a black-and-white or toned photo). --grey: whether the photo is a black-and-white or toned one (auto\n"
@@ -3707,7 +3726,7 @@ void usage() {
         "      goes on the black-and-white result (default 0).\n"
         "      --upscale-adapter: the tiles of the upscale run with this signal, which keeps the paint inside the borders of\n"
         "      things; it needs --colorize.\n"
-        "      --tone: recovers blown-out highlights and clipped shadows with a tone signal of the 4B model: one step on the\n"
+        "      --tone: recovers blown-out highlights and clipped shadows with a tone signal made for the model: one step on the\n"
         "      photo, whose changes are laid on it before the upscale, so that the upscaler draws the detail there;\n"
         "      --tone-highlights and --tone-shadows set the strength (default 1; 0 is off). A black-and-white or toned photo\n"
         "      (--grey) keeps its own tint. With --colorize the colors are chosen on the photo with its tones recovered.\n"

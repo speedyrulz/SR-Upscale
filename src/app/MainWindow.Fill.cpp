@@ -183,7 +183,7 @@ namespace winrt::SRUpscale::implementation
             m_fills.Leave(click.number);
             TouchUp next = TouchWithFills();
             if (!(next == TouchSeen())) return EditTouch(std::move(next));
-            SetTouch(m_current, StateOf(next)); // what the click had parted may be one group now
+            SetTouch(m_current, StateNow(next)); // what the click had parted may be one group now
             return false;
         };
         if (!error.Ok())

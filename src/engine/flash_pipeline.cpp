@@ -62,7 +62,7 @@ uint64_t flash_arena_bytes(const TransformerInfo& t, int H, int W, int s, bool w
 }
 
 void flash_upscale(Transformer& tr, Vae& vae, const float* img, int H, int W, int s, float t, uint16_t* out,
-                   FlashTimes* times, cudaStream_t stream) {
+                   FlashTimes* times, cudaStream_t stream, const FlashWith& with) {
     SRUP_REQUIRE(tr.info().flash, "flash_upscale needs a Flash transformer");
     SRUP_REQUIRE(H >= 1 && W >= 1 && (s == 1 || s == 2 || s == 4), "flash_upscale: bad size or scale");
     tr.timestep_index(t);  // throws if t is not baked
@@ -119,7 +119,7 @@ void flash_upscale(Transformer& tr, Vae& vae, const float* img, int H, int W, in
     DeviceBuffer corr(16 * L * 4);
     {
         DeviceBuffer pred(16 * L * 4);
-        tr.predict_whole(lq.as<float>(), lh, lw, t, pred.as<float>(), stream);
+        tr.predict_whole(lq.as<float>(), lh, lw, t, pred.as<float>(), stream, with.use, with.share, with.light);
         dit_correct(lq.as<float>(), pred.as<float>(), t, corr.as<float>(), 16 * L, stream);
         SRUP_CUDA(cudaStreamSynchronize(stream));
     }
@@ -154,8 +154,9 @@ void flash_upscale(Transformer& tr, Vae& vae, const float* img, int H, int W, in
     {
         const size_t n = static_cast<size_t>(3) * h * w;
         DeviceBuffer a(n * 4), b(n * 4);
-        flash_wavelet(dec.as<float>(), pw, ph, ref.as<float>(), pw, ph, h, w, a.as<float>(), a.as<float>(),
-                      b.as<float>(), stream);
+        if (with.wavelet) flash_wavelet(dec.as<float>(), pw, ph, ref.as<float>(), pw, ph, h, w, a.as<float>(), a.as<float>(),
+                                        b.as<float>(), stream);
+        else flash_crop(dec.as<float>(), 3, ph, pw, 0, 0, h, w, a.as<float>(), stream);
         // in the VAE's precision, as the job keeps its tiles (FP16 with the FP16 VAE; BF16, and with TAEF1)
         flash_to_tile(a.as<float>(), b.as<uint16_t>(), n, vae.precision() == VaePrecision::Fp16, stream);  // b is free again
         SRUP_CUDA(cudaMemcpyAsync(out, b.get(), n * 2, cudaMemcpyDeviceToHost, stream));

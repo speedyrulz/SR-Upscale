@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -21,8 +22,12 @@
 #include "srup.h"
 #include "tile_tones.h"
 #include "tiling.h"
+#include "whole_parts.h"
 
 namespace srup {
+
+class JoinCard;  // blend_card.h
+class JoinProcessor;
 
 // The model a job's tiles were computed with: set by the first tile or the imported layer, checked by every later run.
 struct ModelBinding {
@@ -40,14 +45,20 @@ struct ModelBinding {
     int upscale_recipe_version = 0;
 };
 
+// Whether tiles of both may be in one job (api_tile.cpp).
+bool same_model(const ModelBinding& a, const ModelBinding& b);
+
 // The stored pixels of a tile: the job's and every SharedTile's of it.
 using TilePixels = std::shared_ptr<const uint16_t[]>;
 
 // A finished tile outside its job, for another one that would compute the same (api_tile.cpp).
+struct AreaParts;
+
 struct SharedTile {
     std::string key;         // Job::tile_key
     ModelBinding made_with;  // the rest of what makes a tile: the model and what goes with it
     TilePixels pixels;
+    std::shared_ptr<const PartDrift> drift;  // of one that was taken for another: how far it is from what its own job would make (whole_parts.h)
     std::shared_ptr<const TileTones> tones;  // of a tile that a mask reaches into: they take the job before it
 };
 
@@ -90,6 +101,9 @@ public:
         std::vector<float> mask;
         int w = 0, h = 0;
         std::vector<char> touched;  // per tile
+        std::vector<WholePart> parts;  // of a picture that is one tile: what of it is computed; empty: all, but for `from`
+        TilePixels from;               // of such a picture: the one it goes on from (go_on), which it is but for these cells
+        PartCells apart;
     };
     void keep_outside(std::shared_ptr<Job> before, std::vector<float> mask, int w, int h);
     const Outside* outside() const { return outside_.get(); }
@@ -97,6 +111,13 @@ public:
     void check_before() const;  // of a run, which uses its tiles: SRUP_E_UNSUPPORTED_SETTING when it got an imported layer since
     bool touched(int i) const { return !outside_ || outside_->touched[i]; }
     void mix(int i, uint16_t* px, bool f16) const;  // mix_tile, on the processor
+    // Before a run: `earlier` is of the same photo with other things painted on it, and what comes out as in that one, but for a level or two, is taken
+    // from there. How many tiles that is; of a picture that is one tile 1, and a run still computes its parts. (whole_parts.h)
+    int go_on(const Job& earlier);
+    // A picture that is one tile and is computed in parts: as it is without them, and one laid into it, `made` planar and as large as its region.
+    std::unique_ptr<uint16_t[]> as_before_parts() const;
+    void lay_part(const WholePart& part, const uint16_t* made, bool f16, uint16_t* out) const;
+    bool in_parts() const { return outside_ && (outside_->from || !outside_->parts.empty()); }
 
     // What the tile is made of, as far as the job knows it: a hash of its part of the padded input, its place in the plan and
     // the settings. Equal keys and equal models make equal tiles. The keys of all tiles are made at the first call.
@@ -108,8 +129,10 @@ public:
 
     // Tile pixels of one tile in an output format.
     void tile_pixels(int i, srup_pixel_format fmt, void* dst, size_t stride) const;
-    // The CPU blend (see srup_job_blend).
-    void blend(const srup_blend_options& o, CancelFlag cancel) const;
+    // The blend (see srup_job_blend). way: runs one piece of it with the caller's card (or with the steps of the card on the processor); empty: the
+    // processor.
+    using JoinWay = std::function<void(const std::function<void(JoinCard&)>& on_card, const std::function<void(JoinProcessor&)>& on_processor)>;
+    void blend(const srup_blend_options& o, CancelFlag cancel, const JoinWay& way = {}) const;
     // Holds the broad colour of the blend at the paint's (color_hold.h); nullptr: as the tiles have it. Not during a
     // blend.
     void hold_colors(std::unique_ptr<ColorHold> h) {
@@ -117,8 +140,9 @@ public:
         if (hints_) hints_->forget();  // with Flash the blend that they are measured in depends on it
     }
     // Whether the tiles are given the broad brightness of the picture before they are joined (tile_tones.h): those of the default plan, two or
-    // more, not Flash's. Not before the job is bound.
+    // more; of Flash's only those of a photo with its colors held. Not before the job is bound.
     bool evens_tones() const;
+    bool evens_tones(int variant) const;  // with a model of it (srup_variant)
     bool holds_colors() const { return hold_ != nullptr; }
     const ColorHold* held() const { return hold_.get(); }
     bool imported() const { return layer() != nullptr; }  // the model layer came from another machine
@@ -130,6 +154,17 @@ public:
     // (AdapterInfo::light). Not changed after the first tile or key.
     float signal_share = 1.0f;
     bool signal_light = false;
+    // The photo is drawn anew (api_draw.cpp), with other broad tones on purpose: no wavelet step puts the old ones back at the end of a Flash job.
+    bool drawn_anew = false;
+    // A part of a photo whose tiles are evened (area_parts.h): so is this, be it one tile only. Not changed after the first tile.
+    bool one_evened = false;
+
+    // area_parts.h: what of the touched tiles that are not there yet is computed in areas, with a model of that srup_variant; none: compute the tiles, it
+    // is not less. make: with the areas' jobs.
+    AreaParts area_parts(int variant, bool make) const;
+    std::vector<int> area_needs(const AreaParts& a, int i) const;  // the areas that tile i waits for
+    void area_made(AreaParts& a, int k, CancelFlag cancel) const;  // all tiles of that one's job are there
+    void store_of_areas(const AreaParts& a, int i);                // and then the tile
 
     // in-use accounting for the C interface: a run (exclusive) and readers (blend, tile reads)
     std::atomic<bool> running{false};
@@ -138,6 +173,23 @@ public:
     mutable std::mutex binding_mutex;
 
 private:
+    bool same_plan(const Job& other) const;  // the same tiles, and settings that make the same of them
+    std::shared_ptr<const PartDrift> drift(int i) const {
+        std::lock_guard lk(tones_m_);
+        const auto at = drift_.find(i);
+        return at == drift_.end() ? nullptr : at->second;
+    }
+    void set_drift(int i, std::shared_ptr<const PartDrift> d) {
+        std::lock_guard lk(tones_m_);
+        drift_[i] = std::move(d);
+    }
+    SharedTile base(int i) const {
+        std::lock_guard lk(tones_m_);
+        const auto at = bases_.find(i);
+        return at == bases_.end() ? SharedTile{} : at->second;
+    }
+    std::map<int, SharedTile> bases_;  // of tiles that are not there yet: the job before's, which they are but for the cells of Outside::apart
+    std::map<int, std::shared_ptr<const PartDrift>> drift_;  // of the tiles that were taken by go_on
     // The blend of the present tiles over r, one output row at a time: sink(y, rgb, any) with rgb interleaved
     // [3 * r.w] and any[j] = 1 where a present tile covers the pixel (rows in any order, from several threads).
     // texture: at the seams of Tiling::Area it gets its strength back (seam_texture.h), where every tile that takes is there.
@@ -165,6 +217,12 @@ private:
     // Rows of the blend, with the wavelet step or without, as `o` wants them. alter(y, rgb, any): applied to each row first, or empty.
     void blend_out(const srup_blend_options& o, const Rect& r, bool wavelet, CancelFlag cancel,
                    const std::function<void(int y, float* rgb, const uint8_t* any)>& alter) const;
+
+    // The same as blend_out on a card, a piece at a time (job_card.cpp).
+    struct Joining;
+    template <typename Way>
+    void join_piece(Way& way, Joining& j, const Rect& piece, int px, uint8_t* out, size_t stride, uint8_t* cov, size_t cov_stride) const;
+    void blend_with(const JoinWay& way, const srup_blend_options& o, const Rect& r, bool wavelet, CancelFlag cancel) const;
 
     void plan_blend();  // the weights and the seams, of grid_
 

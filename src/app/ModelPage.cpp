@@ -311,11 +311,6 @@ namespace srup_app
             f.sha256 = l.sha256;
             out.files.push_back(std::move(f));
         }
-        std::stable_sort(out.files.begin(), out.files.end(), [](PageFile const& a, PageFile const& b) {
-            if (a.group != b.group) return a.group < b.group;
-            if (a.group == PageGroup::Tones || a.group == PageGroup::Selection) return LaterVersion(a.id, b.id); // the latest first: it is the one to have
-            return LookBefore(a.look, a.id, b.look, b.id); // as in the Color model list
-        });
         // The model at the end of the name, as in that list: not of a signal that is there for both, nor of the selection model,
         // which needs none.
         std::vector<PageFile> const& files = out.files;
@@ -324,6 +319,11 @@ namespace srup_app
             both.push_back(f.kind == DownloadKind::Signal && std::count_if(files.begin(), files.end(), [&](PageFile const& o) { return o.kind == f.kind && o.id == f.id; }) > 1);
         for (size_t i = 0; i < out.files.size(); ++i)
             if (!both[i] && out.files[i].kind != DownloadKind::Selection) out.files[i].name += Wide(ModelMark(out.files[i].variant));
+        std::stable_sort(out.files.begin(), out.files.end(), [](PageFile const& a, PageFile const& b) {
+            if (a.group != b.group) return a.group < b.group;
+            if (a.group == PageGroup::Tones || a.group == PageGroup::Selection) return LaterVersion(a.id, b.id); // the latest first: it is the one to have
+            return NameBefore(a.name, a.id, b.name, b.id); // as in the Color model list
+        });
         out.ok = true;
         return out;
     }

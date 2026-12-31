@@ -109,4 +109,15 @@ extern "C"
     }
     void srup_between_init(srup_between* b) { Api().srup_between_init(b); }
     srup_status srup_between_blur(srup_card* c, const srup_between* b, srup_cancel* cancel) { return Api().srup_between_blur(c, b, cancel); }
+    srup_status srup_resize8(srup_card* c, const uint8_t* pixels, int32_t width, int32_t height, int64_t stride, int32_t channels, const srup_resize_side* across, const srup_resize_side* down,
+                             uint8_t* out, uint64_t most_bytes)
+    {
+        return Api().srup_resize8(c, pixels, width, height, stride, channels, across, down, out, most_bytes);
+    }
+    void srup_finish_init(srup_finish* f) { Api().srup_finish_init(f); }
+    srup_status srup_mask_do(srup_card* c, srup_mask_step* step) { return Api().srup_mask_do(c, step); }
+    void srup_photo_paint_init(srup_photo_paint* p) { Api().srup_photo_paint_init(p); }
+    srup_status srup_photo_paint_make(srup_card* c, const srup_photo_paint* p, int32_t w, int32_t h, srup_image** out) { return Api().srup_photo_paint_make(c, p, w, h, out); }
+    void srup_finish_colors_init(srup_finish_colors* c) { Api().srup_finish_colors_init(c); }
+    srup_status srup_finish_apply(srup_card* c, const srup_finish* finish, float* rgb, int32_t width, int32_t height) { return Api().srup_finish_apply(c, finish, rgb, width, height); }
 }

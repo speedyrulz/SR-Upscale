@@ -105,6 +105,8 @@ void broad_light(const float* seen, const float* made, int w, int h, const Resto
 //   L + s * (curve(L) - L + broad)
 // with L the photo's own. The way back is exact, but for what was clipped at black or white. a* and b* stay.
 void paint_tones(const float* light, int fw, int fh, const RestoreCurve& curve, float from, float to, float* rgb, const FieldRect& r);
+// One pixel of a picture of full_w x full_h, from the lightness of the photo (from = 0): the same bits.
+void paint_tones_at(const float* light, int fw, int fh, const RestoreCurve& curve, float to, float* p, int x, int y, int full_w, int full_h);
 // `drawn` (interleaved, w x h) keeps the broad lightness of `before`: sigma as above, but in pixels of this picture.
 void hold_light(const float* before, double sigma, float* drawn, int w, int h);
 // `drawn` keeps the local contrast of `before` too: in no neighbourhood is there more of it than the photo has there, band by

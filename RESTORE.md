@@ -1,7 +1,7 @@
 # Restoration
 
 > [!NOTE]
-> Tones, colors, [blurred prints](#blurred-prints) and [small faces](#small-faces) work in SR Upscale 0.6.0 and later, and [soft scans](#soft-scans) in 0.6.1. [Ultra upscale](#ultra-upscale), the switch for soft scans, and small faces the way they're described here come with the version after 0.6.1. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases), and turn on **Advanced** in the top row to see the controls. Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.5.0.
+> Tones, colors, [blurred prints](#blurred-prints) and [small faces](#small-faces) work in SR Upscale 0.6.0 and later, and [soft scans](#soft-scans) in 0.6.1. [Ultra upscale](#ultra-upscale), the switch for soft scans, and small faces the way they're described here come with the version after 0.6.1. From that version on, all of it works with both models, the 4B and Flash (2B); before that, it took the 4B. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases), and turn on **Advanced** in the top row to see the controls. Some photos will come out wrong, so look before you keep the result. The LoRAs and the small networks are how I got here; the program used them up to version 0.5.0.
 
 SR Upscale can repair five things in old photos besides their resolution: tones that were lost to clipping, colors that faded or took on a tint, prints that are blurred, scans that are much larger than the photo in them, and faces that are too small. And if that's not enough, it can draw the whole photo twice. All of it is done by the upscaler itself, Kandinsky ImageSR 2.0, mostly with a small adapter to tell it what to do. This page is about how that works, and about what I tried before. If your photo is black and white and you want it in color, that's [the other page](COLORIZE.md).
 
@@ -185,7 +185,7 @@ Up to 0.6.1, I cut the faces from the photo. Makes sense, doesn't it? The photo 
 
 **Crowds are different.** In a blurred crowd, the finder sees one person in five. Draw only those again, and you get a patchwork: a few good faces among the potatoes. So where many people stand close together, the app takes the finder's weakest guesses, too, and draws the crowd again as a whole: heads, shoulders, and what's between them. If the crowd is out of focus, it comes out softer than before. That's how it was in the photo.
 
-It's called Small face fix, and it's on by default for photos, at 2x and up, with the 4B model. A few faces take about a second. The school yard has more than 400, and it took 11 seconds on an RTX 5090, or 8 at 4x, where the upscale is there anyway. If there are no small faces, all it costs is the search, and you won't notice. Faces that are out of focus stay as they are.
+It's called Small face fix, and it's on by default for photos, at 2x and up. A few faces take about a second. The school yard has more than 400, and it took 11 seconds on an RTX 5090, or 8 at 4x, where the upscale is there anyway. If there are no small faces, all it costs is the search, and you won't notice. Faces that are out of focus stay as they are.
 
 A new face is a guess, of course. The two up there came out close, because there was something left to start from. In the school yard, there wasn't. If your grandmother is in that crowd, she's still standing where she stood, but that's not her face. And it's not just the faces. In crop B, the children brought flowers, and now they are holding paddles. The photographer at the right edge had sunglasses, and got a cap instead. Look before you keep it, and if you don't like what you see, turn it off.
 
@@ -221,4 +221,4 @@ It also paints when it shouldn't. A real sunset looks a lot like a tint, so on A
 
 ![A real sunset that loses most of its orange, and a slide that is yellow all through: the yellow is off, but the snow is beige and the sky is gray](img/restore-7.jpg)
 
-Scratches and dust stay, unless you send the photo through Blurry prints, which draws everything again and leaves them out. And all of this is for photos and the 4B model only: no video, no Flash.
+Scratches and dust stay, unless you send the photo through Blurry prints, which draws everything again and leaves them out. And all of this is for photos only, not for video.
