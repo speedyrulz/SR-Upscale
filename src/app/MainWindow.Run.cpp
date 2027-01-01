@@ -2740,15 +2740,15 @@ namespace winrt::SRUpscale::implementation
         [](Microsoft::UI::Dispatching::DispatcherQueue dispatcher, Microsoft::UI::Dispatching::DispatcherQueueHandler over, std::shared_ptr<Written> written,
            std::wstring path, std::shared_ptr<EngineJob> job, EngineImage source, PostOptions post, std::string options, std::string name, PixelSize sourceSize,
            OutputFormat format, int32_t jpegQuality, bool greyAsGrey, std::vector<std::wstring> sidecars, bool saveAs,
-           PixelSize bucket, PixelSize back, int8_t knownBw, SkinWork skin, srup_ai_use aiUse, std::shared_ptr<std::atomic<int>> writers) -> fire_and_forget {
-            ++*writers;
+           PixelSize bucket, PixelSize back, int8_t knownBw, SkinWork skin, srup_ai_use aiUse, std::shared_ptr<std::atomic<int>> paidWriters) -> fire_and_forget {
+            if (paidWriters) ++*paidWriters;
             try
             {
                 co_await resume_background();
             }
             catch (...) // still in WriteResult, which looks at this next
             {
-                --*writers;
+                if (paidWriters) --*paidWriters;
                 written->noThread = true;
                 co_return;
             }
@@ -2854,10 +2854,10 @@ namespace winrt::SRUpscale::implementation
             }
             if (record) api.srup_record_destroy(record);
             written->done = true;
-            --*writers;
+            if (paidWriters) --*paidWriters;
             TellWindow(dispatcher, over);
         }(DispatcherQueue(), over, written, path, w.job, w.file ? w.file : w.source, post, options, name, sourceSize, format, jpegQuality,
-          greyAsGrey, std::move(sidecars), saveAs, bucket, saved, knownBw, SkinFor(id), aiUse, m_writers);
+          greyAsGrey, std::move(sidecars), saveAs, bucket, saved, knownBw, SkinFor(id), aiUse, w.rented || id == m_remoteWriting ? m_paidWriters : nullptr);
         if (written->noThread) throw std::bad_alloc();
         pending.handedOver = true;
     }
