@@ -85,7 +85,8 @@ public:
     // Flash over the whole picture (flash_pipeline.h): lq and pred as predict, h and w even and at most
     // kFlashMaxLatent (a result of 8192 x 8192, the largest the model card names). The scratch grows with h * w.
     static constexpr int kFlashMaxLatent = 1024;
-    void predict_whole(const float* lq, int h, int w, float t, float* pred, cudaStream_t stream);
+    void predict_whole(const float* lq, int h, int w, float t, float* pred, cudaStream_t stream, AdapterUse use = AdapterUse::None, float share = 1.0f,
+                       bool light = false);
     // predict_whole's lease of the scratch arena for an h x w latent.
     static uint64_t flash_scratch_bytes(const TransformerInfo& info, int h, int w, bool w8a8);
 
@@ -231,6 +232,7 @@ private:
     std::unique_ptr<AdapterWeights> read_adapter(const SafeTensors& st, const AdapterInfo& info);
     std::unique_ptr<Signal> read_signal(const SafeTensors& st, const AdapterInfo& info);
     void free_adapter(std::unique_ptr<AdapterWeights>& a);
+    AdapterWeights* use_signal(AdapterUse use, int idx, float share, bool light);
     void signal_rows(Signal& s, int idx, float share, bool light);  // the tables' rows for this timestep, with this share of the signal
     // of the pass being laid out: the LoRA, or the signal, or neither
     const AdapterWeights* active_ = nullptr;

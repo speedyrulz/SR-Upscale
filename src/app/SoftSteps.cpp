@@ -1,4 +1,5 @@
 #include "SoftSteps.h"
+#include "TileJoin.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -32,7 +33,7 @@ namespace srup_app
             o.format = SRUP_FORMAT_RGB_F32;
             o.pixels = rgb;
             o.stride = size_t(region.width) * 12;
-            return SoftError(srup_job_blend(&job, &o, cancel));
+            return SoftError(JoinTiles(&job, &o, cancel));
         }
 
         // What the cells of `painted` have more than those of `plain`, both of 8 x 8 pixels; 0 to the bit where the pixels are the same

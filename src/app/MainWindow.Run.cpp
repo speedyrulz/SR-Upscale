@@ -19,6 +19,7 @@
 #include "ImageInfo.h"
 #include "MemoryCheck.h"
 #include "RemoteHost.h"
+#include "TileJoin.h"
 #include "PhotoEdits.h"
 #include "RedEyes.h"
 #include "Report.h"
@@ -412,7 +413,7 @@ namespace winrt::SRUpscale::implementation
         int32_t const colorThreads = Ctx().settings.threadCount;
         // Recover tones: the job is made of the picture as it is, and anew once the adapter's pass is there (HealJob).
         Adapters::Entry const* const tone = item->kind == ItemKind::Picture ? ToneAdapter(options) : nullptr;
-        std::string const toneId = tone ? tone->info.id : std::string();
+        std::string const toneId = tone ? tone->Key() : std::string();
         // Colorize: the black-and-white measure whenever the mode is on, and the selected colorizer's chroma; with Recover
         // tones on that comes later, from the picture healed (EnsureColorEstimate).
         std::string const colorizeId = options.colorRestore != ColorRestoreMode::Never && !tone ? SelectedColorizer() : std::string();
@@ -421,7 +422,7 @@ namespace winrt::SRUpscale::implementation
         bool const guided = GuidedIn(options) != nullptr;
         // Or its colours painted before the upscale, whose tiles then run with an adapter of their own (MainWindow.Paint.cpp).
         Adapters::Entry const* const painter = item->kind == ItemKind::Picture ? PainterIn(options) : nullptr;
-        std::string const paintId = painter ? painter->info.id : std::string();
+        std::string const paintId = painter ? painter->Key() : std::string();
         bool const paintsGreyOnly = painter && painter->GreyOnly();
         // It is for every photo in Auto too: one that draws photos anew was chosen for that, and one shown without its colours needs them.
         bool const paintsAll = painter && (RedrawsPhoto(painter->info) || (options.colorInput == ColorInput::BlackAndWhite && !paintsGreyOnly));
@@ -583,7 +584,7 @@ namespace winrt::SRUpscale::implementation
                     input = source;
                 else
                 {
-                    auto const pixels = ResampleBox8(rgb, sw, sh, size_t(sw) * 3, 3, box, int32_t(plan.input.w), int32_t(plan.input.h));
+                    auto const pixels = ResampleBox8Fast(rgb, sw, sh, size_t(sw) * 3, 3, box, int32_t(plan.input.w), int32_t(plan.input.h));
                     input = EngineImageFromPixels(api, int32_t(plan.input.w), int32_t(plan.input.h), SRUP_FORMAT_RGB8, pixels.data(),
                                                   size_t(plan.input.w) * 3, error);
                 }
@@ -1563,7 +1564,8 @@ namespace winrt::SRUpscale::implementation
             std::shared_ptr<ImagePyramid> view;
             std::shared_ptr<EngineJob> const job = MakeSecondPass(making->job, transformer, shown ? &view : nullptr, e, before.get(), making->redrawn, pass, on);
             if (job && sameLayer) KeepSecondOutside(*job, *making->job, before, colors);
-            TileStore::Taken const taken = job ? undo->Fill(*job, before.get(), settings) : TileStore::Taken{};
+            TileStore::Taken taken = job ? undo->Fill(*job, before.get(), settings) : TileStore::Taken{};
+            if (job && before) taken.alike = job->GoOn(*before);
             dispatcher.TryEnqueue([weak, id, making, job, view, taken, e, said = on.said] {
                 if (auto self = weak.get()) self->TouchNote("between the passes: " + *said), self->OnSecondMade(id, making, job, view, taken, e);
             });
@@ -1600,7 +1602,7 @@ namespace winrt::SRUpscale::implementation
                 if (making->job == w.first) w.secondOf = making->redrawn;
                 if (w.before && id == m_current) m_undoTiles->Replace(*w.before, taken, SecondTiles(w.base));
                 w.before = nullptr;
-                TouchNote("second pass: " + std::to_string(taken.before.size()) + " tiles from the one before, " + std::to_string(taken.kept.size()) + " from undo, of " +
+                TouchNote("second pass: " + std::to_string(taken.before.size()) + " tiles from the one before, " + std::to_string(taken.kept.size()) + " from undo, " + std::to_string(taken.alike) + " nearly as before, of " +
                           std::to_string(job->Grid().tile_count));
             }
         }
@@ -1742,7 +1744,8 @@ namespace winrt::SRUpscale::implementation
         {
             // The first tile of each card in a run also allocates its scratch memory: those are not measured, the
             // clock starts when every card has delivered one.
-            if (m_lastTileAt != std::chrono::steady_clock::time_point{})
+            // Nor is a picture of which only a part was computed.
+            if (m_lastTileAt != std::chrono::steady_clock::time_point{} && (!ran || ran->Share() >= 1))
             {
                 double s = std::chrono::duration<double>(now - m_lastTileAt).count() / double(m_tilesSinceMark);
                 if (ran) s /= TileAreaFactor(ran->Grid());
@@ -1948,6 +1951,7 @@ namespace winrt::SRUpscale::implementation
             CountSplitHere();
         }
         m_runNote.clear();
+        RenewEdges(); // changed during it
         bool const ultra = m_ultraRun != 0, ultraMade = m_ultraMade;
         if (ultra) EndUltra();
         if (!m_remoteAwake) SetThreadExecutionState(ES_CONTINUOUS); // else UpdateRemoteUi sees to that
@@ -2255,7 +2259,7 @@ namespace winrt::SRUpscale::implementation
                 f.tiles += there + (more ? int64_t(m_redrawRun->total - m_redrawRun->Done()) : 0);
                 f.tilesDone += there;
             }
-            if (auto w = m_work.find(id); w != m_work.end() && w->second.job) f.tileWeight = TileAreaFactor(w->second.job->Grid());
+            if (auto w = m_work.find(id); w != m_work.end() && w->second.job) f.tileWeight = TileAreaFactor(w->second.job->Grid()) * w->second.job->Share();
             switch (item->state)
             {
             case ItemState::Saving: f.stage = ProgressFile::Stage::Writing; break;
@@ -2317,7 +2321,7 @@ namespace winrt::SRUpscale::implementation
             f.tiles = m_touchLineChanged;
             f.tilesDone = std::max(0, done - (inView - m_touchLineChanged));
         }
-        f.tileWeight = TileAreaFactor(w.job->Grid());
+        f.tileWeight = TileAreaFactor(w.job->Grid()) * w.job->Share();
         ProgressCount const p = CountProgress({f}, false);
         ShowProgress(p.done, p.total, f.tiles > 1 || f.tilesDone > 0);
         if (changed)
@@ -2626,7 +2630,7 @@ namespace winrt::SRUpscale::implementation
             self->OnResultWritten(id, pendingId, path, key, written->e, saveAs, whole, written->copied);
         };
         Adapters::Entry const* const adapter = AdapterFor(id);
-        bool const uncoloured = w.greyed && !(adapter && w.chroma.count(ColorKey(id, adapter->info.id))); // of a photo in colour
+        bool const uncoloured = w.greyed && !(adapter && w.chroma.count(ColorKey(id, adapter->Key()))); // of a photo in colour
         bool const lacks = RedrawLacks(id, false); // (no search for faces begins here: whoever saves has seen to that)
         if (NeedsPass(id) || uncoloured || JobWaits(w) || lacks || w.job->IsPlanned())
         {
@@ -2706,7 +2710,7 @@ namespace winrt::SRUpscale::implementation
         SmallFaces const* const smallFaces = facesDrawn ? &*facesDrawn : facesFound && facesFound->heads.empty() ? facesFound.get() : nullptr;
         Adapters::Entry const* const lines = LinesBy(id);
         std::string const options = OptionsJson(o, inputSize, automatic ? &w.plan : nullptr, toneJson, colorJson, colorizeJson, back, w.sized.Active() || IsUltra(w) ? nullptr : w.first.get(), w.options.evenBlur, sizeJson,
-                                                w.touch ? TouchRecordJson(w.touch->touch, sourceSize, !w.touch->wishes ? std::string() : lines ? std::string(lines->info.id) : w.strokesId) : std::string(),
+                                                w.touch ? TouchRecordJson(w.touch->touch, sourceSize, !w.touch->wishes ? std::string() : lines ? std::string(lines->info.id) : std::string(IdOf(w.strokesId))) : std::string(),
                                                 IsUltra(w) ? std::string() : SmallFacesEntry(o.smallFaces && !w.rented && item->kind == ItemKind::Picture && SmallFacesHere(id), smallFaces, lies ? lies->FacesRebuilt() : 0, lies ? lies->SoftHeads() : nullptr),
                                                 w.redEyes >= 0 ? RedEyeJson(size_t(w.redEyes)) : std::string(),
                                                 TrueSizeRecord(id, w, o.output) + (IsUltra(w) ? (w.sized.Active() ? ", " : "") + UltraRecord(w) : std::string()));
@@ -2782,7 +2786,7 @@ namespace winrt::SRUpscale::implementation
                 {
                     if (!edited && (uint32_t(width) != bucket.w || uint32_t(height) != bucket.h))
                     {
-                        rgb = ResampleBox8(rgb.data(), width, height, size_t(width) * 3, 3, {0, 0, width, height}, int32_t(bucket.w), int32_t(bucket.h));
+                        rgb = ResampleBox8Fast(rgb.data(), width, height, size_t(width) * 3, 3, {0, 0, width, height}, int32_t(bucket.w), int32_t(bucket.h));
                         width = int32_t(bucket.w);
                         height = int32_t(bucket.h);
                     }
@@ -3192,7 +3196,7 @@ namespace winrt::SRUpscale::implementation
         {
             Adapters::Entry const* adapter = AdapterFor(id);
             if (!adapter) return post;
-            if (auto chroma = w.chroma.find(ColorKey(id, adapter->info.id)); chroma != w.chroma.end()) post.color.chroma = chroma->second;
+            if (auto chroma = w.chroma.find(ColorKey(id, adapter->Key())); chroma != w.chroma.end()) post.color.chroma = chroma->second;
             else if (wait) return post;
             else
             {
@@ -3206,7 +3210,7 @@ namespace winrt::SRUpscale::implementation
             post.color.keepTint = guided ? 0 : o.keepTint;
             post.color.grey = guided && !w.greyed; // chosen while the upscale was under way
             if (guided && o.contrast > 0)
-                if (auto const first = w.fields.find(ColorKey(id, adapter->info.id)); first != w.fields.end())
+                if (auto const first = w.fields.find(ColorKey(id, adapter->Key())); first != w.fields.end())
                     post.color.curve = first->second, post.color.contrast = o.contrast;
             return post;
         }
@@ -3275,10 +3279,10 @@ namespace winrt::SRUpscale::implementation
 
     bool MainWindow::ColorReady(uint64_t id, ItemWork const& w)
     {
-        if (Adapters::Entry const* adapter = AdapterFor(id)) return w.chroma.count(ColorKey(id, adapter->info.id)) > 0;
+        if (Adapters::Entry const* adapter = AdapterFor(id)) return w.chroma.count(ColorKey(id, adapter->Key())) > 0;
         if (std::string const colorizer = SelectedColorizer(); !colorizer.empty()) return w.chroma.count(ColorKey(id, colorizer)) > 0;
         if (SelectedColorKind() == ColorKind::Painter) return Painted(w) && w.painted;
-        if (Adapters::Entry const* restorer = SelectedRestorer()) return w.fields.count(ColorKey(id, restorer->info.id)) > 0;
+        if (Adapters::Entry const* restorer = SelectedRestorer()) return w.fields.count(ColorKey(id, restorer->Key())) > 0;
         return SelectedColor(w) != nullptr;
     }
 
@@ -3311,7 +3315,7 @@ namespace winrt::SRUpscale::implementation
             Engine::Fields tone; // with Recover tones on it looks at the picture healed, so after that pass
             if (Adapters::Entry const* const pass = TonePass(id))
             {
-                auto const made = w.fields.find(pass->info.id);
+                auto const made = w.fields.find(pass->Key());
                 if (made == w.fields.end()) return;
                 tone = made->second;
             }
@@ -3914,7 +3918,7 @@ namespace winrt::SRUpscale::implementation
                 std::vector<uint8_t> px;
                 try
                 {
-                    px = ResampleBox8(l0.px.get(), int32_t(l0.w), int32_t(l0.h), l0.stride, 4, {0, 0, int32_t(l0.w), int32_t(l0.h)}, int32_t(w), int32_t(h));
+                    px = ResampleBox8Fast(l0.px.get(), int32_t(l0.w), int32_t(l0.h), l0.stride, 4, {0, 0, int32_t(l0.w), int32_t(l0.h)}, int32_t(w), int32_t(h));
                 }
                 catch (std::bad_alloc const&) // up to the size of the whole upscale: without the memory, the side stays empty
                 {

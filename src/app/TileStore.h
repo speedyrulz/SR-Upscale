@@ -19,11 +19,15 @@ namespace srup_app
     public:
         using Tile = std::shared_ptr<srup_tile const>;
         static constexpr uint64_t kMost = uint64_t(1) << 30; // bytes: about 170 tiles
+        // For a computer with so much memory: an eighth of it. A stroke can change a whole picture, and at 4x that is 100 to 400 MB each time.
+        static constexpr uint64_t MostFor(uint64_t memory) { return memory / 8 > kMost ? memory / 8 : kMost; }
+        explicit TileStore(uint64_t most = kMost) : m_most(most) {}
 
         struct Taken
         {
             std::vector<int32_t> before; // of the job before: these tiles
             std::vector<Tile> kept;      // of those here: these
+            int32_t alike = 0;           // and so many that are not quite the same took something of the job before (EngineJob::GoOn)
         };
         // Gives `job`, which has just been made and which nobody uses yet, each tile that would come out the same: of `before` (nullptr: none), else of
         // those here, or of the one whose tiles it keeps outside a mask (EngineJob::Before). `settings`: all that the tiles were made with but for the photo (JobKeyBase); tiles of other settings are not offered, for
@@ -43,6 +47,7 @@ namespace srup_app
             Tile tile;
             uint64_t bytes;
         };
+        uint64_t const m_most;
         mutable std::mutex m_lock;
         std::deque<Kept> m_kept; // the newest last
     };

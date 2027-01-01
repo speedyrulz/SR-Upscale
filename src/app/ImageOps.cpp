@@ -5,6 +5,7 @@
 #include <emmintrin.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <exception>
 #include <functional>
@@ -392,6 +393,24 @@ namespace srup_app
         return m;
     }
 
+    void ColorStats::Shift(float (&scale)[3], float (&shift)[3]) const
+    {
+        for (int c = 0; c < 3; ++c)
+        {
+            double const s = sourceStd[c] > 1e-6 ? targetStd[c] / sourceStd[c] : 1.0;
+            scale[c] = float(s);
+            shift[c] = float(targetMean[c] - sourceMean[c] * s);
+        }
+    }
+
+    static std::atomic<FinishCall> g_finish{nullptr};
+    void FinishWith(FinishCall call) { g_finish = call; }
+    FinishCall FinishNow() { return g_finish; }
+    bool ColorsOnCard(ColorStep const& color) { return !color.tone.Active() && !color.lighter && (!color.Colors() || color.contrasted || color.restore); }
+
+    // Color fix and Fidelity.
+    static void BeforeColors(PostOptions const& post, FloatImage& image, FloatImage const& bicubic, bool haveBicubic, ImagePlace const& place);
+
     void ApplyOperations(PostOptions const& post, FloatImage& image, FloatImage const& bicubic, FloatImage* beforeColor, ImagePlace const& place)
     {
         if (post.IsIdentity() || image.w <= 0 || image.h <= 0)
@@ -400,7 +419,30 @@ namespace srup_app
             return;
         }
         bool const haveBicubic = bicubic.w == image.w && bicubic.h == image.h && !bicubic.px.empty();
+        // On the graphics card where the pixels around one are looked at, and then all that lies next to it; the rest alone is as quick here.
+        bool const blurs = post.colorFix == ColorFix::Wavelet && haveBicubic, onCard = !blurs || post.waveletLevels <= kFineLevels;
+        bool const colors = post.color.Active(), sharpens = post.sharpen > 0, colorsToo = ColorsOnCard(post.color);
+        FinishCall faster = g_finish;
+        // All of it at once: the picture goes there and back once.
+        if (faster && onCard && colorsToo && (blurs || sharpens || colors) && (haveBicubic || !post.NeedsBicubic()))
+        {
+            if (faster(post, kFinishBefore | kFinishColors | kFinishSharpen, image, bicubic, beforeColor, place)) return;
+            faster = nullptr; // it would not do a part of it either
+        }
+        if (!(faster && blurs && onCard && faster(post, kFinishBefore, image, bicubic, nullptr, place))) BeforeColors(post, image, bicubic, haveBicubic, place);
 
+        if (beforeColor) *beforeColor = image;
+        if (faster && colorsToo && (colors || sharpens) && faster(post, kFinishColors | kFinishSharpen, image, bicubic, nullptr, place)) return;
+
+        // Pixel by pixel (its reach is 0, so OperationsMargin is unchanged); the engine uses several threads.
+        if (post.color.Active()) ApplyColorStep(post.color, image.px.data(), image.w, image.h, place);
+
+        if (sharpens && !(faster && faster(post, kFinishSharpen, image, bicubic, nullptr, place))) Sharpen(image, post.sharpenMethod, float(post.sharpen));
+        ApplyGrain(post.color, image.px.data(), image.w, image.h, place);
+    }
+
+    static void BeforeColors(PostOptions const& post, FloatImage& image, FloatImage const& bicubic, bool haveBicubic, ImagePlace const& place)
+    {
         if (post.colorFix == ColorFix::Wavelet && haveBicubic && post.waveletLevels > kFineLevels) AddLowOfDifference(image, bicubic, post.waveletLevels, place, post.waveletLightness);
         else if (post.colorFix == ColorFix::Wavelet && haveBicubic)
         {
@@ -425,12 +467,7 @@ namespace srup_app
         else if (post.colorFix == ColorFix::AdaIN && post.stats.valid)
         {
             float scale[3], shift[3];
-            for (int c = 0; c < 3; ++c)
-            {
-                double const s = post.stats.sourceStd[c] > 1e-6 ? post.stats.targetStd[c] / post.stats.sourceStd[c] : 1.0;
-                scale[c] = float(s);
-                shift[c] = float(post.stats.targetMean[c] - post.stats.sourceMean[c] * s);
-            }
+            post.stats.Shift(scale, shift);
             ParallelFor(image.h, [&](int32_t y0, int32_t y1) {
                 for (int32_t y = y0; y < y1; ++y)
                 {
@@ -449,14 +486,6 @@ namespace srup_app
                     image.px[k] = image.px[k] * (1.0f - f) + bicubic.px[k] * f;
             });
         }
-
-        if (beforeColor) *beforeColor = image;
-
-        // Pixel by pixel (its reach is 0, so OperationsMargin is unchanged); the engine uses several threads.
-        if (post.color.Active()) ApplyColorStep(post.color, image.px.data(), image.w, image.h, place);
-
-        if (post.sharpen > 0) Sharpen(image, post.sharpenMethod, float(post.sharpen));
-        ApplyGrain(post.color, image.px.data(), image.w, image.h, place);
     }
 
     void ApplyToneStep(ToneStep const& tone, float* rgb, int32_t width, int32_t height, ImagePlace const& place)

@@ -161,7 +161,7 @@ namespace srup_app
 
     int16_t PickedLight(PanelColor const& c)
     {
-        if (IsGray(c.hint)) return -1;
+        if (IsGray(c)) return -1;
         std::array<double, 3> const rgb = RgbOf(HsvOf(c));
         double const y = 0.2126729 * ToLinear(rgb[0]) + 0.7151522 * ToLinear(rgb[1]) + 0.0721750 * ToLinear(rgb[2]);
         double const l = y > 216.0 / 24389 ? 116 * std::cbrt(y) - 16 : 24389.0 / 27 * y;
@@ -193,10 +193,12 @@ namespace srup_app
         return all;
     }
 
-    bool IsGray(HintColor hint)
+    bool IsGray(PanelColor const& c) { return c.hint == HintColor{} || TouchPanel::Percent(c.saturation) == 0; }
+
+    bool IsGray(HintColor hint, int16_t light)
     {
-        constexpr double kNone = 500; // hundredths
-        return std::hypot(double(hint.a), double(hint.b)) < kNone;
+        constexpr double kLittle = 500; // hundredths
+        return hint == HintColor{} || (light < 0 && std::hypot(double(hint.a), double(hint.b)) < kLittle);
     }
 
     std::wstring HexOf(Rgb8 c)

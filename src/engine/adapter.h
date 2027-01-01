@@ -97,6 +97,7 @@ struct AdapterInfo {
     AdapterForm form = AdapterForm::Lora;
     std::map<std::string, double> alphas;  // Lora: layer name -> alpha
     AdapterRecipe recipe;
+    bool flash = false;                    // made for the 2B model (Flash), not for the 4B
     bool light = false;                    // Signal: it brings the numbers for the lightness (kSignalLightModulation)
 };
 

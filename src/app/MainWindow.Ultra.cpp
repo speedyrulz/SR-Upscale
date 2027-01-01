@@ -61,7 +61,7 @@ namespace winrt::SRUpscale::implementation
     {
         ModelFile const* const model = SelectedModel();
         if (!m_engine || !model || m_catalog.vae.path.empty()) return Str(L"UltraOffModel");
-        if (model->info.variant == SRUP_VARIANT_FLASH || !SupportsScale(model->info, 4) || !SupportsScale(model->info, 2)) return Str(L"TrueSizeOffFlash");
+        if (!HasSignals(model->info.variant) || !SupportsScale(model->info, 4) || !SupportsScale(model->info, 2)) return Str(L"TrueSizeOffModel");
         if (byModel) return {};
         UpscaleOptions const o = InEffect(id);
         if (o.resize.mode == ResizeMode::Auto) return Str(L"UltraOffAuto");

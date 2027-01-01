@@ -257,7 +257,7 @@ class SessionTest(unittest.TestCase):
                         self.run_upscale(colors=self.paint("signal-modern-1"))
 
     def test_other_engine_versions_are_refused(self):
-        for version in (6, 10, 16, 111, 112, 1012, 1016):
+        for version in (6, 10, 17, 111, 112, 1012, 1017):
             with self.subTest(version=version):
                 with self.assertRaisesRegex(api.SRUpError, f"engine API version {version}"):
                     self.engine_like(version)

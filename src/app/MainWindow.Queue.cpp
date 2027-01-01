@@ -6,6 +6,7 @@
 #include "QueueRow.h"
 
 #include "AppContext.h"
+#include "DropRules.h"
 #include "OutputSize.h"
 #include "ImageInfo.h"
 #include "Pickers.h"
@@ -77,7 +78,7 @@ namespace winrt::SRUpscale::implementation
     void MainWindow::OnDragOver(IInspectable const&, DragEventArgs const& e)
     {
         if (!e.DataView().Contains(StandardDataFormats::StorageItems())) return;
-        e.AcceptedOperation(DataPackageOperation::Copy);
+        e.AcceptedOperation(static_cast<DataPackageOperation>(DropAs(static_cast<uint32_t>(e.AllowedOperations()))));
         e.DragUIOverride().Caption(Str(PictureRun() || m_videoRunning ? L"DropCaptionAdd" : L"DropCaptionOpen"));
         e.Handled(true);
     }

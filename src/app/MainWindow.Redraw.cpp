@@ -605,7 +605,7 @@ namespace winrt::SRUpscale::implementation
         request.settings = DrawnWith(w);
         request.kept = w.soft;
         request.device = SoftTest(L"fails") ? 99 : ColorizeDevice();
-        if (Adapters::Entry const* const adapter = job->UpscaleAdapter().empty() || !m_adapters ? nullptr : m_adapters->Find(job->UpscaleAdapter()))
+        if (Adapters::Entry const* const adapter = job->UpscaleAdapter().empty() || !m_adapters ? nullptr : m_adapters->ForRun(job->UpscaleAdapter()))
             request.adapterScales = adapter->info.scales, request.upscaleAdapter = adapter->path;
         request.tilePipeline = Ctx().settings.tilePipeline;
         if (SoftTest(L"lay-fails")) m_softCard->failsForTests = true;
@@ -966,7 +966,7 @@ namespace winrt::SRUpscale::implementation
                            !(w.faces.plan && w.faces.plan->heads.empty() && (w.faces.plan->soft.heads.empty() || sharp || !SoftAt(AskedScale(w))));
         if (!faces && !(w.touch && w.touch->key.redraw)) return false;
         auto const& models = m_catalog.transformers;
-        return RedrawWorks() || std::any_of(models.begin(), models.end(), [&](ModelFile const& of) { return of.info.variant == SRUP_VARIANT_4B && w.base.starts_with(of.path + L"|"); });
+        return RedrawWorks() || std::any_of(models.begin(), models.end(), [&](ModelFile const& of) { return HasSignals(of.info.variant) && w.base.starts_with(of.path + L"|"); });
     }
 
     // What is to be said of a finished picture: how many small faces were rebuilt, or that there are none, and what could not be drawn. "": nothing.

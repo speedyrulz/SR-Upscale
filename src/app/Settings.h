@@ -190,6 +190,7 @@ namespace srup_app
         // Main window
         // The look of the RulZ AI Tools: dark, Ink with red. A file without these lines, or with a value that is none of them, gets these.
         Theme theme = Theme::Dark; // Light and System are offered
+        bool alwaysOnTop = false; // the pin in the top row
         Look look = Look::Ink;
         Accent accent = Accent::Red;
         std::wstring model; // the selected checkpoint's full path
@@ -235,6 +236,8 @@ namespace srup_app
         // (MainWindow.Versions.cpp). 0..20; 0 = none: undo upscales again. Fewer when the memory is short. The steps of undo have
         // a limit of their own (EditSteps.h).
         int32_t earlierVersions = 5;
+        // Settings, Advanced: how the colors of strokes end (MaskEdge.h). 0..100; -1 = automatic.
+        int32_t maskExpansion = -1, maskFeathering = -1;
         bool showFidelity = false;  // Settings, Advanced: the Fidelity slider. While it is hidden, options.fidelity is 0
         // How the sliders of Touch-up get into the viewer's pictures: "sliders_drawn_by" in the file, automatic, processor or card. Not in the dialog.
         SliderWay sliderWay = SliderWay::Automatic;

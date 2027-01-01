@@ -123,7 +123,7 @@ namespace winrt::SRUpscale::implementation
         else
         {
             PausePreview(TouchChange::Stroke);
-            if (!SetTouch(m_current, StateOf(by < 0 ? step.touchFrom : step.touchTo))) return;
+            if (!SetTouch(m_current, StateNow(by < 0 ? step.touchFrom : step.touchTo))) return;
         }
         Steps().Took(by, CurrentStep()); // as they could be set: a model may be gone by now
         UpdateTouchUi();
@@ -181,7 +181,7 @@ namespace winrt::SRUpscale::implementation
         TouchUp const from = before ? before->touch : TouchUp{};
         if (from == next) return false;
         PausePreview(how);
-        if (!SetTouch(m_current, StateOf(next))) return false;
+        if (!SetTouch(m_current, StateNow(next))) return false;
         if (slider)
         {
             Steps().Moves(*slider, from, std::move(next), CurrentStep());
@@ -200,7 +200,7 @@ namespace winrt::SRUpscale::implementation
         bool const down = LeftButtonDown();
         if (m_touchMoving && (m_touchMoving->slider != slider || m_touchMoving->item != m_current)) SettleMoving();
         else if (m_touchMoving && down && !m_touchMoving->down) SettleSteps(); // by the keys or the wheel until now: a step of its own
-        m_touchMoving = MovingTouch{m_current, StateOf(std::move(next)), slider, down};
+        m_touchMoving = MovingTouch{m_current, StateNow(std::move(next)), slider, down};
         if (!m_moveWaits) m_moveWaits = std::chrono::steady_clock::now();
         if (m_slider.held) SliderMoves();
         ShowTouch();

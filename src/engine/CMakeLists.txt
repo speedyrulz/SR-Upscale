@@ -30,6 +30,7 @@ add_library(srup_engine STATIC
     conv2d.cu
     kernels.cu
     vae.cpp
+    vae_weights.cpp
     taef1.cpp
     taef1_kernels.cu
     dit.cpp
@@ -61,6 +62,8 @@ add_library(srup_engine STATIC
     api_engine.cpp
     api_tile.cpp
     api_merge.cpp
+    whole_parts.cpp
+    area_parts.cpp
     api_finer.cpp
     finer.cpp
     merge_kernels.cu
@@ -92,8 +95,17 @@ add_library(srup_engine STATIC
     soft_kernels.cu
     color_match.cpp
     match_kernels.cu
+    blend_kernels.cu
+    blend_card.cpp
+    job_card.cpp
     between_blur.cpp
     between_kernels.cu
+    picture_resize.cpp
+    picture_resize_kernels.cu
+    finish_card.cpp
+    finish_masks.cpp
+    finish_paint.cpp
+    finish_kernels.cu
     job.cpp
 )
 # Platform code. Image files, metadata and records are for the application and the command-line program; the engine of the

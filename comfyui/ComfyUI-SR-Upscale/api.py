@@ -1,4 +1,4 @@
-"""ctypes mirror of include/srup.h (API versions 7 to 9, 11 to 15, 1011, 1013, 1014 and 1015): only what the nodes use.
+"""ctypes mirror of include/srup.h (API versions 7 to 9, 11 to 16, 1011 and 1013 to 1016): only what the nodes use.
 
 srup_device_release is deliberately not bound: it calls cudaDeviceReset, which would destroy PyTorch's CUDA context.
 """
@@ -8,10 +8,10 @@ import threading
 
 # Later versions add fields at the end of structs. Those must be here: the engine's _init functions write the whole struct.
 # An older engine leaves them 0 and does not read them. 7 is SR Upscale 0.4.0, 11 is 0.4.1, 12 is 0.4.2, 13 is 0.5.0,
-# 14 is 0.5.1 (new functions only), 15 is 0.5.2. 9 is this fork's SR Upscale 0.5.0, with the structs of 8. 1000 + n is
-# this fork's build (0.6.0 and later) of the original author's interface n, with srup_job_import_layer: the structs of n.
+# 14 is 0.5.1 (new functions only), 15 is 0.5.2, 16 is 0.5.3. 9 is this fork's SR Upscale 0.5.0, with the structs of 8.
+# 1000 + n is this fork's build (0.6.0 and later) of the original author's interface n, with srup_job_import_layer: the structs of n.
 # A new version goes here once the structs below have its fields; until then the nodes refuse it.
-API_VERSIONS = 7, 8, 9, 11, 12, 13, 14, 15, 1011, 1013, 1014, 1015
+API_VERSIONS = 7, 8, 9, 11, 12, 13, 14, 15, 16, 1011, 1013, 1014, 1015, 1016
 AREA_VERSION = 11  # from here on tiles fitted by area are the default, with _OVERLAP_AREA (engine.py)
 NEW_VERSION = 13  # from here on there are the functions of _NEW_FUNCTIONS
 SOFT_VERSION = 14  # and those of _SOFT_FUNCTIONS
@@ -82,7 +82,8 @@ srup_job_settings = _struct(
     ("own_tones", i32))  # version 13
 srup_blend_options = _struct(
     "srup_blend_options", ("size", u32), ("region", srup_rect), ("mode", i32), ("layer", i32), ("format", i32),
-    ("pixels", ptr), ("stride", size_t), ("coverage", ptr), ("coverage_stride", size_t))
+    ("pixels", ptr), ("stride", size_t), ("coverage", ptr), ("coverage_stride", size_t),
+    ("card", ptr))  # version 16
 srup_engine_options = _struct(
     "srup_engine_options", ("size", u32), ("transformer_path", wchar_p), ("vae_path", wchar_p), ("device", i32),
     ("int8", i32), ("progress", PROGRESS_FN), ("progress_user", ptr), ("devices", P(i32)), ("device_count", i32),

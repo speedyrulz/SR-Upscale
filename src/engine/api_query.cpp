@@ -480,7 +480,7 @@ srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out) {
         r.strokes_shown = static_cast<float>(a.recipe.kind == AdapterKind::Strokes ? a.recipe.strokes.shown : a.recipe.strokes_shown);
         r.form = a.form == AdapterForm::Signal ? SRUP_ADAPTER_SIGNAL : SRUP_ADAPTER_LORA;
         for (const int s : a.recipe.scales) r.scales |= scale_bit(s);
-        r.variant = SRUP_VARIANT_4B;  // no other is read (adapter.cpp)
+        r.variant = a.flash ? SRUP_VARIANT_FLASH : SRUP_VARIANT_4B;
         r.pass_input = a.recipe.grey_only  ? SRUP_PASS_INPUT_GREY
                        : a.recipe.sees_own ? SRUP_PASS_INPUT_OWN
                                            : SRUP_PASS_INPUT_ANY;

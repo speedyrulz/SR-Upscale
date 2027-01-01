@@ -58,7 +58,7 @@ private:
     std::vector<CubicTaps> tx_, ty_;
 };
 
-// The Gaussian works on averages of this many pixels squared.
+// The Gaussian works on averages of this many pixels squared. (blur_cells: whole rows at a time, for a processor does many values of a row at once.)
 inline int cell_side(double sigma) { return std::max(1, static_cast<int>(std::nearbyint(sigma / 8.0))); }
 
 inline int blur_radius(double sigma, int k) { return std::max(1, static_cast<int>(std::nearbyint(2.5 * sigma / k))); }
@@ -72,17 +72,22 @@ inline void blur_cells(Plane& cells, double sigma, int k) {
     for (int i = -r; i <= r; ++i) total += std::exp(-(i / sc) * (i / sc) / 2);
     for (int i = -r; i <= r; ++i) g[i + r] = static_cast<float>(std::exp(-(i / sc) * (i / sc) / 2) / total);
     rows(cells.h, [&](int y) {
-        for (int x = 0; x < cells.w; ++x) {
-            float acc = 0;
-            for (int i = -r; i <= r; ++i) acc += cells.row(std::clamp(y + i, 0, cells.h - 1))[x] * g[i + r];
-            mid.row(y)[x] = acc;
+        float* const to = mid.row(y);  // (0 so far)
+        for (int i = -r; i <= r; ++i) {
+            const float *const from = cells.row(std::clamp(y + i, 0, cells.h - 1)), by = g[i + r];
+            for (int x = 0; x < cells.w; ++x) to[x] += from[x] * by;
         }
     });
     rows(cells.h, [&](int y) {
-        for (int x = 0; x < cells.w; ++x) {
-            float acc = 0;
-            for (int i = -r; i <= r; ++i) acc += mid.row(y)[std::clamp(x + i, 0, cells.w - 1)] * g[i + r];
-            cells.row(y)[x] = acc;
+        const float* const row = mid.row(y);
+        std::vector<float> line(static_cast<size_t>(cells.w) + 2 * static_cast<size_t>(r), row[0]);  // the row, its ends going on
+        std::copy_n(row, cells.w, line.begin() + r);
+        std::fill_n(line.begin() + r + cells.w, r, row[cells.w - 1]);
+        float* const to = cells.row(y);
+        std::fill_n(to, cells.w, 0.0f);
+        for (int i = 0; i <= 2 * r; ++i) {
+            const float *const from = line.data() + i, by = g[i];
+            for (int x = 0; x < cells.w; ++x) to[x] += from[x] * by;
         }
     });
 }

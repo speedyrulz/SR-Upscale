@@ -25,20 +25,20 @@ namespace winrt::SRUpscale::implementation
 {
     Adapters::Entry const* MainWindow::PainterIn(UpscaleOptions const& o) const
     {
-        return o.colorRestore != ColorRestoreMode::Never && ColorKindOf(o.colorModel) == ColorKind::Painter && AdaptersRun() ? m_adapters->Find(o.colorModel) : nullptr;
+        return o.colorRestore != ColorRestoreMode::Never && ColorKindOf(o.colorModel) == ColorKind::Painter && AdaptersRun() ? m_adapters->ForRun(o.colorModel) : nullptr;
     }
 
     Adapters::Entry const* MainWindow::TileAdapter() const
     {
         if (!m_adapters) return nullptr;
         if constexpr (kOldColor)
-            if (Adapters::Entry const* const named = m_adapters->Find(Ctx().settings.upscaleAdapter); named && named->info.kind == SRUP_ADAPTER_UPSCALE) return named;
+            if (Adapters::Entry const* const named = m_adapters->ForRun(Ctx().settings.upscaleAdapter); named && named->info.kind == SRUP_ADAPTER_UPSCALE) return named;
         return m_adapters->LatestUpscale();
     }
 
     std::wstring MainWindow::TileAdapterFile(EngineJob const& job) const
     {
-        Adapters::Entry const* const adapter = job.UpscaleAdapter().empty() || !m_adapters ? nullptr : m_adapters->Find(job.UpscaleAdapter());
+        Adapters::Entry const* const adapter = job.UpscaleAdapter().empty() || !m_adapters ? nullptr : m_adapters->ForRun(job.UpscaleAdapter());
         return adapter ? adapter->path : std::wstring();
     }
 
@@ -49,7 +49,7 @@ namespace winrt::SRUpscale::implementation
         auto it = m_work.find(id);
         if (!item || item->viewOnly || item->kind != ItemKind::Picture || it == m_work.end()) return nullptr;
         if (!it->second.job) return PainterIn(OptionsFor(id));
-        return Painted(it->second) && AdaptersRun() ? m_adapters->Find(it->second.paintId) : nullptr;
+        return Painted(it->second) && AdaptersRun() ? m_adapters->ForRun(it->second.paintId) : nullptr;
     }
 
     bool MainWindow::InputsReady(uint64_t id, ItemWork const& w)

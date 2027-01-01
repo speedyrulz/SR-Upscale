@@ -334,6 +334,7 @@ namespace srup_app
 
         o << "; SR Upscale settings. Plain text, UTF-8, one \"key = value\" per line. Delete this file to reset.\n";
         kv("theme", ThemeName(s.theme));
+        kb("always_on_top", s.alwaysOnTop);
         kv("look", kLooks[static_cast<size_t>(s.look)]);
         kv("accent", kAccents[static_cast<size_t>(s.accent)]);
         kb("advanced", s.advanced);
@@ -408,6 +409,8 @@ namespace srup_app
         kb("tile_pipeline", s.tilePipeline);
         kb("load_on_demand", s.loadOnDemand);
         ki("earlier_versions", s.earlierVersions);
+        ki("mask_expansion", s.maskExpansion);
+        ki("mask_feathering", s.maskFeathering);
         kb("show_fidelity", s.showFidelity);
         kv("sliders_drawn_by", kSliderWay[std::clamp(static_cast<int>(s.sliderWay), 0, 2)]);
         kb("after_on_left", s.afterOnLeft);
@@ -467,6 +470,7 @@ namespace srup_app
             auto b = [&](bool& out) { if (v == "true") out = true; else if (v == "false") out = false; };
 
             if (key == "theme") ParseEnum(v, s.theme, kThemes);
+            else if (key == "always_on_top") b(s.alwaysOnTop);
             else if (key == "look") ParseEnum(v, s.look, kLooks);
             else if (key == "accent") ParseEnum(v, s.accent, kAccents);
             else if (key == "advanced") b(s.advanced);
@@ -544,6 +548,8 @@ namespace srup_app
             else if (key == "load_on_demand") b(s.loadOnDemand);
             else if (key == "show_fidelity") b(s.showFidelity);
             else if (key == "sliders_drawn_by") ParseEnum(v, s.sliderWay, kSliderWay);
+            else if (key == "mask_expansion" && ParseInt(v, i)) s.maskExpansion = static_cast<int32_t>(std::clamp<int64_t>(i, -1, 100));
+            else if (key == "mask_feathering" && ParseInt(v, i)) s.maskFeathering = static_cast<int32_t>(std::clamp<int64_t>(i, -1, 100));
             else if (key == "earlier_versions" && ParseInt(v, i)) s.earlierVersions = static_cast<int32_t>(std::clamp<int64_t>(i, 0, 100000));
             else if (key == "after_on_left") b(s.afterOnLeft);
             else if (key == "silenced_questions")

@@ -470,23 +470,35 @@ void broad_light(const float* seen, const float* made, int w, int h, const Resto
     std::copy(p.v.begin(), p.v.end(), light);
 }
 
+namespace {
+void tones_of(float* p, float f, const RestoreCurve& curve, const RestoreCurve& back, float from, float to) {
+    const CutPixel in(p);
+    float fy, a, b;
+    lab_from_srgb(in.q[0], in.q[1], in.q[2], fy, a, b);
+    float l = 116.0f * fy - 16.0f;
+    if (from > 0.0f) l = on_curve(back, l - from * f);
+    l = std::clamp(l + to * (on_curve(curve, l) - l + f), 0.0f, 100.0f);
+    fy = (l + 16.0f) / 116.0f;
+    if (in.neutral()) p[0] = p[1] = p[2] = lin_srgb(lab_finv(fy));  // neutral to the last bit
+    else srgb_from_lab_open(fy, a, b, p);
+    in.add_rest(p);
+}
+}  // namespace
+
 void paint_tones(const float* light, int fw, int fh, const RestoreCurve& curve, float from, float to, float* rgb, const FieldRect& r) {
     if (from == to) return;
     // back to the photo's own lightness: the share's curve with its points' two numbers exchanged
     RestoreCurve back = curve.share(from);
     std::swap(back.x, back.y);
-    lay<1>(light, fw, fh, rgb, r, [&](float* p, const float* f) {
-        const CutPixel in(p);
-        float fy, a, b;
-        lab_from_srgb(in.q[0], in.q[1], in.q[2], fy, a, b);
-        float l = 116.0f * fy - 16.0f;
-        if (from > 0.0f) l = on_curve(back, l - from * f[0]);
-        l = std::clamp(l + to * (on_curve(curve, l) - l + f[0]), 0.0f, 100.0f);
-        fy = (l + 16.0f) / 116.0f;
-        if (in.neutral()) p[0] = p[1] = p[2] = lin_srgb(lab_finv(fy));  // neutral to the last bit
-        else srgb_from_lab_open(fy, a, b, p);
-        in.add_rest(p);
-    });
+    lay<1>(light, fw, fh, rgb, r, [&](float* p, const float* f) { tones_of(p, f[0], curve, back, from, to); });
+}
+
+void paint_tones_at(const float* light, int fw, int fh, const RestoreCurve& curve, float to, float* p, int x, int y, int full_w, int full_h) {
+    if (to == 0.0f) return;
+    const Between h(x, fw, full_w), v(y, fh, full_h);
+    const float *const u = light + static_cast<size_t>(v.i0) * fw, *const d = light + static_cast<size_t>(v.i1) * fw;
+    const float a = u[h.i0] + v.f * (d[h.i0] - u[h.i0]), b = u[h.i1] + v.f * (d[h.i1] - u[h.i1]);
+    tones_of(p, a + h.f * (b - a), curve, curve, 0.0f, to);
 }
 
 void hold_light(const float* before, double sigma, float* drawn, int w, int h) {

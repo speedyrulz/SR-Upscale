@@ -14,9 +14,10 @@
 
 #include "model_info.h"
 
+#include "dit.h"
+
 namespace srup {
 
-class Transformer;
 class Vae;
 
 // The padded length of the Flash pipeline for a side of n pixels (after the bicubic upscale): 496 if n < 496, else
@@ -34,12 +35,19 @@ struct FlashTimes {
     double bicubic = 0, encode = 0, predict = 0, decode = 0;  // seconds; decode includes the colour fix
 };
 
+// What the pass runs with: a signal (Transformer::predict), and whether the broad colors are taken from the picture at the end (not where they are held).
+struct FlashWith {
+    AdapterUse use = AdapterUse::None;
+    float share = 1.0f;
+    bool light = false, wavelet = true;
+};
+
 // img: host planar float32 [3, H, W] in [0, 1]; out: host planar 16-bit [3, H * s, W * s] of 2 v - 1, v in [0, 1] the
 // reference's result before its 8-bit conversion: the job keeps tiles in the decoder's range, [-1, 1], in the VAE's
 // precision (FP16 bits with the FP16 VAE; BF16 with the BF16 VAE and TAEF1). t must be baked into the transformer.
 // Cancel points: the transformer's and the VAE's, and between the stages (the scope's flag, see CancelScope).
 void flash_upscale(Transformer& tr, Vae& vae, const float* img, int H, int W, int s, float t, uint16_t* out,
-                   FlashTimes* times, cudaStream_t stream = nullptr);
+                   FlashTimes* times, cudaStream_t stream = nullptr, const FlashWith& with = {});
 
 // Device memory flash_upscale allocates for itself (outside the shared arena), at its largest, for an H x W picture.
 uint64_t flash_buffer_bytes(int H, int W, int s);

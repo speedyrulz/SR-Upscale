@@ -21,6 +21,7 @@
 
 namespace srup_app
 {
+    // (And for the joining of tiles: TileJoin.h.)
     // As CaptureError, by the engine's plain names. On the thread that made the call.
     EngineError SoftError(srup_status status);
 
@@ -53,6 +54,20 @@ namespace srup_app
 
         // As srup_between_blur. When the card fails, a processor does the same, and `byProcessor` says so.
         EngineError Between(srup_between const& between, srup_cancel* cancel, bool& byProcessor);
+
+        // As srup_job_blend, on the card; without one, or when that fails, by the processor.
+        srup_status Join(srup_status (*engine)(srup_job const*, srup_blend_options const*, srup_cancel*), srup_job const* job, srup_blend_options const* options, srup_cancel* cancel);
+
+        // As srup_resize8. Never on the processor instead: false, the caller does it.
+        bool Resize(uint8_t const* pixels, int32_t w, int32_t h, int64_t stride, int32_t channels, srup_resize_side const& across, srup_resize_side const& down, uint8_t* out);
+
+        // As srup_finish_apply, the same way.
+        bool Finish(srup_finish const& finish, float* rgb, int32_t w, int32_t h);
+
+        // As srup_mask_do, the same way.
+        bool Mask(srup_mask_step& step);
+        // As srup_photo_paint_make, the same way.
+        bool Paint(srup_photo_paint const& paint, int32_t w, int32_t h, srup_image*& out);
 
         void Release(); // takes the handle off the card; what runs on it ends first
         // The same, then `fn` (the release of the devices), with no Open in between. `used`: the devices it was on since the last time.

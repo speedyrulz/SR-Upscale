@@ -44,6 +44,7 @@
 #include "StrokeWishes.h"
 #include "StrokesOnGrey.h"
 #include "TestSources.h"
+#include "MemoryCheck.h"
 #include "TileStore.h"
 #include "TouchLive.h"
 #include "TouchPaneHost.h"
@@ -112,6 +113,7 @@ namespace winrt::SRUpscale::implementation
         void OnUltraClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnEjectClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnThemeClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAlwaysOnTopClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnAdvancedClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnTouchUpClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
         Windows::Foundation::IAsyncAction OnSettingsClick(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -234,6 +236,7 @@ namespace winrt::SRUpscale::implementation
         bool ViewerWheelAt(Windows::Foundation::Point windowPoint, int delta);
 
         // Drag and drop anywhere on the window
+        void ApplyAlwaysOnTop();
         void OnDragOver(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::DragEventArgs const&);
         winrt::fire_and_forget OnDrop(Windows::Foundation::IInspectable const&, Microsoft::UI::Xaml::DragEventArgs const&);
 
@@ -248,6 +251,7 @@ namespace winrt::SRUpscale::implementation
             return m_downloader ? m_downloader->All() : std::vector<srup_app::Downloader::Status>{};
         }
         srup_app::DownloadFile const* Needed(srup_app::DownloadFile const& f) const override;
+        bool HasModel(int32_t variant) const override;
         srup_app::PageView const& Page() const override { return m_page; }
         void ReadPage() override;
         void StartDownload(srup_app::DownloadFile const& f) override;
@@ -647,6 +651,8 @@ namespace winrt::SRUpscale::implementation
         srup_app::Engine::Fields StrokeAnswer(uint64_t id, srup_app::TouchStatePtr const& touch); // when it is there
         std::wstring TouchPart(uint64_t id, srup_app::UpscaleOptions const& o) const { return TouchPart(TouchOf(id), o); } // of JobKey
         std::wstring TouchPart(srup_app::TouchStatePtr const& touch, srup_app::UpscaleOptions const& o) const;
+        srup_app::TouchStatePtr StateNow(srup_app::TouchUp touch) const; // with the edges of Settings > Advanced
+        void RenewEdges(); // of all photos, after these have changed; those of a run when it is over
         bool SetTouch(uint64_t id, srup_app::TouchStatePtr touch);
         void TouchChanged(uint64_t id);
         void TakeTouch(uint64_t id, ItemWork& w);
@@ -1013,7 +1019,8 @@ namespace winrt::SRUpscale::implementation
         ColorKind ColorKindOf(std::string const& id) const;
         srup_app::Adapters::Entry const* SelectedAdapter() const; // the one in use, or nullptr
         srup_app::Adapters::Entry const* SelectedRestorer() const; // the same for a restoration adapter
-        bool AdaptersRun() const;                                 // the 4B model and a card are there for one
+        int32_t ModelForAdapters() const;                         // srup_variant: whose signals are taken
+        bool AdaptersRun() const;                                 // a model that has some and a card are there for one
         // Recover tones: the adapter the settings mean (nullptr: not installed), and the one in use (on, not 0 and 0, and it
         // runs).
         srup_app::Adapters::Entry const* InstalledTone() const;
@@ -1608,7 +1615,7 @@ namespace winrt::SRUpscale::implementation
         bool TouchToRun(srup_app::QueueItem const& item) const;
         bool TouchDiffers(srup_app::QueueItem const& item) const; // the same, whatever the Advanced button says
         // Of the picture shown: tiles of its touch-ups before this one, for undo and redo. Goes with the earlier versions.
-        std::shared_ptr<srup_app::TileStore> m_undoTiles = std::make_shared<srup_app::TileStore>();
+        std::shared_ptr<srup_app::TileStore> m_undoTiles = std::make_shared<srup_app::TileStore>(srup_app::TileStore::MostFor(srup_app::ReadHostMemory().total));
         Microsoft::UI::Dispatching::DispatcherQueueTimer m_touchTestTimer{nullptr};
 
         // Earlier versions of the picture shown (MainWindow.Versions.cpp).

@@ -1,6 +1,7 @@
 #include "PhotoEdits.h"
 
 #include "StrokeWishes.h"
+#include "TileJoin.h"
 
 #include <algorithm>
 #include <climits>
@@ -78,7 +79,9 @@ namespace srup_app
         out.w = w;
         out.h = h;
         out.px.resize(size_t(w) * h * 3);
-        for (size_t i = 0; i < out.px.size(); ++i) out.px[i] = values[i] / white;
+        ParallelFor(h, [&](int32_t y0, int32_t y1) {
+            for (size_t i = size_t(y0) * w * 3, end = size_t(y1) * w * 3; i < end; ++i) out.px[i] = values[i] / white;
+        });
         return out;
     }
 
@@ -123,7 +126,7 @@ namespace srup_app
         if (!touch) return out;
         TouchUp bare = touch->touch;
         std::erase_if(bare.actions, [](TouchActionPtr const& a) { return HasColor(a->tool); });
-        out.touch = StateOf(std::move(bare));
+        out.touch = StateOf(std::move(bare), touch->edge);
         out.strokes = nullptr;
         out.drawn = {}; // that has them
         return out;
@@ -161,8 +164,10 @@ namespace srup_app
             if (light) error = ApplyTouchTones(api, *light, touch->tones, photo.px.data(), photo.w, photo.h);
             if (stopped()) return {};
             if (edits.grey)
-                for (size_t i = 0; i < photo.px.size(); i += 3)
-                    photo.px[i] = photo.px[i + 1] = photo.px[i + 2] = (photo.px[i] + photo.px[i + 1] + photo.px[i + 2]) / 3.0f;
+                ParallelFor(photo.h, [&](int32_t y0, int32_t y1) {
+                    for (size_t i = size_t(y0) * photo.w * 3, end = size_t(y1) * photo.w * 3; i < end; i += 3)
+                        photo.px[i] = photo.px[i + 1] = photo.px[i + 2] = (photo.px[i] + photo.px[i + 1] + photo.px[i + 2]) / 3.0f;
+                });
             if (edits.paint)
             {
                 AdapterFields const& p = *edits.paint;
@@ -202,7 +207,7 @@ namespace srup_app
         if (!edits.touch) return out;
         TouchUp touch = edits.touch->touch;
         touch.actions = NoColors(edits.touch);
-        out.touch = StateOf(std::move(touch));
+        out.touch = StateOf(std::move(touch), edits.touch->edge);
         return out;
     }
 
@@ -214,6 +219,39 @@ namespace srup_app
         return std::equal(p.begin(), p.end(), q.begin(), q.end(), [](TouchActionPtr const& s, TouchActionPtr const& t) { return s == t || s->hash == t->hash; });
     }
 
+    // The photo with the colors of a pass on it, by the card: from its own pixels, or from what the steps before make of them. nullptr: the processor is to do it.
+    static EngineImage PaintedByCard(EngineApi const& api, PhotoSource const& from, InputEdits const& edits, EngineError& error, StopAsked const& stop)
+    {
+        AdapterFields const& p = *edits.paint;
+        srup_photo_paint paint{};
+        api.srup_photo_paint_init(&paint);
+        if (p.lighter && !(paint.lighter = p.lighter->Made())) return {};
+        paint.gray = edits.grey, paint.info = &p.info, paint.fields = p.planes.data(), paint.field_w = p.width, paint.field_h = p.height, paint.curve = &p.curve;
+        int32_t const w = api.srup_image_width(from.input.get()), h = api.srup_image_height(from.input.get());
+        FloatImage photo;
+        bool const before = (edits.tones && (edits.highlights > 0 || edits.shadows > 0)) || (edits.touch && edits.touch->touch.tones.Before());
+        srup_image const* const picture = from.file ? from.file.get() : from.input.get();
+        if (before || picture != from.input.get())
+        {
+            InputEdits first = edits;
+            first.paint = nullptr, first.grey = false;
+            photo = EditedPhoto(api, from, first, error, nullptr, stop);
+            if (!error.Ok()) return {};
+            paint.rgb = photo.px.data();
+        }
+        else if (api.srup_image_deep(picture))
+        {
+            EngineError const e = CaptureError(api, api.srup_image_rgb16(picture, &paint.rgb16));
+            if (e.status == SRUP_E_HOST_OUT_OF_MEMORY) throw std::bad_alloc(); // as ReadPhoto
+        }
+        if (!paint.rgb && !paint.rgb16) paint.rgb8 = api.srup_image_rgb8(picture);
+        srup_image* made = nullptr;
+        if (!PaintOnCard(paint, w, h, made)) return {};
+        EngineImage out(made, [destroy = api.srup_image_destroy](srup_image const* i) { destroy(const_cast<srup_image*>(i)); });
+        if (Stopped(stop)) error.status = SRUP_CANCELLED;
+        return error.Ok() ? out : EngineImage{};
+    }
+
     EngineImage EditedInput(EngineApi const& api, PhotoSource const& from, InputEdits const& edits, EngineError& error, TouchedPicture* touched, StopAsked const& stop)
     {
         error = {};
@@ -221,6 +259,11 @@ namespace srup_app
         bool const after = edits.touch && (edits.touch->touch.tones.After() || edits.touch->touch.HasLayers());
         if (edits.paint && edits.paint->drawn && !after) return edits.paint->drawn;
         if (!edits.Any()) return from.input;
+        if (edits.paint && !edits.paint->drawn && !after)
+        {
+            EngineImage const made = PaintedByCard(api, from, edits, error, stop);
+            if (made || !error.Ok()) return made;
+        }
         // Strokes and fills alone: all beside them stays the input's own bytes, so that the tiles there need not be made again. Rounded from the
         // 16 bits of the file, many would be one step off.
         bool const local = after && !edits.touch->touch.tones.After() && !edits.touch->touch.tones.Before() && !edits.grey && !edits.paint &&
@@ -244,7 +287,9 @@ namespace srup_app
                     }
         }
         else
-            for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = byte(photo.px[i]);
+            ParallelFor(photo.h, [&](int32_t y0, int32_t y1) {
+                for (size_t i = size_t(y0) * photo.w * 3, end = size_t(y1) * photo.w * 3; i < end; ++i) bytes[i] = byte(photo.px[i]);
+            });
         std::vector<float>().swap(photo.px);
         return EngineImageFromPixels(api, photo.w, photo.h, SRUP_FORMAT_RGB8, bytes.data(), size_t(photo.w) * 3, error);
     }

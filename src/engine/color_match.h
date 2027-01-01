@@ -16,11 +16,13 @@ struct MatchPiece {
     const uint8_t* thing = nullptr;   // what it is on, 0 or 1
     const uint8_t* stroke = nullptr;  // what it covers itself
     float a = 0.0f, b = 0.0f, light = -1.0f;  // the picked color, L* 0..100; below 0: nothing is corrected
-    float answer = 0.0f, moved = 0.0f, lighter = 0.0f;  // out: how strongly the model answered, the shift, the change of L*
+    float raise = 1.0f;  // the model was asked for a*, b* so many times as strong
+    float answer = 0.0f, moved = 0.0f, lighter = 0.0f;  // out: how strongly the model answered, how far it was moved, 0
 };
 struct MatchLayer {
     const float* mask = nullptr;  // 0..1
     bool gray = false;
+    float grow = -1.0f, feather = -1.0f;  // how much further it reaches, and over how much it fades, in pixels at a long side of 1024; below 0: by itself
 };
 // How much lighter or darker the pieces are to be, for a photo of any size.
 struct Lighter {
@@ -47,6 +49,7 @@ struct LightPart {
     int w, h, left, top, full_w, full_h;
 };
 void lighten(const Lighter& by, const LightPart& part, int first = 0);
+match::Lighten lighten_step(const Lighter& by, const LightPart& part);  // of one pixel of the part; it points into `by`
 
 // The same on a card: for one thread at a time.
 class MatchCard {

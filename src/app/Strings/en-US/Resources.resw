@@ -20,10 +20,9 @@
   <data name="AboutTitleFormat" xml:space="preserve"><value>{0} {1}</value></data>
   <data name="ActualButton.Content" xml:space="preserve"><value>100%</value></data>
   <data name="ActualButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Zoom to 100 percent</value></data>
-  <data name="AdapterNote" xml:space="preserve"><value>Needs the 4B model.</value></data>
-  <data name="AdapterNoteFlash" xml:space="preserve"><value>Needs the 4B model; not available with Flash.</value></data>
+  <data name="AdapterNote" xml:space="preserve"><value>Needs the 4B or 2B model.</value></data>
+  <data name="AdapterNoteModel" xml:space="preserve"><value>Needs the {0} model.</value></data>
   <data name="StyleNoteGrey" xml:space="preserve"><value>For black-and-white photos.</value></data>
-  <data name="RestorerNoteFlash" xml:space="preserve"><value>Needs the 4B model; not available with Flash.</value></data>
   <data name="RestorerTip" xml:space="preserve"><value>{0} Can neutralize sunsets and warm lighting; raise Keep tone to preserve them.</value></data>
   <data name="AccentBlue" xml:space="preserve"><value>Blue</value></data>
   <data name="AccentCombo.Header" xml:space="preserve"><value>Color</value></data>
@@ -46,6 +45,8 @@
   <data name="AfterButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Click to swap the sides. Hold B to see only the original. Right-click the picture to see only the upscale.</value></data>
   <data name="AfterButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.HelpText" xml:space="preserve"><value>Swaps the sides.</value></data>
   <data name="AppTitle" xml:space="preserve"><value>SR Upscale</value></data>
+  <data name="AlwaysOnTopButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Always on top</value></data>
+  <data name="AlwaysOnTopButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Always on top</value></data>
   <data name="ApplySettingsButton" xml:space="preserve"><value>Apply settings</value></data>
   <data name="AutoDetail" xml:space="preserve"><value>{0}, {1}</value></data>
   <data name="AutoDetailTier" xml:space="preserve"><value>{0} at tier {1}, {2}</value></data>
@@ -228,6 +229,7 @@
   <data name="DropCaptionOpen" xml:space="preserve"><value>Open</value></data>
   <data name="EjectButton.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Eject model</value></data>
   <data name="EjectButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>Unload the model and free graphics and system memory</value></data>
+  <data name="EmptyHintAdministrator" xml:space="preserve"><value>Running as administrator: Windows blocks dropping files here. Use Open.</value></data>
   <data name="EmptyHintText" xml:space="preserve"><value>Drop images, videos or folders here, or use Open.</value></data>
   <data name="EngineMissingMessage" xml:space="preserve"><value>srupengine.dll is not in the program folder. Copy the whole SR Upscale folder again.</value></data>
   <data name="EngineMissingTitle" xml:space="preserve"><value>Engine not found</value></data>
@@ -342,6 +344,18 @@
   <data name="ModelScaleFallback" xml:space="preserve"><value>{0} is not available with this model; using 2x.</value></data>
   <data name="LoadOnDemandNote.Text" xml:space="preserve"><value>Loads the model with the first file instead of at startup. Until then, almost no graphics memory is used.</value></data>
   <data name="LoadOnDemandSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Load the model on demand</value></data>
+  <data name="MaskExpansionBox.Header" xml:space="preserve"><value>Mask expansion</value></data>
+  <data name="MaskExpansionBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Mask expansion</value></data>
+  <data name="MaskExpansionBox.PlaceholderText" xml:space="preserve"><value>Auto</value></data>
+  <data name="MaskExpansionBox.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>How far painted colors reach past the edge of the object. 10 is 1 % of the longer side.</value></data>
+  <data name="MaskExpansionAuto.Content" xml:space="preserve"><value>Auto</value></data>
+  <data name="MaskExpansionAuto.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Mask expansion: Auto</value></data>
+  <data name="MaskFeatheringBox.Header" xml:space="preserve"><value>Mask feathering</value></data>
+  <data name="MaskFeatheringBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Mask feathering</value></data>
+  <data name="MaskFeatheringBox.PlaceholderText" xml:space="preserve"><value>Auto</value></data>
+  <data name="MaskFeatheringBox.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve"><value>How softly painted colors end at the edge of the object. 10 is 1 % of the longer side.</value></data>
+  <data name="MaskFeatheringAuto.Content" xml:space="preserve"><value>Auto</value></data>
+  <data name="MaskFeatheringAuto.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Mask feathering: Auto</value></data>
   <data name="RecolorStrengthBox.Header" xml:space="preserve"><value>Recolor strength</value></data>
   <data name="RecolorStrengthBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Recolor strength</value></data>
   <data name="RecolorStrengthNote.Text" xml:space="preserve"><value>Color strength of photos recolored from their own colors, such as faded or tinted ones, and of all photos restored with Blurry prints. 0: black-and-white, 100: full strength. Does not affect other black-and-white photos.</value></data>
@@ -621,7 +635,7 @@
   <data name="TrueSizeFailed" xml:space="preserve"><value>Can't be measured</value></data>
   <data name="TrueSizeOff16x" xml:space="preserve"><value>Not used at 16x</value></data>
   <data name="TrueSizeOffVideo" xml:space="preserve"><value>For photos only</value></data>
-  <data name="TrueSizeOffFlash" xml:space="preserve"><value>Needs the 4B model</value></data>
+  <data name="TrueSizeOffModel" xml:space="preserve"><value>Needs the 4B or 2B model</value></data>
   <data name="TrueSizeOffRedraws" xml:space="preserve"><value>Not used with {0}</value></data>
   <data name="ErrorTrueSizeMemory" xml:space="preserve"><value>True size needs about {0} of memory, {1} available</value></data>
   <data name="ResizeWidth.Content" xml:space="preserve"><value>Width</value></data>
@@ -1272,10 +1286,10 @@
   <data name="TouchFillNote.Text" xml:space="preserve"><value>Fill needs the selection model (62 MB).</value></data>
   <data name="TouchFillDownload.Content" xml:space="preserve"><value>Download...</value></data>
   <data name="TouchFillDownload.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve"><value>Download the selection model</value></data>
-  <data name="TouchFlatModel" xml:space="preserve"><value>Without the 4B model, the color is only laid over the photo as you paint it.</value></data>
+  <data name="TouchFlatModel" xml:space="preserve"><value>Without the 4B or 2B model, the color is only laid over the photo as you paint it.</value></data>
   <data name="TouchFlatGpu" xml:space="preserve"><value>Without a graphics card, the color is only laid over the photo as you paint it.</value></data>
   <data name="RedrawOffGpu" xml:space="preserve"><value>Needs a graphics card.</value></data>
-  <data name="RedrawOffModel" xml:space="preserve"><value>Needs the 4B model.</value></data>
+  <data name="RedrawOffModel" xml:space="preserve"><value>Needs the 4B or 2B model.</value></data>
   <data name="RedrawOffScale" xml:space="preserve"><value>Soft works at 4x and 16x.</value></data>
   <data name="TouchFlatSignal" xml:space="preserve"><value>The color is only laid over the photo as you paint it: the color strokes file is missing from res\signals.</value></data>
   <data name="TouchFlatLook" xml:space="preserve"><value>This color model has not learned about strokes: a stroke may stay a stroke.</value></data>

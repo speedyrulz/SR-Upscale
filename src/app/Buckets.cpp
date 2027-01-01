@@ -508,6 +508,18 @@ namespace srup_app
         return TwoPasses(src, sh, stride, channels, Axis(sw, box.left, box.width, dw), Axis(sh, box.top, box.height, dh));
     }
 
+    ResizeSide BoxSide(int32_t size, int32_t start, int32_t n, int32_t d)
+    {
+        ResizeSide out;
+        for (FixedTaps const& t : Axis(size, start, n, d))
+        {
+            out.first.push_back(t.first);
+            out.taps.push_back(int32_t(t.k.size()));
+            out.weights.insert(out.weights.end(), t.k.begin(), t.k.end());
+        }
+        return out;
+    }
+
     std::vector<SideTaps> BoxTaps(int32_t size, int32_t start, int32_t n, int32_t d)
     {
         std::vector<SideTaps> out;

@@ -5,6 +5,7 @@
 #endif
 
 #include "AppContext.h"
+#include "DropRules.h"
 #include "ImageInfo.h"
 #include "RemoteHost.h"
 #include "Looks.h"
@@ -61,6 +62,7 @@ namespace winrt::SRUpscale::implementation
         SetupWindow();
         LoadOptionsToUi();
         ApplyTheme(Ctx().settings.theme);
+        ApplyAlwaysOnTop();
         RefreshModelList();
         RestorePlacement();
         StartEngine();
@@ -91,7 +93,7 @@ namespace winrt::SRUpscale::implementation
             if (!LetClose()) args.Cancel(true);
         });
         RootGrid().ActualThemeChanged([this](auto const&, auto const&) { ColorTitleBar(); }); // with "System", Windows changes it
-        EmptyHint().Text(Str(L"EmptyHintText"));
+        EmptyHint().Text(Str(RunsAboveOthers() ? L"EmptyHintAdministrator" : L"EmptyHintText"));
         m_extensions = DecodableExtensions();
         m_rows = single_threaded_observable_vector<IInspectable>();
         QueueList().ItemsSource(m_rows);
@@ -237,6 +239,21 @@ namespace winrt::SRUpscale::implementation
         Ctx().Save();
     }
 
+    // The pin: the window stays in front of the other programs' windows, so that files can be dragged here from a maximized one.
+    void MainWindow::ApplyAlwaysOnTop()
+    {
+        bool const on = Ctx().settings.alwaysOnTop;
+        if (auto presenter = m_appWindow.Presenter().try_as<Microsoft::UI::Windowing::OverlappedPresenter>()) presenter.IsAlwaysOnTop(on);
+        AlwaysOnTopButton().IsChecked(on);
+    }
+
+    void MainWindow::OnAlwaysOnTopClick(IInspectable const&, RoutedEventArgs const&)
+    {
+        Ctx().settings.alwaysOnTop = unbox_value_or<bool>(AlwaysOnTopButton().IsChecked(), false);
+        ApplyAlwaysOnTop();
+        Ctx().Save();
+    }
+
     // ---- options pane ------------------------------------------------------------------------------------------
 
     void MainWindow::LoadOptionsToUi()
@@ -354,7 +371,7 @@ namespace winrt::SRUpscale::implementation
         ModelFile const* const upscaler = SelectedModel();
         int32_t const model = upscaler ? upscaler->info.variant : SRUP_VARIANT_4B;
         bool const flash = model != SRUP_VARIANT_4B, gpu = ColorizeDevice() >= 0;
-        if (m_adapters) m_adapters->UseModel(model);
+        if (m_adapters) m_adapters->UseModel(ModelForAdapters());
         ColorKind const kind = SelectedColorKind();
         struct Row
         {
@@ -386,7 +403,13 @@ namespace winrt::SRUpscale::implementation
                 if (std::exchange(heading, false)) rows.push_back({Str(L"GroupStyles"), std::string(), false});
                 rows.push_back({to_hstring(c.name), c.id, gpu && c.RunsOn(model), false, to_hstring(c.description)});
             }
-            if (missing && (style ? !m_missingColor.starts_with("signal-") : m_missingColor.starts_with("signal-"))) rows.push_back({lostRow, m_missingColor, false});
+            if (missing && style != m_missingColor.starts_with("signal-")) // in its place by name, too
+            {
+                auto const first = style ? std::find_if(rows.begin(), rows.end(), [](Row const& r) { return r.id.empty(); }) : rows.begin();
+                rows.insert(std::find_if(first == rows.end() ? first : first + (style ? 1 : 0), rows.end(),
+                                         [&](Row const& r) { return NameBefore(std::wstring(lostRow), m_missingColor, std::wstring(r.text), r.id); }),
+                            Row{lostRow, m_missingColor, false});
+            }
         }
         if (m_adapters && choices.empty()) rows.push_back({Str(L"ColorDownloadKandinsky"), kDownloadAdapters, gpu});
         if constexpr (kOldColor)
@@ -482,14 +505,14 @@ namespace winrt::SRUpscale::implementation
             add(tip, to_hstring(adapter->info.description));
             if (greyOnly) add(tip, Str(L"StyleNoteGrey"));
             if (on && !gpu) add(note, Str(L"ToneNoteNoGpu"));
-            else if (on && adapter->info.variant != model) add(note, Str(L"AdapterNoteFlash"));
+            else if (on && adapter->info.variant != model) add(note, StrF(L"AdapterNoteModel", {adapter->info.variant == SRUP_VARIANT_FLASH ? L"2B" : L"4B"}));
         }
         else if (kind == ColorKind::Adapter)
         {
             add(tip, to_hstring(adapter->info.description));
-            if (on && flash) add(note, Str(L"AdapterNoteFlash"));
+            if (on && flash) add(note, StrF(L"AdapterNoteModel", {L"4B"}));
         }
-        else if (on && kind == ColorKind::Restorer && flash) add(note, Str(L"RestorerNoteFlash"));
+        else if (on && kind == ColorKind::Restorer && flash) add(note, StrF(L"AdapterNoteModel", {L"4B"}));
         else if (kind == ColorKind::Colorizer)
         {
             ColorizerText const* const text = FindColorizerText(o.colorModel);
@@ -1104,6 +1127,7 @@ namespace winrt::SRUpscale::implementation
         FileFormatCombo().SelectedIndex(static_cast<int32_t>(Ctx().settings.outputFormat)); // it can be set there too
         UpdateResizeUi(); // the summary of Auto (training buckets) names the settings of Settings > Advanced
         SyncValueControls(); // Fidelity is shown or hidden
+        RenewEdges();
         OnJobOptionsChanged(); // overlap, the engine choices and the bucket settings make the tiles too
         RecheckVideoSizes();   // the encoder chosen there decides which sizes can be written
         UpdateVideoUi();       // the Videos group names the codec, container and encoder chosen there

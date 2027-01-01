@@ -420,7 +420,7 @@ namespace winrt::SRUpscale::implementation
             w.kept.clear();
             // The colour step of the picture shown can still go on, in a run too.
             Adapters::Entry const* const adapter = id == m_current ? AdapterFor(id) : nullptr;
-            std::string const wanted = adapter ? ColorKey(id, adapter->info.id) : std::string();
+            std::string const wanted = adapter ? ColorKey(id, adapter->Key()) : std::string();
             std::erase_if(w.parts, [&](auto const& p) { return p.first != wanted; });
         }
         if (m_versionTimer) m_versionTimer.Stop();

@@ -106,6 +106,10 @@
                     </ToggleButton>
                 </StackPanel>
                 <Border Width="1" Margin="6,4,6,4" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                <ToggleButton x:Name="AlwaysOnTopButton" x:Uid="AlwaysOnTopButton" Click="OnAlwaysOnTopClick" AccessKey="P" Width="40" Height="32" Padding="0">
+                    <FontIcon Glyph="&#xE718;" FontSize="16" />
+                </ToggleButton>
+                <Border Width="1" Margin="6,4,6,4" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
                 <Button x:Name="SettingsButton" x:Uid="SettingsButton" Click="OnSettingsClick" AccessKey="T" Width="40" Height="32" Padding="0">
                     <FontIcon Glyph="&#xE713;" FontSize="16" />
                 </Button>

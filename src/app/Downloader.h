@@ -54,7 +54,7 @@ namespace srup_app
         uint64_t bytes;
         char const* sha256;      // 64 lower-case hex digits
         uint64_t deviceBytes;    // graphics memory the engine's estimate gives for it with the other default choices (0: a VAE)
-        char const* needs;       // id of the file it cannot run without (the VAE; an adapter: "int8", or any 4B model), or null (a VAE, the selection model)
+        char const* needs;       // id of the file it cannot run without (the VAE; an adapter: its model, "int8" or "flash-int8", or any other file of that), or null (a VAE, the selection model)
         bool firstRun;           // offered in the first-run banner's menu
         // A file of the page only (AddPageFile); its nameKey and noteKey are null.
         wchar_t const* name = nullptr;

@@ -13,6 +13,9 @@
 
 namespace srup_app
 {
+    // The models that have signals, and draw a finished picture once more (srup_job_create_finer): the 4B one and the 2B one.
+    inline bool HasSignals(int32_t variant) { return variant == SRUP_VARIANT_4B || variant == SRUP_VARIANT_FLASH; }
+
     struct ModelFile
     {
         std::wstring path;

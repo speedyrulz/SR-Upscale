@@ -1,4 +1,5 @@
 #include "SoftLayer.h"
+#include "TileJoin.h"
 
 #include <algorithm>
 #include <bit>
@@ -211,7 +212,7 @@ namespace srup_app
                 o.format = SRUP_FORMAT_RGB_F32;
                 o.pixels = twice.data();
                 o.stride = size_t(px.width) * 12;
-                if (srup_status const s = srup_job_blend(sheet.laid.get(), &o, cancel); s != SRUP_OK) return SoftError(s);
+                if (srup_status const s = JoinTiles(sheet.laid.get(), &o, cancel); s != SRUP_OK) return SoftError(s);
                 l.twice = twice.data(), l.x = px.x, l.y = px.y, l.width = px.width, l.height = px.height;
 
                 // Its cells and one more on each side; outside the map's rectangle all is 0.

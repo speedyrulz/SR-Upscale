@@ -11,6 +11,7 @@
 #include "dit_kernels.h"
 #include "parallel.h"
 #include "safetensors.h"
+#include "vae_weights.h"
 
 namespace srup {
 
@@ -89,12 +90,15 @@ struct Loader {
         bytes += v.size() * 4;
         return upload_vec(v);
     }
-    static int threads() { return std::clamp(static_cast<int>(std::thread::hardware_concurrency()), 1, 16); }
+    DeviceBuffer up(const Weights16& w) {
+        bytes += w.n * 2;
+        return upload(w.v.get(), w.n * 2);
+    }
     ConvW conv(const std::string& prefix) {
         const TensorInfo& ti = st.info(map_key(prefix + ".weight", layout));
         const std::vector<int64_t>& sh = ti.shape;
         auto b = get(prefix + ".bias");
-        if ((sh.size() != 2 && sh.size() != 4) || b.size() != static_cast<size_t>(sh[0])) unexpected(prefix);
+        if ((sh.size() != 2 && sh.size() != 4) || b.size() != static_cast<size_t>(sh[0])) throw std::runtime_error("vae: unexpected convolution shape for " + prefix);
         ConvW c;
         c.K = static_cast<int>(sh[0]);
         c.C = static_cast<int>(sh[1]);
@@ -102,30 +106,9 @@ struct Loader {
         c.S = sh.size() == 4 ? static_cast<int>(sh[3]) : 1;
         c.Cpad = (c.C + 7) / 8 * 8;
         c.Kpad = (c.K + 7) / 8 * 8;
-        // [K, C, R, S] of the file to [Kpad, R, S, Cpad], zeros in the padding: a filter at a time, straight to 16 bits
-        const size_t taps = static_cast<size_t>(c.R) * c.S, in = taps * c.C, row = taps * c.Cpad;
-        const auto h = std::make_unique_for_overwrite<uint16_t[]>(c.Kpad * row);
-        const int nt = threads();
-        parallel_strided(nt, nt, [&](int t) {
-            std::vector<float> w(in), wr(row, 0.0f);
-            for (int k = t; k < c.Kpad; k += nt) {
-                if (k >= c.K) {
-                    std::fill_n(h.get() + k * row, row, uint16_t{0});
-                    continue;
-                }
-                st.read_f32(ti, k * in, in, w.data());
-                if (!f16)
-                    for (float& x : w) x = round_bf16(x);
-                for (int ci = 0; ci < c.C; ++ci)
-                    for (size_t i = 0; i < taps; ++i) wr[i * c.Cpad + ci] = w[ci * taps + i];
-                if (f16) to_f16_host(wr.data(), row, h.get() + k * row);
-                else to_bf16_host(wr.data(), row, h.get() + k * row);
-            }
-        });
+        c.w = up(conv_weights(st, ti, f16));
         std::vector<float> br(c.Kpad, 0.0f);
         for (int k = 0; k < c.K; ++k) br[k] = b[k];
-        bytes += c.Kpad * row * 2;
-        c.w = upload(h.get(), c.Kpad * row * 2);
         c.b = up16(br);
         c.b32 = up_f32(br);
         return c;
@@ -144,40 +127,9 @@ struct Loader {
         c.R = c.S = 4;
         if (sh.size() != 4 || sh[2] != 3 || sh[3] != 3 || c.C % 8 || c.K % 8 || b.size() != static_cast<size_t>(c.K))
             throw std::runtime_error("vae: unexpected upsample convolution shape for " + prefix);
-        static const int taps[4][2] = {{2, -1}, {1, 2}, {0, 1}, {0, -1}};
-        std::vector<float> w4(f16 ? 0 : static_cast<size_t>(c.C) * 16 * c.K);
-        std::vector<uint16_t> w4h(f16 ? static_cast<size_t>(c.C) * 16 * c.K : 0);
-        const CancelFlag cancel = current_cancel();
-        parallel_strided(c.C, threads(), [&](int ci) {
-            check_cancel(cancel);
-            for (int r = 0; r < 4; ++r)
-                for (int s = 0; s < 4; ++s)
-                    for (int k = 0; k < c.K; ++k) {
-                        double sum = 0;
-                        for (int r0 : taps[r])
-                            for (int s0 : taps[s])
-                                if (r0 >= 0 && s0 >= 0)
-                                    sum += w[((static_cast<size_t>(k) * c.C + ci) * 3 + r0) * 3 + s0];
-                        const size_t o = ((static_cast<size_t>(ci) * 4 + r) * 4 + s) * c.K + k;
-                        if (f16) w4h[o] = f64_to_f16(sum);
-                        else w4[o] = round_double_to_bf16(sum);
-                    }
-        });
-        if (f16) {
-            bytes += w4h.size() * 2;
-            c.w = upload_vec(w4h);
-        } else {
-            c.w = up_bf16(w4);
-        }
+        c.w = up(upconv_weights(w.data(), c.K, c.C, f16, current_cancel()));
         c.b = up16(b);
         return c;
-    }
-    // Nearest BF16 value (ties to even) of a double, rounded once.
-    static float round_double_to_bf16(double v) {
-        if (v == 0.0 || !std::isfinite(v)) return static_cast<float>(v);
-        int e = 0;
-        const double m = std::frexp(v, &e);  // 0.5 <= |m| < 1: 8 significant bits are m * 2^8
-        return static_cast<float>(std::ldexp(std::nearbyint(std::ldexp(m, 8)), e - 8));
     }
     NormW norm(const std::string& prefix) {
         NormW n;

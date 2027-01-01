@@ -1,7 +1,7 @@
 # Colorization
 
 > [!NOTE]
-> Everything described here is in SR Upscale 0.6.0 and later. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases), pick a 4B model, turn on **Advanced** in the top row, and you're set. The LoRAs and the DDColor models on this page are how I got here. The program used them up to version 0.5.0, and that's what they are still on Hugging Face for: [aoleg/colorize](https://huggingface.co/aoleg/colorize).
+> Everything described here is in SR Upscale 0.6.0 and later. The signals come with the program: [get it](https://github.com/speedyrulz/SR-Upscale/releases), pick a model, turn on **Advanced** in the top row, and you're set. The LoRAs and the DDColor models on this page are how I got here. The program used them up to version 0.5.0, and that's what they are still on Hugging Face for: [aoleg/colorize](https://huggingface.co/aoleg/colorize).
 
 Colorization. Simple, huh? Load a Qwen Edit model, Ideogram or Klein 9B, or whatever your favorite edit model is, pass it an image and a prompt. The problem? It's slow. It loads a text encoder. Worst, it hallucinates details; it changes the pixels, not just the colors. But mostly slow. And heavy. Needs dedication, if you know what I mean.
 
@@ -97,7 +97,7 @@ Couldn't I just use words? I tried. I took the text layers of the original model
 
 And who taught the signals? Mostly, the LoRAs did. A signal learns to give the same answer the LoRA would give. So the LoRAs were not for nothing. Is the student as good as the teacher? I did a blind test on 60 photos: I picked the signal 24 times, the LoRA 18 times, and 18 times I saw no difference. Let's call it a draw.
 
-There are limits. One run, one signal: two of them were never taught to work together, and if you add them up, most of the color is gone. And these signals are for the 4B model. They do nothing to Flash; that one would need signals of its own.
+There are limits. One run, one signal: two of them were never taught to work together, and if you add them up, most of the color is gone. And a signal is for one model only. The ones on this page are for the 4B; what they know does nothing to Flash. So Flash got signals of its own, a bit smaller, and learned the same things.
 
 ### The new workflow
 
@@ -188,11 +188,11 @@ So now it goes like this:
 3. **And with it.** Again the whole photo.
 4. **What is the thing?** The network that Fill uses (more about it below) looks at the place under your line and says how far the thing goes. The app takes what is inside, and has moved toward your color.
 5. **Only that is taken over.** The coat comes from the second picture, everything else from the first. Not almost everything. Everything.
-6. **Then the upscale,** as in [the workflow](#the-new-workflow) above. Only the tiles with the coat in them are made again.
+6. **Then the upscale,** as in [the workflow](#the-new-workflow) above. Only the coat and a bit around it are made again.
 
 ![Guided color on a black-and-white photo: a red line is drawn on the coat of a woman by the tracks; the model colors the small photo twice, without the line and with it; a network finds the thing the line is on; only the coat is taken from the second picture, and the upscale follows. Below, the result without a line, with a red line on her coat, and with a green one on his as well: only the coats change](img/colorize-17.jpg)
 
-Why bother with a second picture at all, and not just dye the coat red? Because the model doesn't dye it, it colors it, in the light of that photo: the sunny side is a different red than the one in the shade. All the app does is keep the rest out of it.
+Why bother with a second picture at all, and not just dye the coat red? Because the model doesn't dye it, it colors it, in the light of that photo: the sunny side is a different red than the one in the shade. All the app does is keep the rest out of it, and pull the coat to the red you see in the preview, because the model's idea of your red isn't always yours. Light and dark stay out of that, too.
 
 The signals had to learn this first. To one that has never seen a line, it's just some red paint on a brown coat, and that's what you may get back: a brown coat with a red stripe. By now, every signal in the box that makes colors has learned it: Modern, Vintage, Slide film, and Blurry prints, [the one for soft old prints](RESTORE.md#blurred-prints). If you add one that hasn't, the panel says so.
 
@@ -206,7 +206,7 @@ Same idea, but there's more at stake: these colors are real, and the model must 
 2. **The model colors it twice:** once with the line, once without.
 3. **The app compares the two.** Whatever moved toward your color is probably the shirt. The network that does [Fill](#fill-one-click) has a look, too, and says where the shirt ends. Without it, a red stroke on a bag could get you a red coat.
 4. **Only the shirt goes on the photo,** in the color you picked. If the model was shy about it, the rest of the color is added. Everything else in those two pictures goes in the bin.
-5. **The upscale draws it.** Only the tiles that have changed are made again.
+5. **The upscale draws it.** Only the shirt and a bit around it are made again.
 
 ![Guided color on a color photo: a red stroke is drawn on a woman's blue shirt; the model gets a gray copy with a thin line in half the color, and colors it once with the line and once without; what differs is the shirt; only the shirt gets the new color, and the rest of the photo keeps its own](img/colorize-18.jpg)
 
@@ -217,7 +217,7 @@ And what if the model would have made the shirt blue anyway, and blue is what yo
 ### What happens to a stroke
 
 - **Light and dark stay out of it.** Only the color goes on. The same red is dark on a dark coat and light on a light one. It also means that a black coat won't turn white, whatever you pick.
-- **Strength is for color photos.** It says how much of the new color goes over the old one. On a black-and-white photo, there is no old one, so there's no Strength. You see the color as you've picked it, and the model gets a thin layer of it, always the same. Want a stronger red? Pick a stronger red.
+- **Strength is for color photos.** It says how much of the new color goes over the old one. On a black-and-white photo, there is no old one, so there's no Strength. You see the color as you've picked it, and the model gets a thin layer of it. Want a stronger red? Pick a stronger red. A dull one? Most real colors are. The model would hardly notice it, so it gets a louder version, and the app takes the answer back to the color you've picked.
 - **Don't be neat.** On a color photo, all the model gets is a thin line down the middle of your stroke. If you went over the edge a little, it will never know.
 - **Gray is a color, too.** Except that a gray line on a gray photo is... nothing. So, on a color photo, it goes in as a checker mark, and the signal has learned what that means: no color here, please. On a black-and-white photo, it's the other way around: a small copy of the photo gets a violet tint all over, except under your gray stroke. One more signal, Gray strokes, has learned to take the tint off the whole thing, not just off the line. Where the tint is gone, the app leaves the color out.
 - **The last stroke wins.** Paint blue over red, and it's blue, not purple. The same color again only covers more; it doesn't get any denser. If the model has missed a part, draw another one there. And if you change your mind on a black-and-white photo, don't be thorough: once more than half of the old stroke is covered, the rest of it goes, too.
@@ -246,9 +246,7 @@ So there's a second one, all of 2 MB, that knows exactly one word: sky. Click th
 
 ### When it doesn't listen
 
-It's still a model. On a black-and-white photo, the color stays on the thing, but what's the thing? Draw a line on a jacket, and the pants may come along, as in the picture with the balloon. If Fill takes too much, choose Small. And if something of the same color is right behind the thing, it may catch a narrow edge of the paint. On a color photo, it can spill onto something of the same kind: you asked for one red coat, and now there are two. A two-tone car needs a line on each tone. Very dark cloth takes less of the color, and a pale color can come out louder than you wanted. Draw another stroke, pick another shade, or take it off.
-
-With Flash, there's nobody to ask. The color goes on exactly as you paint it, and you're back to the coloring book.
+It's still a model. On a black-and-white photo, the color stays on the thing, but what's the thing? Draw a line on a jacket, and the pants may come along, as in the picture with the balloon. If Fill takes too much, choose Small. And if something of the same color is right behind the thing, it may catch a narrow edge of the paint. On a color photo, it can spill onto something of the same kind: you asked for one red coat, and now there are two. A two-tone car needs a line on each tone. Very dark cloth comes out flat in a strong color, and in a color photo, a pale one can come out louder than you wanted. Draw another stroke, pick another shade, or take it off.
 
 And it's your word against the photo's. The model will happily paint that coat red, whether it ever was or not.
 

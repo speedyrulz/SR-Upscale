@@ -101,6 +101,7 @@ add_executable(srup_unit_cpu
     ${SRUP_ROOT}/src/app/SoftParts.cpp
     ${SRUP_ROOT}/src/app/SoftRun.cpp
     ${SRUP_ROOT}/src/app/SoftSteps.cpp
+    ${SRUP_ROOT}/src/app/TileJoin.cpp
     ${SRUP_ROOT}/src/app/RedEyes.cpp
     ${SRUP_ROOT}/src/app/StrokesOnGrey.cpp
     ${SRUP_ROOT}/src/app/StrokeWishes.cpp
@@ -146,6 +147,7 @@ set_source_files_properties(
     ${SRUP_ROOT}/src/app/SoftCard.cpp
     ${SRUP_ROOT}/src/app/SoftSteps.cpp
     ${SRUP_ROOT}/src/app/SoftLayer.cpp
+    ${SRUP_ROOT}/src/app/TileJoin.cpp
     PROPERTIES COMPILE_DEFINITIONS SRUP_STATIC)
 target_include_directories(srup_unit_cpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SRUP_ROOT}/include ${SRUP_ROOT}/src/engine
                                                  ${SRUP_ROOT}/src/app)

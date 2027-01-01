@@ -118,7 +118,7 @@ srup_status draw_once(srup_engine* e, const srup_adapter_info& i, const std::vec
         job.reset(j);
     }
     image.reset();
-    job->job->signal_share = strength, job->job->signal_light = lines;
+    job->job->signal_share = strength, job->job->signal_light = lines, job->job->drawn_anew = true;
     Job& J = *job->job;
     const int count = J.grid().count();
     if (again.was) {

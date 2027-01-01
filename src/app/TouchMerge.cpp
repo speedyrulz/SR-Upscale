@@ -26,6 +26,13 @@ namespace srup_app
             size_t N() const { return size_t(w) * h; }
         };
 
+        srup_mask_step StepOf(int32_t kind, Size s)
+        {
+            srup_mask_step q{};
+            q.size = sizeof(q), q.kind = kind, q.width = s.w, q.height = s.h;
+            return q;
+        }
+
         // One pixel more to each of the four sides, `by` times; of what is outside the picture nothing is known: it neither adds nor takes away.
         template <class Pick> void Step(Mask& m, Size s, int32_t by, Pick pick)
         {
@@ -47,6 +54,20 @@ namespace srup_app
         }
         void Grow(Mask& m, Size s, int32_t by) { Step(m, s, by, [](uint8_t p, uint8_t q) { return uint8_t(p | q); }); }
         void Shrink(Mask& m, Size s, int32_t by) { Step(m, s, by, [](uint8_t p, uint8_t q) { return uint8_t(p & q); }); }
+
+        // Several of these in a row: more pixels, or, below 0, fewer.
+        void Around(Mask& m, Size s, std::array<int32_t, 4> const& by, MaskSteps* card)
+        {
+            if (card)
+            {
+                srup_mask_step q = StepOf(SRUP_MASK_AROUND, s);
+                std::copy(by.begin(), by.end(), q.numbers);
+                Mask out(m.size());
+                q.mask = m.data(), q.out_mask = out.data();
+                if (card->Do(q)) return m.swap(out);
+            }
+            for (int32_t const n : by) n < 0 ? Shrink(m, s, -n) : Grow(m, s, n);
+        }
 
         // The squared distance of each pixel to the nearest one that is 1; without any: infinity.
         std::vector<float> Distance2(Mask const& m, Size s)
@@ -93,8 +114,15 @@ namespace srup_app
         }
 
         // Grown by a circle of `r` and shrunk again: narrow gaps are closed.
-        Mask Closed(Mask const& m, Size s, double r)
+        Mask Closed(Mask const& m, Size s, double r, MaskSteps* card = nullptr)
         {
+            if (card)
+            {
+                srup_mask_step q = StepOf(SRUP_MASK_CLOSE, s);
+                Mask out(s.N());
+                q.numbers[0] = r, q.mask = m.data(), q.out_mask = out.data();
+                if (card->Do(q)) return out;
+            }
             float const r2 = float(r * r);
             // (The picture goes on beyond its edges with nothing known there: shrinking does not start from them.)
             std::vector<float> const to = Distance2(m, s);
@@ -225,10 +253,17 @@ namespace srup_app
         }
 
         // 1 in it, and fading outward only.
-        std::vector<float> Faded(Mask const& m, Size s)
+        std::vector<float> Faded(Mask const& m, Size s, MaskSteps* card = nullptr)
         {
-            std::vector<float> out = Distance2(m, s);
             float const feather = float(5 * std::max(s.w, s.h) / 1024.0);
+            if (card)
+            {
+                srup_mask_step q = StepOf(SRUP_MASK_FADE, s);
+                std::vector<float> faded(s.N());
+                q.numbers[0] = feather, q.mask = m.data(), q.out = faded.data();
+                if (card->Do(q)) return faded;
+            }
+            std::vector<float> out = Distance2(m, s);
             for (float& v : out)
             {
                 float const x = std::clamp(1 - std::sqrt(v) / feather, 0.0f, 1.0f);
@@ -236,6 +271,9 @@ namespace srup_app
             }
             return out;
         }
+
+        // As the card has it.
+        float Length(float a, float b) { return std::sqrt(a * a + b * b); }
 
         // What all pieces share.
         struct Change
@@ -245,6 +283,8 @@ namespace srup_app
             std::vector<float> da, db; // how a* and b* changed, smoothed, without what changed over all
             std::vector<float> oa, ob; // how they were, smoothed
             std::vector<float> d;      // the length of da, db
+            MaskSteps* card = nullptr;
+            uint64_t kept = 0;         // the number that these planes have on the card; 0: they are not there
             int32_t Px(double at1024) const { return std::max(1, int32_t(std::lround(at1024 * k))); }
         };
 
@@ -270,11 +310,22 @@ namespace srup_app
                 }
                 float const least = most >= 2 ? std::min(0.34f, 0.9f * share * most) : 0.34f;
                 Mask one(s.N());
-                for (int32_t y = 0; y < s.h; ++y)
-                    for (int32_t x = 0; x < s.w; ++x)
-                        one[size_t(y) * s.w + x] = At(votes.data(), kSide, kSide, (x + 0.5) * kSide / s.w - 0.5, (y + 0.5) * kSide / s.h - 0.5) > least;
-                Grow(one, s, c.Px(4)), Shrink(one, s, c.Px(4));
-                Shrink(one, s, c.Px(2)), Grow(one, s, c.Px(2));
+                bool done = false;
+                if (c.card)
+                {
+                    srup_mask_step q = StepOf(SRUP_MASK_VOTES, s);
+                    double const by[]{double(c.Px(4)), -double(c.Px(4)), -double(c.Px(2)), double(c.Px(2)), least};
+                    std::copy(std::begin(by), std::end(by), q.numbers);
+                    q.plane = votes.data(), q.out_mask = one.data();
+                    done = c.card->Do(q);
+                }
+                if (!done)
+                {
+                    for (int32_t y = 0; y < s.h; ++y)
+                        for (int32_t x = 0; x < s.w; ++x)
+                            one[size_t(y) * s.w + x] = At(votes.data(), kSide, kSide, (x + 0.5) * kSide / s.w - 0.5, (y + 0.5) * kSide / s.h - 0.5) > least;
+                    Around(one, s, {c.Px(4), -c.Px(4), -c.Px(2), c.Px(2)}, nullptr);
+                }
                 for (size_t i = 0; i < one.size(); ++i) thing[i] |= one[i];
                 uint32_t beside = 0;
                 for (size_t i = 0; i < points.size(); ++i)
@@ -292,7 +343,7 @@ namespace srup_app
             Size const s = c.s;
             Mask beside(counts.size()), edge = thing;
             for (size_t i = 0; i < beside.size(); ++i) beside[i] = counts[i] && !thing[i] && !own[i];
-            Grow(edge, s, c.Px(2));
+            Around(edge, s, {c.Px(2)}, c.card);
             std::vector<int32_t> label;
             std::vector<size_t> beyond(size_t(Label(beside, s, label)));
             for (size_t i = 0; i < beside.size(); ++i) beyond[label[i]] += beside[i] && !near[i];
@@ -322,6 +373,17 @@ namespace srup_app
             for (int32_t i = from + 1; i <= to; ++i) most = std::max(most, v[size_t(i) * step]);
             return most;
         }
+        std::vector<float> SquareOn(MaskSteps* card, std::vector<float> const& of, Size s, int32_t r, bool most)
+        {
+            if (card)
+            {
+                srup_mask_step q = StepOf(SRUP_MASK_SQUARE, s);
+                std::vector<float> out(s.N());
+                q.numbers[0] = r, q.numbers[1] = most, q.plane = of.data(), q.out = out.data();
+                if (card->Do(q)) return out;
+            }
+            return most ? Square(of, s, r, MostOf) : Square(of, s, r, MeanOf);
+        }
         float Soft(float v, float lo, float hi)
         {
             float const x = std::clamp((v - lo) / (hi - lo), 0.0f, 1.0f);
@@ -329,7 +391,7 @@ namespace srup_app
         }
 
         // How much of each pixel goes gray with one piece. `d`: how far its color moved, or, `alone`, how far it is from the tone.
-        std::vector<float> GrayFor(std::vector<float> const& d, bool alone, PaintedPiece const& piece, PieceArea const& area, Size s)
+        std::vector<float> GrayFor(std::vector<float> const& d, bool alone, PaintedPiece const& piece, PieceArea const& area, Size s, MaskSteps* card)
         {
             size_t const n = s.N();
             std::vector<float> under;
@@ -345,15 +407,16 @@ namespace srup_app
                 for (size_t i = 0; i < votes.size(); ++i) votes[i] = float(std::popcount(uint32_t(area[i]))) / float(PiecePoints().size());
                 std::vector<float> thing(n);
                 size_t on = 0;
-                for (int32_t y = 0; y < s.h; ++y)
-                    for (int32_t x = 0; x < s.w; ++x)
-                    {
-                        size_t const i = size_t(y) * s.w + x;
-                        thing[i] = At(votes.data(), kFillSide, kFillSide, (x + 0.5) * kFillSide / s.w - 0.5, (y + 0.5) * kFillSide / s.h - 0.5) > 0.34f;
-                        on += piece[i] && thing[i] > 0;
-                    }
+                Mask is(n);
+                srup_mask_step q = StepOf(SRUP_MASK_VOTES, s);
+                q.numbers[4] = 0.34f, q.plane = votes.data(), q.out_mask = is.data();
+                if (!card || !card->Do(q))
+                    for (int32_t y = 0; y < s.h; ++y)
+                        for (int32_t x = 0; x < s.w; ++x)
+                            is[size_t(y) * s.w + x] = At(votes.data(), kFillSide, kFillSide, (x + 0.5) * kFillSide / s.w - 0.5, (y + 0.5) * kFillSide / s.h - 0.5) > 0.34f;
+                for (size_t i = 0; i < n; ++i) thing[i] = is[i], on += piece[i] && is[i];
                 known = on > 0.3 * under.size(); // else it is about something else
-                if (known) in = Square(thing, s, 2, MeanOf);
+                if (known) in = SquareOn(card, thing, s, 2, false);
             }
             // (Without it nothing ends at the edge of the thing but the change itself.)
             float const lo = (known ? 0.20f : 0.35f) + (alone ? 0.10f : 0), hi = (known ? 0.40f : 0.60f) + (alone ? 0.30f : 0), least = known ? 2.0f : 4.0f, all = known ? 5.0f : 8.0f;
@@ -365,7 +428,7 @@ namespace srup_app
             for (size_t i = 0; i < n; ++i) touched[label[i]] |= piece[i];
             std::vector<float> own(n);
             for (size_t i = 0; i < n; ++i) own[i] = label[i] && touched[label[i]] ? 1.0f : 0.0f;
-            own = Square(own, s, 2, MostOf);
+            own = SquareOn(card, own, s, 2, true);
             for (size_t i = 0; i < n; ++i) out[i] *= own[i];
             return out;
         }
@@ -406,7 +469,7 @@ namespace srup_app
             if (known)
             {
                 reach = thing;
-                Grow(reach, s, c.Px(10));
+                Around(reach, s, {c.Px(10)}, c.card);
                 for (size_t i = 0; i < n; ++i) reach[i] |= own[i];
             }
             if (Stopped(stop)) return {};
@@ -414,16 +477,26 @@ namespace srup_app
             // What went the same way there, and had no other color before; of the thing itself also what has the same color now, whatever it had.
             float const way = known ? 0.7f : 0.85f, far = known ? std::max(1.0f, 0.1f * M) : std::max(1.0f, 0.35f * M), other = known ? 6 + 0.7f * M : 4 + 0.6f * M;
             Mask same(n), counts(n);
-            for (size_t i = 0; i < n; ++i)
+            float const alike = 3 + 0.15f * M;
+            bool done = false;
+            if (c.card && c.kept)
+            {
+                srup_mask_step q = StepOf(SRUP_MASK_COUNTS, s);
+                double const of[]{double(known), ma, mb, M, a0, b0, a1, b1, way, far, other, alike};
+                std::copy(std::begin(of), std::end(of), q.numbers);
+                q.kept = c.kept, q.mask = own.data(), q.other = thing.data(), q.out_mask = counts.data(), q.out_other = same.data();
+                done = c.card->Do(q);
+            }
+            for (size_t i = 0; i < n && !done; ++i)
             {
                 same[i] = c.da[i] * ma + c.db[i] * mb > way * c.d[i] * M;
-                counts[i] = same[i] && c.d[i] > far && std::hypot(c.oa[i] - a0, c.ob[i] - b0) < other;
-                if (known && thing[i] && c.d[i] > far && std::hypot(c.oa[i] + c.da[i] - a1, c.ob[i] + c.db[i] - b1) < 3 + 0.15f * M) same[i] = counts[i] = 1;
+                counts[i] = same[i] && c.d[i] > far && Length(c.oa[i] - a0, c.ob[i] - b0) < other;
+                if (known && thing[i] && c.d[i] > far && Length(c.oa[i] + c.da[i] - a1, c.ob[i] + c.db[i] - b1) < alike) same[i] = counts[i] = 1;
                 if (own[i]) counts[i] = 1; // what is painted is taken in any case
             }
             if (known) EndAtOutline(counts, own, thing, reach, c);
             Mask joined = counts;
-            Grow(joined, s, 1), Shrink(joined, s, 1);
+            Around(joined, s, {1, -1}, c.card);
             for (size_t i = 0; i < n; ++i) joined[i] |= counts[i];
             std::vector<int32_t> label;
             struct Part
@@ -445,14 +518,14 @@ namespace srup_app
 
             // Without gaps: frames and panes between what was taken, but nothing that went another way.
             Mask whole = taken;
-            Grow(whole, s, c.Px(2)), Shrink(whole, s, c.Px(2));
+            Around(whole, s, {c.Px(2), -c.Px(2)}, c.card);
             for (size_t i = 0; i < n; ++i) whole[i] |= taken[i];
             if (known)
             {
-                Mask const wide = Closed(taken, s, 12 * c.k);
+                Mask const wide = Closed(taken, s, 12 * c.k, c.card);
                 Mask against(n);
                 for (size_t i = 0; i < n; ++i) against[i] = c.d[i] > 1.5f && !counts[i];
-                Shrink(against, s, 1), Grow(against, s, 1);
+                Around(against, s, {-1, 1}, c.card);
                 for (size_t i = 0; i < n; ++i) whole[i] |= wide[i] && thing[i] && !against[i];
             }
             Mask rest(n);
@@ -631,10 +704,11 @@ namespace srup_app
     namespace
     {
     // How the picture changed with these pieces.
-    Change ChangeOf(float const* before, float const* after, int32_t w, int32_t h, std::vector<PaintedPiece> const& pieces, std::vector<PieceArea> const& areas, StopAsked const& stop)
+    Change ChangeOf(float const* before, float const* after, int32_t w, int32_t h, std::vector<PaintedPiece> const& pieces, std::vector<PieceArea> const& areas, StopAsked const& stop, MaskSteps* card)
     {
         Change c;
         c.s = {w, h};
+        c.card = card;
         c.k = std::max(w, h) / 1024.0;
         size_t const n = c.s.N();
         c.da.resize(n), c.db.resize(n), c.d.resize(n);
@@ -648,9 +722,14 @@ namespace srup_app
             // It is measured far from the strokes, and not on what they are on: that may be most of the picture, as a sky is.
             Mask rest(n);
             {
-                std::vector<float> const away = Distance2(strokes, c.s);
-                float const from = float(100 * c.k * 100 * c.k);
-                for (size_t i = 0; i < n; ++i) rest[i] = away[i] > from;
+                srup_mask_step q = StepOf(SRUP_MASK_FAR, c.s);
+                q.numbers[0] = 100 * c.k, q.mask = strokes.data(), q.out_mask = rest.data();
+                if (!card || !card->Do(q))
+                {
+                    std::vector<float> const away = Distance2(strokes, c.s);
+                    float const from = float(100 * c.k * (100 * c.k));
+                    for (size_t i = 0; i < n; ++i) rest[i] = away[i] > from;
+                }
             }
             for (PieceArea const& area : areas)
                 if (area.size() == size_t(kFillSide) * kFillSide)
@@ -679,18 +758,32 @@ namespace srup_app
             }
         }
         std::array<std::vector<float>*, 4> const planes{&c.da, &c.db, &c.oa, &c.ob};
+        if (card)
+        {
+            std::vector<float> all(4 * n), out(5 * n);
+            for (size_t i = 0; i < planes.size(); ++i) std::copy(planes[i]->begin(), planes[i]->end(), all.begin() + ptrdiff_t(i * n));
+            srup_mask_step q = StepOf(SRUP_MASK_CHANGE, c.s);
+            q.numbers[0] = 2 * c.k, q.plane = all.data(), q.out = out.data();
+            if (card->Do(q))
+            {
+                for (size_t i = 0; i < planes.size(); ++i) std::copy_n(out.begin() + ptrdiff_t(i * n), n, planes[i]->begin());
+                std::copy_n(out.begin() + ptrdiff_t(4 * n), n, c.d.begin());
+                c.kept = q.kept;
+                return c;
+            }
+        }
         ForEach<None>(planes.size(), [&](size_t i, None&) { Smooth(planes[i]->data(), c.s, 2 * c.k); }, stop);
-        for (size_t i = 0; i < n; ++i) c.d[i] = std::hypot(c.da[i], c.db[i]);
+        for (size_t i = 0; i < n; ++i) c.d[i] = Length(c.da[i], c.db[i]);
         return c;
     }
     }
 
     std::vector<float> MergeMask(float const* before, float const* after, int32_t w, int32_t h, std::vector<PaintedPiece> const& pieces, std::vector<PieceArea> const& areas,
-                                 StopAsked const& stop)
+                                 StopAsked const& stop, MaskSteps* card)
     {
         size_t const n = Size{w, h}.N();
         if (pieces.empty()) return std::vector<float>(n);
-        Change const c = ChangeOf(before, after, w, h, pieces, areas, stop);
+        Change const c = ChangeOf(before, after, w, h, pieces, areas, stop, card);
         if (Stopped(stop)) return {};
 
         std::vector<Mask> taken(pieces.size());
@@ -699,11 +792,11 @@ namespace srup_app
         Mask all(n);
         for (Mask const& m : taken)
             for (size_t i = 0; i < m.size(); ++i) all[i] |= m[i];
-        return Faded(all, c.s);
+        return Faded(all, c.s, card);
     }
 
     LaidInOrder LayInOrder(float const* plain, float const* colored, float const* without, float const* with, int32_t w, int32_t h, std::vector<LaidPiece> const& pieces,
-                           std::vector<PieceArea> const& areas, StopAsked const& stop, bool apart)
+                           std::vector<PieceArea> const& areas, StopAsked const& stop, bool apart, MaskSteps* card)
     {
         Size const s{w, h};
         size_t const n = s.N();
@@ -726,8 +819,8 @@ namespace srup_app
         {
             std::vector<float> d(n);
             for (size_t i = 0; i < n; ++i) d[i] = std::hypot(with[i] - (without ? without[i] : kToneA), with[n + i] - (without ? without[n + i] : kToneB));
-            d = Square(d, s, 1, MeanOf);
-            ForEach<None>(grays.size(), [&](size_t i, None&) { taken[grays[i]] = GrayFor(d, !without, pieces[grays[i]].covers, area(grays[i]), s); }, stop);
+            d = SquareOn(card, d, s, 1, false);
+            ForEach<None>(grays.size(), [&](size_t i, None&) { taken[grays[i]] = GrayFor(d, !without, pieces[grays[i]].covers, area(grays[i]), s, card); }, stop);
             if (Stopped(stop)) return {};
         }
         if (!colors.empty())
@@ -735,7 +828,7 @@ namespace srup_app
             std::vector<PaintedPiece> covers;
             std::vector<PieceArea> things;
             for (size_t const i : colors) covers.push_back(pieces[i].covers), things.push_back(area(i));
-            Change const c = ChangeOf(plain, colored, w, h, covers, things, stop);
+            Change const c = ChangeOf(plain, colored, w, h, covers, things, stop, card);
             if (Stopped(stop)) return {};
             std::vector<Mask> masks(colors.size());
             ForEach<None>(colors.size(), [&](size_t i, None&) { masks[i] = TakenFor(c, covers[i], things[i], stop); }, stop);
@@ -755,7 +848,7 @@ namespace srup_app
                     masks[j].clear();
                     leader[colors[j]] = colors[k];
                 }
-                taken[colors[k]] = Faded(masks[k], s);
+                taken[colors[k]] = Faded(masks[k], s, card);
                 for (size_t const g : grays)
                     if (pieces[g].turn > pieces[colors[k]].turn && !on(g, taken[colors[k]]))
                         for (size_t i = 0; i < n; ++i) taken[g][i] *= 1 - taken[colors[k]][i];
@@ -868,7 +961,7 @@ namespace srup_app
 
     // A rough mask, with its outline where the photo has an edge near by: a guided filter with the photo's colors (He et al.), its result made steeper.
     // Farther from the outline than its reach it is the mask. Laid into `out` where that is less.
-    void LayAlongEdges(Mask const& thing, std::vector<float> const& photo, Size s, int32_t r, std::vector<float>& out)
+    void LayAlongEdges(Mask const& thing, std::vector<float> const& photo, Size s, int32_t r, std::vector<float>& out, MaskSteps* card = nullptr)
     {
         int32_t x0 = s.w, y0 = s.h, x1 = -1, y1 = -1;
         for (int32_t y = 0; y < s.h; ++y)
@@ -878,6 +971,29 @@ namespace srup_app
         x0 = std::max(x0 - 3 * r, 0), y0 = std::max(y0 - 3 * r, 0), x1 = std::min(x1 + 3 * r + 1, s.w), y1 = std::min(y1 + 3 * r + 1, s.h);
         Size const part{x1 - x0, y1 - y0};
         size_t const n = part.N();
+        if (card)
+        {
+            std::vector<float> colors(3 * n), made(n);
+            Mask on(n);
+            for (int32_t y = 0; y < part.h; ++y)
+            {
+                size_t const at = size_t(y + y0) * s.w + x0, to = size_t(y) * part.w;
+                std::copy_n(photo.begin() + ptrdiff_t(3 * at), 3 * size_t(part.w), colors.begin() + ptrdiff_t(3 * to));
+                std::copy_n(thing.begin() + ptrdiff_t(at), part.w, on.begin() + ptrdiff_t(to));
+            }
+            srup_mask_step q = StepOf(SRUP_MASK_EDGES, part);
+            q.numbers[0] = r, q.plane = colors.data(), q.mask = on.data(), q.out = made.data();
+            if (card->Do(q))
+            {
+                for (int32_t y = 0; y < part.h; ++y)
+                    for (int32_t x = 0; x < part.w; ++x)
+                    {
+                        float& to = out[size_t(y + y0) * s.w + x + x0];
+                        to = std::max(to, made[size_t(y) * part.w + x]);
+                    }
+                return;
+            }
+        }
         // 0..2: the photo; 3: the mask; 4..9: rr rg rb gg gb bb; 10..12: each color times the mask.
         std::array<std::vector<float>, 13> v;
         std::array<std::vector<float>, 3> rgb;
@@ -935,12 +1051,13 @@ namespace srup_app
     }
 
     bool LimitLayer(std::vector<float>& layer, int32_t w, int32_t h, std::vector<LayerPiece> const& pieces, std::vector<PieceArea> const& areas, StopAsked const& stop,
-                    std::vector<float> const& photo)
+                    std::vector<float> const& photo, MaskSteps* card, MaskEdge const& edge)
     {
         constexpr size_t kArea = size_t(kFillSide) * kFillSide, kSizes = 3;
         Change c;
         c.s = {w, h};
         c.k = std::max(w, h) / 1024.0;
+        c.card = card;
         size_t const n = c.s.N();
         if (!n || layer.size() < 3 * n || pieces.empty()) return true;
         float const* const weight = layer.data() + 2 * n;
@@ -993,28 +1110,40 @@ namespace srup_app
             }
             if (known && seen)
             {
-                LayAlongEdges(thing, photo, c.s, c.Px(8), along);
+                LayAlongEdges(thing, photo, c.s, c.Px(8), along, card);
                 for (size_t k = 0; k < n; ++k)
                     if (own[k]) along[k] = 1;
                 continue;
             }
             // (The network's outline is a little rough; the layer's own is the finer one.)
-            Grow(thing, c.s, c.Px(3));
+            Around(thing, c.s, {c.Px(3)}, card);
             for (size_t k = 0; k < n; ++k) reach[k] |= thing[k];
         }
-        std::vector<float> m = Faded(reach, c.s);
+        std::vector<float> m = Faded(reach, c.s, card);
         for (size_t k = 0; k < n; ++k) m[k] = std::max(m[k], along[k]);
+        if (!edge.Automatic()) // else as the photo's own edges are
+        {
+            float const by = std::max(edge.grow, 0.0f) * float(c.k), fade = std::max((edge.feather < 0 ? 5 : edge.feather) * float(c.k), 1e-3f);
+            Mask full(n);
+            for (size_t k = 0; k < n; ++k) full[k] = m[k] >= 0.5f;
+            std::vector<float> const way = Distance2(full, c.s);
+            for (size_t k = 0; k < n; ++k)
+            {
+                float const x = std::clamp((by + fade - std::sqrt(way[k])) / fade, 0.0f, 1.0f), wide = x * x * (3 - 2 * x);
+                m[k] = edge.feather < 0 ? std::max(m[k], wide) : wide;
+            }
+        }
         for (size_t plane = 0; plane < 3; ++plane)
             for (size_t k = 0; k < n; ++k)
                 if (m[k] < 1) layer[plane * n + k] *= m[k];
         return true;
     }
 
-    std::vector<float> AroundMask(std::vector<float> const& mask, int32_t w, int32_t h)
+    std::vector<float> AroundMask(std::vector<float> const& mask, int32_t w, int32_t h, MaskSteps* card)
     {
         Mask any(mask.size());
         for (size_t i = 0; i < any.size(); ++i) any[i] = mask[i] > 0;
-        return Faded(any, {w, h});
+        return Faded(any, {w, h}, card);
     }
 
     void MergePlanes(float const* before, float* after, std::vector<float> const& mask)

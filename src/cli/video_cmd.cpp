@@ -18,6 +18,7 @@
 #include "video/Job.h"
 #include "video/Reader.h"
 #include "video/Resample.h"
+#include "../app/TileJoin.h"
 #include "video/F0Processor.h"
 #include "video_models.h"
 
@@ -239,6 +240,7 @@ int cmd_video(const std::vector<std::string>& args) {
     BicubicStandIn standIn;
     std::unique_ptr<F0Processor> f0;
     std::unique_ptr<srup_engine, srup_status (*)(srup_engine*)> engine(nullptr, srup_engine_destroy);
+    std::unique_ptr<srup_app::JoinHere> join;
     FrameProcessor* processor = &standIn;
     if (!a.bicubic) {
         VideoModelOptions mo;
@@ -261,6 +263,8 @@ int cmd_video(const std::vector<std::string>& args) {
             return 1;
         }
         engine.reset(e);
+        join = std::make_unique<srup_app::JoinHere>(a.gpu);
+        g_join = srup_app::JoinTiles;
         if (!a.quiet)
             std::printf("models loaded in %.1f s: %s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
                         loaded.c_str());

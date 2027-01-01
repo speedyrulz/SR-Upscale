@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "EngineApi.h"
+#include "MaskEdge.h"
 #include "TouchShow.h"
 #include "TouchUp.h"
 
@@ -22,9 +23,10 @@ namespace srup_app
         std::wstring text, tones; // the key's: of all of it, and of its part that a coloring pass sees ("": nothing)
         std::wstring whole;       // and of the sliders, which change the photo everywhere
         uint64_t wishes = 0;      // of the actions that ask for a color (WishKey), 0: none does
+        MaskEdge edge;            // of those. One that is not automatic is in the keys of a photo that has any
     };
     using TouchStatePtr = std::shared_ptr<TouchState const>; // nullptr: nothing is done to the photo
-    TouchStatePtr StateOf(TouchUp touch);
+    TouchStatePtr StateOf(TouchUp touch, MaskEdge const& edge = {});
     bool SameTouch(TouchStatePtr const& a, TouchStatePtr const& b); // by what they say, not by the object
     bool SamePhoto(TouchStatePtr const& a, TouchStatePtr const& b); // the same but for Redraw: the photo before its upscale is no other one
 

@@ -356,6 +356,8 @@ void Job::store(int i, TilePixels t) {
     if (layer_ || tiles_[i]) return;  // tiles are immutable once stored
     tiles_[i] = std::move(t);
     done_.fetch_add(1);
+    std::lock_guard lt(tones_m_);
+    bases_.erase(i);
 }
 
 const Job::Layer* Job::layer() const {
@@ -405,9 +407,15 @@ bool Job::tiles_f16() const {
 }
 
 bool Job::evens_tones() const {
-    if (finer_ || grid_.tiling != Tiling::Area || grid_.count() < 2 || set_.own_tones || imported()) return false;
+    if (finer_ || grid_.tiling != Tiling::Area) return false;
     std::lock_guard lk(binding_mutex);
-    return binding.bound && binding.transformer.variant != SRUP_VARIANT_FLASH;
+    return binding.bound && evens_tones(binding.transformer.variant);
+}
+
+bool Job::evens_tones(int variant) const {
+    if (finer_ || grid_.tiling != Tiling::Area || (grid_.count() < 2 && !one_evened) || set_.own_tones || imported()) return false;
+    // (Flash evens the tones in its wavelet step. A photo with its colors held has none, and tiles would show in a flat sky.)
+    return variant != SRUP_VARIANT_FLASH || holds_colors() || one_evened;
 }
 
 std::vector<std::shared_ptr<const TileTones>> Job::tones(const std::vector<int>& which) const {
@@ -484,7 +492,7 @@ void Job::need_tiles(const Rect& r) const {
     if (missing) throw ApiError(SRUP_E_TILES_MISSING, std::to_string(missing) + " tile(s) covering the region are not computed");
 }
 
-void Job::blend(const srup_blend_options& options, CancelFlag cancel) const {
+void Job::blend(const srup_blend_options& options, CancelFlag cancel, const JoinWay& way) const {
     srup_blend_options o = options;
     const Grid& g = grid_;
     const size_t px = format_bytes(o.format);
@@ -523,7 +531,7 @@ void Job::blend(const srup_blend_options& options, CancelFlag cancel) const {
         flash = binding.bound && binding.transformer.variant == SRUP_VARIANT_FLASH;
     }
     // (a whole picture's one tile has had the wavelet step on the device: flash_pipeline.h)
-    const bool ends_with_wavelet = flash && !bicubic && !hold_ && g.tiling != Tiling::Whole;
+    const bool ends_with_wavelet = flash && !bicubic && !hold_ && !finer_ && !drawn_anew && g.tiling != Tiling::Whole;
     bool wavelet = ends_with_wavelet;
     if (wavelet && partial) {
         // only where every tile the step reads is present
@@ -531,7 +539,7 @@ void Job::blend(const srup_blend_options& options, CancelFlag cancel) const {
         for (int i = 0; i < g.count(); ++i)
             if (const Rect c = common(g.output_rect(i), reads); c.w > 0 && c.h > 0 && !tile(i)) wavelet = false;
     }
-    if (bicubic || o.layer == SRUP_LAYER_GRAIN || (!hold_ && !hints_)) return blend_out(o, r, wavelet, cancel, {});
+    if (bicubic || o.layer == SRUP_LAYER_GRAIN || (!hold_ && !hints_)) return way ? blend_with(way, o, r, wavelet, cancel) : blend_out(o, r, wavelet, cancel, {});
 
     std::vector<Rect> tiles(g.count());
     for (int i = 0; i < g.count(); ++i) tiles[i] = g.visible_rect(i);

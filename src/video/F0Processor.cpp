@@ -226,7 +226,8 @@ namespace srup_video
         bo.format = SRUP_FORMAT_RGB8;
         bo.pixels = made.data[0];
         bo.stride = static_cast<size_t>(made.stride[0]);
-        srup_status s = srup_job_blend(m.job.get(), &bo, nullptr);
+        const JoinCall join = g_join;
+        srup_status s = (join ? join : srup_job_blend)(m.job.get(), &bo, nullptr);
         if (s != SRUP_OK) return EngineError(s, "blend");
         auto const t3 = Clock::now();
         if (made.width != plan_.width || made.height != plan_.height) // not expected: the plan gives the engine's size

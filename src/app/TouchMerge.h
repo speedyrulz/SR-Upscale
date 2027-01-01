@@ -6,14 +6,26 @@
 // Everything is at the size of the colorings' planes. Plain C++. Memory that is not there: std::bad_alloc.
 #pragma once
 
+#include <srup.h>
+
 #include <array>
 #include <cstdint>
 #include <vector>
 
 #include "ForEach.h" // StopAsked
+#include "MaskEdge.h"
 
 namespace srup_app
 {
+    // The steps of the masks that a graphics card does faster (srup_mask_do; TileJoin.h has the one of the application). False: the processor does that step. The
+    // masks are the same either way.
+    class MaskSteps
+    {
+    public:
+        virtual ~MaskSteps() = default;
+        virtual bool Do(srup_mask_step& step) = 0;
+    };
+
     // A stroke or a fill, or several of one color that touch: which pixels it covers, row by row, 0 or 1.
     using PaintedPiece = std::vector<uint8_t>;
     struct PlaneColor
@@ -38,7 +50,7 @@ namespace srup_app
     // How much of each pixel is taken from `after`, 0..1, w x h. `before`, `after`: a*, then b*, without and with the strokes. `areas`: one for each
     // piece, or none at all. Told to stop: empty.
     std::vector<float> MergeMask(float const* before, float const* after, int32_t w, int32_t h, std::vector<PaintedPiece> const& pieces,
-                                 std::vector<PieceArea> const& areas, StopAsked const& stop = {});
+                                 std::vector<PieceArea> const& areas, StopAsked const& stop = {}, MaskSteps* card = nullptr);
 
     // The same with gray strokes among them (GrayStrokes.h). `plain`, `colored`: without strokes and with those of a color, as above; null: there is none of a
     // color. `without`, `with`: what the model gave for the photo in a tone, without strokes and with the gray ones; `with` null: there is no gray one;
@@ -71,7 +83,7 @@ namespace srup_app
         std::vector<int32_t> layer;
     };
     LaidInOrder LayInOrder(float const* plain, float const* colored, float const* without, float const* with, int32_t w, int32_t h,
-                           std::vector<LaidPiece> const& pieces, std::vector<PieceArea> const& areas, StopAsked const& stop = {}, bool apart = false);
+                           std::vector<LaidPiece> const& pieces, std::vector<PieceArea> const& areas, StopAsked const& stop = {}, bool apart = false, MaskSteps* card = nullptr);
 
     // A color photo, where a signal answers with a layer over the photo's own colors (StrokesOnWorker): the layer ends where the thing does that each piece
     // is on. `layer`: a* and b*, each times the weight, and the weight, planes of w x h. `areas`: for each piece all three of the network's, from the
@@ -87,10 +99,10 @@ namespace srup_app
     std::vector<PaintedPiece> ApartPieces(PaintedPiece const& piece, int32_t w, int32_t h, size_t most);
     // `photo`: its red, green and blue, 0..1, pixel by pixel, w x h: the outlines follow its edges; without it they are the network's, a little wider.
     bool LimitLayer(std::vector<float>& layer, int32_t w, int32_t h, std::vector<LayerPiece> const& pieces, std::vector<PieceArea> const& areas, StopAsked const& stop = {},
-                    std::vector<float> const& photo = {});
+                    std::vector<float> const& photo = {}, MaskSteps* card = nullptr, MaskEdge const& edge = {});
 
     // The mask for what is drawn with the merged planes: 1 wherever that mask is above 0, and fading outside of it.
-    std::vector<float> AroundMask(std::vector<float> const& mask, int32_t w, int32_t h);
+    std::vector<float> AroundMask(std::vector<float> const& mask, int32_t w, int32_t h, MaskSteps* card = nullptr);
 
     // `after` becomes `before` where the mask is 0, and goes over to it where it is less than 1: planes as above.
     void MergePlanes(float const* before, float* after, std::vector<float> const& mask);

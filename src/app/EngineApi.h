@@ -140,6 +140,8 @@
     X(srup_job_share_tile)                                                                                             \
     X(srup_job_take_tile)                                                                                              \
     X(srup_job_keep_outside)                                                                                           \
+    X(srup_job_go_on)                                                                                                  \
+    X(srup_job_tile_share)                                                                                             \
     X(srup_tile_destroy)                                                                                               \
     X(srup_touch_measure_create)                                                                                       \
     X(srup_touch_measure_destroy)                                                                                      \
@@ -182,7 +184,14 @@
     X(srup_lighter_destroy)                                                                                      \
     X(srup_lighter_apply)                                                                                        \
     X(srup_between_init)                                                                                         \
-    X(srup_between_blur)
+    X(srup_between_blur)                                                                                         \
+    X(srup_resize8)                                                                                              \
+    X(srup_finish_init)                                                                                          \
+    X(srup_mask_do)                                                                                              \
+    X(srup_photo_paint_init)                                                                                     \
+    X(srup_photo_paint_make)                                                                                     \
+    X(srup_finish_colors_init)                                                                                   \
+    X(srup_finish_apply)
 
 namespace srup_app
 {

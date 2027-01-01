@@ -554,7 +554,7 @@ namespace winrt::SRUpscale::implementation
     void TouchPane::ShowGray()
     {
         if (!m_host || m_swatches.empty()) return;
-        bool const offered = GrayOffered(), noted = !offered && m_colorFits && (m_grayAsked || IsGray(m_host->TouchValues().color.hint));
+        bool const offered = GrayOffered(), noted = !offered && m_colorFits && (m_grayAsked || IsGray(m_host->TouchValues().color));
         ToggleButton const swatch = TouchGraySwatch();
         hstring const why = TouchGrayNote().Text();
         // (Disabled with all the others, it is dim by itself.)
@@ -628,7 +628,7 @@ namespace winrt::SRUpscale::implementation
         if (!m_host) return;
         TouchPanel& v = m_host->TouchValues();
         bool const another = !(v.color == color) || v.base || v.forGray;
-        if (!IsGray(v.color.hint)) m_beforeGray = v.color;
+        if (!IsGray(v.color)) m_beforeGray = v.color;
         m_grayAsked = false;
         v.Choose(color);
         ShowColors();                                                 // also for the same one: the click has taken the mark off

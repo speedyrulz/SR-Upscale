@@ -266,7 +266,7 @@ TEST(grid_with_too_many_tiles_is_rejected_quickly) {
 // ---- the version, and tiles fitted by their area (SRUP_TILING_AREA) -------------------------------------------------
 
 TEST(the_api_version_is_upstreams_and_1000) {
-    static_assert(SRUP_API_VERSION == 1000 + SRUP_UPSTREAM_API_VERSION && SRUP_UPSTREAM_API_VERSION == 15);
+    static_assert(SRUP_API_VERSION == 1000 + SRUP_UPSTREAM_API_VERSION && SRUP_UPSTREAM_API_VERSION == 16);
     CHECK(srup_api_version() == SRUP_API_VERSION);
 }
 
@@ -1323,6 +1323,25 @@ TEST(a_job_with_an_imported_layer_is_not_kept_outside_a_mask) {
         for (srup_job* j : {job, before}) CHECK(srup_job_destroy(j) == SRUP_OK);
     }
     CHECK(srup_tile_destroy(tile) == SRUP_OK && srup_job_destroy(from) == SRUP_OK);
+}
+
+TEST(a_stroke_does_not_go_on_from_an_imported_layer) {
+    std::vector<float> corner(32 * 32, 0.0f);
+    corner[0] = 1.0f;
+    const AnySource source(SRUP_VARIANT_4B);
+    for (const bool imported : {false, true}) {
+        srup_job *before = make_pair_job(), *earlier = make_pair_job(), *job = make_pair_job();
+        if (!imported) finish_job(before, source, "t.safetensors", "v.safetensors");
+        for (srup_job* j : {earlier, job}) CHECK(srup_job_keep_outside(j, before, corner.data(), 32, 32) == SRUP_OK && j->job->touched(0));
+        if (imported) CHECK(import_grey(before) == SRUP_OK);
+        finish_job(earlier, source, "t.safetensors", "v.safetensors");
+        double share = 0;
+        CHECK(srup_job_tile_share(job, 0, &share) == SRUP_OK && (imported ? share == 1.0 : share < 1.0));
+        int32_t tiles = -1;
+        CHECK(srup_job_go_on(job, earlier, &tiles) == SRUP_OK && (tiles > 0) == !imported);
+        if (imported) CHECK(!job->job->binding.bound && srup_job_tiles_done(job) == 0 && still_imported(before));
+        for (srup_job* j : {job, earlier, before}) CHECK(srup_job_destroy(j) == SRUP_OK);
+    }
 }
 
 // The even brightness is given to tiles when they are joined: an imported layer is as it came, and its record says so.

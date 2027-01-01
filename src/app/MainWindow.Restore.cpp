@@ -189,7 +189,7 @@ namespace winrt::SRUpscale::implementation
             if (!PictureRun() && m_queue.Find(id) && id != m_current) ShowItem(id); // so that it is a step of the photo
             ApplyDroppedSettings(id, undoTo);
         };
-        if (PictureRun() || !Ctx().settings.advanced || SameTouch(TouchOf(id), its.Empty() ? nullptr : StateOf(its))) apply(); // (in a run it only says "later")
+        if (PictureRun() || !Ctx().settings.advanced || SameTouch(TouchOf(id), its.Empty() ? nullptr : StateNow(its))) apply(); // (in a run it only says "later")
         else BeforeTouchLoss({.only = id}, apply);
     }
 

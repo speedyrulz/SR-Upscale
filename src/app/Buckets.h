@@ -175,6 +175,12 @@ namespace srup_app
     // Mitchell-Netravali (B = C = 1/3); the passes as PillowResize.
     std::vector<uint8_t> ResampleBox8(uint8_t const* src, int32_t sw, int32_t sh, size_t stride, int32_t channels, CropBox box, int32_t dw,
                                       int32_t dh);
+    // The weights of that along one side, as srup_resize_side has them.
+    struct ResizeSide
+    {
+        std::vector<int32_t> first, taps, weights;
+    };
+    ResizeSide BoxSide(int32_t size, int32_t start, int32_t n, int32_t d);
     // Its filter along one side: of `n` of the `size` source pixels from `start` on, those that make each of d pixels, and their shares.
     struct SideTaps
     {
