@@ -243,6 +243,10 @@ def list_colors(app):
                 # An engine without the earlier color methods refuses their adapters here: they are not listed.
                 if library.srup_adapter_identify(str(path), C.byref(info)) != api.OK or info.kind not in kinds:
                     continue
+                # 0.5.3 has each signal once more for the 2B model (signal-tones-2-2b), with the same id. The nodes run
+                # adapters with the 4B model only; an engine from before that leaves the variant unset.
+                if info.variant == api.VARIANT_FLASH:
+                    continue
                 signal = info.form == api.FORM_SIGNAL
                 if folder != "adapters" and signal != (folder == "signals"):
                     continue

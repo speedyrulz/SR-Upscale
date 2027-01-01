@@ -213,6 +213,19 @@ class SessionTest(unittest.TestCase):
         self.addCleanup(later.unlink)
         self.assertEqual([e.id for e in catalog.list_colors(self.app) if "modern" in e.id], ["signal-modern-2"])
 
+    def test_signals_for_the_2b_model_are_left_out(self):
+        before = [(e.kind, e.id, e.path) for e in catalog.list_colors(self.app)]
+        # The names sort before those for the 4B model; the last one is there for the 2B model alone.
+        for name in ("signal-tones-2", "signal-modern-1", "signal-upscale-3", "signal-modern-2"):
+            path = self.app / "res" / "signals" / f"{name}-2b.safetensors"
+            safetensors(path)
+            self.addCleanup(path.unlink)
+        entries = catalog.list_colors(self.app)
+        self.assertEqual([(e.kind, e.id, e.path) for e in entries], before)
+        self.assertEqual(catalog.latest_upscale(entries, 2).path.name, "signal-upscale-3.safetensors")
+        tone = catalog.latest_tone([e for e in entries if e.signal])
+        self.assertEqual(tone.path.name, "signal-tones-2.safetensors")
+
     def test_files_that_come_with_the_app(self):
         self.assertEqual(catalog.skin_finder(self.app).name, "skin-1.safetensors")
         with self.assertRaisesRegex(api.SRUpError, "Red eye removal and the small face fix need it"):
