@@ -244,7 +244,7 @@
   <data name="ErrorNoModel" xml:space="preserve"><value>no model loaded</value></data>
   <data name="ErrorSameResultName" xml:space="preserve"><value>not upscaled: {0} has the same result name ({1})</value></data>
   <data name="ErrorUnreadable" xml:space="preserve"><value>the image could not be read</value></data>
-  <data name="ErrorResultGone" xml:space="preserve"><value>the result is not there any more</value></data>
+  <data name="ErrorResultGone" xml:space="preserve"><value>the result is gone</value></data>
   <data name="ErrorWrite" xml:space="preserve"><value>could not be written: {0}</value></data>
   <data name="FaithfulCombo.Header" xml:space="preserve"><value>Faithful recipe</value></data>
   <data name="FaithfulFull.Content" xml:space="preserve"><value>Full size</value></data>
@@ -475,8 +475,8 @@
   <data name="MsgSaveCancelled" xml:space="preserve"><value>Cancelled: {0} was not saved.</value></data>
   <data name="MsgSaveFailed" xml:space="preserve"><value>{0} could not be saved: {1}</value></data>
   <data name="MsgSavedAs" xml:space="preserve"><value>Saved as {0}</value></data>
-  <data name="MsgRunNotWritten" xml:space="preserve"><value>The run was stopped, for two results in a row could not be written ({0}). They are kept while SR Upscale is open: check the output folder and the free disk space, then click Upscale to write them and go on.</value></data>
-  <data name="MsgSettingsNotSaved" xml:space="preserve"><value>The settings could not be saved to {0}: they are lost when SR Upscale closes. Move SR Upscale to a folder you can write to, such as Documents.</value></data>
+  <data name="MsgRunNotWritten" xml:space="preserve"><value>Stopped: two results in a row could not be saved ({0}). Check the output folder, then click Upscale to go on.</value></data>
+  <data name="MsgSettingsNotSaved" xml:space="preserve"><value>Settings could not be saved to {0}. Move SR Upscale to a folder you can write to.</value></data>
   <data name="MsgTilingFitted" xml:space="preserve"><value> Tiles set to Fitted to the picture (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgTilingFittedTiles" xml:space="preserve"><value> Tiles set to Fitted tiles only (Settings &gt; Advanced) to match it.</value></data>
   <data name="MsgTilingFitted896" xml:space="preserve"><value> Tiles set to Fitted, 0.4.0 and earlier (Settings &gt; Advanced) to match it.</value></data>

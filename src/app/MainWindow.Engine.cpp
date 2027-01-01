@@ -32,6 +32,7 @@ namespace winrt::SRUpscale::implementation
         // destructor cancels what runs, unloads the model and waits (the engine's cancel latency, tens of ms).
         Closed([this](auto const&, auto const&) {
             m_closing = true;
+            ShowWindow(m_hwnd, SW_HIDE); // gone at once, whatever still has to stop
             if (m_forward) // before the waits below: another start would wait for its answer
             {
                 SetWindowLongPtrW(m_forward, GWLP_USERDATA, 0);
@@ -39,12 +40,11 @@ namespace winrt::SRUpscale::implementation
                 m_forward = nullptr;
             }
             StopVideosForClose(); // a video job writes what it has in hand and stays to be continued
-            if (m_writers->load() > 0) // results being written are finished, ten minutes at most, with the window out of the way
-            {
-                ShowWindow(m_hwnd, SW_HIDE);
-                for (int i = 0; i < 30000 && m_writers->load() > 0; ++i) Sleep(20);
-            }
-            for (auto const& write : m_writesPending) // TakeWritten does not come any more
+            // Results of a rented GPU are paid for: those being written are finished, ten minutes at most.
+            for (int i = 0; i < 30000 && m_paidWriters->load() > 0; ++i) Sleep(20);
+            // Any other result still being written is given up, not waited for: its unfinished file goes with the program (image_write.h,
+            // gone_with_the_program). For those just finished TakeWritten does not come any more.
+            for (auto const& write : m_writesPending)
                 try
                 {
                     if (write.second) write.second();

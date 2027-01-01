@@ -49,6 +49,11 @@ std::wstring temp_name_beside(const std::filesystem::path& target) {
     return (target.parent_path() / buf).wstring();  // not the target's name with an ending: that can pass 255 characters
 }
 
+void gone_with_the_program(void* file, bool gone) {
+    FILE_DISPOSITION_INFO info{static_cast<BOOLEAN>(gone)};
+    SetFileInformationByHandle(file, FileDispositionInfo, &info, sizeof info);
+}
+
 std::string why_failed(unsigned long win32_error) {
     if (win32_error == ERROR_DISK_FULL || win32_error == ERROR_HANDLE_DISK_FULL) return ": the disk is full";
     wchar_t buf[256];
@@ -65,12 +70,13 @@ void check_target_free(const std::filesystem::path& target, bool overwrite) {
 void write_file_via_temp(const std::filesystem::path& target, bool overwrite, const std::vector<uint8_t>& bytes) {
     check_target_free(target, overwrite);
     const std::wstring tmp = temp_name_beside(target);
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD e = GetLastError();
         throw ApiError(e == ERROR_PATH_NOT_FOUND ? SRUP_E_NOT_FOUND : SRUP_E_IO,
                        "cannot create a file in the folder of " + utf8_from_wide(target.wstring()) + why_failed(e));
     }
+    gone_with_the_program(h, true);
     bool ok = true;
     for (size_t done = 0; ok && done < bytes.size();) {
         const DWORD n = static_cast<DWORD>(std::min<size_t>(bytes.size() - done, 1u << 30));
@@ -81,6 +87,7 @@ void write_file_via_temp(const std::filesystem::path& target, bool overwrite, co
     }
     ok = ok && FlushFileBuffers(h);
     const DWORD err = GetLastError();
+    if (ok) gone_with_the_program(h, false);
     CloseHandle(h);
     if (!ok) {
         DeleteFileW(tmp.c_str());

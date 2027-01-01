@@ -645,6 +645,24 @@ TEST(a_failed_save_names_the_file_and_the_reason) {
     CHECK(srup::why_failed(srup_test::kDiskFull) == ": the disk is full");
 }
 
+#ifdef _WIN32
+// What a closing or crashing program leaves of a file that it was writing: nothing. A finished one stays, and so does one beside it.
+TEST(an_unfinished_file_goes_with_its_handle_and_a_finished_one_stays) {
+    const std::wstring p = wpath(scratch_dir() / "unfinished.srup-tmp");
+    for (const bool finished : {false, true}) {
+        HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(h != INVALID_HANDLE_VALUE);
+        srup::gone_with_the_program(h, true);
+        DWORD n = 0;
+        CHECK(WriteFile(h, "abc", 3, &n, nullptr) && n == 3);
+        if (finished) srup::gone_with_the_program(h, false);
+        CloseHandle(h);
+        CHECK((GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) == finished);
+    }
+    CHECK(srup_test::delete_file(p));
+}
+#endif
+
 TEST(a_failed_load_names_the_file_and_the_reason) {
     const std::wstring p = wpath(scratch_dir() / "held.img");
     CHECK(write_grey_result(p, SRUP_FILE_TYPE_PNG) == SRUP_OK);
