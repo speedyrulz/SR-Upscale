@@ -373,7 +373,9 @@ srup_status srup_adapter_identify(const wchar_t* path, srup_adapter_info* out) {
               : strstr(n, "tone") ? SRUP_ADAPTER_TONE : strstr(n, "restore") ? SRUP_ADAPTER_RESTORE : SRUP_ADAPTER_COLORIZE;
     if (!signal && !old_color && out->kind != SRUP_ADAPTER_PAINT) return no_old_color();
     if (newest()) out->form = signal ? SRUP_ADAPTER_SIGNAL : SRUP_ADAPTER_LORA;
-    snprintf(out->id, sizeof out->id, "%.*s", (int)strcspn(n, "."), n);
+    const char* small = strstr(n, "-2b."); /* the same signal for the 2B model: another file, the same id */
+    out->variant = small ? SRUP_VARIANT_FLASH : SRUP_VARIANT_4B;
+    snprintf(out->id, sizeof out->id, "%.*s", small ? (int)(small - n) : (int)strcspn(n, "."), n);
     out->first_long_side = 8, out->numbers[4] = 4, out->numbers[5] = 12;
     if (out->kind == SRUP_ADAPTER_UPSCALE) out->numbers[0] = 3, out->numbers[1] = 0.5f, out->scales = 2 | 4;
     if (out->kind == SRUP_ADAPTER_PAINT) out->numbers[1] = (float)drawn, out->numbers[3] = (float)mono;
